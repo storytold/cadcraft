@@ -164,7 +164,8 @@ impl Interactive for DescriptionM {
             None => Prompt::new(
                 "Enter block name or select a block reference",
                 Accept { point: true, number: false, text: true, select: true, enter: true },
-            ),
+            )
+            .quoted_name(),
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {

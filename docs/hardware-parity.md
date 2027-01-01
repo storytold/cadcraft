@@ -23,7 +23,7 @@ requirements and graphics-performance documentation. Nothing was benchmarked in 
 | HiDPI / Retina, display scaling | yes | yes (egui points per pixel) | yes; the Windows 11 DPI fix is in open PR #668 (PR #110 was closed in its favour) | yes | yes |
 | Multi-monitor (palettes on other screens, per-monitor DPI) | yes | not handled deliberately; one window | same | same | — |
 | Trackpad pan, pinch zoom | yes (Mac) | yes, with trackpad vs wheel detection (#58) | wheel only (precision touchpad untested) | wheel; delay reported on Linux Mint (#25) | browser events |
-| Magic Mouse | yes | treated as a trackpad | — | — | — |
+| Magic Mouse | yes | treated as a trackpad: pans, or zooms with `trackpadZooms` (Options ▸ User Preferences) | — | — | — |
 | Wheel mouse, middle-button pan | yes | yes | yes | yes | yes |
 | 3D mouse (3Dconnexion SpaceMouse) | yes | **no** | 2D pan and zoom through raw HID (#650, Tools ▸ 3D Mouse); not checked on a physical device in the PR | same (hidapi, udev) | no |
 | Pen tablet / digitizer (TABLET command, calibration) | yes (Windows) | **no** | **no** | **no** | no |

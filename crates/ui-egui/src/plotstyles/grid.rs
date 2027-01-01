@@ -1,6 +1,13 @@
 use cadcraft_color::{Color, aci_rgb};
 use cadcraft_doc::{Drawing, Entity, EntityKind};
-use egui::RichText;
+use craft::behavior::Proposal;
+use craft::behavior::overlay::MinWidth;
+use craft::ui::buttons::Button;
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer as _, Sizing, Trigger};
+use craft::ui::display::Text;
+use craft::ui::popover::Popover;
+use craft::ui::text::NumberField;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
@@ -287,12 +294,12 @@ pub(super) fn show(
     linetypes: &[String],
     d: &Drawing,
     key: (u64, u64),
-    place: &str,
+    in_folder: bool,
     fixed_height: Option<f32>,
 ) -> Vec<Value> {
     let ctx = ui.ctx().clone();
     let named = !table.is_color_dependent();
-    let sel = format!("{}:{place}:{}", key.0, table.name);
+    let sel = format!("{}:{in_folder}:{}", key.0, table.name);
     let mut state =
         temp::<TableUiState>(&ctx, "pstyle_ui_state").filter(|s| s.table == sel).unwrap_or_else(|| TableUiState { table: sel, ..Default::default() });
     let mut action = Vec::new();
@@ -301,7 +308,7 @@ pub(super) fn show(
         state.used_key = Some(key);
     }
     if !named {
-        ui.checkbox(&mut state.used_only, crate::tl!("Show only used colors"));
+        Checkbox::new(Bind::bound(&mut state.used_only)).label(crate::tl!("Show only used colors")).show(ui);
     }
     let is_used = |name: &str| style_aci(name).is_some_and(|i| state.used.contains(&i)) || state.rgb.contains(name);
     // Selection is keyed by style name, never by its displayed row position.
@@ -373,7 +380,7 @@ pub(super) fn show(
     }
     let count = 7;
     let (state_id, mut columns) = column_state(&ctx, named);
-    let fit_requested = ui.button(crate::tl!("Fit columns")).clicked();
+    let fit_requested = Button::new(crate::tl!("Fit columns")).show(ui).clicked();
     let height = fixed_height
         .unwrap_or_else(|| (ui.available_height().min(ui.clip_rect().bottom() - ui.cursor().top()) - if named { 125.0 } else { 85.0 }).max(120.0));
     let headings = [
@@ -417,7 +424,7 @@ pub(super) fn show(
     }
     let widths = displayed_widths(&columns, count, &fitted);
     let total_width = widths[..count].iter().sum::<f32>() + COLUMN_GAP * count as f32;
-    ui.label(format!("{} {}", state.selected.len(), crate::tl!("styles selected")));
+    Text::new(format!("{} {}", state.selected.len(), crate::tl!("styles selected"))).show(ui);
     // One scrollable grid: a single horizontal coordinate system for headers and rows.
     // The selection checkboxes share the same vertical scroll as their data rows.
     let mut grid = egui::ScrollArea::horizontal().id_salt("pstyle_horizontal").auto_shrink([false, false]);
@@ -430,11 +437,7 @@ pub(super) fn show(
             ui.spacing_mut().item_spacing.x = COLUMN_GAP;
             let all = !rows.is_empty() && rows.iter().all(|s| state.selected.contains(&s.name));
             let mut check = all;
-            if ui
-                .add_sized([24.0, 24.0], egui::Checkbox::without_text(&mut check))
-                .accessible_name(crate::tl!("Select all displayed styles"))
-                .changed()
-            {
+            if Checkbox::new(Bind::bound(&mut check)).show(ui).response.accessible_name(crate::tl!("Select all displayed styles")).changed() {
                 for st in &rows {
                     if check {
                         state.selected.insert(st.name.clone());
@@ -452,7 +455,19 @@ pub(super) fn show(
                     headings[i].to_owned()
                 };
                 let rect = cell(ui, widths[i], |ui| {
-                    if ui.add(egui::Button::new(RichText::new(label).strong()).truncate()).clicked() {
+                    let help = match i {
+                        4 => Some(crate::tl!("Use object linetype")),
+                        5 => Some(crate::tl!("Use object lineweight")),
+                        _ => None,
+                    };
+                    let mut help_text = help.map(|_| Text::new("?"));
+                    let help_size = help_text.as_mut().map(|text| text.measure_in(ui, Proposal::Ideal));
+                    let reserve = help_size.map_or(0.0, |size| size.x + ui.spacing().item_spacing.x + 2.0);
+                    let mut button = Button::new(label);
+                    let ideal = button.measure_in(ui, Proposal::Ideal);
+                    let width = ideal.x.min((ui.available_width() - reserve).max(0.0));
+                    let (_, btn_rect) = ui.allocate_space(egui::vec2(width, ideal.y));
+                    if button.show_at(ui, btn_rect).clicked() {
                         let secondary = ui.input(|input| input.modifiers.shift) && state.sort.is_some_and(|(c, _)| c != i);
                         let next = match if secondary { state.secondary } else { state.sort } {
                             Some((c, false)) if c == i => Some((i, true)),
@@ -466,24 +481,31 @@ pub(super) fn show(
                             state.secondary = None;
                         }
                     }
-                    if i == 4 {
-                        ui.label("?").on_hover_text(crate::tl!("Use object linetype"));
-                    }
-                    if i == 5 {
-                        ui.label("?").on_hover_text(crate::tl!("Use object lineweight"));
+                    if let (Some(text), Some(size), Some(tip)) = (help_text, help_size, help) {
+                        let (_, help_rect) = ui.allocate_space(size);
+                        text.show_at(ui, help_rect).on_hover_text(tip);
                     }
                 });
                 resize_handle(ui, rect, i, widths[i], &mut columns, fitted[i]);
             }
         });
+        let linetype_entries: Vec<Entry<Option<String>>> = std::iter::once(Entry::new(None, crate::tl!("Default")))
+            .chain(linetypes.iter().map(|n| Entry::new(Some(n.clone()), n.clone())))
+            .collect();
+        let lineweight_entries: Vec<Entry<Option<u16>>> = std::iter::once(Entry::new(None, crate::tl!("Default")))
+            .chain(LINEWEIGHTS.iter().map(|mm| Entry::new(Some((mm * 100.0).round() as u16), format!("{mm:.2} mm"))))
+            .collect();
         egui::ScrollArea::vertical().id_salt("pstyle_rows_vertical").max_height(height - 30.0).auto_shrink([false, false]).show(ui, |ui| {
             for st in &rows {
-                ui.push_id((&table.name, &st.name), |ui| {
+                // A field keeps a draft between passes. Scope it to the drawing and source of
+                // this table, while keeping it stable through edits and sorting.
+                ui.push_id((&state.table, &st.name), |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = COLUMN_GAP;
                         let mut checked = state.selected.contains(&st.name);
-                        if ui
-                            .add_sized([24.0, 24.0], egui::Checkbox::without_text(&mut checked))
+                        if Checkbox::new(Bind::bound(&mut checked))
+                            .show(ui)
+                            .response
                             .accessible_name(format!("{} {}", crate::tl!("Select"), st.name))
                             .changed()
                         {
@@ -513,7 +535,7 @@ pub(super) fn show(
                             } else if let Some(c) = st.color {
                                 swatch(ui, egui::Color32::from_rgb(c.0, c.1, c.2));
                             }
-                            ui.add(egui::Label::new(&st.name).truncate());
+                            Text::new(st.name.clone()).elide(craft::ui::display::Elide::End).show(ui);
                         });
                         cell(ui, widths[1], |ui| {
                             let current = st.color.map(Color::True).unwrap_or(Color::Index(7));
@@ -522,90 +544,86 @@ pub(super) fn show(
                             if let Some(rgb) = st.color {
                                 swatch(ui, egui::Color32::from_rgb(rgb.0, rgb.1, rgb.2));
                             }
-                            let response = ui.add(egui::Button::new(text.as_str()).truncate()).accessible_name(format!("{text} {}", label(1)));
-                            egui::Popup::from_toggle_button_response(&response)
-                                .id(id)
-                                .width(310.0)
-                                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                                .show(|ui| {
-                                    // The popup must not inherit the clipped grid cell: the RGB
-                                    // picker paints its gradient outside the cell's bounds.
-                                    ui.set_clip_rect(ui.ctx().content_rect());
-                                    if ui.button(crate::tl!("Object color")).clicked() {
+                            let mut button = Button::new(format!("{text} {}", label(1))).painted(text);
+                            let ideal = button.measure_in(ui, Proposal::Ideal);
+                            let width = ideal.x.min(ui.available_width().max(0.0));
+                            let (_, btn_rect) = ui.allocate_space(egui::vec2(width, ideal.y));
+                            let response = button.show_at(ui, btn_rect).response;
+                            Popover::new(crate::tl!("Color"), Bind::kept())
+                                .id(id.with("popover"))
+                                .overlay(|o| o.opened_by(&response, Trigger::Click).min_width(MinWidth::Points(310.0)))
+                                .show(ui, |ui, cx| {
+                                    if Button::new(crate::tl!("Object color")).show(ui).clicked() {
                                         edit("color", Value::Null);
-                                        ui.close();
+                                        cx.request_close();
                                     }
                                     if let Some(picked) = crate::layers::color_palette(ui, id, current, false) {
                                         let rgb = picked_rgb(picked);
                                         edit("color", json!(rgb.hex()));
-                                        ui.close();
+                                        cx.request_close();
                                     }
                                 });
                         });
                         cell(ui, widths[2], |ui| {
                             let mut gray = st.grayscale;
-                            if ui.checkbox(&mut gray, "").accessible_name(label(2)).on_hover_text(crate::tl!("Print in grayscale")).changed() {
+                            if Checkbox::new(Bind::bound(&mut gray))
+                                .show(ui)
+                                .response
+                                .accessible_name(label(2))
+                                .on_hover_text(crate::tl!("Print in grayscale"))
+                                .changed()
+                            {
                                 edit("grayscale", json!(gray));
                             }
                         });
                         cell(ui, widths[3], |ui| {
-                            let mut screen = st.screening.min(100);
-                            ui.push_id(("pstyle_screening", &table.name, &st.name), |ui| {
-                                if ui.add(egui::DragValue::new(&mut screen).range(0..=100).suffix(" %")).accessible_name(label(3)).changed() {
-                                    edit("screening", json!(screen));
-                                }
-                            });
+                            let field = NumberField::named(label(3), Bind::given(f64::from(st.screening.min(100))))
+                                .range(0.0..=100.0)
+                                .whole_only(true)
+                                .max_decimals(0)
+                                .unit("%")
+                                .sizing(Sizing::Content)
+                                .show(ui);
+                            if let Some(value) = field.edit.events.committed() {
+                                edit("screening", json!(*value as u8));
+                            }
                         });
                         cell(ui, widths[4], |ui| {
-                            let lt = st.linetype.clone().unwrap_or_else(|| crate::tl!("Default").to_string());
-                            egui::ComboBox::from_id_salt(("pstyle_lt", &st.name))
-                                .selected_text(lt)
-                                .width((widths[4] - 18.0).max(12.0))
-                                .show_ui(ui, |ui| {
-                                    if ui.selectable_label(st.linetype.is_none(), crate::tl!("Default")).clicked() {
-                                        edit("linetype", Value::Null);
-                                    }
-                                    for n in linetypes {
-                                        if ui.selectable_label(st.linetype.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(n)), n).clicked() {
-                                            edit("linetype", json!(n));
-                                        }
-                                    }
-                                })
-                                .response
-                                .accessible_name(label(4));
+                            let current =
+                                st.linetype.as_ref().map(|value| linetypes.iter().find(|n| n.eq_ignore_ascii_case(value)).unwrap_or(value).clone());
+                            let pick = crate::framework::select(label(4), Bind::given(current), &linetype_entries)
+                                .id_salt(("pstyle_lt", &st.name))
+                                .unlisted_label(st.linetype.clone().unwrap_or_else(|| crate::tl!("Default").to_owned()))
+                                .sizing(Sizing::FillWidth)
+                                .show(ui);
+                            if let Some(value) = pick.events.committed() {
+                                edit("linetype", json!(value));
+                            }
                         });
                         cell(ui, widths[5], |ui| {
-                            let lw =
+                            let shown =
                                 st.lineweight.map(|w| format!("{:.2} mm", f64::from(w) / 100.0)).unwrap_or_else(|| crate::tl!("Default").to_string());
-                            egui::ComboBox::from_id_salt(("pstyle_lw", &st.name))
-                                .selected_text(lw)
-                                .width((widths[5] - 18.0).max(12.0))
-                                .show_ui(ui, |ui| {
-                                    if ui.selectable_label(st.lineweight.is_none(), crate::tl!("Default")).clicked() {
-                                        edit("lineweight", Value::Null);
-                                    }
-                                    for mm in LINEWEIGHTS {
-                                        let hundredths = (mm * 100.0).round() as u16;
-                                        if ui.selectable_label(st.lineweight == Some(hundredths), format!("{mm:.2} mm")).clicked() {
-                                            edit("lineweight", json!(mm));
-                                        }
-                                    }
-                                })
-                                .response
-                                .accessible_name(label(5));
+                            let pick = crate::framework::select(label(5), Bind::given(st.lineweight), &lineweight_entries)
+                                .id_salt(("pstyle_lw", &st.name))
+                                .unlisted_label(shown)
+                                .sizing(Sizing::FillWidth)
+                                .show(ui);
+                            if let Some(value) = pick.events.committed() {
+                                edit("lineweight", json!(value.map(|w| f64::from(w) / 100.0)));
+                            }
                         });
 
                         if !named && !saved.contains(st.name.as_str()) {
                             cell(ui, widths[6], |ui| {
                                 if is_used(&st.name) {
-                                    ui.label(crate::tl!("Yes")).on_hover_text(crate::tl!("Color used by at least one object"));
+                                    Text::new(crate::tl!("Yes")).show(ui).on_hover_text(crate::tl!("Color used by at least one object"));
                                 }
                             });
                         }
                         if named || saved.contains(st.name.as_str()) {
                             cell(ui, widths[6], |ui| {
                                 let normal = st.name.eq_ignore_ascii_case(cadcraft_doc::NORMAL_STYLE);
-                                if ui.add_enabled(!normal, egui::Button::new(crate::tl!("Remove"))).clicked() {
+                                if Button::new(crate::tl!("Remove")).enabled(!normal).show(ui).clicked() {
                                     state.selected.remove(&st.name);
                                     action.push(json!({ "action": "set", "name": table.name, "removeStyle": st.name }));
                                 }
@@ -676,4 +694,32 @@ fn picking_index_color_7_for_a_style_stores_black() {
     assert_eq!(picked_rgb(Color::Index(7)), cadcraft_color::Rgb(0, 0, 0));
     assert_eq!(picked_rgb(Color::Index(1)), aci_rgb(1));
     assert_eq!(picked_rgb(Color::True(cadcraft_color::Rgb(1, 2, 3))), cadcraft_color::Rgb(1, 2, 3));
+}
+
+#[test]
+fn screening_drafts_stay_with_the_drawing() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let table = cadcraft_doc::PlotStyleTable::named("Plan.stb", "", vec![cadcraft_doc::PlotStyle::object("Walls")]);
+    let drawing = Drawing::default();
+    let mut h =
+        egui_kittest::Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1200.0, 500.0)).build_ui_state(
+            |ui, uid: &mut u64| {
+                let edits = show(ui, &table, &[], &drawing, (*uid, 0), false, None);
+                assert!(edits.is_empty(), "a draft should not edit the other drawing");
+            },
+            1,
+        );
+    h.run_steps(3);
+    let value = |h: &egui_kittest::Harness<'_, u64>| h.get_by_label("Screening Walls").accesskit_node().value().unwrap().to_string();
+    let stored = value(&h);
+    h.get_by_label("Screening Walls").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(2);
+    h.get_by_label("Screening Walls").type_text("80");
+    h.run_steps(2);
+    assert_ne!(value(&h), stored);
+    *h.state_mut() = 2;
+    h.run_steps(3);
+    assert_eq!(value(&h), stored);
 }
