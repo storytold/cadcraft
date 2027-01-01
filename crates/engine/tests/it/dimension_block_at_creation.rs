@@ -578,3 +578,27 @@ fn the_measurement_and_the_block_follow_dimlfac() {
         check(&mut s, if applied == 1.0 { 1.0 } else { applied * 2.0 });
     }
 }
+
+/// The offset a dimension read from a file keeps for its block (group 12) is not written with a
+/// block made in the session, whose graphics are already where the definition points put them.
+#[test]
+fn a_block_made_in_the_session_is_saved_without_an_offset() {
+    let mut s = Session::new();
+    let h = linear(&mut s, 10.0);
+    // As a dimension read with an offset is after an edit: no block, the offset still there.
+    let original = Handle::parse_hex(&h).unwrap();
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(original, |e| {
+            if let EntityKind::Dimension(dm) = &mut e.kind {
+                dm.block = None;
+                dm.insertion_point.x = 7.0;
+            }
+        })
+        .unwrap();
+    s.execute("copy", &json!({ "handles": [h], "delta": [0, 20] })).unwrap();
+    let copy = dimensions(&s).into_iter().find(|x| *x != h).expect("no copy");
+    current_block(&mut s, &copy);
+    let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(s.doc().unwrap()).as_bytes()).unwrap();
+    assert_eq!(dimension(&back, &copy).0.insertion_point.x, 0.0, "the block would be drawn away from its dimension");
+}
