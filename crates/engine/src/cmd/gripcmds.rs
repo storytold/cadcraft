@@ -101,10 +101,6 @@ fn stretch(s: &mut Session, cmd: &str, p: &Value) -> Result<Value> {
 /// Z coordinate of grip `index` on `kind` (matching `EntityKind::grips()` order), when the
 /// entity stores a 3D position for that grip.
 fn grip_z(kind: &EntityKind, index: usize) -> Option<f64> {
-    let text_z = |t: &cadcraft_doc::Text| match (t.halign, t.valign) {
-        (cadcraft_doc::HAlign::Left, cadcraft_doc::VAlign::Baseline) | (cadcraft_doc::HAlign::Aligned | cadcraft_doc::HAlign::Fit, _) => t.insert.z,
-        _ => t.align_pt.unwrap_or(t.insert).z,
-    };
     let z = match kind {
         EntityKind::Line(l) => match index {
             0 => Some(l.a.z),
@@ -129,14 +125,14 @@ fn grip_z(kind: &EntityKind, index: usize) -> Option<f64> {
             1 => Some(r.base.z + r.dir.z),
             _ => None,
         },
-        EntityKind::Text(t) => (index == 0).then(|| text_z(t)),
+        EntityKind::Text(t) => (index == 0).then(|| t.justify_point3().z),
         EntityKind::MText(t) => (index == 0).then_some(t.insert.z),
-        EntityKind::AttDef(a) => (index == 0).then(|| text_z(&a.text)),
+        EntityKind::AttDef(a) => (index == 0).then(|| a.text.justify_point3().z),
         EntityKind::Insert(i) => {
             if index == 0 {
                 Some(i.insert.z)
             } else {
-                i.grip_attribs().nth(index - 1).map(|(_, a)| text_z(&a.text))
+                i.grip_attribs().nth(index - 1).map(|(_, a)| a.text.justify_point3().z)
             }
         }
         EntityKind::Dimension(d) => match index {

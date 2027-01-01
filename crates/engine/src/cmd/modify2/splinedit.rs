@@ -106,6 +106,8 @@ fn spline_close(sp: &Spline) -> Spline {
         // The open ends' tangents don't carry over: the closed curve takes its own where it closes.
         let opts = cadcraft_geom::FitOptions { start_tangent: None, end_tangent: None, ..sp.fit_opts };
         Spline::fit_with_end_derivatives(&sp.fit, true, opts)
+    } else if let Some(own) = close_keeping_knots(sp) {
+        own
     } else {
         let mut c = sp.control.clone();
         c.extend(sp.control.first().copied());
@@ -115,9 +117,49 @@ fn spline_close(sp: &Spline) -> Spline {
     out
 }
 
+/// A spline without fit points and with knots of its own (not the evenly spaced ones
+/// `Spline::from_control` makes, as at the joins of a chain of Béziers), closed without moving
+/// any of its curve: when its ends meet it is the same spline, else a straight piece from its end
+/// back to its start follows it. Knots that are not clamped are clamped first, as only then do the
+/// first and last control points lie on the curve. `None` for any other spline, which is rebuilt
+/// from its control points, and where the pieces cannot be joined (weights, a degree too high to
+/// edit).
+fn close_keeping_knots(sp: &Spline) -> Option<Spline> {
+    if !has_own_knots(sp) {
+        return None;
+    }
+    let open = sp.clamped()?;
+    let (start, end) = (*open.control.first()?, *open.control.last()?);
+    if start.near(end, 1e-9) { Some(open) } else { open.joined(&Spline::from_line(end, start, open.degree)) }
+}
+
+/// A valid spline without weights whose knots are not the evenly spaced ones
+/// `Spline::from_control` makes for its control points (as at the joins of a chain of Béziers).
+fn has_own_knots(sp: &Spline) -> bool {
+    sp.is_valid() && sp.weights.is_empty() && sp.knots != Spline::from_control(sp.control.clone(), sp.degree).knots
+}
+
 fn spline_open(sp: &Spline) -> Spline {
     if !sp.closed {
         return sp.clone();
+    }
+    // Remove the last span of a closed chain, leaving the curve before it as it was.
+    if sp.fit.len() < 2
+        && !sp.wraps()
+        && has_own_knots(sp)
+        && let Some(clamped) = sp.clamped()
+    {
+        let (lo, hi) = clamped.domain();
+        let start = clamped.eval(lo);
+        if !start.near(clamped.eval(hi), 1e-9) {
+            return Spline { closed: false, ..clamped };
+        }
+        if let Some(last_inner) = clamped.knots.iter().rev().copied().find(|&k| lo < k && k < hi)
+            && let Some((open, _)) = clamped.split_at(last_inner)
+            && !start.near(open.eval(last_inner), 1e-9)
+        {
+            return open;
+        }
     }
     let trim = |v: &[Vec2]| -> Vec<Vec2> {
         let mut v = v.to_vec();
