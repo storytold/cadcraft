@@ -241,7 +241,10 @@ fn typed_it_asks_shows_the_frames_and_remembers_the_answers() {
     s.cmdline("-1").unwrap();
     assert!(s.take_refusal().is_some(), "no gap below none");
     assert_eq!(s.doc().unwrap().entity_count(), count);
-    s.script("0.5\nR\nC\nH\n").unwrap();
+    s.script("0.5\n").unwrap();
+    let prompt = s.current_prompt().unwrap().display();
+    assert!(!prompt.contains(" or ["), "only its options answer it: {prompt}");
+    s.script("R\nC\nH\n").unwrap();
     assert!(s.active_command_id().is_none());
     assert_eq!(s.doc().unwrap().entity_count(), count + 2);
     let drawn: Vec<Handle> = s.doc().unwrap().model.iter().skip(count).map(|e| e.handle).collect();
