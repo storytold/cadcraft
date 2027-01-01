@@ -177,10 +177,11 @@ fn plan(
     Ok(match mode {
         Mode::Baseline => {
             // From the datum (the point nearest it, by default the first) to every other point. The
-            // nearest of all the points: the one that stayed can be on the far side from the datum.
+            // nearest of all the points: the one that stayed can be on the far side from the datum. It
+            // joined the last one at or before it along the line.
             let picked = from.datum.and_then(|dp| all.iter().min_by(|a, b| a.dist(dp).total_cmp(&b.dist(dp)).then(key(a).total_cmp(&key(b)))));
             let base = match picked {
-                Some(q) => pts.iter().copied().min_by(|a, b| (key(a) - key(q)).abs().total_cmp(&(key(b) - key(q)).abs())).unwrap_or(*q),
+                Some(q) => pts.iter().copied().rfind(|p| key(p) <= key(q)).unwrap_or(*q),
                 None => pts.first().copied().unwrap_or_default(),
             };
             let mut others: Vec<Vec2> = pts.iter().copied().filter(|p| (key(p) - key(&base)).abs() > 1e-9).collect();

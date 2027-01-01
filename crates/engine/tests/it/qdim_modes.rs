@@ -199,14 +199,15 @@ fn qdim_ordinate_measures_along_the_axes_of_a_turned_ucs() {
         kinds.iter().map(one).collect()
     };
     // The leaders run along the UCS Y axis, then, with the position beside the geometry, along X.
-    for at in [Vec2::new(5.0, 40.0), Vec2::new(90.0, 6.0)] {
+    // The first and the last point share their x: the leader starts at the one nearer the position.
+    for (at, count, first) in [(Vec2::new(5.0, 40.0), 3, 31.0), (Vec2::new(90.0, 6.0), 4, 87.0)] {
         let run = |deg: Option<f64>| {
             let mut s = Session::new();
             if let Some(deg) = deg {
                 s.execute("ucs", &json!({ "option": "origin", "origin": [10, 7] })).unwrap();
                 s.execute("ucs", &json!({ "option": "z", "angle": deg })).unwrap();
             }
-            s.script("line 3,2 25,11 60,4\n\n").unwrap();
+            s.script("line 3,2 25,11 60,4 3,9\n\n").unwrap();
             let before = s.doc().unwrap().model.iter().count();
             s.cmdline("qdim").unwrap();
             s.script("all\n\no\n").unwrap();
@@ -219,7 +220,8 @@ fn qdim_ordinate_measures_along_the_axes_of_a_turned_ucs() {
             placed
         };
         let world = run(None);
-        assert_eq!(world.len(), 3);
+        assert_eq!(world.len(), count);
+        assert_eq!(world[0].2, (first * 1e6) as i64, "leader length");
         for deg in [30.0, 90.0] {
             assert_eq!(run(Some(deg)), world, "{deg} degrees");
         }
@@ -272,4 +274,8 @@ fn a_row_of_tiny_steps_does_not_join_into_one_point() {
         let r = s.execute("qdim", &json!({ "handles": hs, "at": [0, y], "vertical": false, "add": [[1.5e-9, 2]] })).unwrap();
         assert_eq!(dims(&s, &r).len(), 1, "line position at y = {y}");
     }
+    // The datum is the second point, which joined the first one and not the third.
+    let p = json!({ "handles": hs, "at": [15, 3], "vertical": false, "mode": "baseline", "datum": [7.5e-10, 1], "add": [[1.4e-9, -10], [30, 0]] });
+    let r = s.execute("qdim", &p).unwrap();
+    assert!(dims(&s, &r).iter().all(|d| d.p13.y == 1.0), "the baseline starts at the datum's column");
 }
