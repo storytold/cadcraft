@@ -753,7 +753,7 @@ pub(crate) fn gather_in(
         // A proxy snaps to what its graphics draw, and a dimension kept as read to the objects of
         // the block it draws through a reference in them (#3438).
         if let EntityKind::Unknown(u) = &e.kind {
-            let f = &mut |be: &Entity, m: &Mat3, z| leaf_with_source(be, m, z, e.handle, &mut sink, &mut src);
+            let f = &mut |be: &Entity, m: &Mat3, z, _: LeafView<'_>| leaf_with_source(be, m, z, e.handle, &mut sink, &mut src);
             graphics_leaves(d, u, &e.common.layer, &Mat3::IDENTITY, Some((0.0, 1.0)), 0, &mut budget, Inside::snapped(frozen), f);
         }
         src.cands.resize(cands.len(), own);
@@ -775,7 +775,7 @@ fn leaves_with_sources(
     sink: &mut Sink<'_>,
     src: &mut Sources,
 ) {
-    block_leaves(d, ins, &e.common.layer, &Mat3::IDENTITY, z, 0, budget, Inside::snapped(frozen), &mut |be, m, z| {
+    block_leaves(d, ins, &e.common.layer, &Mat3::IDENTITY, z, 0, budget, Inside::snapped(frozen), &mut |be, m, z, _| {
         leaf_with_source(be, m, z, e.handle, sink, src)
     });
 }
@@ -1146,6 +1146,10 @@ impl Budget {
     pub(crate) fn new(objects: usize) -> Self {
         Budget { left: objects, aside: objects, off: false }
     }
+    /// Whether a count has run out, so that objects may have been passed over.
+    pub(crate) fn spent(&self) -> bool {
+        self.left == 0 || self.aside == 0
+    }
     /// Takes `n` objects from the count in use, or all it has left when they are fewer; whether
     /// they were there.
     fn take(&mut self, n: usize) -> bool {
@@ -1318,7 +1322,8 @@ impl Sink<'_> {
     fn dimension(&mut self, d: &Drawing, layer: &str, dm: &cadcraft_doc::Dimension, budget: &mut Budget, frozen: &[String]) {
         match dm.block.as_ref().and_then(|n| d.block(n)) {
             Some(blk) => {
-                block_leaves(d, &dimension_reference(blk, dm), layer, &Mat3::IDENTITY, None, 0, budget, Inside::snapped(frozen), &mut |be, m, _| {
+                let reference = dimension_reference(blk, dm);
+                block_leaves(d, &reference, layer, &Mat3::IDENTITY, None, 0, budget, Inside::snapped(frozen), &mut |be, m, _, _| {
                     self.object(&be.kind, Some(m))
                 });
             }
@@ -1359,6 +1364,23 @@ fn dim_def_points(dm: &cadcraft_doc::Dimension) -> Vec<Vec2> {
     pts.into_iter().map(|p| p.xy()).filter(|p| p.is_finite()).collect()
 }
 
+/// XCLIP regions in drawing coordinates, from the innermost reference out. Only a walk
+/// that needs the drawn outlines pays to build them, once per copy.
+#[derive(Clone, Copy)]
+pub(crate) enum Clips<'a> {
+    Ignore,
+    Unclipped,
+    Cut(&'a (cadcraft_render::clip::PolyClip, bool), &'a Clips<'a>),
+}
+
+/// The layer and reference clips in effect where the object is drawn.
+pub(crate) struct LeafView<'a> {
+    pub layer: &'a str,
+    pub clips: Clips<'a>,
+}
+
+type VisitLeaf<'a> = dyn FnMut(&Entity, &Mat3, Option<(f64, f64)>, LeafView<'_>) + 'a;
+
 /// Which of the objects inside a block reference [`block_leaves`] visits.
 #[derive(Clone, Copy)]
 pub(crate) struct Inside<'a> {
@@ -1371,18 +1393,24 @@ pub(crate) struct Inside<'a> {
     /// Whether an expanded dimension is also visited itself (so snaps can pick up its definition
     /// points even when its cached block holds only drawn geometry).
     visit_expanded_dim: bool,
+    clips: Clips<'a>,
 }
 
 impl<'a> Inside<'a> {
     /// Everything the reference draws, down to the objects a dimension or a kept record draws.
     pub(crate) fn drawn(frozen: &'a [String]) -> Self {
-        Inside { frozen, expand: true, visit_expanded_dim: false }
+        Inside { frozen, expand: true, visit_expanded_dim: false, clips: Clips::Ignore }
+    }
+
+    /// As [`Inside::drawn`], carrying the clips on the way to each object.
+    pub(crate) fn clipped(frozen: &'a [String]) -> Self {
+        Inside { clips: Clips::Unclipped, ..Self::drawn(frozen) }
     }
 
     /// Everything [`Inside::drawn`] visits, plus expanded dimensions themselves so their
     /// definition points are available to Node snaps.
     fn snapped(frozen: &'a [String]) -> Self {
-        Inside { frozen, expand: true, visit_expanded_dim: true }
+        Inside { frozen, expand: true, visit_expanded_dim: true, clips: Clips::Ignore }
     }
 }
 
@@ -1402,9 +1430,8 @@ pub(crate) fn reference_leaves(
     budget: &mut Budget,
     f: &mut dyn FnMut(&EntityKind, &Mat3),
 ) {
-    block_leaves(d, ins, layer, &Mat3::IDENTITY, None, 0, budget, Inside { frozen, expand: false, visit_expanded_dim: false }, &mut |be, m, _| {
-        f(&be.kind, m)
-    });
+    let inside = Inside { expand: false, ..Inside::drawn(frozen) };
+    block_leaves(d, ins, layer, &Mat3::IDENTITY, None, 0, budget, inside, &mut |be, m, _, _| f(&be.kind, m));
 }
 
 /// Calls `f` with each object drawn by a block reference and the transform placing it, nested
@@ -1424,7 +1451,7 @@ pub(crate) fn block_leaves(
     depth: usize,
     budget: &mut Budget,
     inside: Inside<'_>,
-    f: &mut dyn FnMut(&Entity, &Mat3, Option<(f64, f64)>),
+    f: &mut VisitLeaf<'_>,
 ) {
     if depth >= MAX_BLOCK_DEPTH {
         return;
@@ -1443,6 +1470,14 @@ pub(crate) fn block_leaves(
             return;
         }
         let mm = m.then_before(copy);
+        let region = match inside.clips {
+            Clips::Ignore => None,
+            _ => cadcraft_render::xclip_region(ins, &mm),
+        };
+        let inside = match &region {
+            Some(r) => Inside { clips: Clips::Cut(r, &inside.clips), ..inside },
+            None => inside,
+        };
         for be in blk.entities.iter() {
             if !budget.take(1) {
                 return;
@@ -1460,7 +1495,7 @@ pub(crate) fn block_leaves(
                 // A dimension draws its block, as at the top level.
                 EntityKind::Dimension(dm) if let Some(blk) = dm.block.as_ref().filter(|_| inside.expand).and_then(|n| d.block(n)) => {
                     if inside.visit_expanded_dim {
-                        f(be, &mm, z);
+                        f(be, &mm, z, LeafView { layer, clips: inside.clips });
                     }
                     let r = dimension_reference(blk, dm);
                     let zz = z.and_then(|z| plan_z(&be.common, &r, z));
@@ -1474,9 +1509,9 @@ pub(crate) fn block_leaves(
                     if !budget.take(u.graphics.len()) {
                         return;
                     }
-                    f(be, &mm, z);
+                    f(be, &mm, z, LeafView { layer, clips: inside.clips });
                 }
-                _ => f(be, &mm, z),
+                _ => f(be, &mm, z, LeafView { layer, clips: inside.clips }),
             }
         }
     }
@@ -1594,7 +1629,8 @@ pub(crate) fn block_draws(d: &Drawing, ins: &Insert, layer: &str, frozen: &[Stri
 /// are left out. The fill hatches are too: each filled shape's outline is drawn as well, and the
 /// hatch's sides would offer snaps inside it. `z` is as in [`block_leaves`]; it is passed on only to
 /// the contents of block references, as the graphics themselves carry the record's handle and
-/// can't be looked up by it.
+/// can't be looked up by it. Inside a block (`depth` above 0) each graphic gone through, drawn or
+/// not, spends one of `budget`, as the block's own objects do.
 #[allow(clippy::too_many_arguments)]
 fn graphics_leaves(
     d: &Drawing,
@@ -1605,15 +1641,22 @@ fn graphics_leaves(
     depth: usize,
     budget: &mut Budget,
     inside: Inside<'_>,
-    f: &mut dyn FnMut(&Entity, &Mat3, Option<(f64, f64)>),
+    f: &mut VisitLeaf<'_>,
 ) {
-    for g in drawn_graphics(d, u, inside.frozen) {
+    let drawn = graphic_drawn(d, u, inside.frozen);
+    for g in &u.graphics {
+        if depth > 0 && !budget.take(1) {
+            return;
+        }
+        if !drawn(g) {
+            continue;
+        }
         match &g.kind {
             EntityKind::Insert(inner) => {
                 let zz = z.and_then(|z| plan_z(&g.common, inner, z));
                 block_leaves(d, inner, layer_inside(g, layer), m, zz, depth, budget, inside, f);
             }
-            _ => f(g, m, None),
+            _ => f(g, m, None, LeafView { layer: layer_inside(g, layer), clips: inside.clips }),
         }
     }
 }
@@ -1629,10 +1672,16 @@ pub(crate) fn drawn_graphics<'a>(
     u: &'a cadcraft_doc::Unknown,
     frozen: &'a [String],
 ) -> impl Iterator<Item = &'a cadcraft_doc::Entity> {
+    let drawn = graphic_drawn(d, u, frozen);
+    u.graphics.iter().filter(move |g| drawn(g))
+}
+
+/// Whether a graphic of `u` is among the [`drawn_graphics`].
+fn graphic_drawn<'a>(d: &'a Drawing, u: &cadcraft_doc::Unknown, frozen: &'a [String]) -> impl Fn(&Entity) -> bool + use<'a> {
     // An OLE frame whose picture is loaded is drawn as the picture, not as its proxy graphics (render, extents).
     let pictured = u.is_ole_frame() && cadcraft_doc::ole_frame(&u.tags).is_some() && cadcraft_doc::has_ole_picture(d, u);
     let on_record = |g: &Entity| g.common.visible && g.common.layer == "0";
-    u.graphics.iter().filter(move |g| !pictured && !matches!(g.kind, EntityKind::Hatch(_)) && (on_record(g) || drawn_inside(d, g, "0", frozen)))
+    move |g| !pictured && !matches!(g.kind, EntityKind::Hatch(_)) && (on_record(g) || drawn_inside(d, g, "0", frozen))
 }
 
 /// The reference that places a dimension's block as the renderer draws it: the block holds world
@@ -2075,6 +2124,32 @@ mod tests {
             }
         }
         assert!(end(110.0, 21.0), "the block's own line");
+    }
+
+    /// The graphics of a proxy in a block spend the walk's budget, drawn or not: an array of a
+    /// proxy with many graphics stops where it runs out.
+    #[test]
+    fn a_proxy_in_a_block_spends_the_budget_on_its_graphics() {
+        for visible in [true, false] {
+            let mut d = drawing();
+            let mut graphic = Entity::new(Handle(0), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) }));
+            graphic.common.visible = visible;
+            let graphics = vec![graphic; 100];
+            let proxy = EntityKind::Unknown(cadcraft_doc::Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics });
+            let mut b = cadcraft_doc::Block::new("P");
+            b.entities.push(Entity::new(Handle(0x900), proxy));
+            d.blocks.insert("P".into(), std::sync::Arc::new(b));
+            let ins = Insert { block: "P".into(), cols: 10, rows: 1, col_spacing: 5.0, ..Insert::default() };
+            for (allowed, enough) in [(250, false), (5000, true)] {
+                let (mut budget, mut seen) = (Budget::new(allowed), 0);
+                block_leaves(&d, &ins, "0", &Mat3::IDENTITY, None, 0, &mut budget, Inside::drawn(&[]), &mut |_, _, _, _| seen += 1);
+                assert_eq!(budget.spent(), !enough, "visible: {visible}, {allowed} allowed");
+                assert!(seen <= allowed, "{seen} visited, {allowed} allowed");
+                // What fits is still visited, up to where the walk stops.
+                assert_eq!(seen > 100, visible, "{seen} visited, {allowed} allowed");
+                assert!(!enough || !visible || seen == 1000, "{seen} visited");
+            }
+        }
     }
 
     /// An OLE frame with proxy line graphics: its picture is drawn instead of them when loaded, so snap and TRIM (which

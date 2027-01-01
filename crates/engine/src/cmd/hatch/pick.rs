@@ -8,7 +8,7 @@ use cadcraft_doc::{EntityKind, Handle, HatchLoop};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
-use super::{HatchSettings, MAX_OPEN_CURVES, boundary_loops, boundary_object, boundary_objects_kept, counts_as_open, loops_at};
+use super::{HatchSettings, MAX_OPEN_CURVES, boundary_loops, boundary_object, boundary_objects_kept, counts_as_open, loops_at, plane};
 use crate::cmd::{bad, points_param, targets};
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -114,6 +114,8 @@ enum Pick {
 pub(super) struct HatchPickM {
     mode: Option<PickMode>,
     picks: Vec<Pick>,
+    /// The height of the hatch the preview shows, worked out once after each answer or edit.
+    heights: plane::Shown,
     /// The loops of every object picked so far: separate LINEs close a boundary only together.
     object_loops: Vec<HatchLoop>,
 }
@@ -186,6 +188,7 @@ impl Interactive for HatchPickM {
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        self.heights.clear();
         let Some(mode) = self.mode else {
             match &i {
                 Input::Keyword(t) | Input::Text(t) => self.mode = mode_named(t),
@@ -323,6 +326,9 @@ impl Interactive for HatchPickM {
         if loops.is_empty() {
             return Vec::new();
         }
-        vec![HatchSettings::from(s, &Value::Null, false).hatch(s, loops)]
+        let groups = [loops];
+        let heights = self.heights.heights(s, &groups);
+        let settings = HatchSettings::from(s, &Value::Null, false);
+        groups.into_iter().zip(heights).map(|(g, z)| settings.hatch(g, z)).collect()
     }
 }

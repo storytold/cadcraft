@@ -2,7 +2,7 @@
 //! RENAME.
 
 mod change;
-pub(crate) use change::common_elevation;
+pub(crate) use change::{common_elevation, elevation_of, shared_z};
 mod chprop;
 mod dash_units;
 mod matchprop;

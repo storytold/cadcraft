@@ -331,7 +331,7 @@ fn ask_prompt(s: &Session, h: Handle, ask: Ask) -> Prompt {
 }
 
 /// The one z of `zs`, to rounding; `None` when they differ.
-fn shared_z(zs: impl IntoIterator<Item = f64>) -> Option<f64> {
+pub(crate) fn shared_z(zs: impl IntoIterator<Item = f64>) -> Option<f64> {
     let mut zs = zs.into_iter();
     let first = zs.next().unwrap_or(0.0);
     zs.all(|z| (z - first).abs() <= 1e-9 * (1.0 + first.abs())).then_some(first)
@@ -346,7 +346,7 @@ fn along_normal(e: &Entity, elevation: f64) -> f64 {
 
 /// The elevation of an object Elev sets: `Some(None)` when its points differ in z (a line between
 /// two heights), `None` for the kinds Elev leaves alone.
-pub(super) fn elevation_of(e: &Entity) -> Option<Option<f64>> {
+pub(crate) fn elevation_of(e: &Entity) -> Option<Option<f64>> {
     match &e.kind {
         EntityKind::Line(l) => Some(shared_z([l.a.z, l.b.z])),
         EntityKind::Polyline3d(p) => Some(shared_z(p.points.iter().map(|q| q.z))),

@@ -29,6 +29,7 @@ pub(crate) use assoc::{
 };
 mod edit;
 mod pick;
+mod plane;
 mod window;
 use super::has_doc;
 pub(crate) use assoc::{remap_sources as remap_copied_sources, update as refill_associative};
@@ -1129,10 +1130,8 @@ impl HatchSettings {
                 .unwrap_or_else(|| s.try_doc().map_or(0, |d| d.header.i64("HPISLANDDETECTION", 0).clamp(0, 2) as u8)),
         }
     }
-    /// The hatch of `loops`, at the height of the objects they come from.
-    fn hatch(&self, s: &Session, mut loops: Vec<HatchLoop>) -> EntityKind {
-        let sources = loops.iter().flat_map(|l| l.sources.iter().copied());
-        let elevation = s.try_doc().and_then(|d| super::props::common_elevation(d, sources)).unwrap_or(0.0);
+    /// The hatch of `loops` at the height `elevation` ([`plane::heights`]).
+    fn hatch(&self, mut loops: Vec<HatchLoop>, elevation: f64) -> EntityKind {
         let associative = self.associative && loops.iter().any(|l| !l.sources.is_empty());
         if !self.associative {
             loops.iter_mut().for_each(|l| l.sources.clear());
@@ -1331,9 +1330,10 @@ fn add_hatches(s: &mut Session, st: &HatchSettings, groups: Vec<Vec<HatchLoop>>)
     let space = s.space();
     let order = DrawOrder::of(s.doc()?, &space, s.viewport_frozen());
     let mut out = Vec::new();
-    for loops in groups.into_iter().filter(|g| !g.is_empty()) {
+    let heights = plane::heights(s, &groups);
+    for (loops, elevation) in groups.into_iter().zip(heights).filter(|(g, _)| !g.is_empty()) {
         // Read before the hatch is made: one that is not associative keeps no sources.
-        let kind = st.hatch(s, loops.clone());
+        let kind = st.hatch(loops.clone(), elevation);
         let (place, unlinked) = match &kind {
             EntityKind::Hatch(h) => (order.hatch_place(&loops, h), st.associative && !h.associative),
             _ => (None, false),
@@ -1865,6 +1865,8 @@ struct HatchM {
     settings: HatchSettings,
     /// Loops by picked point (one hatch each when separate).
     loops: Vec<Vec<HatchLoop>>,
+    /// The heights of the hatches the preview shows, worked out once after each answer or edit.
+    heights: plane::Shown,
     /// Boundary objects selected so far, in pick order: separate LINEs close a boundary only
     /// together, so their loops are traced from all of them.
     objects: Vec<Handle>,
@@ -1892,6 +1894,7 @@ impl HatchM {
             legacy: legacy && !gradient,
             settings: HatchSettings::from(s, &Value::Null, gradient),
             loops: Vec::new(),
+            heights: plane::Shown::default(),
             objects: Vec::new(),
             object_set: HashSet::new(),
             open_curves: 0,
@@ -2164,6 +2167,7 @@ impl Interactive for HatchM {
         ]))
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        self.heights.clear();
         if let Some(a) = self.asking.take() {
             let taken = match &i {
                 Input::Point(p) if a == HatchAsk::Origin => {
@@ -2255,12 +2259,15 @@ impl Interactive for HatchM {
         if self.loops.is_empty() && self.object_loops.is_empty() {
             return Vec::new();
         }
-        if self.settings.separate {
+        let groups: Vec<Vec<HatchLoop>> = if self.settings.separate {
             // As `finish` makes them: a hatch for each picked point and one for each object loop.
             let objects = self.object_loops.iter().map(|l| vec![HatchLoop { outer: true, ..l.clone() }]);
-            return self.loops.iter().filter(|g| !g.is_empty()).cloned().chain(objects).map(|g| self.settings.hatch(s, g)).collect();
-        }
-        vec![self.settings.hatch(s, self.loops.iter().flatten().chain(&self.object_loops).cloned().collect())]
+            self.loops.iter().filter(|g| !g.is_empty()).cloned().chain(objects).collect()
+        } else {
+            vec![self.loops.iter().flatten().chain(&self.object_loops).cloned().collect()]
+        };
+        let heights = self.heights.heights(s, &groups);
+        groups.into_iter().zip(heights).map(|(g, z)| self.settings.hatch(g, z)).collect()
     }
 }
 

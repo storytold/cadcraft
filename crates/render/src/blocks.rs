@@ -365,7 +365,7 @@ fn constant_attribute<'i>(
 /// The XCLIP region of reference `ins` drawn through `xf` (block to drawing coordinates), and
 /// whether it is inverted. `None` when the reference isn't clipped (no boundary, clipping off, a
 /// degenerate outline).
-fn xclip_region(ins: &cadcraft_doc::Insert, xf: &Mat3) -> Option<(clip::PolyClip, bool)> {
+pub fn xclip_region(ins: &cadcraft_doc::Insert, xf: &Mat3) -> Option<(clip::PolyClip, bool)> {
     let c = ins.clip.as_ref().filter(|c| c.active())?;
     let world: Vec<Vec2> = c.polygon().into_iter().map(|p| xf.apply(p)).collect();
     Some((clip::PolyClip::new(&world)?, c.inverted))

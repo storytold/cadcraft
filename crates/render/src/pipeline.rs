@@ -467,7 +467,7 @@ pub fn build_entities<'a, I: IntoIterator<Item = &'a Entity>>(d: &Drawing, ents:
 /// viewport tests objects against this, so a part the viewport does not draw is not hit, and the
 /// highlight of an object seen through the viewport is built from it.
 pub fn build_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity>>(d: &Drawing, ents: I, opts: &Options, frozen: &[String]) -> DisplayList {
-    build_entities_with(d, ents, opts, frozen, false, None)
+    build_entities_with(d, ents, opts, frozen, None, false, None)
 }
 
 /// [`build_entities_in_viewport`] of what can come inside `win` (drawing coordinates): the
@@ -486,7 +486,7 @@ pub fn build_entities_near<'a, I: IntoIterator<Item = &'a Entity>>(
     kept: &mut crate::BlockBoxes,
 ) -> DisplayList {
     kept.builds += 1;
-    build_entities_with(d, ents, opts, frozen, false, Some((win, kept)))
+    build_entities_with(d, ents, opts, frozen, None, false, Some((win, kept)))
 }
 
 /// [`build_entities_in_viewport`] for a selection that asks which objects draw straight pieces
@@ -502,7 +502,13 @@ pub fn build_straight_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity
     frozen: &[String],
 ) -> DisplayList {
     let opts = Options { text: false, linetypes: false, ..opts.clone() };
-    build_entities_with(d, ents, &opts, frozen, true, None)
+    build_entities_with(d, ents, &opts, frozen, None, true, None)
+}
+
+/// Draw one object of a reference in drawing coordinates, so it can be cut to the same
+/// boundaries as the reference before taking the outlines of its fills.
+pub fn build_block_entity(d: &Drawing, e: &Entity, opts: &Options, frozen: &[String], xf: Mat3, layer: &str) -> DisplayList {
+    build_entities_with(d, std::iter::once(e), opts, frozen, Some((xf, layer)), false, None)
 }
 
 fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
@@ -510,6 +516,7 @@ fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
     ents: I,
     opts: &Options,
     frozen: &[String],
+    placement: Option<(Mat3, &str)>,
     straight: bool,
     near: Option<(Bounds2, &mut crate::BlockBoxes)>,
 ) -> DisplayList {
@@ -553,7 +560,13 @@ fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
         ..crate::Cull::with(d, win, &Mat3::IDENTITY, d.linetypes.iter().any(crate::decorated))
     });
     for e in ents {
-        entity(&mut b, &Ctx { selecting: true, cull: cull.as_ref(), ..top_ctx(d, Mat3::IDENTITY, e.handle, frozen, &[]) }, e);
+        let mut ctx = Ctx { selecting: true, cull: cull.as_ref(), ..top_ctx(d, Mat3::IDENTITY, e.handle, frozen, &[]) };
+        if let Some((xf, layer)) = placement {
+            ctx.xf = xf;
+            ctx.depth = 1;
+            ctx.block_layer = Some(layer.to_owned());
+        }
+        entity(&mut b, &ctx, e);
     }
     b.list
 }

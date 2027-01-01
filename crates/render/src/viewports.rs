@@ -541,6 +541,11 @@ pub fn viewport_clip(d: &Drawing, handle: Handle, vp: &cadcraft_doc::Viewport) -
 /// drawn inside a clipped viewport apart from its contents. It says what `list` left out
 /// (`truncated`, `left_out`, `undashed`) and counts its block copies, as viewport contents do.
 pub fn clip_list(list: &DisplayList, clip: &clip::PolyClip) -> DisplayList {
+    clip_list_to_reference(list, clip, false)
+}
+
+/// Cut a display list to a reference's XCLIP region, keeping the outside for an inverted clip.
+pub fn clip_list_to_reference(list: &DisplayList, clip: &clip::PolyClip, inverted: bool) -> DisplayList {
     let mut out = DisplayList {
         truncated: list.truncated,
         left_out: list.left_out,
@@ -548,7 +553,8 @@ pub fn clip_list(list: &DisplayList, clip: &clip::PolyClip) -> DisplayList {
         expanded: list.expanded,
         ..DisplayList::default()
     };
-    append_clipped(&mut out, list, &Clip::Poly(clip), Limits::BUILD);
+    let region = if inverted { Clip::Outside(clip) } else { Clip::Poly(clip) };
+    append_clipped(&mut out, list, &region, Limits::BUILD);
     out
 }
 

@@ -3,9 +3,10 @@
 //! the outer boundary, or moving the hatch on its own, ends the link.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{EntityKind, Handle, Hatch, HatchLoop};
-use cadcraft_engine::geom::{Bounds2, PolyVertex, Polyline, Vec2, shoelace};
+use cadcraft_engine::doc::{Block, Circle, ClipBoundary, Entity, EntityKind, Handle, Hatch, HatchLoop, Insert, Line, LwPolyline, RayLine, Solid};
+use cadcraft_engine::geom::{Bounds2, PolyVertex, Polyline, Vec2, Vec3, shoelace};
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 fn hatch(s: &Session, h: &str) -> Hatch {
     let h = Handle::parse_hex(h).unwrap();
@@ -702,6 +703,230 @@ fn a_hatch_lies_at_the_height_of_its_boundary() {
         assert_eq!(at(9.0, p.clone()), 9.0, "{p}");
         assert_eq!(at(4.0, p.clone()), 0.0, "{p}: boundaries at two heights");
     }
+}
+
+/// A room inside a block is hatched at the height the block's reference draws it at, not at the
+/// reference's own: the block's base point, the Z scale and the references in between count.
+#[test]
+fn a_hatch_in_a_block_lies_at_the_height_the_room_is_drawn_at() {
+    /// A polyline from corner `a` to corner `b`, at `z`.
+    fn rect(a: f64, b: f64, z: f64) -> EntityKind {
+        let vertices = [(a, a), (b, a), (b, b), (a, b)].map(|(x, y)| PolyVertex::new(Vec2::new(x, y))).to_vec();
+        EntityKind::LwPolyline(LwPolyline { vertices, closed: true, const_width: 0.0, elevation: z, plinegen: false })
+    }
+    fn insert(block: &str, z: f64, scale_z: f64) -> EntityKind {
+        let (insert, scale) = (Vec3::new(0.0, 0.0, z), Vec3::new(1.0, 1.0, scale_z));
+        EntityKind::Insert(Insert { block: block.into(), insert, scale, ..Insert::default() })
+    }
+    // Each block is its base point's Z and its objects; the last is the one inserted.
+    let hatched = |blocks: Vec<(&str, f64, Vec<EntityKind>)>, z: f64, scale_z: f64| {
+        let mut s = Session::new();
+        let mut top = "";
+        for (name, base, kinds) in blocks {
+            let mut b = Block { base: Vec3::new(0.0, 0.0, base), ..Block::new(name) };
+            kinds.into_iter().enumerate().for_each(|(i, k)| b.entities.push(Entity::new(Handle(0x900 + i as u64), k)));
+            s.doc_mut().unwrap().blocks.insert(name.into(), Arc::new(b));
+            top = name;
+        }
+        s.add_entity(insert(top, z, scale_z)).unwrap();
+        s.start("hatch").unwrap();
+        s.input(cadcraft_engine::Input::Point(Vec2::new(1.0, 1.0))).unwrap();
+        let shown = s.preview(Vec2::ZERO).iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h.elevation) } else { None });
+        s.input(cadcraft_engine::Input::Enter).unwrap();
+        let made = s.doc().unwrap().model.iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h.elevation) } else { None });
+        assert_eq!(shown, made, "the preview is at the height of the hatch");
+        made.unwrap()
+    };
+    let room = |z: f64| rect(0.0, 10.0, z);
+    let table = || rect(4.0, 6.0, 0.75);
+    assert!(close(hatched(vec![("Room", 6.0, vec![room(0.0)])], 6.0, 1.0), 0.0), "the base point cancels the insertion point");
+    assert!(close(hatched(vec![("Room", 0.0, vec![room(0.0)])], 6.0, 1.0), 6.0), "a block based at 0");
+    assert!(close(hatched(vec![("Room", 6.0, vec![room(0.0), table()])], 6.0, 1.0), 0.0), "an object that is no boundary doesn't count");
+    assert!(close(hatched(vec![("Room", 1.0, vec![room(3.0)])], 6.0, 2.0), 10.0), "Z scale 2");
+    assert!(close(hatched(vec![("Room", 1.0, vec![room(3.0)])], 6.0, -2.0), 2.0), "Z scale -2");
+    let nested = || vec![("Room", 1.0, vec![room(3.0)]), ("Floor", 4.0, vec![insert("Room", 5.0, 3.0)])];
+    assert!(close(hatched(nested(), 6.0, 1.0), 13.0), "nested: 3 is at 11 in Floor, 7 above its base");
+    assert!(close(hatched(nested(), 6.0, 2.0), 20.0), "nested, Z scale 2");
+    // A round room is traced along chords, and a wall that only ends at it is no boundary of it.
+    let round = EntityKind::Circle(Circle { center: Vec3::new(0.0, 0.0, 0.0), radius: 10.0 });
+    let beside = EntityKind::Line(Line { a: Vec3::new(10.0, 0.0, 2.0), b: Vec3::new(20.0, 0.0, 2.0) });
+    assert!(close(hatched(vec![("Room", 6.0, vec![round, beside])], 6.0, 1.0), 0.0), "a round room");
+    // A wide polyline bounds the room with its sides, alone and next to a thin line.
+    let wide = |closed: bool| {
+        let mut e = room(0.0);
+        if let EntityKind::LwPolyline(p) = &mut e {
+            (p.const_width, p.closed) = (0.5, closed);
+        }
+        e
+    };
+    assert!(close(hatched(vec![("Room", 6.0, vec![wide(true)])], 6.0, 1.0), 0.0), "wide walls");
+    let thin = EntityKind::Line(Line { a: Vec3::new(0.0, 10.0, 2.0), b: Vec3::new(0.0, 0.0, 2.0) });
+    assert!(close(hatched(vec![("Room", 0.0, vec![wide(false), thin])], 6.0, 1.0), 6.0), "wide walls and a line at another height");
+    let wall = |a: (f64, f64), b: (f64, f64), z: f64| EntityKind::Line(Line { a: Vec3::new(a.0, a.1, z), b: Vec3::new(b.0, b.1, z) });
+    let walls = |z: f64| {
+        let c = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)];
+        vec![wall(c[0], c[1], z), wall(c[1], c[2], 0.0), wall(c[2], c[3], 0.0), wall(c[3], c[0], 0.0)]
+    };
+    // A solid fill bounds the room where nothing else does; inside walls, its height is its own.
+    let fill = |z: f64, vs: [(f64, f64); 4]| {
+        let vertices = vs.map(|(x, y)| PolyVertex::new(Vec2::new(x, y))).to_vec();
+        EntityKind::Hatch(Hatch {
+            pattern: "SOLID".into(),
+            solid: true,
+            loops: vec![HatchLoop { vertices, outer: true, boundary_flags: None, sources: Vec::new() }],
+            scale: 1.0,
+            angle: 0.0,
+            associative: false,
+            style: 0,
+            elevation: z,
+            gradient: None,
+            origin: Vec2::ZERO,
+            background: None,
+            pattern_lines: Vec::new(),
+            pixel_size: None,
+        })
+    };
+    let strip = |z: f64| fill(z, [(-1.0, 0.0), (0.0, 0.0), (0.0, 10.0), (-1.0, 10.0)]);
+    let open = || walls(0.0).into_iter().take(3);
+    assert!(close(hatched(vec![("Room", 6.0, open().chain([strip(0.0)]).collect())], 6.0, 1.0), 0.0), "a fill for a wall");
+    assert!(close(hatched(vec![("Room", 6.0, open().chain([strip(2.0)]).collect())], 6.0, 1.0), 6.0), "a fill at another height");
+    let floor = fill(2.0, [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
+    assert!(close(hatched(vec![("Room", 6.0, vec![floor, room(0.0)])], 6.0, 1.0), 0.0), "a fill inside the walls");
+    let corners = [(0.0, 0.0), (10.0, 0.0), (0.0, 10.0), (10.0, 10.0)].map(|(x, y)| Vec3::new(x, y, 2.0));
+    let solid = EntityKind::Solid(Solid { corners });
+    // A clip wholly inside a fill creates four new edges. The outer reference places them.
+    let clip = ClipBoundary::new(vec![Vec2::new(2.0, 2.0), Vec2::new(6.0, 6.0)]);
+    let cut = Insert { block: "Slab".into(), insert: Vec3::new(-3.0, -3.0, 0.0), clip: Some(clip), ..Insert::default() };
+    let blocks = vec![("Slab", 0.0, vec![solid.clone()]), ("Room", 6.0, vec![EntityKind::Insert(cut)])];
+    assert!(close(hatched(blocks, 6.0, 1.0), corners[0].z), "the cut edges of a fill");
+    assert!(close(hatched(vec![("Room", 6.0, vec![solid, room(0.0)])], 6.0, 1.0), 0.0), "a SOLID inside the walls");
+    // Walls at two heights share no plane: the hatch stays at the reference's height.
+    assert!(close(hatched(vec![("Room", 6.0, walls(0.0))], 6.0, 1.0), 0.0), "four lines");
+    assert!(close(hatched(vec![("Room", 6.0, walls(2.0))], 6.0, 1.0), 6.0), "lines at two heights");
+}
+
+/// The same room is bounded by the floor when its walls are clipped away, and by the
+/// walls when the clip is inverted. Neither is at the insertion height.
+#[test]
+fn a_hatch_ignores_walls_hidden_by_a_nested_clip() {
+    let wall = |x, y| Vec3::new(x, y, 3.0);
+    let points = [wall(0.0, 0.0), wall(10.0, 0.0), wall(10.0, 10.0), wall(0.0, 10.0)];
+    let corners = [(0.0, 0.0), (10.0, 0.0), (0.0, 10.0), (10.0, 10.0)].map(|(x, y)| Vec3::new(x, y, 2.0));
+    for (inverted, expected) in [(false, corners[0].z), (true, points[0].z)] {
+        let mut s = Session::new();
+        s.execute("setvar", &json!({"name": "XCLIPFRAME", "value": 0})).unwrap();
+        let mut details = Block::new("Details");
+        for (i, (a, b)) in points.into_iter().zip(points.into_iter().cycle().skip(1)).enumerate() {
+            details.entities.push(Entity::new(Handle(0x900 + i as u64), EntityKind::Line(Line { a, b })));
+        }
+        details.entities.push(Entity::new(Handle(0x904), EntityKind::Line(Line { a: wall(20.0, 0.0), b: wall(30.0, 0.0) })));
+        let mut room = Block::new("Room");
+        let clip = ClipBoundary { inverted, ..ClipBoundary::new(vec![Vec2::new(19.0, -1.0), Vec2::new(31.0, 1.0)]) };
+        let inner = Insert { block: "Details".into(), clip: Some(clip), ..Insert::default() };
+        room.entities.push(Entity::new(Handle(0x905), EntityKind::Insert(inner)));
+        room.entities.push(Entity::new(Handle(0x906), EntityKind::Solid(Solid { corners })));
+        let d = s.doc_mut().unwrap();
+        d.blocks.insert("Details".into(), Arc::new(details));
+        d.blocks.insert("Room".into(), Arc::new(room));
+        s.add_entity(EntityKind::Insert(Insert { block: "Room".into(), ..Insert::default() })).unwrap();
+        s.start("hatch").unwrap();
+        s.input(cadcraft_engine::Input::Point(Vec2::new(5.0, 5.0))).unwrap();
+        let elevation = |e: &Entity| if let EntityKind::Hatch(h) = &e.kind { Some(h.elevation) } else { None };
+        let shown = s.preview(Vec2::ZERO).iter().find_map(elevation);
+        s.input(cadcraft_engine::Input::Enter).unwrap();
+        let d = s.doc().unwrap();
+        let made = d.model.iter().find_map(|e| elevation(e));
+        let reopened = cadcraft_io::read_dxf(cadcraft_io::write_dxf(d).as_bytes()).unwrap();
+        assert_eq!([shown, made, reopened.model.iter().find_map(|e| elevation(e))], [Some(expected); 3], "inverted={inverted}");
+    }
+}
+
+/// An XLINE or a RAY that closes a room in a block counts as its walls do: the hatch is at their
+/// height when the line is level with them, and at the reference's otherwise.
+#[test]
+fn a_hatch_closed_by_an_infinite_line_in_a_block_takes_its_height_into_account() {
+    let wall = |a: (f64, f64), b: (f64, f64)| EntityKind::Line(Line { a: Vec3::new(a.0, a.1, 3.0), b: Vec3::new(b.0, b.1, 3.0) });
+    let line = |z: f64, rise: f64| RayLine { base: Vec3::new(0.0, 0.0, z), dir: Vec3::new(1.0, 0.0, rise) };
+    for (x, clipped) in [(0.0, false), (5000.0, false), (5000.0, true)] {
+        for (closing, level) in [
+            (EntityKind::XLine(line(3.0, 0.0)), true),
+            (EntityKind::Ray(line(3.0, 0.0)), true),
+            (EntityKind::XLine(line(5.0, 0.0)), false),
+            (EntityKind::Ray(line(5.0, 0.0)), false),
+            (EntityKind::XLine(line(3.0, 1.0)), false),
+        ] {
+            let mut s = Session::new();
+            let mut b = Block::new("Room");
+            let kinds = [wall((10.0, 0.0), (10.0, 10.0)), wall((10.0, 10.0), (0.0, 10.0)), wall((0.0, 10.0), (0.0, 0.0)), closing.clone()];
+            kinds.into_iter().enumerate().for_each(|(i, k)| b.entities.push(Entity::new(Handle(0x900 + i as u64), k)));
+            s.doc_mut().unwrap().blocks.insert("Room".into(), Arc::new(b));
+            let at = Vec3::new(x, 0.0, 6.0);
+            let clip = clipped.then(|| ClipBoundary::new(vec![Vec2::new(-1.0, -1.0), Vec2::new(11.0, 11.0)]));
+            s.add_entity(EntityKind::Insert(Insert { block: "Room".into(), insert: at, clip, ..Insert::default() })).unwrap();
+            s.start("hatch").unwrap();
+            s.input(cadcraft_engine::Input::Point(Vec2::new(x + 5.0, 5.0))).unwrap();
+            s.input(cadcraft_engine::Input::Enter).unwrap();
+            let made = s.doc().unwrap().model.iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h.elevation) } else { None });
+            let expected = if level { at.z + 3.0 } else { at.z };
+            assert!(close(made.unwrap(), expected), "{made:?} at x={x}, clipped={clipped}, {closing:?}");
+        }
+    }
+}
+
+/// The preview follows an edit made while HATCH waits, as the hatch made then does.
+#[test]
+fn the_preview_of_a_hatch_follows_its_boundary_to_another_height() {
+    let mut s = Session::new();
+    let c = handle(&s.execute("circle", &json!({"center": [0, 0], "radius": 5})).unwrap());
+    s.start("hatch").unwrap();
+    s.input(cadcraft_engine::Input::Point(Vec2::ZERO)).unwrap();
+    let shown = |s: &Session| s.preview(Vec2::ZERO).iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h.elevation) } else { None });
+    assert_eq!(shown(&s), Some(0.0));
+    s.execute("change", &json!({"handles": [c], "elevation": 4})).unwrap();
+    assert_eq!(shown(&s), Some(4.0));
+}
+
+/// A boundary picked twice, inside a block's fill and as a polyline over it, is one loop in the
+/// hatch made, and so in the height its preview shows.
+#[test]
+fn the_preview_of_a_hatch_merges_a_boundary_picked_twice() {
+    let mut s = Session::new();
+    let corners = [(0.0, 0.0), (10.0, 0.0), (0.0, 10.0), (10.0, 10.0)].map(|(x, y)| Vec3::new(x, y, 2.0));
+    let mut b = Block { base: Vec3::new(0.0, 0.0, 6.0), ..Block::new("Fill") };
+    b.entities.push(Entity::new(Handle(0x900), EntityKind::Solid(Solid { corners })));
+    s.doc_mut().unwrap().blocks.insert("Fill".into(), Arc::new(b));
+    s.add_entity(EntityKind::Insert(Insert { block: "Fill".into(), insert: Vec3::new(0.0, 0.0, 6.0), ..Insert::default() })).unwrap();
+    s.start("hatch").unwrap();
+    s.input(cadcraft_engine::Input::Point(Vec2::new(1.0, 1.0))).unwrap();
+    let shown = |s: &Session| s.preview(Vec2::ZERO).iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h.elevation) } else { None });
+    assert_eq!(shown(&s), Some(2.0), "the fill's height");
+    let p = handle(&s.execute("pline", &json!({"points": [[0, 0], [10, 0], [10, 10], [0, 10]], "closed": true})).unwrap());
+    s.execute("change", &json!({"handles": [p], "elevation": 4})).unwrap();
+    s.input(cadcraft_engine::Input::Keyword("Select objects".into())).unwrap();
+    s.input(cadcraft_engine::Input::Pick(vec![Handle::parse_hex(&p).unwrap()])).unwrap();
+    let preview = shown(&s);
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    let made = s.doc().unwrap().model.iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h.elevation) } else { None });
+    assert_eq!(preview, made);
+}
+
+/// An annotative reference is drawn larger than it is stored; its room is found all the same.
+#[test]
+fn a_hatch_in_an_annotative_block_lies_at_the_height_the_room_is_drawn_at() {
+    let mut s = Session::new();
+    let mut b = Block { base: Vec3::new(0.0, 0.0, 6.0), annotative: true, ..Block::new("Tag") };
+    b.entities.push(Entity::new(Handle(0x900), EntityKind::Circle(Circle { center: Vec3::ZERO, radius: 5.0 })));
+    let d = s.doc_mut().unwrap();
+    d.blocks.insert("Tag".into(), Arc::new(b));
+    let half = d.anno_scale("1:2").cloned().unwrap();
+    d.header.set("CANNOSCALE", cadcraft_engine::doc::HVal::Str("1:2".into()));
+    let common = cadcraft_engine::doc::Common { anno_scales: vec![half], ..Default::default() };
+    let tag = Insert { block: "Tag".into(), insert: Vec3::new(0.0, 0.0, 14.0), ..Insert::default() };
+    d.add(&cadcraft_engine::doc::Space::Model, common, EntityKind::Insert(tag)).unwrap();
+    let h = handle(&s.execute("hatch", &json!({"points": [[0, 0]]})).unwrap());
+    let h = hatch(&s, &h);
+    assert!(bounds(&h).width() > 15.0, "drawn at twice its size");
+    assert!(close(h.elevation, 2.0), "14 less twice the base point's 6, not {}", h.elevation);
 }
 
 /// With HPSEPARATE each hatch of the preview lies at the height of its own boundary, as the
