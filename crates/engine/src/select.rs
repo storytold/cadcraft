@@ -2804,7 +2804,7 @@ impl SelectMode {
     pub fn prompt(&self) -> Prompt {
         let last = self.pts.last().copied();
         let (first, next) = match self.kind {
-            SelectKind::Group => return Prompt::new("Enter group name", Accept::TEXT),
+            SelectKind::Group => return Prompt::new("Enter group name", Accept::TEXT).quoted_name(),
             SelectKind::Window | SelectKind::Crossing | SelectKind::Box => ("Specify first corner", "Specify opposite corner"),
             SelectKind::Fence => ("Specify first fence point", "Specify next fence point"),
             SelectKind::WPolygon | SelectKind::CPolygon => ("Specify first polygon point", "Specify endpoint of line"),

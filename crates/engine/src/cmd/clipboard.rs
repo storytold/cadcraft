@@ -115,9 +115,7 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     }
     // The groups as they were copied: here their handles may name other objects, or none, as
     // after a cut.
-    if let Some(c) = defs {
-        super::groups::replicate_groups_from(&mut d, &c.groups, &copies);
-    }
+    let left_out = defs.map_or(0, |c| super::groups::replicate_groups_from(&mut d, &c.groups, &copies));
     // The records the clipboard took with the objects ([`copy`]); the system clipboard has none.
     if let Some(c) = &defs {
         super::modify::keep_read_records(&mut d, super::modify::read_records(&c.foreign, &copies));
@@ -134,6 +132,7 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     let notes = renames.case_notes(&d);
     let had = std::mem::replace(s.doc_mut()?, d).groups.len();
     super::groups::tell_added(s, had);
+    s.groups_left_out = s.groups_left_out.saturating_add(left_out);
     notes.into_iter().for_each(|n| s.echo(n));
     s.set_selection(out.clone());
     Ok(out)

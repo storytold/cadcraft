@@ -41,6 +41,9 @@ pub struct DimGeometry {
     pub line_roles: Vec<LineRole>,
     /// Filled triangles (three points each) in the dimension line colour.
     pub fills: Vec<Vec<Vec2>>,
+    /// The closed outlines of the filled arrowheads that have straight sides: what a selection
+    /// along a fence takes of `fills`. Not drawn.
+    pub fill_sides: Vec<Vec<Vec2>>,
     /// DIMTFILL 1 or 2: the corners of the text's background, the text box widened by DIMGAP
     /// on every side (empty without a fill or text).
     pub text_fill: Vec<Vec2>,
@@ -320,6 +323,7 @@ impl DimGeometry {
             }
         }
         self.fill(a.tris);
+        self.fill_sides.extend(a.sides);
     }
 }
 
@@ -528,7 +532,7 @@ pub(super) fn geometry_with_style(
         DimKind::Radius if d.marks.jogged.is_some() => variants::draw_jogged_radius(&config, &mut g, &mut text_angle, &mut text_mid),
         DimKind::Radius | DimKind::Diameter => variants::draw_radius_or_diameter(&config, &mut g, &mut text_angle, &mut text_mid),
         DimKind::Angular | DimKind::Angular3P => variants::draw_angular(&config, &mut g, &mut text_angle, &mut text_mid),
-        DimKind::Ordinate { x_type } => variants::draw_ordinate(&config, &mut g, &mut text_angle, &mut text_mid, x_type),
+        DimKind::Ordinate { x_type, rotation } => variants::draw_ordinate(&config, &mut g, &mut text_angle, &mut text_mid, x_type, rotation),
         DimKind::ArcLength => variants::draw_arc_length(&config, &mut g, &mut text_angle, &mut text_mid),
     }
     // DIMTEDIT Angle: an explicit text rotation wins.

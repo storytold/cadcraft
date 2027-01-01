@@ -156,7 +156,8 @@ fn rebuild(s: &mut Session, h: Handle, p: ArrayParams, insert: Option<Vec2>) -> 
 fn block_from(s: &mut Session, h: Handle, hs: &[Handle], base: Vec2) -> Result<String> {
     let d = s.doc()?;
     let (ins, blk, p) = array_of(d, h)?;
-    let inv = ins.transform(blk.base.xy()).inverse().ok_or_else(|| other("The array's scale is zero."))?;
+    let m = ins.transform(blk.base.xy());
+    let inv = m.inverse().ok_or_else(|| other("The array's scale is zero."))?;
     let ents: Vec<Entity> = hs.iter().filter(|x| **x != h).filter_map(|x| d.entity(*x).map(|e| (**e).clone())).collect();
     if ents.is_empty() {
         return Err(other("Select objects other than the array."));
@@ -174,7 +175,7 @@ fn block_from(s: &mut Session, h: Handle, hs: &[Handle], base: Vec2) -> Result<S
     b.base = v3(inv.apply(base));
     for mut e in ents {
         e.handle = d.new_handle();
-        e.kind.transform(&inv);
+        e.kind.transform_back(&m);
         b.entities.push(e);
     }
     d.blocks.insert(name.clone(), Arc::new(b));
@@ -354,7 +355,10 @@ fn close_source(s: &mut Session, save: bool) -> Result<Value> {
     // they were placed at.
     let d = s.doc()?;
     let (ins, blk, mut p) = array_of(d, ed.array)?;
-    let inv = ins.transform(blk.base.xy()).then_before(item_place(&p, ed.item)?).inverse().ok_or_else(|| other("The array's scale is zero."))?;
+    let m = ins.transform(blk.base.xy()).then_before(item_place(&p, ed.item)?);
+    if m.inverse().is_none() {
+        return Err(other("The array's scale is zero."));
+    }
     let ents: Vec<Entity> = objs.iter().filter_map(|x| d.entity(*x).map(|e| (**e).clone())).collect();
     let er: Vec<&Entity> = ents.iter().collect();
     if nesting(d, &er, &mut Default::default(), 0) + 2 > MAX_BLOCK_DEPTH {
@@ -365,7 +369,7 @@ fn close_source(s: &mut Session, save: bool) -> Result<Value> {
     let mut nb = Block::new(&name);
     for mut e in ents {
         e.handle = d.new_handle();
-        e.kind.transform(&inv);
+        e.kind.transform_back(&m);
         nb.entities.push(e);
     }
     d.blocks.insert(name.clone(), Arc::new(nb));

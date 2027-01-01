@@ -76,8 +76,9 @@ const ROUND_STEPS: usize = 12;
 /// The build's budgets don't count this geometry, and a 2-point line with round ends becomes 78
 /// triangle corners, so the list holds at most [`MAX_DISPLAY_POINTS`] points: from the first
 /// primitive whose geometry doesn't fit, the primitives left keep their plain line or solid fill
-/// and the list is marked truncated. Without the limit a wide-line plot style on a list near the
-/// budget made more points than the web build can allocate (#1603).
+/// and the list is marked truncated. A patterned fill that needs more than the [`MAX_PATTERN_CELLS`]
+/// cells left stays solid and marks the list the same way. Without the limit a wide-line plot
+/// style on a list near the budget made more points than the web build can allocate (#1603).
 pub fn apply(list: &mut DisplayList, mm_per_unit: f64) {
     apply_within(list, mm_per_unit, MAX_DISPLAY_POINTS);
 }
@@ -101,9 +102,21 @@ pub(crate) fn apply_pens(list: &mut DisplayList, pens: &[Pen], mm_per_unit: f64,
     for (i, pen) in pens.iter().enumerate() {
         let Some(p) = list.prims.get(i).copied() else { break };
         let room = max_points.saturating_sub(list.verts.len().saturating_add(list.tris.len()));
-        let Some(out) = geometry(list, &p, pen, mm_per_unit, budget, room) else { continue };
+        let out = match geometry(list, &p, pen, mm_per_unit, budget, room) {
+            Ok(out) => out,
+            // The pattern takes more cells than are left: the fill stays solid, and the list says
+            // its plot style detail is missing. A fill that can't be patterned at all (no usable
+            // pitch) has no detail to lose.
+            Err(Refused::Cells) => {
+                list.truncated = true;
+                list.left_out = true;
+                continue;
+            }
+            Err(Refused::Input) => continue,
+        };
         if out.full {
             list.truncated = true;
+            list.left_out = true;
             break;
         }
         let tris = out.pts;
@@ -124,19 +137,20 @@ pub(crate) fn apply_pens(list: &mut DisplayList, pens: &[Pen], mm_per_unit: f64,
 
 /// The geometry `pen` draws primitive `p` of `list` with, as triangle corners, making at most
 /// `max` of them (see [`Out`]): a wide line's outline with its ends and joins, or a fill's
-/// pattern. `None` when the pen draws `p` as it is, or when its pattern would take more than the
-/// `budget` of cells left (drawn solid). `mm_per_unit` is finite and positive.
-pub(crate) fn geometry(list: &DisplayList, p: &DPrim, pen: &Pen, mm_per_unit: f64, budget: &mut usize, max: usize) -> Option<Out> {
+/// pattern. [`Refused::Input`] when the pen draws `p` as it is, [`Refused::Cells`] when its
+/// pattern would take more than the `budget` of cells left (drawn solid). `mm_per_unit` is finite
+/// and positive.
+pub(crate) fn geometry(list: &DisplayList, p: &DPrim, pen: &Pen, mm_per_unit: f64, budget: &mut usize, max: usize) -> Result<Out, Refused> {
     if !shapes(p, pen) {
-        return None;
+        return Err(Refused::Input);
     }
     match p.kind {
         Kind::Polyline => {
             let hw = f64::from(p.lw) / 2.0 / mm_per_unit;
-            Some(stroke_within(list.points(p), hw, pen.end, pen.join, max))
+            Ok(stroke_within(list.points(p), hw, pen.end, pen.join, max))
         }
         Kind::Tris => pattern_within(list.points(p), pen.fill, PATTERN_MM / mm_per_unit, budget, max),
-        _ => None,
+        _ => Err(Refused::Input),
     }
 }
 
@@ -357,14 +371,23 @@ fn band_range(t: &[Vec2; 3], axis: Vec2, pitch: f64) -> Option<(f64, f64)> {
 /// The pieces of the triangles `tris` covered by `fill`'s pattern at repeat distance `pitch`, or
 /// `None` (draw solid) when the pattern would take more than the remaining `budget` of cells.
 pub fn pattern(tris: &[Vec2], fill: FillStyle, pitch: f64, budget: &mut usize) -> Option<Vec<Vec2>> {
-    pattern_within(tris, fill, pitch, budget, usize::MAX).map(|out| out.pts)
+    pattern_within(tris, fill, pitch, budget, usize::MAX).ok().map(|out| out.pts)
+}
+
+/// Why there is no pen geometry (see [`geometry`]), and the primitive stays as it is.
+pub(crate) enum Refused {
+    /// The fill pattern would take more than the cells left.
+    Cells,
+    /// The pen draws the primitive as it is, or the pattern's pitch is not a positive finite
+    /// number.
+    Input,
 }
 
 /// [`pattern`], making at most `max` triangle corners (see [`Out`]). Once a triangle doesn't fit,
-/// it stops with `full` set, before a later triangle can run out of cells and return `None`.
-fn pattern_within(tris: &[Vec2], fill: FillStyle, pitch: f64, budget: &mut usize, max: usize) -> Option<Out> {
+/// it stops with `full` set, before a later triangle can run out of cells and return `Refused::Cells`.
+fn pattern_within(tris: &[Vec2], fill: FillStyle, pitch: f64, budget: &mut usize, max: usize) -> Result<Out, Refused> {
     if !(pitch.is_finite() && pitch > 0.0) {
-        return None;
+        return Err(Refused::Input);
     }
     let families = grids(fill, pitch);
     let mut out = Out::within(max);
@@ -375,14 +398,14 @@ fn pattern_within(tris: &[Vec2], fill: FillStyle, pitch: f64, budget: &mut usize
         let [a, b, c] = *t;
         let base: Vec<Vec2> = if (b - a).cross(c - a) >= 0.0 { vec![a, b, c] } else { vec![a, c, b] };
         for g in &families {
-            let (i0, i1) = band_range(t, g.a, g.pitch)?;
+            let (i0, i1) = band_range(t, g.a, g.pitch).ok_or(Refused::Cells)?;
             let (j0, j1) = match g.b {
-                Some(axis) => band_range(t, axis, g.pitch)?,
+                Some(axis) => band_range(t, axis, g.pitch).ok_or(Refused::Cells)?,
                 None => (0.0, 0.0),
             };
             let cells = (i1 - i0 + 1.0) * (j1 - j0 + 1.0);
             if !(cells.is_finite() && cells <= *budget as f64) {
-                return None;
+                return Err(Refused::Cells);
             }
             *budget = budget.saturating_sub(cells as usize);
             // Counted loops: at huge coordinates `i + 1.0` may not move.
@@ -394,12 +417,12 @@ fn pattern_within(tris: &[Vec2], fill: FillStyle, pitch: f64, budget: &mut usize
                     continue;
                 }
                 // Past the point limit: say so now, before the cells left are worked out. Running
-                // out of cells later would keep the fill solid without marking the list, and
-                // applying would go on.
+                // out of cells later would keep the fill solid, and applying would go on to the
+                // pens after it.
                 let Some(axis) = g.b else {
                     fan(&mut out, &band);
                     if out.full {
-                        return Some(out);
+                        return Ok(out);
                     }
                     continue;
                 };
@@ -411,13 +434,13 @@ fn pattern_within(tris: &[Vec2], fill: FillStyle, pitch: f64, budget: &mut usize
                     let s = j * g.pitch;
                     fan(&mut out, &clip_half(&clip_half(&band, axis, s), -axis, -(s + g.width)));
                     if out.full {
-                        return Some(out);
+                        return Ok(out);
                     }
                 }
             }
         }
     }
-    Some(out)
+    Ok(out)
 }
 
 /// Triangle fan of a convex polygon.
@@ -545,12 +568,32 @@ mod tests {
             assert!(cut.truncated, "{fill:?}: the fill past the limit marks the list");
             assert_eq!(cut.prims, built.prims, "{fill:?}: the fill stays solid and the line after it plain");
             assert!(points(&cut) == points(&built) && cut.pens.is_empty(), "{fill:?}");
-            // The cells running out first keeps the fill solid without marking the list, as
-            // before, and the line after it is drawn with its ends.
+            // The cells running out first keeps the fill solid and marks the list (its pattern is
+            // missing), and the line after it is drawn with its ends.
             let mut first = built.clone();
             first.tris.rotate_left(3);
             apply_within(&mut first, 1.0, max);
-            assert!(!first.truncated && first.prims[2] == built.prims[2] && first.prims[3].kind == Kind::Tris, "{fill:?}");
+            assert!(first.truncated && first.left_out && first.prims[2] == built.prims[2] && first.prims[3].kind == Kind::Tris, "{fill:?}");
         }
+    }
+
+    #[test]
+    fn a_pattern_over_the_cell_budget_says_so_and_a_fill_that_takes_none_does_not() {
+        // A checkerboard triangle 1000 units wide at 1 mm per unit needs far more than the cells there are.
+        let big = [Vec2::new(0.0, 0.0), Vec2::new(1000.0, 0.0), Vec2::new(0.0, 1000.0)];
+        let checker = Pen { fill: FillStyle::Checkerboard, ..Pen::default() };
+        let mut built = styled([Pen::default(), Pen::default(), Pen::default(), checker]);
+        built.tris = big.to_vec();
+        let mut over = built.clone();
+        apply_within(&mut over, 1.0, usize::MAX);
+        assert!(over.truncated && over.left_out && over.prims == built.prims, "solid, and said");
+        // A scale that gives the pattern no pitch (it overflows) has no detail to lose.
+        let mut none = built.clone();
+        apply_within(&mut none, 5e-324, usize::MAX);
+        assert!(!none.truncated && !none.left_out);
+        // A small fill that fits is patterned and marks nothing.
+        let mut small = styled([Pen::default(), Pen::default(), Pen::default(), checker]);
+        apply_within(&mut small, 1.0, usize::MAX);
+        assert!(!small.truncated && !small.left_out && small.prims[3].len > 3);
     }
 }
