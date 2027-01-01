@@ -43,8 +43,8 @@ pub(crate) const MAX_NEW_CHECKED: usize = 1000;
 /// be purged while the hatch still names it.
 const FROZEN_APP: &str = "CADCRAFT_HATCH_FROZEN";
 /// The most that record may take, in bytes. An entity's xdata is limited to 16K, all applications
-/// together, and Bind makes the names a little longer. A rename or a Bind that would take the
-/// record past it unlinks the hatch ([`rename_traced_layers`]).
+/// together, and Bind can make the names longer. A layer remap that exceeds this limit unlinks
+/// the hatch unless a merge can use a shorter trace record.
 const MAX_FROZEN_BYTES: usize = 12 * 1024;
 /// What an entity's xdata may take in all, in bytes, the record and other applications' data
 /// together.
@@ -94,80 +94,40 @@ fn fits_record(layers: &[String], others: usize) -> bool {
         && check_xdata_groups(&record_groups(layers)).is_ok()
 }
 
-/// Point every hatch traced without a layer at its new name: `renames` holds the new names by
-/// lower-case old name, the same one for layers merged into one. A record the new names make too
-/// long to write is not written: the hatch keeps its shape and loses its link. Returns the messages
-/// to show.
+/// Point each host hatch traced without a renamed layer at its new name.
 pub(crate) fn rename_traced_layers(d: &mut Drawing, renames: &HashMap<String, String>) -> Vec<String> {
-    let mut notes = Vec::new();
-    if renames.is_empty() {
-        return notes;
-    }
-    // The hatch, the layers it is traced without now, whether it still had its link and whether the
-    // record with the new names fits beside the entity's other xdata.
-    let renamed = |e: &Entity| {
-        let EntityKind::Hatch(h) = &e.kind else { return None };
-        let mut layers = traced_without(e);
-        let mut any = false;
-        for l in &mut layers {
-            if let Some(new) = renames.get(&l.to_ascii_lowercase()) {
-                l.clone_from(new);
-                any = true;
-            }
-        }
-        any.then(|| {
-            // Layers merged into one are named once.
-            let mut seen = HashSet::new();
-            layers.retain(|l| seen.insert(l.to_ascii_lowercase()));
-            let fits = fits_record(&layers, other_xdata_bytes(e));
-            (e.handle, layers, h.associative, fits)
-        })
-    };
-    let write = |e: &mut Entity, layers: &[String], fits: bool| match &mut e.kind {
-        EntityKind::Hatch(h) if !fits => detach(h),
-        _ => set_traced_without(e, layers),
-    };
-    let mut check = |handle: Handle, linked: bool, fits: bool| {
-        if linked && !fits {
-            notes.push(unlinked(handle, "has parts on layers whose names no longer fit in its saved data"));
-        }
-    };
-    for store in std::iter::once(&mut d.model).chain(d.layouts.iter_mut().map(|l| &mut l.entities)) {
-        for (h, layers, linked, fits) in store.iter().filter_map(|e| renamed(e)).collect::<Vec<_>>() {
-            check(h, linked, fits);
-            store.modify(h, |e| write(e, &layers, fits));
-        }
-    }
-    // An attached xref's hatches name its own file's layers, which the drawing's changes leave alone.
-    for block in d.blocks.values_mut().filter(|b| b.xref_path.is_none() && !b.name.contains('|')) {
-        let found: Vec<_> = block.entities.iter().filter_map(|e| renamed(e)).collect();
-        for (h, layers, linked, fits) in found {
-            check(h, linked, fits);
-            Arc::make_mut(block).entities.modify(h, |e| write(e, &layers, fits));
-        }
-    }
-    notes
+    reconcile_traced_layers(d, renames, &HashSet::new())
 }
 
-/// After the layers `merged` (lower case) took in others: check that the hatches traced without
-/// one of them still come out as they are, since parts they do use may be on it. If needed, drop
-/// just the merged names, then try the whole objects before unlinking the hatch. A hatch that comes
-/// out as it is with every layer on and thawed stays too: a layer hidden just now is not the merge's
-/// doing. Returns the messages to show.
-pub(crate) fn recheck_traced(d: &mut Drawing, merged: &HashSet<String>) -> Vec<String> {
+/// Remap saved exclusions from lower-case old names, naming each resulting layer once. After a
+/// merge, check hatches excluding the target layers (`merged`, lower case) against their boundaries.
+/// Try dropping just the merged names, then the whole list, if the remapped record cannot be saved
+/// or no longer gives the same fill. A temporary view with all layers on and thawed can also
+/// confirm a trace. If no usable record remains, keep the fill and report the lost link.
+pub(crate) fn reconcile_traced_layers(d: &mut Drawing, renames: &HashMap<String, String>, merged: &HashSet<String>) -> Vec<String> {
     let mut notes = Vec::new();
-    if merged.is_empty() {
+    if renames.is_empty() && merged.is_empty() {
         return notes;
     }
     let mut shown = None;
-    recheck_spaces(d, merged, &mut shown, &mut notes);
+    reconcile_spaces(d, renames, merged, &mut shown, &mut notes);
 
-    // A definition's hatches find their sources in that definition. This includes the drawing
-    // waiting in the Block Editor. Reuse the two drawing views across affected definitions.
+    // Attached xrefs and their dependent definitions keep their source records. Once bound, a
+    // definition's hatches find their sources in that definition, as do the hatches in the model
+    // space waiting in the Block Editor. Reuse the two drawing views across affected definitions.
     let blocks: Vec<_> = d
         .blocks
         .iter()
-        .filter(|(_, b)| b.xref_path.is_none() && !b.name.contains('|') && b.entities.iter().any(|e| merged_hatch(e, merged).is_some()))
+        .filter(|(_, b)| b.xref_path.is_none() && !b.name.contains('|'))
+        .filter(|(_, b)| {
+            b.entities.iter().any(|e| {
+                let EntityKind::Hatch(h) = &e.kind else { return false };
+                traced_without(e).iter().any(|l| {
+                    let key = l.to_ascii_lowercase();
+                    renames.contains_key(&key) || (h.associative && merged.contains(&key))
+                })
+            })
+        })
         .map(|(name, _)| name.clone())
         .collect();
     if blocks.is_empty() {
@@ -182,43 +142,73 @@ pub(crate) fn recheck_traced(d: &mut Drawing, merged: &HashSet<String>) -> Vec<S
             all.layouts.clear();
             all.model = view.model.clone();
         }
-        if recheck_spaces(&mut view, merged, &mut shown, &mut notes) {
+        if reconcile_spaces(&mut view, renames, merged, &mut shown, &mut notes) {
             Arc::make_mut(block).entities = std::mem::take(&mut view.model);
         }
     }
     notes
 }
 
-fn merged_hatch<'a>(e: &'a Entity, merged: &HashSet<String>) -> Option<(&'a Hatch, Vec<String>)> {
-    let EntityKind::Hatch(h) = &e.kind else { return None };
-    let kept = traced_without(e);
-    (h.associative && kept.iter().any(|l| merged.contains(&l.to_ascii_lowercase()))).then_some((h, kept))
-}
-
-/// Check model space and the layouts. Returns whether any record or link changed.
-fn recheck_spaces(d: &mut Drawing, merged: &HashSet<String>, shown: &mut Option<Drawing>, notes: &mut Vec<String>) -> bool {
+/// Reconcile model space and the layouts. Returns whether any record or link changed.
+fn reconcile_spaces(
+    d: &mut Drawing,
+    renames: &HashMap<String, String>,
+    merged: &HashSet<String>,
+    shown: &mut Option<Drawing>,
+    notes: &mut Vec<String>,
+) -> bool {
     let mut found = Vec::new();
-    for e in std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).flat_map(|s| s.iter()) {
-        let Some((h, mut kept)) = merged_hatch(e, merged) else { continue };
-        let loops = sourced(h);
-        if traced_layers(d, &loops, &[&kept]).is_some() {
-            continue;
+    for (space, store) in std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).enumerate() {
+        for e in store.iter() {
+            let EntityKind::Hatch(h) = &e.kind else { continue };
+            let mut kept = traced_without(e);
+            let mut renamed = false;
+            for layer in &mut kept {
+                if let Some(new) = renames.get(&layer.to_ascii_lowercase()) {
+                    layer.clone_from(new);
+                    renamed = true;
+                }
+            }
+            if renamed {
+                let mut seen = HashSet::new();
+                kept.retain(|l| seen.insert(l.to_ascii_lowercase()));
+            }
+            let recheck = h.associative && kept.iter().any(|l| merged.contains(&l.to_ascii_lowercase()));
+            if !renamed && !recheck {
+                continue;
+            }
+            let others = other_xdata_bytes(e);
+            let fits = !renamed || fits_record(&kept, others);
+            let way = if recheck {
+                let loops = sourced(h);
+                let mut same_fill = |layers: &[String]| {
+                    traced_layers(d, &loops, &[layers]).is_some()
+                        || traced_layers(shown.get_or_insert_with(|| with_layers_shown(d)), &loops, &[layers]).is_some()
+                };
+                if fits && same_fill(&kept) {
+                    if !renamed {
+                        continue;
+                    }
+                    Some(kept)
+                } else {
+                    kept.retain(|l| !merged.contains(&l.to_ascii_lowercase()));
+                    if !kept.is_empty() && fits_record(&kept, others) && same_fill(&kept) { Some(kept) } else { same_fill(&[]).then(Vec::new) }
+                }
+            } else {
+                fits.then_some(kept)
+            };
+            if h.associative && way.is_none() {
+                let why =
+                    if fits { "is on a layer it was traced without" } else { "has parts on layers whose names no longer fit in its saved data" };
+                notes.push(unlinked(e.handle, why));
+            }
+            found.push((space, e.handle, way));
         }
-        let shown = shown.get_or_insert_with(|| with_layers_shown(d));
-        if traced_layers(shown, &loops, &[&kept]).is_some() {
-            continue;
-        }
-        let fits = |layers: &[String]| traced_layers(d, &loops, &[layers]).is_some() || traced_layers(shown, &loops, &[layers]).is_some();
-        kept.retain(|l| !merged.contains(&l.to_ascii_lowercase()));
-        let way = if !kept.is_empty() && fits(&kept) { Some(kept) } else { fits(&[]).then(Vec::new) };
-        found.push((e.handle, way));
     }
     let changed = !found.is_empty();
-    for (handle, way) in found {
-        if way.is_none() {
-            notes.push(unlinked(handle, "is on a layer it was traced without"));
-        }
-        let _ = d.modify_entity(handle, |e| match (&way, &mut e.kind) {
+    for (space, handle, way) in found {
+        let store = if space == 0 { &mut d.model } else { &mut d.layouts[space - 1].entities };
+        store.modify(handle, |e| match (&way, &mut e.kind) {
             (Some(layers), _) => set_traced_without(e, layers),
             (None, EntityKind::Hatch(h)) => detach(h),
             _ => {}

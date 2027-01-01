@@ -3,7 +3,7 @@
 
 use cadcraft_engine::Session;
 use cadcraft_engine::cmd::file::{EntityCodec, set_entity_codec};
-use cadcraft_engine::doc::{Entity, EntityKind, Handle, Hatch, Unknown};
+use cadcraft_engine::doc::{Entity, EntityKind, Handle, Hatch, RawTag, Unknown, set_xdata_app};
 use cadcraft_engine::geom::Bounds2;
 use serde_json::{Value, json};
 
@@ -201,7 +201,10 @@ fn merging_the_frozen_layer_with_one_the_hatch_uses_unlinks_it_as_it_is() {
         let outer = d.s.doc().unwrap().block("PART").unwrap().entities.iter().find(|e| e.common.layer == "0").unwrap().handle;
         let part = std::sync::Arc::make_mut(d.s.doc_mut().unwrap().blocks.get_mut("PART").unwrap());
         part.entities.modify(outer, |e| e.common.layer = "Walls".into());
-        d.run("laymrg", json!({ "from": from, "to": to }));
+        let result = d.s.execute("laymrg", &json!({ "from": from, "to": to })).unwrap();
+        let notes = result["notes"].as_array().unwrap();
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].as_str().unwrap().contains("no longer associative"), "{result}");
         assert!(d.s.log.iter().any(|l| l.contains("no longer associative")), "{from} into {to}: {:?}", d.s.log);
         d.move_block(100.0);
         let h = only_hatch(&d.s);
@@ -214,6 +217,28 @@ fn merging_the_frozen_layer_with_one_the_hatch_uses_unlinks_it_as_it_is() {
 fn merging_spare_into_walls_keeps_the_outer_fill_linked() {
     let mut d = draw_part(true);
     d.run("laymrg", json!({ "from": "Spare", "to": "Walls" }));
+    d.move_block(100.0);
+    assert_eq!(d.fill(), (100.0, 20.0));
+}
+
+#[test]
+fn a_merge_keeps_the_shorter_trace_when_the_remapped_record_overflows() {
+    let mut d = draw_part(true);
+    let target = "LongWalls".repeat(10);
+    d.run("layer.set", json!({ "name": "Walls", "newName": target }));
+    let app = "OTHER_DATA";
+    d.s.doc_mut().unwrap().model.modify(d.hatch, |e| {
+        // Fill the remaining xdata budget with another app's data. Replacing "Spare" with the
+        // longer target name would exceed that budget, but just excluding "Hidden" will fit.
+        let used: usize = e.common.xdata.iter().map(|t| t.value.len() + 4).sum();
+        let count = 64;
+        let string_bytes = 16 * 1024 - used - app.len() - 4 - 4 * count;
+        let groups: Vec<_> =
+            (0..count).map(|i| RawTag { code: 1000, value: "x".repeat(string_bytes / count + usize::from(i < string_bytes % count)) }).collect();
+        set_xdata_app(&mut e.common.xdata, app, Some(&groups));
+    });
+    let result = d.s.execute("laymrg", &json!({ "from": "Spare", "to": target })).unwrap();
+    assert!(result.get("notes").is_none(), "{result}");
     d.move_block(100.0);
     assert_eq!(d.fill(), (100.0, 20.0));
 }

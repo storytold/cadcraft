@@ -334,7 +334,8 @@ fn lower_set(names: &[String]) -> HashSet<String> {
 }
 
 /// `laymrg {from: [names] | name, to}`: move every object on the `from` layers to `to`, then
-/// delete the `from` layers. Merging away the current layer makes the target current.
+/// delete the `from` layers. Merging away the current layer makes the target current. If a hatch
+/// loses its association, the reply includes the warning in `notes`.
 pub(super) fn run_laymrg(s: &mut Session, p: &Value) -> Result<Value> {
     let to = str_param(p, "to").map(str::trim).ok_or_else(|| bad("laymrg", "`to` is required"))?;
     let d = s.doc()?;
@@ -357,15 +358,13 @@ pub(super) fn run_laymrg(s: &mut Session, p: &Value) -> Result<Value> {
         hs.len()
     });
     forget_in_viewports(d, &set);
-    // A hatch traced without a merged layer is traced without the target now, where that still gives it.
-    let into: HashMap<String, String> = set.iter().map(|l| (l.clone(), target.clone())).collect();
-    let mut notes = crate::cmd::hatch::rename_traced_layers(d, &into);
     // Proxy graphics drawn on a merged layer move to the target, as its objects do.
     for source in &sources {
         d.rename_proxy_layer(source, &target);
     }
-    // Checked once everything drawn on a merged layer, proxy graphics too, is on the target.
-    notes.extend(crate::cmd::hatch::recheck_traced(d, &lower_set(std::slice::from_ref(&target))));
+    // Check hatch exclusions once everything drawn on a merged layer is on the target.
+    let into: HashMap<String, String> = set.iter().map(|l| (l.clone(), target.clone())).collect();
+    let notes = crate::cmd::hatch::reconcile_traced_layers(d, &into, &lower_set(std::slice::from_ref(&target)));
     d.layers.retain(|l| !set.contains(&l.name.to_ascii_lowercase()));
     super::forget_in_copies(d, |l| set.contains(&l.to_ascii_lowercase()));
     let mut msg = format!("Merged {} into \"{target}\": {} moved.", quoted(&sources), plural(moved, "object"));
@@ -376,8 +375,12 @@ pub(super) fn run_laymrg(s: &mut Session, p: &Value) -> Result<Value> {
         d.header.set_str("CLAYER", &target);
         msg.push_str(&format!("\nLayer \"{target}\" is now current."));
     }
+    let mut result = json!({ "merged": sources, "into": target, "moved": moved, "message": msg });
+    if !notes.is_empty() {
+        result["notes"] = json!(notes);
+    }
     notes.into_iter().for_each(|n| s.echo(n));
-    Ok(json!({ "merged": sources, "into": target, "moved": moved, "message": msg }))
+    Ok(result)
 }
 
 /// `laydel {names: [...] | name}`: delete the layers, every object on them and the block
