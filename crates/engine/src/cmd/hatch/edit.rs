@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 
 use super::assoc::{detach, same_shape};
 use super::{
-    GRADIENT_NAMES, ORIGIN_KW, OriginMode, boundary_loops, boundary_object, closed_loop, counts_as_open, dedup_loops, gradient_name, island_style,
-    joined_vertices, loops_at, same_joined,
+    GRADIENT_NAMES, ORIGIN_KW, OriginMode, boundary_loops, boundary_object, boundary_objects_kept, closed_loop, counts_as_open, dedup_loops,
+    gradient_name, island_style, joined_vertices, loops_at, same_joined,
 };
 use crate::cmd::helpers::lwpoly;
 use crate::cmd::{bad, bool_or, point_param, points_param, size_param, str_param, targets};
@@ -359,12 +359,44 @@ fn check_numbers(p: &Value) -> Result<()> {
     }
 }
 
+#[derive(Default)]
+struct BoundaryChanges {
+    added: Vec<HatchLoop>,
+    object_start: usize,
+    removed: Vec<usize>,
+}
+
+impl BoundaryChanges {
+    fn objects(&self) -> &[HatchLoop] {
+        &self.added[self.object_start..]
+    }
+
+    fn apply(&self, d: &Drawing, handle: Handle, h: &mut Hatch, p: &Value, budget: &mut usize) -> Result<Option<String>> {
+        let preserve_links = h.associative && !self.objects().is_empty() && h.loops.iter().any(|l| !l.sources.is_empty());
+        edit_loops(h, &self.added, &self.removed)?;
+        if h.associative && h.loops.iter().any(|l| l.sources.is_empty()) && p.get("associative").and_then(Value::as_bool) != Some(false) {
+            let missing = link(d, handle, h, None, budget);
+            if missing != 0 {
+                if preserve_links {
+                    return Err(bad(
+                        "hatchedit",
+                        "a boundary cannot be linked. Select another boundary or explicitly make the hatch non-associative",
+                    ));
+                }
+                detach(h);
+                return Ok(Some(format!("Hatch {}: {missing} new boundary loop(s) could not be linked; it is now non-associative.", handle.hex())));
+            }
+        }
+        Ok(None)
+    }
+}
+
 /// Boundary changes are prepared before any hatch is edited, so a bad pick cannot leave a
 /// partially changed drawing. Loop numbers refer to the hatch before this request.
-fn boundary_changes(s: &Session, p: &Value, hs: &[Handle]) -> Result<(Vec<HatchLoop>, Vec<usize>)> {
+fn boundary_changes(s: &Session, p: &Value, hs: &[Handle]) -> Result<BoundaryChanges> {
     let given = |key: &str| p.get(key).is_some_and(|v| !v.is_null());
     if !["addPoints", "addBoundary", "removeLoops"].into_iter().any(given) {
-        return Ok((Vec::new(), Vec::new()));
+        return Ok(BoundaryChanges::default());
     }
     if hs.len() != 1 {
         return Err(bad("hatchedit", "edit the boundaries of one hatch at a time"));
@@ -388,9 +420,10 @@ fn boundary_changes(s: &Session, p: &Value, hs: &[Handle]) -> Result<(Vec<HatchL
             }
         }
     }
+    let object_start = added.len();
     if given("addBoundary") {
         let raw =
-            p.get("addBoundary").and_then(Value::as_array).ok_or_else(|| bad("hatchedit", "`addBoundary` is an array of closed object handles"))?;
+            p.get("addBoundary").and_then(Value::as_array).ok_or_else(|| bad("hatchedit", "`addBoundary` is an array of boundary object handles"))?;
         if raw.len() > MAX_LOOPS {
             return Err(bad("hatchedit", format!("at most {MAX_LOOPS} boundary objects")));
         }
@@ -441,7 +474,19 @@ fn boundary_changes(s: &Session, p: &Value, hs: &[Handle]) -> Result<(Vec<HatchL
             }
         }
     }
-    Ok((added, removed))
+    Ok(BoundaryChanges { added, object_start, removed })
+}
+
+pub(super) fn check_dialog_picks(s: &Session, p: &Value, shown: &[HatchLoop]) -> Result<()> {
+    let hs = hatches(s, p)?;
+    let changes = boundary_changes(s, p, &hs)?;
+    super::check_picked_outlines(changes.objects(), shown)?;
+    let d = s.doc()?;
+    let [handle] = hs.as_slice() else { return Err(bad("hatchedit", "edit the boundaries of one hatch at a time")) };
+    let Some(EntityKind::Hatch(mut h)) = d.entity(*handle).map(|e| e.kind.clone()) else { return Err(bad("hatchedit", "select a hatch")) };
+    let mut budget = MAX_LOOPS;
+    changes.apply(d, *handle, &mut h, p, &mut budget)?;
+    Ok(())
 }
 
 fn edit_loops(h: &mut Hatch, added: &[HatchLoop], removed: &[usize]) -> Result<()> {
@@ -494,7 +539,7 @@ fn edit_loops(h: &mut Hatch, added: &[HatchLoop], removed: &[usize]) -> Result<(
 pub(super) fn run_hatchedit(s: &mut Session, p: &Value) -> Result<Value> {
     check_numbers(p)?;
     let hs = hatches(s, p)?;
-    let (added, removed) = boundary_changes(s, p, &hs)?;
+    let changes = boundary_changes(s, p, &hs)?;
     let style = match str_param(p, "style") {
         Some(t) => Some(island_style(t).ok_or_else(|| bad("hatchedit", "`style` is \"normal\", \"outer\" or \"ignore\""))?),
         None => None,
@@ -545,14 +590,7 @@ pub(super) fn run_hatchedit(s: &mut Session, p: &Value) -> Result<Value> {
     let mut budget = MAX_LOOPS;
     for handle in &hs {
         let Some((EntityKind::Hatch(mut h), extrusion)) = s.doc()?.entity(*handle).map(|e| (e.kind.clone(), e.common.extrusion)) else { continue };
-        edit_loops(&mut h, &added, &removed)?;
-        if h.associative && h.loops.iter().any(|l| l.sources.is_empty()) && p.get("associative").and_then(Value::as_bool) != Some(false) {
-            let missing = link(s.doc()?, *handle, &mut h, None, &mut budget);
-            if missing != 0 {
-                detach(&mut h);
-                notes.push(format!("Hatch {}: {missing} new boundary loop(s) could not be linked; it is now non-associative.", handle.hex()));
-            }
-        }
+        notes.extend(changes.apply(s.doc()?, *handle, &mut h, p, &mut budget)?);
         properties(&mut h, p, local.as_deref());
         if let Some(g) = &grad {
             g.apply(&mut h);
@@ -769,7 +807,14 @@ impl Interactive for HatchEditM {
                             left_out += 1;
                         }
                     }
-                    let (loops, used) = boundary_loops(d, &self.added)?;
+                    let (loops, used) = match boundary_loops(d, &self.added) {
+                        Ok(traced) => traced,
+                        Err(e) => {
+                            self.added.truncate(before);
+                            s.echo(e.to_string());
+                            return Ok(Step::Continue);
+                        }
+                    };
                     // A hatch has at most MAX_LOOPS loops: the loops these objects close that the
                     // fullest hatch selected doesn't have yet must fit. Otherwise this pick is
                     // taken back, the earlier ones kept, so the objects that fit can still be added.
@@ -821,15 +866,18 @@ impl Interactive for HatchEditM {
                 Ok(Step::Continue)
             }
             (Ask::AddObject, Input::Enter) if !self.added.is_empty() => {
-                // Enter adds the boundaries closed so far and leaves out the other objects.
-                let used = boundary_loops(s.doc()?, &self.added)?.1;
-                let hs: Vec<String> = self.added.iter().filter(|h| used.contains(h)).map(|h| h.hex()).collect();
-                if hs.is_empty() {
+                // Only leave curves out when they cannot change the traced outlines. The edit
+                // still refuses unused curves when retaining them is necessary to get that shape.
+                let kept = boundary_objects_kept(s.doc()?, &self.added)?;
+                if kept.is_empty() {
                     s.echo("The selected objects close no boundary.");
                     return Ok(Step::Done);
                 }
-                s.echo(format!("{} selected object(s) close no boundary and are left out", self.added.len() - hs.len()));
-                self.apply(s, json!({ "addBoundary": hs }))
+                let left_out = self.added.len() - kept.len();
+                if left_out > 0 {
+                    s.echo(format!("{left_out} selected object(s) close no boundary and are left out"));
+                }
+                self.apply(s, json!({ "addBoundary": kept.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
             }
             (Ask::AddPoint | Ask::AddObject, Input::Enter) => Ok(Step::Done),
             (Ask::AddPoint | Ask::AddObject, _) => Ok(Step::Continue),

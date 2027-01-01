@@ -26,7 +26,7 @@ pub enum PickMode {
     Points,
     /// Two opposite corners of a rectangular custom-pattern tile.
     TileRect,
-    /// Closed boundary objects.
+    /// Objects that close boundaries alone or together.
     Objects,
     /// One point: the pattern origin.
     Origin,
@@ -39,8 +39,10 @@ pub enum PickMode {
 pub struct HatchPicks {
     pub mode: PickMode,
     pub points: Vec<Vec2>,
-    /// Closed boundary objects (Objects) or hatches (Hatch).
+    /// Boundary objects (Objects) or hatches (Hatch).
     pub handles: Vec<Handle>,
+    /// Object outlines shown in the interactive preview, for checking a later dialog submission.
+    pub object_loops: Vec<HatchLoop>,
     /// The pattern origin (Origin).
     pub origin: Option<Vec2>,
 }
@@ -126,7 +128,7 @@ impl HatchPickM {
             })
             .sum()
     }
-    fn keep(&self, s: &mut Session, mode: PickMode) {
+    fn keep(&self, s: &mut Session, mode: PickMode) -> Result<()> {
         let mut out = HatchPicks { mode, ..HatchPicks::default() };
         for p in &self.picks {
             match p {
@@ -134,15 +136,17 @@ impl HatchPickM {
                 Pick::Objects(hs) => out.handles.extend(hs.iter().copied()),
             }
         }
-        // Kept: closed objects and the curves that close a boundary together, not a stray line.
-        if let Ok(kept) = s.doc().and_then(|d| boundary_objects_kept(d, &out.handles)) {
-            let left = out.handles.iter().filter(|h| !kept.contains(h)).count();
+        if mode == PickMode::Objects {
+            let kept = boundary_objects_kept(s.doc()?, &out.handles)?;
+            let left = out.handles.len() - kept.len();
             out.handles = kept;
+            out.object_loops.clone_from(&self.object_loops);
             if left > 0 {
                 s.echo(format!("{left} selected object(s) close no boundary and are left out"));
             }
         }
         s.hatch_picks = Some(out);
+        Ok(())
     }
     fn objects(&self) -> Vec<Handle> {
         self.picks
@@ -204,7 +208,7 @@ impl Interactive for HatchPickM {
                 if mode == PickMode::Objects && !self.picks.is_empty() && self.object_loops.is_empty() {
                     s.echo("The selected objects close no boundary.");
                 }
-                self.keep(s, mode);
+                self.keep(s, mode)?;
                 Ok(Step::Done)
             }
             (PickMode::Points, Input::Point(q)) => {
@@ -226,7 +230,7 @@ impl Interactive for HatchPickM {
                     self.picks.push(Pick::Point(q, Vec::new()));
                 }
                 if self.count() >= 2 {
-                    self.keep(s, mode);
+                    self.keep(s, mode)?;
                     Ok(Step::Done)
                 } else {
                     Ok(Step::Continue)
@@ -240,9 +244,10 @@ impl Interactive for HatchPickM {
                     let d = s.doc()?;
                     let open_before = picked.iter().filter(|h| d.entity(**h).is_some_and(|e| counts_as_open(d, e))).count();
                     let mut room = [MAX_PICKS.saturating_sub(picked.len() - open_before), MAX_OPEN_CURVES.saturating_sub(open_before)];
+                    let mut seen: HashSet<Handle> = picked.clone();
                     let mut taken = Vec::new();
-                    for h in &hs {
-                        let Some(e) = d.entity(*h).filter(|e| !picked.contains(h) && boundary_object(d, e)) else { continue };
+                    for h in hs.iter().filter(|h| seen.insert(**h)) {
+                        let Some(e) = d.entity(*h).filter(|e| boundary_object(d, e)) else { continue };
                         let [closed_room, open_room] = &mut room;
                         let room = if counts_as_open(d, e) { open_room } else { closed_room };
                         if *room > 0 {
@@ -256,7 +261,11 @@ impl Interactive for HatchPickM {
                 let others = hs.iter().filter(|h| !kept.contains(h) && !picked.contains(h)).count();
                 if !taken.is_empty() {
                     self.picks.push(Pick::Objects(taken.clone()));
-                    self.retrace(s)?;
+                    if let Err(e) = self.retrace(s) {
+                        self.picks.pop();
+                        s.echo(e.to_string());
+                        return Ok(Step::Continue);
+                    }
                 }
                 let loops = self.object_loops.len();
                 s.echo(match (others, loops) {
