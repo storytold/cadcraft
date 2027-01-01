@@ -1162,7 +1162,7 @@ impl Interactive for PlotM {
                 let path = if std::path::Path::new(&path).extension().is_some() { path } else { format!("{path}.{}", self.extension(s)) };
                 // A type the device does not write is refused by `plot`: told here, so only this
                 // question is answered again.
-                if let Some(why) = self.device(s).and_then(|d| path_refusal(&d, &path)) {
+                if let Some(why) = path_refusal(self.device(s).as_ref(), &path) {
                     return Err(refuse(why));
                 }
                 self.a.path = Some(path);

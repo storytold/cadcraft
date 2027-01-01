@@ -46,6 +46,15 @@ pub struct SvgOptions {
     pub true_size: Option<f64>,
 }
 
+/// [`SvgOptions`] and how the objects are grouped, for [`crate::write_framed_noted_with_layers`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SvgLayerOptions {
+    pub svg: SvgOptions,
+    /// Write each layer's objects in one named group, for programs that give a layer its own
+    /// operation. Needs [`SvgOptions::true_size`].
+    pub layer_groups: bool,
+}
+
 /// Export with a white background (colour 7 prints black), fitted to the extents.
 pub fn export(d: &Drawing, space: &Space) -> String {
     export_window(d, space, None)
@@ -94,23 +103,19 @@ pub(super) struct Output {
     pub svg: String,
     pub undashed: usize,
     pub has_geometry: bool,
+    /// Grouping by layer moved a fill, an image or a mask before or after other objects, so what it
+    /// hides may differ.
+    pub covers_moved: bool,
 }
 
 pub(super) fn render(d: &Drawing, space: &Space, window: Option<Bounds2>, transparency: bool, background: SvgBackground) -> Output {
     let list = cadcraft_render::build(d, space, &cadcraft_render::Options { transparency, ..cadcraft_render::Options::default() });
-    render_list(&list, window, None, background, None, None)
+    render_list(&list, window, None, background, None, None, None)
 }
 
 /// The export at its true size, `mm` millimetres per drawing unit ([`SvgOptions::true_size`]), or
 /// an error when the picture has no size or one that numbers can't hold.
-pub(super) fn render_true_size(
-    d: &Drawing,
-    space: &Space,
-    window: Option<Bounds2>,
-    transparency: bool,
-    background: SvgBackground,
-    mm: f64,
-) -> crate::Result<Output> {
+pub(super) fn render_true_size(d: &Drawing, space: &Space, window: Option<Bounds2>, options: SvgLayerOptions, mm: f64) -> crate::Result<Output> {
     /// 1000 km: no part is as large, and the numbers still hold a hundredth of a millimetre.
     const MAX_MM: f64 = 1e9;
     let window = window.filter(|w| !w.is_empty());
@@ -118,7 +123,7 @@ pub(super) fn render_true_size(
     // the radius (more than that only on one over 10 m) and of the points along a spline.
     let default = cadcraft_render::Options::default();
     let tolerance = default.tolerance.min(0.01 / mm);
-    let list = cadcraft_render::build_plot(d, space, &cadcraft_render::Options { transparency, tolerance, ..default });
+    let list = cadcraft_render::build_plot(d, space, &cadcraft_render::Options { transparency: true, tolerance, ..default });
     // A cutter would make a part with pieces missing, or cut dashes as one line.
     if list.truncated {
         return Err(crate::IoError::Format("the drawing has too much detail to write all of it at its true size".into()));
@@ -139,7 +144,8 @@ pub(super) fn render_true_size(
             "the drawing is too large, too small or too far from the origin for its true size in millimetres; check its unit (UNITS)".into(),
         ));
     }
-    Ok(render_list(&list, Some(area), None, background, None, Some(mm)))
+    let layers = options.layer_groups.then_some(d.layers.as_slice());
+    Ok(render_list(&list, Some(area), None, options.svg.background, None, Some(mm), layers))
 }
 
 /// Opacity for a transparent primitive, a transparent wipeout's mask included (none for an
@@ -189,7 +195,7 @@ pub fn export_list_with(
     polygon: Option<&[cadcraft_geom::Vec2]>,
     background: SvgBackground,
 ) -> String {
-    render_list(list, window, polygon, background, None, None).svg
+    render_list(list, window, polygon, background, None, None, None).svg
 }
 
 /// Write a plot. Pass millimetres per display-list unit when plotting with lineweights,
@@ -201,10 +207,48 @@ pub(crate) fn export_plot_list(
     background: SvgBackground,
     mm_per_unit: Option<f64>,
 ) -> String {
-    render_list(list, window, polygon, background, mm_per_unit, None).svg
+    render_list(list, window, polygon, background, mm_per_unit, None, None).svg
 }
 
-/// `true_size` is millimetres per display-list unit when the picture states its size.
+/// The primitives of `list` with those of one layer together ([`cadcraft_render::DisplayList::prim_layers`]),
+/// the layers in the order of their first primitive ([`render_list`] puts them in the order of the
+/// first that writes an element). A layer that isn't in the table counts as 0.
+fn by_layer<'a>(list: &cadcraft_render::DisplayList, layers: &'a [cadcraft_doc::Layer]) -> Vec<(&'a str, Vec<usize>)> {
+    let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
+    let mut places = std::collections::HashMap::new();
+    for i in 0..list.prims.len() {
+        let layer = list.prim_layers.get(i).and_then(|l| layers.get(*l as usize)).map_or("0", |l| l.name.as_str());
+        let place = *places.entry(layer).or_insert_with(|| {
+            groups.push((layer, Vec::new()));
+            groups.len() - 1
+        });
+        if let Some((_, prims)) = groups.get_mut(place) {
+            prims.push(i);
+        }
+    }
+    groups
+}
+
+/// Whether the primitives written in `order` have one that covers others (a fill, an image, a
+/// mask) on the other side of some of them than in the drawing. Letters don't count: they hide
+/// next to nothing, and nearly every drawing has them.
+fn covers_moved(list: &cadcraft_render::DisplayList, order: &[usize]) -> bool {
+    let letters: std::collections::HashSet<usize> = list.texts.iter().map(|t| t.prim as usize).collect();
+    let covers =
+        |i: usize| list.prims.get(i).is_some_and(|p| matches!(p.kind, Kind::Tris | Kind::Mask | Kind::Image { .. })) && !letters.contains(&i);
+    // One drawn later stands before it, or one drawn earlier after it.
+    let (mut latest, mut earliest) = (0, usize::MAX);
+    order.iter().any(|&i| {
+        latest = latest.max(i);
+        latest > i && covers(i)
+    }) || order.iter().rev().any(|&i| {
+        earliest = earliest.min(i);
+        earliest < i && covers(i)
+    })
+}
+
+/// `true_size` is millimetres per display-list unit when the picture states its size; `layers`
+/// is the drawing's layer table when each layer gets a group of its own.
 fn render_list(
     list: &cadcraft_render::DisplayList,
     window: Option<Bounds2>,
@@ -212,6 +256,7 @@ fn render_list(
     background: SvgBackground,
     mm_per_unit: Option<f64>,
     true_size: Option<f64>,
+    layers: Option<&[cadcraft_doc::Layer]>,
 ) -> Output {
     let window = window.filter(|w| !w.is_empty());
     let b = window.unwrap_or(list.bounds);
@@ -241,9 +286,11 @@ fn render_list(
     let dp = (3.0 - stroke.log10().floor()).clamp(6.0, 15.0) as usize;
     use craft_svg::write::{SvgWriter, num};
     let mut writer = SvgWriter::fragment();
-    writer
-        .root()
-        .attr("viewBox", format!("0 0 {} {}", num(vw, dp), num(vh, dp)))
+    let mut root = writer.root();
+    if layers.is_some() {
+        root = root.attr("xmlns:inkscape", "http://www.inkscape.org/namespaces/inkscape");
+    }
+    root.attr("viewBox", format!("0 0 {} {}", num(vw, dp), num(vh, dp)))
         .attr("width", true_size.map_or_else(|| "1600".to_owned(), |mm| format!("{}mm", num(vw * mm, 6))))
         .attr("height", true_size.map_or_else(|| format!("{:.0}", 1600.0 * (vh / vw)), |mm| format!("{}mm", num(vh * mm, 6))))
         .open();
@@ -266,101 +313,140 @@ fn render_list(
     // wipeout's white mask alone leaves the page looking blank, so masks don't count either.
     let mut geometry_bytes = 0;
     let mut pictures = Pictures::default();
-    for p in &list.prims {
-        let before = writer.len();
-        let c = p.display_rgb(white).hex();
-        let op = opacity(p);
-        let pts = list.points(p);
-        let stroke_width = || {
-            // SVG cannot draw a zero-width stroke. Use a thin paper width for 0.00 mm
-            // when lineweights are enabled, independent of the viewBox or paper size.
-            const ZERO_LINEWEIGHT_MM: f64 = 0.01;
-            let paper_width = if p.lw == 0.0 { ZERO_LINEWEIGHT_MM } else { f64::from(p.lw) };
-            let width = mm_per_unit.filter(|mm| *mm > 0.0 && mm.is_finite()).map(|mm| paper_width / mm).filter(|w| *w > 0.0 && w.is_finite());
-            let Some(width) = width else { return num(stroke, dp).to_string() };
-            // Widths in plot units can be much smaller than the legacy hairline.
-            // Give them enough digits of their own, using SVG's exponent notation
-            // when fixed decimals would need more than the writer's precision cap.
-            let places = 6.0 - width.log10().floor();
-            if places > 15.0 { format!("{width:.6e}") } else { num(width, dp.max(places as usize)).to_string() }
-        };
-        match p.kind {
-            Kind::Polyline => {
-                let points = craft_svg::drawing_write::points(pts.iter().map(|q| [tx(q.x), ty(q.y)]), dp);
-                let mut tag = writer.tag("polyline").attr("fill", "none").attr("stroke", &c);
-                if let Some(op) = &op {
-                    tag = tag.attr("opacity", op);
-                }
-                tag.attr("stroke-width", stroke_width())
-                    .attr("stroke-linecap", "round")
-                    .attr("stroke-linejoin", "round")
-                    .attr("points", points)
-                    .empty();
-            }
-            Kind::Tris | Kind::Mask => {
-                let c = if p.kind == Kind::Mask { white.hex() } else { c };
-                let triangles = pts
-                    .chunks(3)
-                    .filter_map(|t| if let [a, b, c] = t { Some([[tx(a.x), ty(a.y)], [tx(b.x), ty(b.y)], [tx(c.x), ty(c.y)]]) } else { None });
-                let path = craft_svg::drawing_write::triangles(triangles, dp);
-                let mut tag = writer.tag("path").attr("fill", &c);
-                if let Some(op) = &op {
-                    tag = tag.attr("opacity", op);
-                }
-                tag.attr("d", path).empty();
-            }
-            Kind::Image { index } => {
-                if let Some(img) = list.images.get(index as usize) {
-                    pictures.draw(&mut writer, img, img.opacity(p.alpha()), |q| [tx(q.x), ty(q.y)], dp);
-                }
-            }
-            Kind::Point => {
-                if let Some(q) = pts.first() {
-                    let mut tag =
-                        writer.tag("circle").attr("cx", num(tx(q.x), dp)).attr("cy", num(ty(q.y), dp)).attr("r", num(stroke, dp)).attr("fill", &c);
+    // Without layer groups: everything as one run, in drawing order.
+    let groups = layers.map_or_else(|| vec![("0", (0..list.prims.len()).collect())], |layers| by_layer(list, layers));
+    // With layer groups: for each layer that wrote an element, its name, the primitives that wrote
+    // one and the elements, to be put in the order of the first element written.
+    let mut layered = Vec::new();
+    for (name, prims) in &groups {
+        // A layer's elements are written apart first: one with none, such as a construction line
+        // that misses the picture, gets no group.
+        let page = layers.is_some().then(|| std::mem::replace(&mut writer, SvgWriter::fragment()));
+        let mut drawn = Vec::new();
+        for (i, p) in prims.iter().filter_map(|i| Some((*i, list.prims.get(*i)?))) {
+            let before = writer.len();
+            let c = p.display_rgb(white).hex();
+            let op = opacity(p);
+            let pts = list.points(p);
+            let stroke_width = || {
+                // SVG cannot draw a zero-width stroke. Use a thin paper width for 0.00 mm
+                // when lineweights are enabled, independent of the viewBox or paper size.
+                const ZERO_LINEWEIGHT_MM: f64 = 0.01;
+                let paper_width = if p.lw == 0.0 { ZERO_LINEWEIGHT_MM } else { f64::from(p.lw) };
+                let width = mm_per_unit.filter(|mm| *mm > 0.0 && mm.is_finite()).map(|mm| paper_width / mm).filter(|w| *w > 0.0 && w.is_finite());
+                let Some(width) = width else { return num(stroke, dp).to_string() };
+                // Widths in plot units can be much smaller than the legacy hairline.
+                // Give them enough digits of their own, using SVG's exponent notation
+                // when fixed decimals would need more than the writer's precision cap.
+                let places = 6.0 - width.log10().floor();
+                if places > 15.0 { format!("{width:.6e}") } else { num(width, dp.max(places as usize)).to_string() }
+            };
+            match p.kind {
+                Kind::Polyline => {
+                    let points = craft_svg::drawing_write::points(pts.iter().map(|q| [tx(q.x), ty(q.y)]), dp);
+                    let mut tag = writer.tag("polyline").attr("fill", "none").attr("stroke", &c);
                     if let Some(op) = &op {
                         tag = tag.attr("opacity", op);
                     }
-                    tag.empty();
+                    tag.attr("stroke-width", stroke_width())
+                        .attr("stroke-linecap", "round")
+                        .attr("stroke-linejoin", "round")
+                        .attr("points", points)
+                        .empty();
                 }
-            }
-            Kind::Infinite { ray } => {
-                if let (Some(bp), Some(dir)) = (pts.first(), pts.get(1)) {
-                    // Cut the line to the picture, plus room for its stroke, in picture coordinates:
-                    // nothing is added to a far coordinate, so no sum can overflow (the writer
-                    // would write an infinity as 0), however large the picture is.
-                    let paper_width = if p.lw == 0.0 { 0.01 } else { f64::from(p.lw) };
-                    let width =
-                        mm_per_unit.filter(|mm| *mm > 0.0 && mm.is_finite()).map(|mm| paper_width / mm).filter(|w| w.is_finite()).unwrap_or(stroke);
-                    let margin = (vw.max(vh) * 0.05).max(2.0 * width).min(f64::MAX / 4.0);
-                    let base = Vec2::new(tx(bp.x), ty(bp.y));
-                    let (lo, hi) = (Vec2::new(-margin, -margin), Vec2::new((vw + margin).min(f64::MAX), (vh + margin).min(f64::MAX)));
-                    // A line with no finite part in the picture is not drawn.
-                    let Some((a, e)) = clip_infinite(base, Vec2::new(dir.x, -dir.y), lo, hi, ray) else { continue };
-                    let mut tag = writer
-                        .tag("line")
-                        .attr("x1", num(a.x, dp))
-                        .attr("y1", num(a.y, dp))
-                        .attr("x2", num(e.x, dp))
-                        .attr("y2", num(e.y, dp))
-                        .attr("stroke", &c);
+                Kind::Tris | Kind::Mask => {
+                    let c = if p.kind == Kind::Mask { white.hex() } else { c };
+                    let triangles = pts
+                        .chunks(3)
+                        .filter_map(|t| if let [a, b, c] = t { Some([[tx(a.x), ty(a.y)], [tx(b.x), ty(b.y)], [tx(c.x), ty(c.y)]]) } else { None });
+                    let path = craft_svg::drawing_write::triangles(triangles, dp);
+                    let mut tag = writer.tag("path").attr("fill", &c);
                     if let Some(op) = &op {
                         tag = tag.attr("opacity", op);
                     }
-                    tag.attr("stroke-width", stroke_width()).empty();
+                    tag.attr("d", path).empty();
+                }
+                Kind::Image { index } => {
+                    if let Some(img) = list.images.get(index as usize) {
+                        pictures.draw(&mut writer, img, img.opacity(p.alpha()), |q| [tx(q.x), ty(q.y)], dp);
+                    }
+                }
+                Kind::Point => {
+                    if let Some(q) = pts.first() {
+                        let mut tag = writer
+                            .tag("circle")
+                            .attr("cx", num(tx(q.x), dp))
+                            .attr("cy", num(ty(q.y), dp))
+                            .attr("r", num(stroke, dp))
+                            .attr("fill", &c);
+                        if let Some(op) = &op {
+                            tag = tag.attr("opacity", op);
+                        }
+                        tag.empty();
+                    }
+                }
+                Kind::Infinite { ray } => {
+                    if let (Some(bp), Some(dir)) = (pts.first(), pts.get(1)) {
+                        // Cut the line to the picture, plus room for its stroke, in picture coordinates:
+                        // nothing is added to a far coordinate, so no sum can overflow (the writer
+                        // would write an infinity as 0), however large the picture is.
+                        let paper_width = if p.lw == 0.0 { 0.01 } else { f64::from(p.lw) };
+                        let width = mm_per_unit
+                            .filter(|mm| *mm > 0.0 && mm.is_finite())
+                            .map(|mm| paper_width / mm)
+                            .filter(|w| w.is_finite())
+                            .unwrap_or(stroke);
+                        let margin = (vw.max(vh) * 0.05).max(2.0 * width).min(f64::MAX / 4.0);
+                        let base = Vec2::new(tx(bp.x), ty(bp.y));
+                        let (lo, hi) = (Vec2::new(-margin, -margin), Vec2::new((vw + margin).min(f64::MAX), (vh + margin).min(f64::MAX)));
+                        // A line with no finite part in the picture is not drawn.
+                        let Some((a, e)) = clip_infinite(base, Vec2::new(dir.x, -dir.y), lo, hi, ray) else { continue };
+                        let mut tag = writer
+                            .tag("line")
+                            .attr("x1", num(a.x, dp))
+                            .attr("y1", num(a.y, dp))
+                            .attr("x2", num(e.x, dp))
+                            .attr("y2", num(e.y, dp))
+                            .attr("stroke", &c);
+                        if let Some(op) = &op {
+                            tag = tag.attr("opacity", op);
+                        }
+                        tag.attr("stroke-width", stroke_width()).empty();
+                    }
                 }
             }
+            if layers.is_some() && writer.len() > before {
+                drawn.push(i);
+            }
+            if p.kind != Kind::Mask {
+                geometry_bytes += writer.len() - before;
+            }
         }
-        if p.kind != Kind::Mask {
-            geometry_bytes += writer.len() - before;
+        if let Some(page) = page {
+            let elements = std::mem::replace(&mut writer, page);
+            if !elements.is_empty() {
+                layered.push((*name, drawn, elements));
+            }
         }
+    }
+    // The groups in the order in which their layers first write an element, so that a layer whose
+    // first primitive writes nothing (a construction line off the picture) doesn't go first. A
+    // group's primitives are in drawing order, so the first of them is the layer's first.
+    layered.sort_by_key(|(_, drawn, _)| drawn.first().copied());
+    let mut drawn = Vec::new();
+    for (number, (name, prims, elements)) in layered.into_iter().enumerate() {
+        let tag = writer.tag("g").attr("id", format!("layer-{}", number + 1));
+        tag.attr("inkscape:groupmode", "layer").attr("inkscape:label", name).open();
+        writer.raw(elements.as_str());
+        writer.close();
+        drawn.extend(prims);
     }
     let has_geometry = geometry_bytes > 0;
     if clipped {
         writer.close();
     }
     writer.close();
-    Output { svg: writer.finish(), undashed: list.undashed, has_geometry }
+    Output { svg: writer.finish(), undashed: list.undashed, has_geometry, covers_moved: covers_moved(list, &drawn) }
 }
 
 /// The raster images written so far. The pixels of one drawn several times (through several
@@ -478,7 +564,15 @@ mod tests {
     }
 
     fn true_size(d: &Drawing, mm: f64) -> String {
-        render_true_size(d, &Space::Model, None, true, SvgBackground::Transparent, mm).unwrap().svg
+        render_true_size(
+            d,
+            &Space::Model,
+            None,
+            SvgLayerOptions { svg: SvgOptions { background: SvgBackground::Transparent, true_size: None }, ..SvgLayerOptions::default() },
+            mm,
+        )
+        .unwrap()
+        .svg
     }
 
     /// The numbers of the root's `width`, `height` (millimetres) and `viewBox` size.
@@ -511,7 +605,7 @@ mod tests {
 
     #[test]
     fn a_drawing_without_a_true_size_is_refused() {
-        let refused = |d: &Drawing, mm: f64| render_true_size(d, &Space::Model, None, true, SvgBackground::White, mm).is_err();
+        let refused = |d: &Drawing, mm: f64| render_true_size(d, &Space::Model, None, SvgLayerOptions::default(), mm).is_err();
         assert!(refused(&Drawing::new_metric(), 1.0), "empty");
         assert!(refused(&drawing(), 3e19), "ten parsecs");
         let line = |y: f64, x: f64| {
@@ -532,7 +626,7 @@ mod tests {
             d.linetypes.push(cadcraft_doc::Linetype::simple("PERFORATED", "", &[2.0, -1.0]));
             let line = EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(x, 0.0, 0.0) });
             d.add(&Space::Model, Common { linetype: "PERFORATED".into(), ..Common::default() }, line).unwrap();
-            render_true_size(&d, &Space::Model, None, true, SvgBackground::White, 1.0)
+            render_true_size(&d, &Space::Model, None, SvgLayerOptions::default(), 1.0)
         };
         assert!(export(100.0).is_ok());
         assert!(export(3e7).is_err());
@@ -613,5 +707,87 @@ mod tests {
         let line = EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(10.0, 5.0, 0.0) });
         d.add(&Space::Model, Common::default(), line).unwrap();
         assert!(render(&d, &Space::Model, None, true, SvgBackground::White).has_geometry);
+    }
+
+    /// A cutting program picks an operation by layer: each layer is one group, its objects in it
+    /// whatever the drawing order, block contents on layer 0 with their block reference (#2635).
+    #[test]
+    fn layer_groups_hold_each_layers_objects() {
+        let mut d = Drawing::new_metric();
+        let line = |x: f64| EntityKind::Line(Line { a: Vec3::new(x, 0.0, 0.0), b: Vec3::new(x, 50.0, 0.0) });
+        for name in ["Cut", "Fold"] {
+            d.layers.push(cadcraft_doc::Layer::new(name));
+        }
+        let on = |layer: &str| Common { layer: layer.into(), ..Common::default() };
+        for (x, layer) in [(0.0, "Cut"), (10.0, "Fold"), (20.0, "Cut"), (40.0, "0")] {
+            d.add(&Space::Model, on(layer), line(x)).unwrap();
+        }
+        let mut part = cadcraft_doc::Block::new("Part");
+        part.entities.push(cadcraft_doc::Entity::new(d.new_handle(), line(30.0)));
+        d.blocks.insert("Part".into(), std::sync::Arc::new(part));
+        let part = cadcraft_doc::Insert { block: "Part".into(), ..Default::default() };
+        d.add(&Space::Model, on("Cut"), EntityKind::Insert(part)).unwrap();
+        // Outside the picture: a layer that draws nothing gets no group.
+        let guide = cadcraft_doc::RayLine { base: Vec3::new(0.0, 1000.0, 0.0), dir: Vec3::new(1.0, 0.0, 0.0) };
+        d.add(&Space::Model, on("Guides"), EntityKind::XLine(guide)).unwrap();
+        let export = |layer_groups| {
+            let o = SvgLayerOptions { svg: SvgOptions { background: SvgBackground::Transparent, true_size: None }, layer_groups };
+            render_true_size(&d, &Space::Model, None, o, 1.0).unwrap().svg
+        };
+        let svg = export(true);
+        assert_eq!(svg.matches("<g ").count(), 3, "{svg}");
+        let back = crate::read(svg.as_bytes(), "parts.svg").unwrap();
+        let count = |name: &str| back.model.iter().filter(|e| e.common.layer == name).count();
+        assert_eq!((count("Cut"), count("Fold"), count("0")), (3, 1, 1), "{svg}");
+        assert!(!export(false).contains("<g "));
+    }
+
+    /// A fill that grouping puts over a line drawn on top of it is reported; one that keeps its
+    /// place among the other objects is not.
+    #[test]
+    fn layer_groups_tell_when_a_fill_changes_place() {
+        let moved = |order: &[&str]| {
+            let mut d = Drawing::new_metric();
+            for layer in order {
+                let kind = if *layer == "Fill" {
+                    EntityKind::Solid(cadcraft_doc::Solid {
+                        corners: [Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0), Vec3::new(0.0, 10.0, 0.0), Vec3::new(10.0, 10.0, 0.0)],
+                    })
+                } else if *layer == "outside" {
+                    EntityKind::XLine(cadcraft_doc::RayLine { base: Vec3::new(0.0, 1000.0, 0.0), dir: Vec3::new(1.0, 0.0, 0.0) })
+                } else {
+                    EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(20.0, 20.0, 0.0) })
+                };
+                let layer = if *layer == "outside" { "Cut" } else { layer };
+                d.add(&Space::Model, Common { layer: layer.into(), ..Common::default() }, kind).unwrap();
+            }
+            let o = SvgLayerOptions { layer_groups: true, ..SvgLayerOptions::default() };
+            render_true_size(&d, &Space::Model, None, o, 1.0).unwrap().covers_moved
+        };
+        assert!(moved(&["Cut", "Fill", "Cut"]), "over a line that crossed it");
+        assert!(moved(&["Fill", "Cut", "Fill"]), "under a line it covered");
+        assert!(!moved(&["Cut", "Fill"]));
+        assert!(!moved(&["Cut", "Fold", "Cut"]), "lines cover nothing");
+        assert!(!moved(&["Cut", "Fill", "outside"]), "a line outside the picture is not written");
+        assert!(!moved(&["outside", "Fill", "Cut"]), "the layer of a line not written does not go first");
+    }
+
+    /// The groups follow the first object written for each layer, not the first one drawn.
+    #[test]
+    fn layer_groups_start_with_the_first_object_written() {
+        let mut d = Drawing::new_metric();
+        for name in ["Cut", "Fill"] {
+            d.layers.push(cadcraft_doc::Layer::new(name));
+        }
+        let on = |layer: &str| Common { layer: layer.into(), ..Common::default() };
+        let outside = cadcraft_doc::RayLine { base: Vec3::new(0.0, 1000.0, 0.0), dir: Vec3::new(1.0, 0.0, 0.0) };
+        d.add(&Space::Model, on("Cut"), EntityKind::XLine(outside)).unwrap();
+        let corners = [Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0), Vec3::new(0.0, 10.0, 0.0), Vec3::new(10.0, 10.0, 0.0)];
+        d.add(&Space::Model, on("Fill"), EntityKind::Solid(cadcraft_doc::Solid { corners })).unwrap();
+        d.add(&Space::Model, on("Cut"), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(20.0, 20.0, 0.0) })).unwrap();
+        let o = SvgLayerOptions { layer_groups: true, ..SvgLayerOptions::default() };
+        let svg = render_true_size(&d, &Space::Model, None, o, 1.0).unwrap().svg;
+        let at = |label: &str| svg.find(&format!("inkscape:label=\"{label}\"")).unwrap_or_else(|| panic!("{label} in {svg}"));
+        assert!(at("Fill") < at("Cut"), "{svg}");
     }
 }

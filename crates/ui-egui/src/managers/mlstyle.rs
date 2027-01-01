@@ -7,6 +7,9 @@ use std::hash::{Hash, Hasher};
 use cadcraft_color::Color;
 use cadcraft_doc::{Drawing, MAX_MLINE_ELEMENTS, MLineCaps, MLineElement, MLineStyle, STANDARD_MLINE_STYLE};
 use cadcraft_engine::cmd::{mline_style_in_use, usable_mline_style_name};
+use craft::behavior::overlay::MinWidth;
+use craft::ui::contract::{Bind, Props as _, ShowContainer as _, Trigger};
+use craft::ui::popover::Popover;
 use egui::{RichText, vec2};
 use serde_json::{Map, Value, json};
 
@@ -26,6 +29,8 @@ struct State {
     after_ok: Option<String>,
     /// Why the last command or typed value was refused.
     error: Option<String>,
+    /// The field lost focus on a pointer press and refused the edit.
+    refused_on_press: bool,
     /// The drawing the pages were opened on ([`cadcraft_engine::DocState::uid`]).
     doc: u64,
 }
@@ -277,7 +282,7 @@ fn edit_page(ui: &mut egui::Ui, d: &Drawing, e: &mut Edit, st: &mut State, actio
                 .color(Tokens::get().text_dim),
         );
     }
-    ui.separator();
+    crate::dialogs::rule(ui);
     let mut typed: Typed = None;
     ui.add_enabled_ui(!e.in_use, |ui| {
         ui.horizontal_top(|ui| {
@@ -291,9 +296,10 @@ fn edit_page(ui: &mut egui::Ui, d: &Drawing, e: &mut Edit, st: &mut State, actio
             });
         });
     });
-    ui.separator();
+    crate::dialogs::rule(ui);
     // A click on OK also leaves the field being typed in: a value refused then keeps the page open.
-    let refused = matches!(typed, Some(Err(_)));
+    let refused = matches!(typed, Some(Err(_))) || st.refused_on_press;
+    st.refused_on_press = refused && ui.input(|i| i.pointer.primary_down());
     if let Some(r) = typed {
         st.error = r.err();
     }
@@ -442,12 +448,15 @@ fn color(ui: &mut egui::Ui, id: egui::Id, value: &mut Color, name: &str) {
     let swatch = RichText::new("■").color(egui::Color32::from_rgb(rgb.0, rgb.1, rgb.2));
     let r = ui.add(egui::Button::new((swatch, RichText::new(crate::i18n::t(&shown)))).min_size(vec2(90.0, 20.0)));
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), format!("{name}: {}", crate::i18n::t(&shown))));
-    egui::Popup::from_toggle_button_response(&r).id(id).width(300.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        if let Some(c) = crate::layers::color_palette(ui, id, *value, true) {
-            *value = c;
-            ui.close();
-        }
-    });
+    Popover::new(name.to_owned(), Bind::kept())
+        .id(id.with("popover"))
+        .overlay(|o| o.opened_by(&r, Trigger::Click).min_width(MinWidth::Points(300.0)))
+        .show(ui, |ui, cx| {
+            if let Some(c) = crate::layers::color_palette(ui, id, *value, true) {
+                *value = c;
+                cx.request_close();
+            }
+        });
 }
 
 fn fill(ui: &mut egui::Ui, style: &mut MLineStyle) {

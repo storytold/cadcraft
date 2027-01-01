@@ -290,3 +290,22 @@ fn hostile_undo_params_never_panic() {
     }
     assert!(getvar(&mut s, "UNDOMARKS").as_u64().unwrap() <= 1000);
 }
+
+/// Cross the real history limit with one group, so its first state would normally fall off.
+#[test]
+fn undo_takes_back_a_whole_group_longer_than_the_history_limit() {
+    let mut s = Session::new();
+    s.cmdline("point -1,0").unwrap();
+    s.cmdline("undo begin").unwrap();
+    for x in 0..cadcraft_engine::undoctl::MAX_UNDO + 100 {
+        s.execute("point", &json!({ "at": [x, 0] })).unwrap();
+    }
+    let count = s.doc().unwrap().model.len();
+    s.cmdline("undo end").unwrap();
+    s.cmdline("u").unwrap();
+    assert_eq!(s.doc().unwrap().model.len(), 1, "only the point before the group remains");
+    s.cmdline("redo").unwrap();
+    assert_eq!(s.doc().unwrap().model.len(), count);
+    s.cmdline("undo 2").unwrap();
+    assert!(s.doc().unwrap().model.is_empty());
+}

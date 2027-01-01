@@ -541,6 +541,26 @@ fn dimension_overrides() {
     assert_eq!(dim(&s, d).text, "<> TYP");
 }
 
+/// The prompt says which of the values given it didn't take.
+#[test]
+fn dimoverride_prompt_names_the_values_it_refuses() {
+    let mut s = Session::new();
+    let d = h(&s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [10, 0], "at": [5, 2] })).unwrap());
+    for (size, said) in [("-1", vec!["Ignored invalid value for: DIMASZ."]), ("3", vec![])] {
+        s.cmdline("dimoverride").unwrap();
+        for typed in ["dimasz", size, "DIMGAP", "1", ""] {
+            s.cmdline(typed).unwrap();
+        }
+        s.input(crate::Input::Pick(vec![d])).unwrap();
+        s.log.clear();
+        s.cmdline("").unwrap();
+        assert!(s.running.is_none());
+        assert_eq!(dim(&s, d).overrides.get("textGap"), Some(&json!(1.0)));
+        let ignored: Vec<&String> = s.log.iter().filter(|l| l.starts_with("Ignored")).collect();
+        assert_eq!(ignored, said, "{size}");
+    }
+}
+
 #[test]
 fn dimension_override_text_with_variables() {
     let mut s = Session::new();

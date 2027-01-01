@@ -11,10 +11,10 @@
 /// CADCraft as craft-update knows it, with its 128 px icon and accent colour: the update
 /// prompt shows both, and an AppImage's menu entry gets the icon.
 #[cfg(not(target_arch = "wasm32"))]
-pub const UPDATE_APP: craft_update::app::App = craft_update::app::App {
+pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
     icon_png: Some(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.cadcraft.png")),
     accent: Some([0x3e, 0xa6, 0xe8]),
-    ..craft_update::suite::CADCRAFT
+    ..craft::update::suite::CADCRAFT
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -372,6 +372,8 @@ pub struct CadApp {
     pub(crate) alt_tap: menus::AltTap,
     pub session: Session,
     pub ui: UiState,
+    /// The last command reported for each reserved Restore Interface chord, kept across history trimming.
+    last_restore_shortcut_notices: Vec<(egui::KeyboardShortcut, String)>,
     /// The interface's own preferences from the Options dialog ([`options`]).
     pub options: options::UiOptions,
     pub services: Services,
@@ -437,9 +439,9 @@ pub struct CadApp {
     /// The panel arrangement the dock shows and the panels' specs ([`docking::LiveDock`]).
     pub(crate) dock: docking::LiveDock,
     /// Who CADCraft is to the framework's dock and dialogs ([`framework`]).
-    framework_host: std::sync::Arc<craft_host::Host>,
+    framework_host: std::sync::Arc<craft::host::Host>,
     /// The framework dialogs CADCraft keeps open (the update dialogs), run after its own UI.
-    pub framework_dialogs: craft_ui::dialog::DialogHost,
+    pub framework_dialogs: craft::ui::dialog::DialogHost,
     /// One synthetic batch has been put into `RawInput` and is waiting for a real `App::ui` call.
     pub(crate) synthetic_injected: bool,
     /// The agent folders in force while input an agent queued (`ui.click`, `ui.key`, `ui.text`…)
@@ -576,6 +578,7 @@ impl CadApp {
             alt_tap: menus::AltTap::default(),
             session,
             ui: UiState::default(),
+            last_restore_shortcut_notices: Vec::new(),
             options: options::UiOptions::default(),
             services,
             file_providers: file_providers::Host::default(),
@@ -610,7 +613,7 @@ impl CadApp {
             restore_modifiers: None,
             dock: docking::LiveDock::default(),
             framework_host: framework::host(),
-            framework_dialogs: craft_ui::dialog::DialogHost::default(),
+            framework_dialogs: craft::ui::dialog::DialogHost::default(),
             synthetic_injected: false,
             agent_input_roots: None,
             ui_frames: 0,
@@ -834,7 +837,7 @@ impl CadApp {
             return r;
         }
         // The bars as the interface shows them now (a `ui.set` may have just changed one), and any
-        // MENUBAR or TOOLBAR request applied at once.
+        // MENUBAR, TOOLBAR or RESTOREINTERFACE request applied at once.
         self.sync_bars();
         let r = self.session.execute(id, &params).map_err(|error| match &error {
             cadcraft_engine::EngineError::BadParams { cmd, msg } if cmd == "area" && msg == "Too many hatch islands to measure the filled area." => {
@@ -870,7 +873,8 @@ impl CadApp {
 
     /// Change interface state fields by name (`ui.set` and the Options dialog's All settings tab):
     /// `patch` is merged into [`UiState`]'s JSON and the result must still be a valid state, or
-    /// nothing changes.
+    /// nothing changes. Shortcuts reserved for Restore Interface are dropped, with the same
+    /// command history notice as when loading preferences.
     pub fn set_ui_state(&mut self, patch: &serde_json::Map<String, Value>) -> Result<(), String> {
         let mut cur = serde_json::to_value(&self.ui).map_err(|e| e.to_string())?;
         if let Some(o) = cur.as_object_mut() {
@@ -879,9 +883,8 @@ impl CadApp {
             }
         }
         let mut u: UiState = serde_json::from_value(cur).map_err(|e| e.to_string())?;
-        // Shortcuts are checked as the preferences check them.
-        u.shortcuts = keys::from_prefs(&serde_json::json!(u.shortcuts));
         docking::validate(&u.docking).map_err(|e| e.to_string())?;
+        u.shortcuts = keys::load(self, &serde_json::json!(u.shortcuts));
         self.ui = u;
         Ok(())
     }
@@ -1063,9 +1066,13 @@ impl CadApp {
         Some(e)
     }
 
-    /// Apply a menu bar / tool bar change MENUBAR or TOOLBAR asked for, and report the bars shown.
+    /// Apply a menu bar / tool bar change MENUBAR, TOOLBAR or RESTOREINTERFACE asked for, and report
+    /// the bars shown.
     fn sync_bars(&mut self) {
         let b = std::mem::take(&mut self.session.bars_request);
+        if b.restore {
+            options::restore_layout(self);
+        }
         if let Some(on) = b.menubar {
             self.ui.in_window_menu = on;
         }
@@ -1117,7 +1124,9 @@ impl CadApp {
         prefs.to_string()
     }
 
-    /// Restore preferences saved by [`Self::prefs_json`]; unknown or malformed values are ignored.
+    /// Restore preferences saved by [`Self::prefs_json`]. Unknown or malformed values are ignored.
+    /// For each reserved Restore Interface chord, the command history names the first command
+    /// that would have kept it. Retries of the last reported binding for that chord are silent.
     pub fn load_prefs(&mut self, json: &str) {
         let Ok(v) = serde_json::from_str::<Value>(json) else { return };
         if let Some(patterns) = v["hatchPatterns"].as_object() {
@@ -1164,7 +1173,7 @@ impl CadApp {
             self.ui.last_pgp_dir = Some(dir.to_string());
         }
         if let Some(keys) = v.get("shortcuts").filter(|k| k.is_object()) {
-            self.ui.shortcuts = keys::from_prefs(keys);
+            self.ui.shortcuts = keys::load(self, keys);
         }
     }
 
@@ -1201,25 +1210,60 @@ impl CadApp {
         capture::cancel_all(self);
     }
 
-    /// A file dropped on the window. A PDF dropped while a drawing is shown is meant for that
-    /// drawing: the Import PDF window opens for it, as after PDFIMPORT's file picker. On the Start
-    /// page, and for every other file, it opens as [`Self::open_path`] opens it.
+    /// On a drawing, images start IMAGEATTACH and PDFs open Import PDF. On the Start page
+    /// and for other file types, use [`Self::open_path`]. `others`: more files came in the same drop
+    /// and are left out, even if the image is refused.
     #[cfg(not(target_arch = "wasm32"))]
-    fn open_dropped(&mut self, path: &Path) {
+    fn open_dropped(&mut self, ctx: &egui::Context, path: &Path, others: bool) {
         let pdf = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
-        if !pdf || self.session.docs.is_empty() || self.ui.start_tab {
+        let image = xrefs::is_image_file(path);
+        if !(pdf || image) {
             return self.open_path(path);
         }
-        // PDFIMPORT takes its path as text: a name that is not Unicode is refused as opening it is.
-        let Some(text) = path.to_str() else { return self.open_path(path) };
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let refused = |why: String| {
+            if others { tf!("{why} The other files were skipped.", why = why) } else { why }
+        };
+        let Some(text) = path.to_str() else {
+            if image {
+                return self.set_status(refused(tf!("{name} was not attached: its name is not valid Unicode.", name = name)));
+            }
+            return self.open_path(path);
+        };
         // One window at a time: another dialog, a prompt such as "Save changes?", a file dialog,
         // a dialog the running command waits on, or the options of a PDF dropped just before, stays.
-        let busy = self.ui.dialog.is_some() || self.shows_modal() || self.pending_pick.is_some();
-        if busy || canvas::command_dialog_up(self) {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let busy = self.ui.dialog.is_some() || self.shows_modal() || self.pending_pick.is_some() || canvas::command_dialog_up(self);
+        if image && (busy || self.framework_dialogs.shows_modal() || mtext_editor::editing(self).is_some() || line_editor::editing(self).is_some()) {
+            return self.set_status(refused(tf!("{name} was not attached: close the open window or text editor first.", name = name)));
+        }
+        // A waiting LISP routine would take the file name as its answer, or end with the command it
+        // started.
+        if image && self.session.lisp_running() {
+            return self.set_status(refused(tf!("{name} was not attached: finish the current prompt first.", name = name)));
+        }
+        if busy {
             return self.set_status(tf!("{name} was not imported: close the open window first.", name = name));
         }
-        exchange::import_pdf_window(self, text.to_string());
+        if image {
+            // As for any other command started: a paste still waiting for the clipboard is dropped.
+            if !self.paste.running {
+                self.paste.cancel();
+            }
+            let was_prompting = self.session.prompting();
+            match xrefs::attach_image(self, text, was_prompting) {
+                Err(why) => self.set_status(refused(why)),
+                Ok(()) => {
+                    ctx.memory_mut(|m| m.request_focus(framework::drawing_id()));
+                    if !self.session.current_prompt().is_some_and(|p| p.accept.point) {
+                        self.set_status(refused(tf!("{name} was not attached. Check the command history.", name = name)));
+                    } else if others {
+                        self.set_status(tf!("Only {name} is being attached. Drop the other files one at a time.", name = name));
+                    }
+                }
+            }
+        } else {
+            exchange::import_pdf_window(self, text.to_string());
+        }
     }
 
     /// Open the drawing at `path`. Natively the file is read on a worker thread while an
@@ -1393,6 +1437,11 @@ impl CadApp {
             if self.select_open_drawing(&path) {
                 if let Some(uid) = spare {
                     self.close_stand_in(uid);
+                }
+                // The user's own read can fail after an agent's opened the drawing (the file was
+                // deleted in between): the drawing stays, and the user is still told.
+                if let (false, Err(e)) = (unattended, outcome) {
+                    self.open_failed(e);
                 }
                 continue;
             }
@@ -1741,7 +1790,7 @@ impl CadApp {
         }
         // `will_rerun` is false on the settled (final) pass of a frame, whether the frame is
         // single-pass or the second pass after a layout discard; a pass that will run again is skipped.
-        if !craft_ui::runtime::frame::will_rerun(&ctx) {
+        if !craft::ui::runtime::frame::will_rerun(&ctx) {
             self.ui_frames = self.ui_frames.saturating_add(1);
             capture::issue(self, &ctx);
         }
@@ -1805,10 +1854,20 @@ impl CadApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let dropped = ctx.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
-            for file in dropped {
-                let path = file.path();
-                if !path.as_os_str().is_empty() {
-                    self.open_dropped(path);
+            let on_drawing = !self.session.docs.is_empty() && !self.ui.start_tab;
+            let mut paths: Vec<&Path> = dropped.iter().map(|file| file.path()).filter(|path| !path.as_os_str().is_empty()).collect();
+            // An image asks for its place on this drawing. Another file of the drop would end those
+            // prompts, cover them with a window or show another drawing, so the first image goes alone.
+            let image = paths.iter().copied().find(|path| on_drawing && xrefs::is_image_file(path));
+            let others = image.is_some() && paths.len() > 1;
+            if let Some(image) = image {
+                paths = vec![image];
+            }
+            for path in paths {
+                if on_drawing {
+                    self.open_dropped(ctx, path, others);
+                } else {
+                    self.open_path(path);
                 }
             }
         }
@@ -1869,13 +1928,13 @@ impl CadApp {
         updates_ui::show(self, ui.ctx());
         dialogs::show(self, ui.ctx());
         palettes::patterns::prompt_picker(self, ui.ctx());
-        closing::prompt(self, ui.ctx());
-        save_loss::prompt(self, ui.ctx());
-        save_changed::prompt(self, ui.ctx());
+        closing::prompt(self, ui);
+        save_loss::prompt(self, ui);
+        save_changed::prompt(self, ui);
         layout_template::prompt(self, ui.ctx());
         paste_special::prompt(self, ui.ctx());
         opening::failed_alert(self, ui.ctx());
-        autosave::show(self, ui.ctx());
+        autosave::show(self, ui);
         autosave::gpu_notice(self, ui.ctx());
         autosave::failure_notice(self, ui.ctx());
         self.run_framework_dialogs(ui);
@@ -2055,7 +2114,7 @@ mod tests {
         crate::framework::install_headless(&ctx);
         frame(&mut a, &ctx, None);
         assert_eq!(a.fonts_language, Some("en"));
-        assert!(craft_ui::fonts::on_demand_registered(&ctx).is_empty(), "no on-demand font before drawing non-Latin text");
+        assert!(craft::ui::fonts::on_demand_registered(&ctx).is_empty(), "no on-demand font before drawing non-Latin text");
         let installed_generation = a.fonts_generation;
         if let Some(d) = a.session.docs.first_mut() {
             let mut doc = (*d.doc).clone();
@@ -2066,11 +2125,11 @@ mod tests {
         }
         let name = "도면 레이어";
         let needs_on_demand = ctx.fonts_mut(|f| !f.has_glyphs(&theme::body(), name));
-        let has_hangul = craft_ui::fonts::FontCandidates::files(&craft_ui::fonts::SystemCandidates, "Hang", None).into_iter().any(|p| p.is_file());
+        let has_hangul = craft::ui::fonts::FontCandidates::files(&craft::ui::fonts::SystemCandidates, "Hang", None).into_iter().any(|p| p.is_file());
         if has_hangul {
             assert!(fonts_show(&mut a, &ctx, name), "the layer name shows its characters, not boxes");
             if needs_on_demand {
-                assert!(!craft_ui::fonts::on_demand_registered(&ctx).is_empty(), "drawing the Hangul layer name registers an on-demand font");
+                assert!(!craft::ui::fonts::on_demand_registered(&ctx).is_empty(), "drawing the Hangul layer name registers an on-demand font");
             }
             assert_eq!(a.fonts_generation, installed_generation, "the font stack is not installed again for a name");
         }
@@ -2246,7 +2305,7 @@ mod tests {
     /// same `logic` call included.
     #[test]
     fn an_agents_routine_is_confined_from_the_same_frame_on() {
-        use craft_automation::agents::{AgentLink, AgentSwitch, TOKEN_FILE};
+        use craft::automation::agents::{AgentLink, AgentSwitch, TOKEN_FILE};
         let dir = std::env::temp_dir().join(format!("cadcraft-lisp-same-frame-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let folder = dir.join("agents");
@@ -2263,7 +2322,7 @@ mod tests {
         let path = outside.to_string_lossy().replace('\\', "/");
         let text = format!("(progn (repeat 300000 (setq x 1)) (setq f (open \"{path}\" \"w\")) (if f (close f)) (prompt \"agent-routine-done\"))");
         let agent = std::thread::spawn(move || {
-            craft_automation::client::ControlClient::connect(([127, 0, 0, 1], port).into(), &token)
+            craft::automation::client::ControlClient::connect(([127, 0, 0, 1], port).into(), &token)
                 .map_err(|e| format!("{e:?}"))?
                 .call("cmdline.input", json!({"text": text}))
         });
@@ -2286,7 +2345,7 @@ mod tests {
     /// startup step outside the agent folders. The file it names is in the temp folder, outside them.
     #[test]
     fn an_agents_startup_function_is_held_to_the_agent_folders() {
-        use craft_automation::agents::{AgentLink, AgentSwitch, TOKEN_FILE};
+        use craft::automation::agents::{AgentLink, AgentSwitch, TOKEN_FILE};
         let dir = std::env::temp_dir().join(format!("cadcraft-lisp-startup-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let folder = dir.join("agents");
@@ -2309,7 +2368,7 @@ mod tests {
             "new\n(defun S::STARTUP () (setq f (open \"{path}\" \"r\")) (if f (progn (setq got (read-line f)) (close f))) (prompt \"agent-startup-done\"))\n"
         );
         let agent = std::thread::spawn(move || {
-            craft_automation::client::ControlClient::connect(([127, 0, 0, 1], port).into(), &token)
+            craft::automation::client::ControlClient::connect(([127, 0, 0, 1], port).into(), &token)
                 .map_err(|e| format!("{e:?}"))?
                 .call("cmdline.script", json!({"text": text}))
         });

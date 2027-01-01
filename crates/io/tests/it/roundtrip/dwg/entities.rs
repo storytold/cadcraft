@@ -111,7 +111,7 @@ fn text_alignment_with_points() {
     check(cases::coplanar_text_alignment());
 }
 #[test]
-#[ignore = "Confirmed change: missing justified TEXT align_pt becomes (0,0,elevation), moving text"]
+#[ignore = "DWG can't leave align_pt out: it is saved as the insertion point, and Aligned or Fit is refused (text_implicit_alignment.rs)"]
 fn text_alignment_without_points() {
     check(cases::text_alignment(false));
 }

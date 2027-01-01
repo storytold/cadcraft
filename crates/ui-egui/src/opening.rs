@@ -20,6 +20,11 @@ use std::time::{Duration, Instant};
 use cadcraft_engine::cmd::file::{ReadFile, read_file_with};
 use cadcraft_engine::doc::read_control::{ReadControl, ReadStage};
 use cadcraft_engine::file_access::{AutomationRoots, confine, current};
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Pad, Props, Show, ShowContainer};
+use craft::ui::display::{Progress, Spinner, StatusCard, Text};
+use craft::ui::layout_components::{Row, Stack};
+use craft::ui::style::{SurfaceKind, TypeRole};
 use egui::{RichText, vec2};
 
 use crate::CadApp;
@@ -247,52 +252,38 @@ fn stage_text(stage: ReadStage) -> &'static str {
     }
 }
 
-/// Where the card, or a cancel's notice, stands: in the middle of the window, above the rest.
-fn card_area() -> egui::Area {
-    egui::Area::new(egui::Id::unique("cc_opening")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-}
-
-/// The card's frame.
-fn card_frame() -> egui::Frame {
-    let t = Tokens::get();
-    egui::Frame::NONE.fill(t.panel).stroke(egui::Stroke::new(1.0, t.accent)).corner_radius(6.0).inner_margin(egui::Margin::symmetric(18, 12))
-}
-
-/// The card: a spinner, `label`, the `stage` line with a bar named by it when the stage has a
-/// `fraction`, and a Cancel button. `Some` when Cancel was pressed, with whether it had the
-/// keyboard.
+/// The card stays above the drawing without blocking commands. Cancel gives focus back to the
+/// drawing only when invoked by keyboard. The progress indicator is named by the current stage.
 fn card(ctx: &egui::Context, label: &str, stage: &str, fraction: Option<f32>) -> Option<bool> {
-    let t = Tokens::get();
     let mut pressed = None;
-    card_area().show(ctx, |ui| {
-        card_frame().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().color(t.accent));
-                ui.vertical(|ui| {
-                    ui.label(egui::RichText::new(label).color(t.text));
-                    let stage_line = ui.label(egui::RichText::new(stage).color(t.text));
-                    if let Some(f) = fraction {
-                        ui.add(egui::ProgressBar::new(f).desired_width(240.0)).labelled_by(stage_line.id);
+    egui::Area::new(egui::Id::unique("cc_opening")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(
+        ctx,
+        |ui| {
+            Stack::new().pad(Pad::Roomy).surface(SurfaceKind::Dialog).show(ui, |ui, _| {
+                Row::new().show(ui, |ui, _| {
+                    Spinner::new().show(ui);
+                    Stack::new().show(ui, |ui, _| {
+                        Text::new(label.to_owned()).show(ui);
+                        Text::new(stage.to_owned()).show(ui);
+                        if let Some(f) = fraction {
+                            Progress::new(f).label(stage.to_owned()).show(ui);
+                        }
+                    });
+                    let cancel = Button::new(crate::tl!("Cancel")).show(ui);
+                    if cancel.clicked() {
+                        pressed = Some(cancel.has_focus() && !cancel.hover.clicked);
                     }
                 });
-                let cancel = ui.button(crate::tl!("Cancel"));
-                pressed = cancel.clicked().then(|| cancel.has_focus());
             });
-        });
-    });
+        },
+    );
     pressed
 }
 
-/// A cancel's notice in the card's place, a polite live region: a screen reader says what became
-/// of the card. It takes no clicks.
+/// A hosted status card announces the result politely and takes no input.
 fn notice(ctx: &egui::Context, message: &str) {
-    let t = Tokens::get();
-    card_area().interactable(false).show(ctx, |ui| {
-        card_frame().show(ui, |ui| {
-            let shown = ui.label(egui::RichText::new(message).color(t.text));
-            ui.ctx().accesskit_node_builder(shown.id, |node| node.set_live(egui::accesskit::Live::Polite));
-        });
-    });
+    let mut ui = egui::Ui::new(ctx.clone(), egui::Id::unique("cc_open_cancelled"), egui::UiBuilder::new());
+    StatusCard::new(message.to_owned()).role(TypeRole::Body).show_over(&mut ui, ctx.content_rect(), egui::Align2::CENTER_CENTER);
 }
 
 /// Escape is the alert's while it is the top modal, read before anything is drawn: several of the
@@ -600,11 +591,10 @@ mod tests {
         let refused = "open: big.dxf: the drawing has more than 50000000 group codes";
         app.open_failed(refused);
         // Drawn in the order the app draws them.
-        let mut h = Harness::builder().with_size(vec2(800.0, 600.0)).build_ui_state(
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(800.0, 600.0)).build_ui_state(
             |ui, app: &mut CadApp| {
-                let ctx = ui.ctx().clone();
-                crate::closing::prompt(app, &ctx);
-                super::failed_alert(app, &ctx);
+                crate::closing::prompt(app, ui);
+                super::failed_alert(app, ui.ctx());
             },
             app,
         );
@@ -1096,10 +1086,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The Esc that closes a menu is the menu's, though egui closes the menu before the command
+    /// The Esc that closes a menu is the menu's, though Craft closes the menu before the command
     /// line reads the key: the open keeps going. The next Esc, the app's own, cancels it.
     #[test]
     fn the_escape_that_closes_a_menu_does_not_cancel_the_open() {
+        use craft::ui::runtime::overlay::{OpenFilter, any_open};
         use egui_kittest::kittest::Queryable;
         let dir = temp("esc-menu");
         let a = dir.join("a.dxf");
@@ -1110,10 +1101,10 @@ mod tests {
         h.run_steps(2);
         h.get_by_label(crate::i18n::menu("File")).click();
         h.run_steps(2);
-        assert!(egui::Popup::is_any_open(&h.ctx), "the File menu is open");
+        assert!(any_open(&h.ctx, OpenFilter::Keys), "the File menu is open");
         h.key_press(egui::Key::Escape);
         h.run_steps(2);
-        assert!(!egui::Popup::is_any_open(&h.ctx), "the Esc closed the menu");
+        assert!(!any_open(&h.ctx, OpenFilter::Keys), "the Esc closed the menu");
         assert!(h.state().opening.busy(), "the menu's Esc left the open running");
         h.key_press(egui::Key::Escape);
         h.run_steps(2);
@@ -1122,12 +1113,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The Esc that leaves a text field is the field's, though egui takes the focus away before the
+    /// The Esc that leaves a text field is the field's, though Craft takes the focus away before the
     /// command line reads the key: the open keeps going, over a drawing and on the Start page. The
     /// next Esc cancels it, with the dialog still up (Find leaves Esc to the drawing).
     #[test]
     fn the_escape_that_leaves_a_text_field_does_not_cancel_the_open() {
-        use egui_kittest::kittest::Queryable;
+        use egui_kittest::kittest::{NodeT, Queryable, by};
         for start_page in [false, true] {
             esc_leaves_a_text_field(start_page);
         }
@@ -1140,7 +1131,10 @@ mod tests {
             app.opening.start_with(&a, slow);
             let mut h = app_harness(app);
             h.run_steps(2);
-            h.get_all_by_role(egui::accesskit::Role::TextInput).next().expect("the Find field").focus();
+            h.get_all(by().role(egui::accesskit::Role::TextInput).label(crate::tl!("Find what:")))
+                .find(|node| !node.accesskit_node().is_hidden())
+                .expect("the Find field")
+                .focus();
             h.run_steps(2);
             assert!(h.ctx.memory(|m| m.focused().is_some()), "the field has the keyboard");
             h.key_press(egui::Key::Escape);
@@ -1161,7 +1155,7 @@ mod tests {
         use egui_kittest::Harness;
         use egui_kittest::kittest::{NodeT, Queryable};
         let stage = "Reading objects 25 %";
-        let mut h = Harness::builder().with_size(egui::vec2(600., 300.)).build_ui(|ui| {
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(600., 300.)).build_ui(|ui| {
             let _ = super::card(ui.ctx(), "Opening a.dxf... 1 s", stage, Some(0.25));
         });
         h.run_steps(2);
@@ -1189,8 +1183,10 @@ mod tests {
         assert!(h.ctx.memory(|m| m.has_focus(crate::framework::drawing_id())), "the drawing has the keyboard");
         let status = h.state().status.clone().unwrap_or_default().0;
         assert!(status.contains("a.dxf"), "{status}");
-        let said = h.get_by_label(&status);
-        assert_eq!(said.accesskit_node().live(), egui::accesskit::Live::Polite, "announced");
+        // The status bar also shows this message. Only the card should announce it.
+        let announcements: Vec<_> =
+            h.get_all_by_label(&status).map(|node| node.accesskit_node().live()).filter(|live| *live != egui::accesskit::Live::Off).collect();
+        assert_eq!(announcements, [egui::accesskit::Live::Polite], "announced once");
         assert_eq!(seen(&a), Some(true));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1225,7 +1221,7 @@ mod tests {
     #[test]
     fn the_cards_cancel_button_reports_the_press() {
         use egui_kittest::{Harness, kittest::Queryable};
-        let mut h = Harness::builder().with_size(egui::vec2(600., 300.)).build_ui_state(
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(600., 300.)).build_ui_state(
             |ui, pressed: &mut Option<bool>| {
                 if let Some(had_keyboard) = super::card(ui.ctx(), "Opening a.dxf... 1 s", "Reading objects 25 %", Some(0.25)) {
                     *pressed = Some(had_keyboard);
