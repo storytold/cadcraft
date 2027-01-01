@@ -36,6 +36,7 @@ mod find_window;
 mod flatpak_updates;
 mod gpu_origin_stability;
 mod gpu_viewport_stencil;
+mod grip_hover_lengths;
 mod hatch_ok_hint;
 mod hidden_command_line;
 mod hidden_object_grips;

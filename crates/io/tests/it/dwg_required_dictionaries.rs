@@ -86,6 +86,94 @@ fn an_ac1018_dwg_gets_the_variable_dictionary_autocad_always_writes() {
     assert_eq!(back.model.len(), 1);
 }
 
+/// #3972: a drawing with a table style of its own keeps its variables on the way to a DWG, both
+/// through a DXF CADCraft saved and from a DWG by way of one.
+#[test]
+fn a_current_table_style_keeps_the_other_variables_on_the_way_to_a_dwg() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut d = rectangle();
+    d.table_styles.push(cadcraft_doc::TableStyle { name: "Doors".into(), ..Default::default() });
+    d.mleader_styles.push(cadcraft_doc::MLeaderStyle { name: "Callout".into(), ..Default::default() });
+    for (name, value) in [("CTABLESTYLE", "Doors"), ("CMLEADERSTYLE", "Callout"), ("CANNOSCALE", "1:2")] {
+        d.header.set_str(name, value);
+    }
+    d.header.set_i64("DIMASSOC", 1);
+    d.header.set_i64("HIDETEXT", 0);
+    let dwg = |d: &Drawing| cadcraft_io::write(d, "t.dwg").expect("save DWG");
+    let through_dxf = |d: &Drawing| cadcraft_io::read_dxf(cadcraft_io::write_dxf(d).as_bytes()).expect("reopen DXF");
+    let variables = |doc: &acadrust::CadDocument| {
+        let mut v = variable_dictionary(doc).expect("variable dictionary");
+        v.sort();
+        v
+    };
+
+    // Saved as DXF, reopened and saved as DWG, the drawing gets what a direct DWG save gets. A
+    // direct save doesn't put CANNOSCALE, CMLEADERSTYLE or HIDETEXT of a new drawing in the
+    // variable dictionary; CADCraft has its own record for the multileader style.
+    let direct = dwg(&d);
+    let by_dxf = dwg(&through_dxf(&d));
+    assert_eq!(variables(&read_dwg(&by_dxf)), variables(&read_dwg(&direct)));
+    let read = |b: &[u8]| {
+        let d = cadcraft_io::read(b, "t.dwg").expect("open");
+        ["CTABLESTYLE", "CMLEADERSTYLE", "CANNOSCALE", "DIMASSOC", "HIDETEXT"].map(|name| d.header.get(name).cloned())
+    };
+    // DIMASSOC too is compared with the direct save, not with the 1 set above: a DWG read back by
+    // CADCraft gives 2 (#2978, open), because $DIMASSOC doesn't survive the conversion to DXF.
+    // The file itself has the 1, in the dictionary.
+    assert_eq!(read(&by_dxf), read(&direct));
+    assert_eq!(value(&variables(&read_dwg(&by_dxf)), "DIMASSOC"), Some("1"));
+    let reopened = cadcraft_io::read(&by_dxf, "t.dwg").expect("open");
+    assert_eq!(reopened.header.str("CTABLESTYLE", ""), "Doors");
+    assert_eq!(reopened.header.str("CMLEADERSTYLE", ""), "Callout");
+    assert_eq!(reopened.header.str("CANNOSCALE", ""), "1:1");
+
+    // A DWG with every variable changed, opened, saved as DXF, reopened and saved as DWG again.
+    let mut source = read_dwg(&direct);
+    let changed = [("CANNOSCALE", "1:2"), ("CMLEADERSTYLE", "Callout"), ("HIDETEXT", "0"), ("LAYEREVAL", "1"), ("LAYERNOTIFY", "1")];
+    for (name, value) in changed {
+        assert!(source.set_drawing_variable(name, value), "{name}");
+    }
+    let source = acadrust::DwgWriter::write_to_vec(&source).expect("write the source DWG");
+    let opened = cadcraft_io::read(&source, "t.dwg").expect("open");
+    let again = dwg(&through_dxf(&opened));
+    assert_eq!(variables(&read_dwg(&again)), variables(&read_dwg(&source)));
+}
+
+#[test]
+fn a_lone_table_style_dictionary_keeps_its_xdata_in_dwg() {
+    use acadrust::{objects::ObjectType, xdata::XDataValue};
+
+    cadcraft_io::dwg_worker::allow_in_process();
+    // Synthetic DXF with xdata on each object separately and on both together.
+    let dictionary_xdata = "1001\nTEST_APP\n1000\nDictionary data\n";
+    let variable_xdata = "1001\nTEST_APP\n1000\nVariable data\n";
+    for (dict_data, var_data) in [(dictionary_xdata, ""), ("", variable_xdata), (dictionary_xdata, variable_xdata)] {
+        let source = format!(
+            "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
+             0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n5\n10\n330\n0\n100\nAcDbDictionary\n281\n1\n3\nAcDbVariableDictionary\n350\n12\n\
+             0\nDICTIONARY\n5\n12\n330\n10\n100\nAcDbDictionary\n281\n1\n3\nCTABLESTYLE\n350\n13\n{dict_data}\
+             0\nDICTIONARYVAR\n5\n13\n330\n12\n100\nDictionaryVariables\n280\n0\n1\nStandard\n{var_data}\
+             0\nENDSEC\n0\nEOF\n"
+        );
+        let drawing = cadcraft_io::read_dxf(source.as_bytes()).expect("open the DXF");
+        for version in [Version::R2004, Version::R2018] {
+            let dwg = write_with(&drawing, "table.dwg", &SaveOptions { version: Some(version), binary: false }).expect("save the DWG");
+            let doc = read_dwg(&dwg);
+            let Some(ObjectType::Dictionary(root)) = doc.objects.get(&doc.header.named_objects_dict_handle) else {
+                panic!("the DWG has a named object dictionary");
+            };
+            let dictionary = root.get("AcDbVariableDictionary").expect("the DWG has a variable dictionary");
+            let Some(ObjectType::Dictionary(vars)) = doc.objects.get(&dictionary) else { panic!("the dictionary entry resolves") };
+            let variable = vars.get("CTABLESTYLE").expect("the DWG keeps the table style variable");
+            for (handle, input, payload) in [(dictionary, dict_data, "Dictionary data"), (variable, var_data, "Variable data")] {
+                let expected = (!input.is_empty()).then(|| vec![XDataValue::String(payload.into())]);
+                let saved = doc.object_xdata(handle).and_then(|d| d.get_record("TEST_APP")).map(|r| &r.values);
+                assert_eq!(saved, expected.as_ref(), "{version:?}: {payload}");
+            }
+        }
+    }
+}
+
 /// The dictionary must carry the drawing's own `$DIMASSOC` and `$HIDETEXT`, not AutoCAD's
 /// defaults: a drawing that turned text hiding off or stores dimensions non-associatively keeps
 /// those settings for every consumer that reads them from the dictionary.
