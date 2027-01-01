@@ -39,6 +39,8 @@ pub(crate) struct After {
     failed: bool,
     /// How many saves were asked for, those that only wait included.
     asked: u64,
+    /// Why the last one asked for failed at once.
+    refused: Option<String>,
 }
 
 /// Whether `name`, as typed or as a menu has it, is QSAVE.
@@ -57,6 +59,7 @@ impl CadApp {
         self.after_save.asked += 1;
         self.sync_bars();
         let r = self.session.save_behind(id, params).map_err(|e| e.to_string());
+        self.after_save.refused = r.as_ref().err().cloned();
         self.sync_bars();
         self.say_saving();
         r
@@ -80,6 +83,7 @@ impl CadApp {
             return false;
         }
         self.after_save.asked += 1;
+        self.after_save.refused = None;
         if !self.session.saving_has_all()
             && let Ok(uid) = self.session.state().map(|st| st.uid)
         {
@@ -239,18 +243,18 @@ impl CadApp {
         self.user_save_now(false)
     }
 
-    /// How many saves were asked for, to tell afterwards whether a typed line asked for one.
+    /// How many saves were asked for, to tell afterwards whether a request asked for one.
     pub(crate) fn saves_asked(&self) -> u64 {
         self.after_save.asked
     }
 
-    /// If a typed line asked for a save since `before` ([`Self::saves_asked`]), wait until the file
+    /// If a request over the control channel asked for a save since `before` ([`Self::saves_asked`]), wait until the file
     /// is there, for a caller that reads it next. The error of a save that failed.
-    pub(crate) fn finish_typed_save(&mut self, before: u64) -> Option<String> {
+    pub(crate) fn finish_user_save(&mut self, before: u64) -> Option<String> {
         if self.saves_asked() == before {
             return None;
         }
-        let mut error = None;
+        let mut error = self.after_save.refused.take();
         loop {
             if let Some(r) = self.wait_for_save() {
                 error = r.err();
