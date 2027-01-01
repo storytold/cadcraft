@@ -534,22 +534,28 @@ fn too_large(a: f64, per: f64) -> Option<&'static str> {
     }
 }
 
-/// Area of what a hatch fills, as drawn, and the length of its loops; `None` when comparing every
-/// loop with every other would take more than `max_work` (loops × vertices).
+const HATCH_AREA_LIMIT: &str = "Too many hatch islands to measure the filled area.";
+
+/// Area of what a hatch fills according to its island style, and the length of its loops.
+/// Returns `None` when comparing the loops would exceed `max_work` (loops × vertices) or
+/// when the arcs needed to apply the island style cannot be resolved within the point budget.
 pub fn hatch_area(h: &cadcraft_doc::Hatch, max_work: usize) -> Option<(f64, f64)> {
     // Odd parity, as drawn: a loop nested inside an odd number of other loops is an unfilled
     // island. The loops the fill keeps (a repeated loop once; an outer loop and an island
     // that are the same boundary cancel), each measured exactly with its arcs.
-    let kept = cadcraft_render::hatch_fill_loop_indices(h, 1e-3);
+    let (kept, styled) = super::hatch::area_loops(h, 1e-3)?;
     let vertices: usize = kept.iter().map(|(_, l)| l.len()).sum();
     if kept.len().saturating_mul(vertices) > max_work {
         return None;
     }
-    let geoms: Vec<Polyline> =
-        kept.iter().filter_map(|(i, _)| h.loops.get(*i)).map(|l| Polyline { vertices: l.vertices.clone(), closed: true }).collect();
-    let polys: Vec<Vec<Vec2>> = kept.into_iter().map(|(_, p)| p).collect();
-    // Nested as the fill nests them: loops may share an edge.
-    let depths = cadcraft_render::hatch_nesting_depths(&polys.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    // Keep depths paired with their boundaries when the renderer left the style unapplied.
+    let depths = cadcraft_render::hatch_nesting_depths(&kept.iter().map(|(_, p)| p.as_slice()).collect::<Vec<_>>());
+    let (geoms, depths): (Vec<Polyline>, Vec<_>) = kept
+        .into_iter()
+        .zip(depths)
+        .filter(|(_, depth)| styled || *depth == 0 || (h.style == 1 && *depth == 1))
+        .filter_map(|((i, _), depth)| h.loops.get(i).map(|l| (Polyline { vertices: l.vertices.clone(), closed: true }, depth)))
+        .unzip();
     let nested = |areas: &[f64]| -> f64 { areas.iter().zip(&depths).map(|(a, depth)| if depth % 2 == 0 { *a } else { -a }).sum() };
     let by_nesting = nested(&geoms.iter().map(|g| g.area().abs()).collect::<Vec<_>>());
     let perimeter = geoms.iter().map(Polyline::len).sum();
@@ -589,7 +595,7 @@ pub(super) fn object_area(s: &Session, h: Handle) -> Result<(f64, f64)> {
             // fall short as the ellipse flattens: 0.3% on a 100:1 one).
             (cadcraft_geom::PI * a * b, arc.arc_length_from(0.0, cadcraft_geom::TAU))
         }
-        EntityKind::Hatch(hh) => hatch_area(hh, usize::MAX).ok_or_else(|| bad("area", "object has no area"))?,
+        EntityKind::Hatch(hh) => hatch_area(hh, usize::MAX).ok_or_else(|| bad("area", HATCH_AREA_LIMIT))?,
         EntityKind::Region(r) => (r.area(), r.perimeter()),
         // Like an open polyline: the area closed by the chord, the perimeter its own length.
         EntityKind::Spline(sp) if sp.is_valid() => {
@@ -951,6 +957,8 @@ mod count;
 #[derive(Default)]
 pub(super) struct DistM {
     first: Option<Vec2>,
+    /// The Z the first point was given with ([`Session::point_z`]).
+    first_z: f64,
     first_source: Option<crate::snap::ViewportPoint>,
     /// Multiple points: the points so far, the first included.
     multi: Option<Vec<Vec2>>,
@@ -1109,6 +1117,7 @@ impl Interactive for DistM {
         match (self.first, i) {
             (None, Input::Point(p)) => {
                 self.first = Some(p);
+                self.first_z = s.point_z();
                 self.first_source = s.picked_viewport;
                 Ok(Step::Continue)
             }
@@ -1122,6 +1131,7 @@ impl Interactive for DistM {
                 if !(b - a).len().is_finite() {
                     // The first point stays LASTPOINT, as after a measurement.
                     s.last_point = first;
+                    s.last_point_z = (first, self.first_z);
                     return Err(bad("dist", "the distance is too large"));
                 }
                 let t = dist_text(s, (b - a).len(), dist_delta(s, a, b));
@@ -1131,6 +1141,7 @@ impl Interactive for DistM {
                 // As in AutoCAD, the second point doesn't become LASTPOINT: the first stays.
                 s.distance = (b - a).len();
                 s.last_point = first;
+                s.last_point_z = (first, self.first_z);
                 Ok(Step::Done)
             }
             (Some(a), Input::Keyword(k)) if k == "Multiple points" => {
@@ -1319,6 +1330,7 @@ impl AreaM {
                                 break;
                             }
                         }
+                        Err(crate::EngineError::BadParams { msg, .. }) if msg == HATCH_AREA_LIMIT => s.echo(msg),
                         Err(_) => s.echo("The selected object has no area."),
                     }
                 }

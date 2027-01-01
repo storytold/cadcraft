@@ -178,7 +178,7 @@ fn the_dimensions_and_all_settings_tabs_render() {
     assert_eq!(a.ui.dialog.as_deref(), Some("options:dimensions"));
     a.ui.dialog = Some("options:advanced".into());
     let text = render(&mut a, &ctx);
-    for want in ["All settings", "APERTURE", "AUTOSNAP", "Filter", "Edit as JSON"] {
+    for want in ["All settings", "AI Agents", "APERTURE", "AUTOSNAP", "Filter", "Edit as JSON", "Close"] {
         assert!(text.contains(want), "{want}: {text}");
     }
 }
@@ -363,6 +363,7 @@ fn all_settings_apply_keeps_errors_from_either_kind_of_edit() {
         frame(&mut a, Vec::new());
         frame(&mut a, Vec::new());
         let shapes = frame(&mut a, Vec::new());
+        assert!(painted_text(&shapes).contains("AI Agents"), "the last tab still fits after filtering");
         if let Some(error) = error {
             assert!(painted_text(&shapes).contains(&error), "the error is painted in the tab");
         }

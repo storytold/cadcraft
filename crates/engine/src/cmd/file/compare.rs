@@ -681,7 +681,7 @@ impl Interactive for CompareM {
         "COMPARE"
     }
     fn prompt(&self, _s: &Session) -> Prompt {
-        Prompt::new("Enter the drawing to compare with (an open drawing's name or a file path)", Accept::TEXT)
+        Prompt::new("Enter the drawing to compare with (an open drawing's name or a file path)", Accept::TEXT).quoted_name()
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         let Input::Text(t) = i else { return Ok(Step::Done) };

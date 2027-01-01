@@ -270,7 +270,7 @@ impl Interactive for Recover {
     }
 
     fn prompt(&self, _s: &Session) -> Prompt {
-        Prompt::new("Enter name of drawing file to recover", Accept::TEXT)
+        Prompt::new("Enter name of drawing file to recover", Accept::TEXT).quoted_name()
     }
 
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
