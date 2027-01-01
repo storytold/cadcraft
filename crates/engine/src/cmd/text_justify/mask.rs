@@ -131,6 +131,18 @@ fn touching(mut boxes: Vec<Bounds2>, all: impl Iterator<Item = (Handle, Bounds2)
     .collect()
 }
 
+/// The most boxes [`shown_at`] works out at other scales for one command.
+const MAX_OTHER_SCALES: usize = 20_000;
+
+/// Where the text `e` is drawn in `view` and at each of its annotation scales: it shows there once
+/// the scale is changed. None when that would take more than the `left` boxes.
+fn shown_at(d: &Drawing, view: Option<f64>, e: &Entity, left: &mut usize) -> Option<Vec<Bounds2>> {
+    let scales: Vec<f64> = e.common.anno_scales.iter().filter(|s| s.is_valid()).map(|s| s.factor()).collect();
+    *left = left.checked_sub(scales.len())?;
+    let views = std::iter::once(view).chain(scales.into_iter().map(Some));
+    Some(views.filter_map(|v| TextBox::of(d, v, e)).map(|b| Bounds2::from_points(corners(&b, 0.0))).collect())
+}
+
 /// What TEXTMASK did.
 struct Done {
     masks: Vec<Handle>,
@@ -178,9 +190,16 @@ fn apply(s: &mut Session, hs: Vec<Handle>, o: &MaskOptions) -> Result<Done> {
     // The texts masked before that a new mask would hide. The others keep their place, and with it
     // what was drawn over them since.
     let now: HashSet<Handle> = items.iter().map(|i| i.text).collect();
-    let before = had.keys().filter(|h| !now.contains(h)).filter_map(|h| d.entity(*h));
-    let hidden =
-        touching(covered, before.filter_map(|e| TextBox::of(d, s.anno_view(), e).map(|b| (e.handle, Bounds2::from_points(corners(&b, 0.0))))));
+    let (mut boxes, mut unknown, mut left) = (Vec::new(), Vec::new(), MAX_OTHER_SCALES);
+    for e in had.keys().filter(|h| !now.contains(h)).filter_map(|h| d.entity(*h)) {
+        match shown_at(d, s.anno_view(), e, &mut left) {
+            Some(at) => boxes.extend(at.into_iter().map(|b| (e.handle, b))),
+            None => unknown.push(e.handle),
+        }
+    }
+    let mut hidden = touching(covered, boxes.into_iter());
+    // Rather moved than lost behind a mask.
+    hidden.extend(unknown);
     groups::room_for(d, items.iter().filter(|i| !had.contains_key(&i.text)).count(), "textmask")?;
 
     let d = s.doc_mut()?;

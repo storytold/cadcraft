@@ -163,6 +163,39 @@ fn a_new_mask_moves_only_the_masked_texts_it_touches() {
     }
 }
 
+/// A text that shows only at another annotation scale, or is larger there, is not found behind a
+/// mask when that scale is chosen again.
+#[test]
+fn a_new_mask_does_not_cover_a_masked_text_at_its_other_scales() {
+    let mut s = session();
+    for (name, value) in [("ANNOALLVISIBLE", 0), ("ANNOAUTOSCALE", 0)] {
+        s.execute("setvar", &json!({"name": name, "value": value})).unwrap();
+    }
+    let small = doc(&s).current_anno_scale();
+    s.execute("setvar", &json!({"name": "CANNOSCALE", "value": "1:10"})).unwrap();
+    let large = doc(&s).current_anno_scale();
+    assert!(large.factor() > small.factor() * 5.0, "{small:?} {large:?}");
+
+    let (hidden, grows, far) = (text(&mut s, 0.0, "A"), text(&mut s, 40.0, "BBBB"), text(&mut s, 900.0, "C"));
+    change(&mut s, hidden, |e| e.common.anno_scales = vec![small.clone()]);
+    change(&mut s, grows, |e| e.common.anno_scales = vec![small.clone(), large.clone()]);
+    change(&mut s, far, |e| e.common.anno_scales = vec![small.clone(), large]);
+    s.execute("setvar", &json!({"name": "CANNOSCALE", "value": small.name})).unwrap();
+    mask(&mut s, &[hidden, grows, far], json!({}));
+
+    // Beside `grows` as it is now, and under it at the larger scale.
+    let beside = text(&mut s, 50.0, "D");
+    let new = mask(&mut s, &[beside], json!({}))[0];
+    let at = |s: &Session, h: Handle| order(doc(s)).iter().position(|o| *o == h);
+    assert!(at(&s, grows) > at(&s, new), "it is larger at its other scale");
+    assert!(at(&s, far) < at(&s, new), "out of reach at both scales");
+
+    s.execute("setvar", &json!({"name": "CANNOSCALE", "value": "1:10"})).unwrap();
+    let over = text(&mut s, 0.5, "E");
+    let new = mask(&mut s, &[over], json!({}))[0];
+    assert!(at(&s, hidden) > at(&s, new), "it does not show at this scale");
+}
+
 #[test]
 fn textunmask_takes_away_the_masks_and_the_groups_made_for_them() {
     let mut s = session();
