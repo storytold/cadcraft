@@ -477,10 +477,8 @@ fn a_small_move_keeps_a_line_under_a_large_translation_with_its_frame() {
     }
 }
 
-/// The graphics' own matrices leave no room for the move around the one that can't take it: the object stays as
-/// it was, its frame too, as an edit that would leave the range of numbers leaves it.
-#[test]
-fn a_move_that_cannot_be_kept_in_the_graphics_leaves_the_frame_where_it_was() {
+/// An OLE object whose graphics' own matrices leave no room for a move around the one that can't take it.
+fn kept_by_its_graphics() -> (Session, String) {
     let big = 2f64.powi(53);
     let ((matrix, line), (identity, pop)) = (matrix_and_line(big, big), (matrix_and_line(0.0, 0.0).0, graphics_chunk(31, &[])));
     // The decoder holds 64 matrices at most.
@@ -489,10 +487,44 @@ fn a_move_that_cannot_be_kept_in_the_graphics_leaves_the_frame_where_it_was() {
     let h = d.model.iter().next().unwrap().handle.hex();
     let mut s = Session::empty();
     s.open_drawing(d, "ole.dxf", None);
+    (s, h)
+}
+
+/// The object stays as it was, its frame too, as an edit that would leave the range of numbers leaves it.
+#[test]
+fn a_move_that_cannot_be_kept_in_the_graphics_leaves_the_frame_where_it_was() {
+    let (mut s, h) = kept_by_its_graphics();
     let before = frame_and_line(s.doc().unwrap());
     assert_eq!(before.1, ((0.0, 0.0), (4.0, 0.0)));
     s.execute("move", &json!({ "handles": [h], "delta": [1, 0] })).unwrap();
     assert_eq!(frame_and_line(s.doc().unwrap()), before);
+}
+
+/// The xdata of an object that stays where it was stays with it, in place, in a copy and pasted elsewhere.
+#[test]
+fn the_xdata_of_a_frame_kept_by_its_graphics_stays_with_it() {
+    let tag = |code: i32, v: &str| RawTag { code, value: v.into() };
+    let xdata = vec![tag(1001, "DEMOAPP"), tag(1011, "0"), tag(1021, "2"), tag(1031, "0")];
+    for command in ["move", "copy", "pasteclip"] {
+        let (mut s, h) = kept_by_its_graphics();
+        let only = s.doc().unwrap().model.iter().next().unwrap().handle;
+        s.doc_mut().unwrap().modify_entity(only, |e| e.common.xdata.clone_from(&xdata)).unwrap();
+        let (frame, _) = frame_and_line(s.doc().unwrap());
+        if command == "pasteclip" {
+            s.execute("copybase", &json!({ "base": [0, 0], "handles": [h] })).unwrap();
+            s.execute(command, &json!({ "at": [1, 0] })).unwrap();
+        } else {
+            s.execute(command, &json!({ "handles": [h], "delta": [1, 0] })).unwrap();
+        }
+        let d = s.doc().unwrap();
+        assert_eq!(d.model.iter().count(), if command == "move" { 1 } else { 2 }, "{command}");
+        for e in d.model.iter() {
+            let EntityKind::Unknown(u) = &e.kind else { panic!("{command}: no OLE object") };
+            let corner = cadcraft_engine::doc::ole_frame(&u.tags).unwrap()[0];
+            assert_eq!((corner.x, corner.y), frame[0], "{command}");
+            assert_eq!(e.common.xdata, xdata, "{command}");
+        }
+    }
 }
 
 /// EXPLODE of a block turned or stretched keeps an OLE frame upright and fits it; its graphics

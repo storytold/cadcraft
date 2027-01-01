@@ -106,11 +106,7 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     super::blocks::roomtag::check_transfer(&d, "pasteclip", &pasted)?;
     let out: Vec<Handle> = pasted.iter().map(|e| e.handle).collect();
     for e in &mut pasted {
-        e.kind.transform(m);
-        // An object that can't be moved keeps its xdata as it is too.
-        if e.kind.transforms() {
-            e.common.transform(m);
-        }
+        e.transform(m);
         d.ensure_layer(&e.common.layer);
     }
     if let Some(st) = d.space_mut(&space) {

@@ -387,14 +387,14 @@ impl Unknown {
     /// which draw its content when the drawing holds no picture for it. The stored bytes change with the decoded
     /// graphics: they are what a saved file is read from.
     /// When the stored graphics can't take the move (it would leave the range of numbers, or the graphics' own
-    /// matrices leave no room to keep it apart), the object stays as it was, frame and content alike.
-    pub(super) fn transform_ole_frame(&mut self, m: &Mat3) {
+    /// matrices leave no room to keep it apart), the object stays as it was, frame and content alike: false then.
+    pub(super) fn transform_ole_frame(&mut self, m: &Mat3) -> bool {
         let before = self.tags.clone();
         let old = crate::ole_frame(&self.tags);
         crate::ole_frame_transform(&mut self.tags, m);
         let content = match (old, crate::ole_frame(&self.tags)) {
             // The frame stayed because it would have left the range of numbers: so does the content.
-            (Some(old), _) if old.iter().any(|p| !m.apply(*p).is_finite()) => return,
+            (Some(old), _) if old.iter().any(|p| !m.apply(*p).is_finite()) => return false,
             // The frame stays upright through any `m`, so the content is fitted to it, as a picture is.
             (Some(old), Some(new)) if !crate::ole_frame_accepts(m) => {
                 let (old, new) = (Bounds2::from_points(old), Bounds2::from_points(new));
@@ -404,9 +404,11 @@ impl Unknown {
             }
             _ => *m,
         };
-        if !self.transform_graphics(&content) {
+        let moved = self.transform_graphics(&content);
+        if !moved {
             self.tags = before;
         }
+        moved
     }
 
     /// Transform the proxy graphics by `m`, the stored bytes and the decoded entities alike. False, with nothing

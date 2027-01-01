@@ -226,11 +226,7 @@ fn chspace(s: &mut Session, hs: &[Handle], to: Option<&str>, vp: Option<Handle>)
             continue;
         }
         let mut e = e;
-        e.kind.transform(&m);
-        // An object that can't be moved keeps its xdata as it is too.
-        if e.kind.transforms() {
-            e.common.transform(&m);
-        }
+        e.transform(&m);
         d.remove_entity(*h);
         if let Some(st) = d.space_mut(&target) {
             st.push(e);

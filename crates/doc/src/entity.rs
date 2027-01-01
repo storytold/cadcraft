@@ -21,6 +21,14 @@ impl Entity {
     pub fn new(handle: Handle, kind: EntityKind) -> Self {
         Entity { handle, common: Common::default(), kind }
     }
+
+    /// Move the object by `m` with what its properties keep in drawing coordinates
+    /// ([`Common::transform`]), which stays with an object that stays where it is.
+    pub fn transform(&mut self, m: &Mat3) {
+        if self.kind.try_transform(m) {
+            self.common.transform(m);
+        }
+    }
 }
 fn one() -> f64 {
     1.0
@@ -512,9 +520,22 @@ impl EntityKind {
                 // Like text with MIRRTEXT = 0: a mirrored frame keeps reading left to right.
                 t.dir = Vec2::from_angle(readable_rotation(t.rotation(), rot, mirror)).to3(0.0);
             }
-            EntityKind::Unknown(u) if u.is_ole_frame() => u.transform_ole_frame(m),
+            EntityKind::Unknown(u) if u.is_ole_frame() => {
+                u.transform_ole_frame(m);
+            }
             EntityKind::Unknown(_) => {}
         }
+    }
+
+    /// [`EntityKind::transform`], and whether it moved the object: not one it never moves
+    /// ([`EntityKind::transforms`]), nor an OLE frame whose graphics can't take the move.
+    pub fn try_transform(&mut self, m: &Mat3) -> bool {
+        let moves = self.transforms();
+        if let EntityKind::Unknown(u) = self {
+            return u.is_ole_frame() && u.transform_ole_frame(m) && moves;
+        }
+        self.transform(m);
+        moves
     }
 
     /// Whether [`EntityKind::transform`] moves this object. A proxy or other object kept only as

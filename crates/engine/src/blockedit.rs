@@ -222,8 +222,7 @@ fn moved(store: &EntityStore, m: &Mat3) -> EntityStore {
 
 /// Move `e` by `m` with its xdata, which stays with an object that can't be moved.
 pub(crate) fn carry(e: &mut Entity, m: &Mat3) {
-    e.kind.transform(m);
-    if e.kind.transforms() {
+    if e.kind.try_transform(m) {
         cadcraft_doc::transform_xdata(&mut e.common.xdata, m);
     }
 }
@@ -231,8 +230,7 @@ pub(crate) fn carry(e: &mut Entity, m: &Mat3) {
 /// Move `e` back to its block with `back`, after an edit where `to_shown` showed the block.
 /// `source` is the block's own object: its xdata that nobody changed isn't rounded.
 pub(crate) fn carry_back(e: &mut Entity, source: Option<&Entity>, to_shown: &Mat3, back: &Mat3) {
-    e.kind.transform(back);
-    if e.kind.transforms() {
+    if e.kind.try_transform(back) {
         cadcraft_doc::transform_xdata_back(&mut e.common.xdata, source.map_or(&[], |o| &o.common.xdata), to_shown, back);
     }
 }
