@@ -466,6 +466,8 @@ pub struct CadApp {
     pub quit_requested: bool,
     /// Close the open dialog as its title bar's × does ([`dialogs::show`]).
     pub(crate) close_dialog: dialogs::Close,
+    /// Whether Options shows its Drawing Window Colors window.
+    pub(crate) window_colors_open: bool,
     /// The drawing UID and refusal shown by the Layer Properties Manager's delete alert.
     layer_delete_refusal: Option<(u64, String)>,
     /// The app may close although drawings have unsaved changes (they were dealt with, or the
@@ -624,6 +626,7 @@ impl CadApp {
             frame_ms: 0.0,
             quit_requested: false,
             close_dialog: dialogs::Close::No,
+            window_colors_open: false,
             layer_delete_refusal: None,
             quit_confirmed: false,
             closing: None,
@@ -895,6 +898,9 @@ impl CadApp {
         }
         let mut u: UiState = serde_json::from_value(cur).map_err(|e| e.to_string())?;
         docking::validate(&u.docking).map_err(|e| e.to_string())?;
+        if u.dialog != self.ui.dialog {
+            self.window_colors_open &= options::shows_display(self.ui.dialog.as_deref()) && options::shows_display(u.dialog.as_deref());
+        }
         u.shortcuts = keys::load(self, &serde_json::json!(u.shortcuts));
         self.ui = u;
         if patch.contains_key("interfaceLanguage") {
@@ -1926,7 +1932,6 @@ impl CadApp {
         if has_doc && !self.ui.show_toolsets {
             palettes::toolsets_strip(self, ui);
         }
-        self.canvas.esc_used = false;
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.canvas)).show(ui, |ui| {
             if has_doc {
                 docking::show(self, ui);

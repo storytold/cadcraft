@@ -28,6 +28,8 @@
 //! | `historyLines` | command-line history lines, 0–12 |
 //! | `commandLineWidth` | the floating command line's width in points, 360–8192; `null`: it follows the drawing area's (default) |
 //! | `modelBackground`, `paperBackground` | `"#rrggbb"`, or `null` for the default |
+//! | `layoutBackground` | around the sheet on layout tabs: `"#rrggbb"`, or `null` for the default |
+//! | `crosshairColor`, `gridMajorColor`, `gridMinorColor`, `autosnapColor`, `autotrackColor` | model space's crosshair, grid lines, AutoSnap marker and AutoTrack vector: `"#rrggbb"`, or `null` for the default |
 //! | `selectionColor` | the colour selected objects are highlighted in: `"#rrggbb"`, or `null` for the theme's |
 //! | `snapMarkerSize` | object snap marker size in points, 5–31 |
 //! | `interfaceScale` | the interface's size, 0.5–3 (1: the system's own) |
@@ -53,6 +55,7 @@ mod dimensions;
 mod locations;
 
 pub use dialog::dialog;
+pub(crate) use dialog::shows_display;
 
 use egui::Color32;
 use serde_json::{Map, Value, json};
@@ -83,6 +86,10 @@ pub const SNAP_MARKER_SIZES: std::ops::RangeInclusive<f32> = 5.0..=31.0;
 
 /// Interface scales the JSON form accepts (1: the system's own size).
 pub const INTERFACE_SCALES: std::ops::RangeInclusive<f32> = 0.5..=3.0;
+
+/// The drawing-area elements the Drawing Window Colors dialog (Options ▸ Display ▸ Colors...)
+/// colours besides the model and paper backgrounds, by their JSON names.
+pub const WINDOW_COLORS: [&str; 6] = ["layoutBackground", "crosshairColor", "gridMajorColor", "gridMinorColor", "autosnapColor", "autotrackColor"];
 
 /// The dimension variables the Options dialog and the `dimStyle` / `dimDefaults` JSON keys edit:
 /// units and precision, the decimal separator, zero suppression, rounding, prefix and suffix,
@@ -182,6 +189,15 @@ pub struct UiOptions {
     pub model_background: Option<Color32>,
     /// The sheet colour on layout tabs; `None` is white.
     pub paper_background: Option<Color32>,
+    /// Around the sheet on layout tabs; `None` keeps the theme's.
+    pub layout_background: Option<Color32>,
+    /// Model space's crosshair, grid lines, AutoSnap marker and AutoTrack vector; `None` keeps
+    /// the theme's (the crosshair and grid follow the model background).
+    pub crosshair_color: Option<Color32>,
+    pub grid_major_color: Option<Color32>,
+    pub grid_minor_color: Option<Color32>,
+    pub autosnap_color: Option<Color32>,
+    pub autotrack_color: Option<Color32>,
     /// Object snap marker size in points.
     pub snap_marker_size: f32,
     /// The selection highlight colour; `None` keeps the theme's.
@@ -220,6 +236,12 @@ impl Default for UiOptions {
         UiOptions {
             model_background: None,
             paper_background: None,
+            layout_background: None,
+            crosshair_color: None,
+            grid_major_color: None,
+            grid_minor_color: None,
+            autosnap_color: None,
+            autotrack_color: None,
             snap_marker_size: theme::SNAP_MARKER,
             selection_color: None,
             time_sensitive_right_click: true,
@@ -244,7 +266,36 @@ impl UiOptions {
             paper: self.paper_background,
             snap_marker: self.snap_marker_size,
             selection: self.selection_color,
+            crosshair: self.crosshair_color,
+            grid_major: self.grid_major_color,
+            grid_minor: self.grid_minor_color,
+            snap: self.autosnap_color,
+            track: self.autotrack_color,
+            layout_bg: self.layout_background,
         }
+    }
+
+    /// The drawing-area colour called `key` (`modelBackground`, `paperBackground` or one of
+    /// [`WINDOW_COLORS`]); `None` for another name.
+    pub fn color_mut(&mut self, key: &str) -> Option<&mut Option<Color32>> {
+        Some(match key {
+            "modelBackground" => &mut self.model_background,
+            "paperBackground" => &mut self.paper_background,
+            "layoutBackground" => &mut self.layout_background,
+            "crosshairColor" => &mut self.crosshair_color,
+            "gridMajorColor" => &mut self.grid_major_color,
+            "gridMinorColor" => &mut self.grid_minor_color,
+            "autosnapColor" => &mut self.autosnap_color,
+            "autotrackColor" => &mut self.autotrack_color,
+            _ => return None,
+        })
+    }
+
+    /// The user's colour for the element called `key` ([`Self::color_mut`]); `None` keeps the
+    /// default.
+    pub fn color(&self, key: &str) -> Option<Color32> {
+        let mut o = *self;
+        o.color_mut(key).and_then(|c| *c)
     }
 }
 
@@ -274,6 +325,7 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
         return None;
     }
     if params.is_null() {
+        app.window_colors_open &= shows_display(app.ui.dialog.as_deref());
         app.ui.dialog = Some("options".into());
         return Some(Ok(Value::Null));
     }
@@ -293,6 +345,8 @@ struct UiChanges {
     cmdline_width: Option<Option<f32>>,
     model_background: Option<Option<Color32>>,
     paper_background: Option<Option<Color32>>,
+    /// [`WINDOW_COLORS`] by name.
+    window_colors: Vec<(&'static str, Option<Color32>)>,
     selection_color: Option<Option<Color32>>,
     snap_marker_size: Option<f32>,
     save_version: Option<crate::SaveVersion>,
@@ -370,6 +424,15 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
             c.save_version = Some(crate::SaveVersion::parse(name.trim()).ok_or("saveVersion must be 2000, 2004, 2007, 2010, 2013 or 2018")?);
         }
         "timeSensitiveRightClick" => c.time_sensitive_right_click = Some(v.as_bool().ok_or("timeSensitiveRightClick must be true or false")?),
+        k if WINDOW_COLORS.contains(&k) => {
+            if let Some(s) = v.as_str()
+                && (s.len() != 7 || !s.starts_with('#'))
+            {
+                return Err(format!("{key} must be \"#rrggbb\" or null"));
+            }
+            let colour = color_param(key, v)?;
+            c.window_colors.extend(WINDOW_COLORS.iter().find(|n| **n == k).map(|n| (*n, colour)));
+        }
         "dimStyle" => c.dim_style = Some(dim_map(key, v)?),
         "dimDefaults" => c.dim_defaults = Some(dim_map(key, v)?),
         "dockCommandLine" => c.dock_command_line = Some(v.as_bool().ok_or("dockCommandLine must be true or false")?),
@@ -440,6 +503,9 @@ fn ui_json(app: &CadApp) -> Map<String, Value> {
     m.insert("modelBackground".into(), color_json(o.model_background));
     m.insert("paperBackground".into(), color_json(o.paper_background));
     m.insert("selectionColor".into(), color_json(o.selection_color));
+    for key in WINDOW_COLORS {
+        m.insert(key.into(), color_json(o.color(key)));
+    }
     m.insert("snapMarkerSize".into(), json!(o.snap_marker_size));
     m.insert("interfaceScale".into(), json!(o.interface_scale));
     m.insert("saveVersion".into(), json!(app.ui.save_version));
@@ -568,6 +634,7 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
     if let Some(c) = ui.selection_color {
         app.options.selection_color = c;
     }
+    apply_window_colors(&mut app.options, &ui);
     if let Some(n) = ui.snap_marker_size {
         app.options.snap_marker_size = n;
     }
@@ -633,6 +700,15 @@ fn set_current_dim_style(app: &mut CadApp, style: &Map<String, Value>) -> Result
         }
     }
     Ok(())
+}
+
+/// The Drawing Window Colors elements set in `c`, each `None` for its default.
+fn apply_window_colors(o: &mut UiOptions, c: &UiChanges) {
+    for (key, color) in &c.window_colors {
+        if let Some(slot) = o.color_mut(key) {
+            *slot = *color;
+        }
+    }
 }
 
 /// Right-Click Customization's settings (the time-sensitive switch aside) from `c`.
@@ -713,7 +789,7 @@ impl CadApp {
     /// interface preferences the interface prefs ([`CadApp::prefs_json`]) and the desktop
     /// workspace file (panels, command line) do not already keep.
     pub fn profile_json(&self) -> String {
-        json!({
+        let mut v = json!({
             "version": 1,
             "sysvars": cadcraft_engine::cmd::options::profile(&self.session),
             "aliases": cadcraft_engine::cmd::file::alias_profile(),
@@ -735,8 +811,13 @@ impl CadApp {
             "FONTALT": cadcraft_fonts::ttf::font_alt(),
             "FONTFALLBACK": cadcraft_fonts::ttf::fallback_fonts(),
             "checkUpdatesAtStart": self.options.check_updates_at_start,
-        })
-        .to_string()
+        });
+        if let Some(m) = v.as_object_mut() {
+            for key in WINDOW_COLORS {
+                m.insert(key.into(), color_json(self.options.color(key)));
+            }
+        }
+        v.to_string()
     }
 
     /// Restore a profile saved by [`Self::profile_json`]. Unknown, malformed or out-of-range
@@ -779,7 +860,10 @@ impl CadApp {
             "FONTALT",
             "FONTFALLBACK",
             "checkUpdatesAtStart",
-        ] {
+        ]
+        .into_iter()
+        .chain(WINDOW_COLORS)
+        {
             if let Some(value) = v.get(key) {
                 let _ = parse_ui(key, value, &mut c);
             }
@@ -796,6 +880,11 @@ impl CadApp {
         }
         if let Some(sel) = c.selection_color {
             self.options.selection_color = sel;
+        }
+        for (key, colour) in &c.window_colors {
+            if let Some(slot) = self.options.color_mut(key) {
+                *slot = *colour;
+            }
         }
         if let Some(n) = c.snap_marker_size {
             self.options.snap_marker_size = n;

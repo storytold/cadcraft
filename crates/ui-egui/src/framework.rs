@@ -495,6 +495,11 @@ pub(crate) fn text_field_active(ctx: &egui::Context, id: egui::Id) -> bool {
     craft::ui::runtime::focus::is_focused(ctx, id) || menu_active
 }
 
+/// Whether a modal, popup or shortcut recorder gets Escape ahead of a drawing editor.
+pub(crate) fn editor_escape_blocked(app: &CadApp, ctx: &egui::Context) -> bool {
+    overlay_open(app, ctx) || app.framework_dialogs.shows_modal() || crate::keys::recording(ctx)
+}
+
 /// Whether a widget other than the drawing has the keyboard. The command line and CADCraft's shortcuts have it
 /// otherwise: with nothing focused, while the drawing is the focused Tab stop, and while read-only selectable text
 /// holds a press-only focus (Craft's input hook still routes Copy, Cut and Select All to that text).
@@ -651,8 +656,46 @@ pub(crate) fn escape_pressed(ctx: &egui::Context) -> bool {
 /// Take this pass's Escape, egui's key and the window's cancel, so that no later reader acts on it.
 pub(crate) fn take_escape(ctx: &egui::Context) -> bool {
     let key = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-    let cancel = with_window_intents(ctx, false, |intents| intents.take(Intent::Cancel));
+    let cancel = take_window_cancel(ctx);
     key || cancel
+}
+
+/// The index of the first fresh Escape in egui's input, if the window did not route it as Cancel.
+pub(crate) fn fresh_escape(events: &[egui::Event]) -> Option<usize> {
+    events.iter().position(|event| {
+        matches!(event,
+        egui::Event::Key { key: egui::Key::Escape, modifiers, pressed: true, repeat: false, .. }
+        if modifiers.matches_logically(egui::Modifiers::NONE))
+    })
+}
+
+fn taken_escape_id(ctx: &egui::Context) -> egui::Id {
+    egui::Id::unique(("cadcraft-taken-escape", ctx.viewport_id()))
+}
+
+/// Record the drawing's cancellation for editors whose fields lost focus on the same press.
+pub(crate) fn note_taken_escape(ctx: &egui::Context) {
+    let (id, pass) = (taken_escape_id(ctx), ctx.cumulative_pass_nr());
+    ctx.data_mut(|data| data.insert_temp(id, pass));
+}
+
+/// A field losing focus drops its draft on Escape even when the drawing already acted on it.
+pub(crate) fn edit_escape_pressed(ctx: &egui::Context) -> bool {
+    let (id, pass) = (taken_escape_id(ctx), ctx.cumulative_pass_nr());
+    escape_pressed(ctx) || ctx.data(|data| data.get_temp::<u64>(id) == Some(pass))
+}
+
+/// Take one physical press, leaving any later Escape in the pass available to its next owner.
+pub(crate) fn take_fresh_escape(ctx: &egui::Context) -> bool {
+    let taken = ctx.input_mut(|input| fresh_escape(&input.events).map(|at| input.events.remove(at)).is_some()) || take_window_cancel(ctx);
+    if taken {
+        note_taken_escape(ctx);
+    }
+    taken
+}
+
+pub(crate) fn take_window_cancel(ctx: &egui::Context) -> bool {
+    with_window_intents(ctx, false, |intents| intents.take(Intent::Cancel))
 }
 
 /// Whether the window's cancel (an Escape while nothing has framework focus) is there and untaken.

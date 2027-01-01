@@ -90,6 +90,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     // No answer before the dialog has been drawn for this owner: whatever was confirmed was
     // confirmed at the dialog this one replaced.
     let fresh = st.shown_at == now;
+    let escape_blocked = crate::framework::editor_escape_blocked(app, ctx);
     let mut done = Done::No;
     let dialog = Dialog::new(crate::tl!("Edit Attributes"))
         .opened(Bind::given(true))
@@ -136,8 +137,10 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
             Text::new(crate::tl!("Values typed at the command line work too")).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
         });
     });
-    // An Esc while a shortcut is being recorded is ignored by `placed_tool`.
-    if window.escaped {
+    // An Esc while a shortcut is being recorded is ignored by `placed_tool`; one a modal or popup
+    // has, or one that arrives with the dialog, is not a cancel. The one that cancels is used up.
+    if window.escaped && !fresh && !escape_blocked {
+        crate::framework::take_fresh_escape(ctx);
         done = Done::Cancel;
     }
     if fresh {

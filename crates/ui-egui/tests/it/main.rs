@@ -71,6 +71,7 @@ mod options_button;
 mod options_dialog;
 mod options_dimensions;
 mod options_right_click;
+mod options_window_colors;
 mod page_setup_custom_size;
 mod page_setup_paper_units;
 mod pagesetup_multi;
