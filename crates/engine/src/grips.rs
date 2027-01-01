@@ -370,11 +370,14 @@ fn stretch_polyline(polyline: &mut LwPolyline, before: &LwPolyline, index: usize
     Some(())
 }
 
-/// [`stretch_shown`] for one of several grips dragged together: `cur` is `before` with some of them dragged already, and
-/// `index` counts the grips of `before`. A polyline's grips are numbered anew when a segment of it loses its length.
+/// [`stretch_shown`] without multileader landing orientation, for one of several grips dragged
+/// together: `cur` is `before` with some of them dragged already, and `index` counts the grips of
+/// `before`. A polyline's grips are numbered anew when a segment of it loses its length; a
+/// multileader's landing is oriented once all of its moved grips are in place
+/// ([`orient_shown_mleader`]).
 pub(crate) fn stretch_next(d: &Drawing, before: &Entity, cur: &Entity, index: usize, to: Vec2, view: Option<f64>) -> Option<Entity> {
     let (EntityKind::LwPolyline(old), EntityKind::LwPolyline(p)) = (&before.kind, &cur.kind) else {
-        return stretch_shown(d, cur, index, to, view);
+        return stretch_shown_raw(d, cur, index, to, view);
     };
     if !to.is_finite() {
         return None;
@@ -668,11 +671,110 @@ pub fn shown_own_grips(d: &Drawing, e: &Entity, view: Option<f64>) -> Vec<Vec2> 
     d.anno_shown_in(e, view).grips()
 }
 
+/// Put a text multileader's landing on the side of its text that faces the leader: when every
+/// leader ends on the opposite side of the text's horizontal middle, move the landing across the
+/// text, keep the text box in place, and flip left/right attachment to match (#5398).
+fn orient_mleader_landing(d: &Drawing, kind: &mut EntityKind, scale: f64) -> bool {
+    let EntityKind::MLeader(m) = kind else { return false };
+    if m.block.is_some() || m.leaders.is_empty() {
+        return false;
+    }
+    let Some(t) = &mut m.text else { return false };
+    let bounds = cadcraft_render::layout_mtext_rows_entity(d, t).bounds;
+    let (min_x, max_x) = if bounds.is_empty() { (t.insert.x, t.insert.x) } else { (bounds.min.x, bounds.max.x) };
+    let mid_x = (min_x + max_x) * 0.5;
+    if !mid_x.is_finite() {
+        return false;
+    }
+    let (mut all_left, mut all_right, mut any) = (true, true, false);
+    for pt in m.leaders.iter().filter_map(|l| l.last()) {
+        any = true;
+        if pt.x >= mid_x - 1e-9 {
+            all_left = false;
+        }
+        if pt.x <= mid_x + 1e-9 {
+            all_right = false;
+        }
+    }
+    if !any || all_left == all_right {
+        return false;
+    }
+    let attach = t.attach.clamp(1, 9);
+    let col = (attach - 1) % 3;
+    let left_of_landing = if (t.insert.x - m.landing.x).abs() > 1e-12 {
+        t.insert.x < m.landing.x
+    } else if (mid_x - m.landing.x).abs() > 1e-12 {
+        mid_x < m.landing.x
+    } else {
+        col == 2
+    };
+    let cur_dir = if left_of_landing { -1.0 } else { 1.0 };
+    let want_dir = if all_left { 1.0 } else { -1.0 };
+    if cur_dir == want_dir {
+        return false;
+    }
+    let style_gap =
+        d.mleader_styles.iter().find(|s| s.name.eq_ignore_ascii_case(&m.style)).or(d.mleader_styles.first()).map_or(0.09, |s| s.landing_gap.max(0.0));
+    let raw_offset = if cur_dir > 0.0 { min_x - m.landing.x } else { m.landing.x - max_x };
+    let offset = if raw_offset.is_finite() && raw_offset >= 0.0 { raw_offset } else { m.dogleg.max(0.0) + style_gap * scale };
+    let total_w = if t.rotation.abs() <= 1e-12 {
+        max_x - min_x
+    } else {
+        let unturned = cadcraft_doc::MText { rotation: 0.0, ..t.clone() };
+        let ub = cadcraft_render::layout_mtext_rows_entity(d, &unturned).bounds;
+        if ub.is_empty() { 0.0 } else { ub.max.x - ub.min.x }
+    };
+    if !offset.is_finite() || !total_w.is_finite() {
+        return false;
+    }
+    if want_dir < 0.0 && col == 0 {
+        t.attach = attach + 2;
+        let shift = Vec2::new(total_w, 0.0).rotate(t.rotation);
+        t.insert.x += shift.x;
+        t.insert.y += shift.y;
+    } else if want_dir > 0.0 && col == 2 {
+        t.attach = attach - 2;
+        let shift = Vec2::new(-total_w, 0.0).rotate(t.rotation);
+        t.insert.x += shift.x;
+        t.insert.y += shift.y;
+    }
+    m.landing.x = if want_dir > 0.0 { min_x - offset } else { max_x + offset };
+    true
+}
+
+/// Orient a plain or single-scale annotative multileader's landing to face its leaders at the
+/// displayed scale. Multi-scale annotative multileaders share one landing and attachment across
+/// scales of different text widths and per-scale offsets, so their landing side stays untouched.
+pub(crate) fn orient_shown_mleader(d: &Drawing, e: &mut Entity, view: Option<f64>) {
+    if !matches!(e.kind, EntityKind::MLeader(_)) || e.common.anno_scales.len() > 1 {
+        return;
+    }
+    let (Some(_), cadcraft_doc::AnnoDraw::Scaled { factor, by }) = (d.anno_shown_scale_in(e, view), d.anno_draw_in(e, view)) else {
+        orient_mleader_landing(d, &mut e.kind, 1.0);
+        return;
+    };
+    let shown = d.anno_placed(e, factor, by).kind;
+    let mut k = shown.clone();
+    if !orient_mleader_landing(d, &mut k, factor) {
+        return;
+    }
+    cadcraft_doc::shift_position(&mut k, -by);
+    let mut back = cadcraft_doc::anno_scaled(&Entity { kind: k.clone(), ..e.clone() }, 1.0 / factor).kind;
+    keep_unedited_heights(&mut back, &e.kind, &shown, &k);
+    e.kind = back;
+}
+
 /// `e` with grip `index` of [`shown_grips`] moved to `to`, or `None` when that grip can't move
 /// there. An annotative object's position grip moves it at the scale it shows at only when it
 /// supports several scales; its other grips change its shape at every scale (the edit is taken
 /// back to paper size).
 pub fn stretch_shown(d: &Drawing, e: &Entity, index: usize, to: Vec2, view: Option<f64>) -> Option<Entity> {
+    let mut out = stretch_shown_raw(d, e, index, to, view)?;
+    orient_shown_mleader(d, &mut out, view);
+    Some(out)
+}
+
+fn stretch_shown_raw(d: &Drawing, e: &Entity, index: usize, to: Vec2, view: Option<f64>) -> Option<Entity> {
     let with = |kind: EntityKind| Some(Entity { kind, ..e.clone() });
     // A boundary grip of a clipped reference comes after the reference's own grips.
     if let Some(i) = index.checked_sub(e.kind.grips().len()).filter(|_| matches!(e.kind, EntityKind::Insert(_))) {
