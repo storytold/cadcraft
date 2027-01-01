@@ -49,11 +49,18 @@ pub fn link_target(link: &Hyperlink, document: Option<&Path>, base: &str) -> Lin
     if link.url.trim().is_empty() {
         return LinkTarget::Place(place.to_string());
     }
-    let page = |address: &str| {
-        // A place on a page is its fragment.
+    // A place on a page is its fragment.
+    let join = |address: &str| {
         let mail = address.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("mailto:"));
-        let whole = if mail || place.is_empty() || address.contains('#') { address.to_string() } else { format!("{address}#{place}") };
-        cadcraft_doc::web_address(&whole).map(LinkTarget::Page)
+        if mail || place.is_empty() || address.contains('#') { address.to_string() } else { format!("{address}#{place}") }
+    };
+    let page = |address: &str| cadcraft_doc::web_address(&join(address)).map(LinkTarget::Page);
+    // Whether `address` is written as a web or mail address whose whole, with its place, is
+    // longer than `web_address` takes (a `www.` address gets `https://` in front first).
+    let too_long_page = |address: &str| {
+        let starts = |p: &str| address.get(..p.len()).is_some_and(|s| s.eq_ignore_ascii_case(p));
+        let added = if starts("www.") { "https://".len() } else { 0 };
+        (["http://", "https://", "mailto:", "www."].iter().any(|p| starts(p))) && join(address).len() + added > cadcraft_doc::MAX_WEB_ADDRESS
     };
     let url = link.url.trim();
     if let Some(page) = page(url) {
@@ -66,7 +73,9 @@ pub fn link_target(link: &Hyperlink, document: Option<&Path>, base: &str) -> Lin
     if let Some(page) = page(&stored) {
         return page;
     }
-    if stored.len() > cadcraft_doc::MAX_WEB_ADDRESS {
+    if stored.len() > cadcraft_doc::MAX_WEB_ADDRESS || too_long_page(&stored) {
+        // A page whose address is too long with its place is no file path either.
+        let stored = if too_long_page(&stored) { join(&stored) } else { stored };
         return LinkTarget::Other(stored, "The address is too long to open.".into());
     }
     match crate::doc_path::resolve(&stored, document) {
