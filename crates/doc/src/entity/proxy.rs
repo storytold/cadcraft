@@ -427,10 +427,36 @@ impl Unknown {
     }
 }
 
+impl crate::Block {
+    /// Whether the block is an xref or came with one: what it holds refers to that file.
+    pub fn from_xref(&self) -> bool {
+        self.xref_path.is_some() || self.name.contains('|')
+    }
+}
+
 impl crate::Drawing {
-    /// Whether a drawing view names viewport `viewport` as the one it is drawn in.
+    /// Whether a drawing view names viewport `viewport` as the one it is drawn in: one in model
+    /// space, or in a block referenced there (not an xref's, whose views name that file's handles).
     pub fn viewport_has_views(&self, viewport: Handle) -> bool {
-        self.model.iter().any(|e| matches!(&e.kind, EntityKind::Unknown(u) if u.view_viewport() == Some(viewport)))
+        let mut stores = vec![&self.model];
+        let mut visited = std::collections::HashSet::new();
+        while let Some(store) = stores.pop() {
+            for e in store.iter() {
+                match &e.kind {
+                    EntityKind::Unknown(u) if u.view_viewport() == Some(viewport) => return true,
+                    EntityKind::Insert(i) => {
+                        if let Some(b) = self.block(&i.block)
+                            && !b.from_xref()
+                            && visited.insert(b.name.as_str())
+                        {
+                            stores.push(&b.entities);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        false
     }
 
     /// Whether model-space object `e` belongs in viewport `viewport`, one that has views of its

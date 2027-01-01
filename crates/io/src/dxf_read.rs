@@ -223,7 +223,9 @@ fn draw_kept_entities_from_their_blocks(d: &mut Drawing) {
                         plot_style: "ByBlock".into(),
                         ..Common::default()
                     };
-                    (!block.entities.is_empty()).then(|| (e.handle, Entity { handle: e.handle, common, kind: EntityKind::Insert(reference) }))
+                    // A view of an empty block keeps its reference: BLOCK may redefine the block.
+                    (!block.entities.is_empty() || (u.is_view_reference() && u.graphics.is_empty()))
+                        .then(|| (e.handle, Entity { handle: e.handle, common, kind: EntityKind::Insert(reference) }))
                 }
                 _ => None,
             })

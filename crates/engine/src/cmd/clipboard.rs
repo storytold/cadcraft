@@ -493,7 +493,7 @@ fn paste_definitions(s: &Session, cmd: &str) -> Result<(Drawing, Renames, BTreeM
         for name in renames.exact.values() {
             let Some(b) = d.blocks.get_mut(name) else { continue };
             // An xref's blocks come along as that file has them: REFEDIT writes them back to it.
-            if b.xref_path.is_some() || name.contains('|') {
+            if b.from_xref() {
                 continue;
             }
             let views: Vec<Handle> = b.entities.iter().filter(|e| matches!(e.kind, EntityKind::Unknown(_))).map(|e| e.handle).collect();

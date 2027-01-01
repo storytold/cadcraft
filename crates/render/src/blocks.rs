@@ -49,6 +49,7 @@ pub(crate) fn sub_ctx<'a>(ctx: &Ctx<'a>, e: &Entity, m: Mat3) -> Ctx<'a> {
         block: ctx.block,
         // A block inside a dimension's block (an arrowhead) is an ordinary block.
         dim_block: false,
+        views_of: ctx.views_of,
     }
 }
 

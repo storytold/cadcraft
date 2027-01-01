@@ -167,6 +167,16 @@ fn block_objects<'a>(d: &cadcraft_doc::Drawing, e: &Entity, blk: &'a cadcraft_do
     }
 }
 
+/// Whether exploding reference `e` would move a drawing view of its block, which can't be moved:
+/// such a reference stays whole (#5428).
+fn moves_a_view(d: &cadcraft_doc::Drawing, e: &Entity) -> bool {
+    let EntityKind::Insert(ins) = &e.kind else { return false };
+    let Some(blk) = d.block(&ins.block) else { return false };
+    let m = ins.transform(blk.base.xy());
+    let moved = [m.a - 1.0, m.b, m.c, m.d - 1.0, m.e, m.f].iter().any(|v| v.abs() > 1e-9);
+    moved && blk.entities.iter().any(|be| matches!(&be.kind, EntityKind::Unknown(u) if u.is_view_reference()))
+}
+
 /// Whether reference `e` draws nothing but references that it skews.
 fn only_skewed(d: &cadcraft_doc::Drawing, e: &Entity) -> bool {
     let EntityKind::Insert(ins) = &e.kind else { return false };
@@ -236,6 +246,9 @@ fn explode_block_ref(d: &cadcraft_doc::Drawing, e: &Entity, ins: &cadcraft_doc::
         return None;
     }
     let blk = d.block(&ins.block)?;
+    if moves_a_view(d, e) {
+        return None;
+    }
     let m = ins.transform(blk.base.xy());
     let stretched = m.similarity_scale().is_none();
     let mut out = Vec::new();
@@ -264,7 +277,7 @@ fn explode_block_ref(d: &cadcraft_doc::Drawing, e: &Entity, ins: &cadcraft_doc::
             }
             inherit_from_reference(d, e, ne, is_proxy_block(blk));
             // Out of an xref, a view would name a viewport of that file.
-            if blk.xref_path.is_some() || blk.name.contains('|') {
+            if blk.from_xref() {
                 ne.kind.forget_view_viewport();
             }
         }
@@ -601,8 +614,13 @@ pub(super) fn explode(s: &mut Session, hs: &[Handle]) -> Result<Vec<Handle>> {
         .count();
     // A reference with nothing in it but nested ones that it skews is left whole, and said so.
     let whole = hs.iter().filter(|h| !crate::cmd::curves::is_locked(s, **h) && d.entity(**h).is_some_and(|e| only_skewed(d, e))).count();
+    let one = |e: &Entity| !matches!(&e.kind, EntityKind::Insert(i) if minserted(i)) && moves_a_view(d, e);
+    let with_views = hs.iter().filter(|h| !crate::cmd::curves::is_locked(s, **h) && d.entity(**h).is_some_and(|e| one(e))).count();
     for _ in 0..grids {
         s.echo("The object is minserted.");
+    }
+    for _ in 0..with_views {
+        s.echo("A block reference that would move a drawing view in it can't be exploded.");
     }
     for _ in 0..spatial {
         s.echo("A multileader with leader points off its landing's plane can't be exploded.");

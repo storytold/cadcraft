@@ -162,6 +162,8 @@ struct Ctx<'a> {
     /// The entities drawn are a dimension's block: its POINT objects are the dimension's
     /// definition points, drawn as dots whatever the point style (`PDMODE`).
     dim_block: bool,
+    /// The viewport being drawn, when drawing views name it: it shows no other view (#5428).
+    views_of: Option<Handle>,
 }
 
 impl Ctx<'_> {

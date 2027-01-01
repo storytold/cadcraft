@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Block, Drawing, Entity, EntityKind, Handle, Line, RawTag, Space, Unknown, Viewport, entity_bounds};
+use cadcraft_engine::doc::{Block, Drawing, Entity, EntityKind, Handle, Insert, Layout, Line, RawTag, Space, Unknown, Viewport, entity_bounds};
 use cadcraft_engine::geom::{Bounds2, Vec2, Vec3};
 use serde_json::json;
 
@@ -360,16 +360,71 @@ fn a_view_in_a_block_pasted_from_another_drawing_names_no_viewport() {
     let (mut s, reference) = holding();
     s.execute("copyclip", &json!({ "handles": [reference] })).unwrap();
     s.open_drawing(Drawing::new_imperial(), "Other", None);
-    s.execute("pasteclip", &json!({ "at": [0, 0] })).unwrap();
+    // At the base point COPYCLIP took, so that the reference stays where it was and explodes.
+    s.execute("pasteclip", &json!({ "at": [100, 50] })).unwrap();
     s.execute("explode", &json!({ "handles": [s.doc().unwrap().model.iter().next().unwrap().handle.hex()] })).unwrap();
     assert_eq!(named_viewports(s.doc().unwrap()), [Some(Handle(0))]);
 }
 
 #[test]
-fn a_view_copied_out_of_a_block_names_no_viewport() {
+fn ncopy_leaves_a_view_out() {
     let (mut s, reference) = holding();
-    s.execute("ncopy", &json!({ "handle": reference })).unwrap();
-    assert_eq!(named_viewports(s.doc().unwrap()), [Some(Handle(0))]);
+    assert!(s.execute("ncopy", &json!({ "handle": reference })).is_err(), "the block holds nothing else");
+    assert!(named_viewports(s.doc().unwrap()).is_empty());
+}
+
+/// Move view `h` of model space into a block HOLDER referenced at the origin.
+fn hold(d: &mut Drawing, h: Handle) {
+    let record = d.entity(h).unwrap().kind.clone();
+    d.remove_entity(h);
+    let mut holder = Block::new("HOLDER");
+    holder.entities.push(Entity::new(Handle(0x701), record));
+    d.blocks.insert("HOLDER".into(), Arc::new(holder));
+    let reference = Insert { block: "HOLDER".into(), ..Insert::default() };
+    d.add(&Space::Model, Default::default(), EntityKind::Insert(reference)).unwrap();
+}
+
+#[test]
+fn a_view_in_a_block_keeps_to_its_viewport() {
+    let mut d = read(&hidden_viewport());
+    let (paper, own, other) = two_viewports(&mut d);
+    let one = picture(&d, &paper, own);
+    let first = view(&d).0;
+    let two = add_second_view(&mut d, other);
+    hold(&mut d, first);
+    assert_eq!(picture(&d, &paper, own), one);
+    assert_eq!(picture(&d, &paper, other), two);
+}
+
+#[test]
+fn a_reference_that_would_move_a_view_is_not_exploded() {
+    let (mut s, _) = holding();
+    let moved = s.execute("insert", &json!({ "name": "HOLDER", "at": [50, 0] })).unwrap();
+    let moved = Handle(u64::from_str_radix(moved["handle"].as_str().unwrap(), 16).unwrap());
+    s.execute("explode", &json!({ "handles": [moved.hex()] })).unwrap();
+    assert!(s.doc().unwrap().entity(moved).is_some());
+    assert!(named_viewports(s.doc().unwrap()).is_empty());
+}
+
+#[test]
+fn a_view_of_an_empty_block_is_drawn_once_the_block_is_filled() {
+    let mut d = read(&file("VIEW_A", "1").replace("0\nINSERT\n8\n0\n2\nLINES\n10\n0\n20\n0\n", ""));
+    let mut block = Block::new("VIEW_A");
+    block.entities.push(Entity::new(Handle(0x700), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(10.0, 0.0, 0.0) })));
+    d.blocks.insert("VIEW_A".into(), Arc::new(block));
+    assert_covers(bounds(&d), [100.0, 50.0], [100.0, 70.0]);
+}
+
+#[test]
+fn a_view_follows_its_block_renamed_for_a_layout_on_saving() {
+    let mut d = read(&file("VIEW_A", "1"));
+    d.layouts.first_mut().unwrap().block_name = Some("*Paper_Space".into());
+    let mut second = Layout::new("Second", 2);
+    second.block_name = Some("VIEW_A".into());
+    d.layouts.push(second);
+    let again = read(&cadcraft_io::write_dxf(&d));
+    assert_ne!(named(view(&again).1), Some("VIEW_A"), "the block took another name");
+    assert_covers(bounds(&again), [100.0, 50.0], [100.0, 70.0]);
 }
 
 /// An empty drawing with the view's file attached as an xref `site`.

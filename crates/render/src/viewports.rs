@@ -125,7 +125,7 @@ fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cadcraft_doc::
     let s = vp.scale();
     // A viewport some drawing view names shows only its own views; one that none names, such as
     // a viewport made or copied later, shows them all.
-    let own_views = d.viewport_has_views(handle);
+    let views_of = d.viewport_has_views(handle).then_some(handle);
     // The layers with the properties AutoCAD's VP overrides give them in this viewport.
     let seen_through = cadcraft_doc::vp_layers::seen_through(d, handle);
     let d = seen_through.as_ref().unwrap_or(d);
@@ -214,8 +214,8 @@ fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cadcraft_doc::
                     };
                     // Each thread culls to the same window with block bounds of its own.
                     let cull = Cull::with(d, cull_win, &xf, decorated);
-                    let c = content_ctx(d, vp, xf, lt_factor, &cull);
-                    for me in chunk.iter().filter(|me| (!own_views || d.viewport_shows(handle, me)) && seen(&cull, me, &win, view)) {
+                    let c = Ctx { views_of, ..content_ctx(d, vp, xf, lt_factor, &cull) };
+                    for me in chunk.iter().filter(|me| seen(&cull, me, &win, view)) {
                         entity(&mut part, &c, me);
                     }
                     part.list
@@ -225,8 +225,8 @@ fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cadcraft_doc::
         }
     } else {
         let cull = Cull::with(d, cull_win, &xf, decorated);
-        let c = content_ctx(d, vp, xf, lt_factor, &cull);
-        for me in d.model.iter().filter(|me| (!own_views || d.viewport_shows(handle, me)) && seen(&cull, me, &win, view)) {
+        let c = Ctx { views_of, ..content_ctx(d, vp, xf, lt_factor, &cull) };
+        for me in d.model.iter().filter(|me| seen(&cull, me, &win, view)) {
             entity(&mut sub, &c, me);
         }
     }

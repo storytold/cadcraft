@@ -101,6 +101,8 @@ fn nested_leaves(
                 nested_leaves(d, inner, &mm, zz, depth + 1, visits, out)?;
             }
             EntityKind::AttDef(_) => {}
+            // A drawing view can't be moved to where the reference draws it (#5428).
+            EntityKind::Unknown(u) if u.is_view_reference() => {}
             k => {
                 // A polyline with an arc in use, under a stretch, splits; anything else is one piece.
                 let split = stretched
@@ -146,8 +148,6 @@ fn place_copies(s: &mut Session, items: &[(Common, EntityKind)], delta: Vec2) ->
     let mut out = Vec::new();
     for (c, k) in items {
         let mut k = k.clone();
-        // The block can be an xref's, with the viewport handles of that file.
-        k.forget_view_viewport();
         k.transform(&m);
         out.push(push_entity(s, &space, c.clone(), k)?);
     }
