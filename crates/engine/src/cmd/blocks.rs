@@ -401,7 +401,27 @@ fn insert_scaled(
 ) -> Result<Handle> {
     let blk = s.doc()?.block(name).filter(|b| b.name != crate::blockedit::OUTSIDE).cloned();
     let blk = blk.ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))?;
+    let blk = with_drawn_heights(s.doc()?, &blk);
     s.add_entity(EntityKind::Insert(new_reference(&blk, at, scale, rotation, base, value, grid)))
+}
+
+/// `blk` with every attribute definition its file stored without a height at the height it is drawn
+/// at (its style's), so that a reference's scales apply to its attribute's.
+fn with_drawn_heights(d: &Drawing, blk: &Arc<Block>) -> Arc<Block> {
+    let mut out = blk.clone();
+    for e in blk.entities.iter() {
+        if let EntityKind::AttDef(a) = &e.kind {
+            let height = d.text_height(&a.text);
+            if height != a.text.height {
+                Arc::make_mut(&mut out).entities.modify(e.handle, |e| {
+                    if let EntityKind::AttDef(a) = &mut e.kind {
+                        a.text.height = height;
+                    }
+                });
+            }
+        }
+    }
+    out
 }
 
 /// The reference [`insert_scaled`] adds.
@@ -728,7 +748,7 @@ impl Interactive for BlockM {
         match (&self.name, self.base) {
             (None, _) => match &self.existing {
                 Some(n) => Prompt::new(format!("Block \"{n}\" already exists. Redefine it?"), super::curves::KW).kw(&["Yes", "No"]).default("N"),
-                None => Prompt::new("Enter block name", Accept::TEXT).kw(&["?"]),
+                None => Prompt::new("Enter block name", Accept::TEXT).quoted_name().kw(&["?"]),
             },
             (Some(_), None) => Prompt::new("Specify insertion base point", Accept::POINT).kw(&["Annotative"]),
             _ => self.sel.prompt(),
@@ -1284,7 +1304,7 @@ impl Interactive for InsertM {
         match self.stage {
             InsStage::Name => {
                 let last = s.doc().map(|d| d.header.str("INSNAME", "")).unwrap_or_default();
-                let p = Prompt::new("Enter block name", Accept::TEXT).kw(&["?"]);
+                let p = Prompt::new("Enter block name", Accept::TEXT).quoted_name().kw(&["?"]);
                 if last.is_empty() { p } else { p.default(last) }
             }
             InsStage::Redefine => {
@@ -1347,16 +1367,18 @@ impl Interactive for InsertM {
                     s.echo(format!("Defined blocks: {}", names.join(", ")));
                     return Ok(Step::Continue);
                 }
-                // `*name`: insert exploded (INSERT only: a grid has no exploded form).
-                self.explode = !self.minsert && n.starts_with('*');
-                let n = if self.explode { n.strip_prefix('*').map_or(n.as_str(), str::trim).to_string() } else { n };
-                match insert_file::file_ref(s, &n) {
+                // An outside `*` inserts exploded (INSERT only: a grid has no exploded form).
+                let quoted_prefix_len = s.quoted_name_prefix_len;
+                self.explode = !self.minsert && quoted_prefix_len != Some(0) && n.starts_with('*');
+                let allow_explicit = quoted_prefix_len.is_none_or(|len| n[..len].contains('='));
+                let n = if self.explode { n[1..].trim() } else { n.as_str() };
+                match insert_file::file_ref(s, n, allow_explicit) {
                     Some(f) if f.ask_redefine(s) => {
                         self.file = Some(f);
                         self.stage = InsStage::Redefine;
                     }
                     Some(f) => self.choose_file(s, &f)?,
-                    None => self.choose(s, &n)?,
+                    None => self.choose(s, n)?,
                 }
             }
             InsStage::Redefine => {

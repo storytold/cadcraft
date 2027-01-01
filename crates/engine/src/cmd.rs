@@ -20,6 +20,7 @@ mod gripcmds;
 mod griphot;
 pub(crate) mod groups;
 pub(crate) mod hatch;
+mod hyperlink;
 mod image;
 pub use image::adjust::{ImageAdjust, ImageSettings};
 pub(crate) mod inquiry;
@@ -27,6 +28,10 @@ pub use inquiry::hatch_area;
 pub mod interface;
 mod layer;
 pub(crate) use layer::valid_name as valid_layer_name;
+pub(crate) use layer::{
+    LayerKeys, drop_xdata_respellings, ensure_kept_xdata_layers, ensure_xdata_layers, free_detached_xdata_layers, gone_xdata_layer,
+    respell_xdata_layers, unusable_xdata_layer,
+};
 mod layout;
 pub(crate) use layout::parse_scale;
 mod lisp;
@@ -247,6 +252,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(exchange::specs());
         v.extend(image::specs());
         v.extend(props::specs());
+        v.extend(hyperlink::specs());
         v.extend(inquiry::specs());
         v.extend(settings::specs());
         v.extend(options::specs());

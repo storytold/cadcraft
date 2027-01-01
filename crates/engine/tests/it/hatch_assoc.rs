@@ -727,3 +727,27 @@ fn separate_hatches_show_at_their_own_heights_before_they_are_made() {
     made.sort_by(f64::total_cmp);
     assert_eq!(made, [4.0, 9.0], "made");
 }
+
+/// Objects picked under "Select objects" show the hatches they will make: one each with
+/// HPSEPARATE on, one for all of them with it off.
+#[test]
+fn hatches_of_selected_objects_show_before_they_are_made() {
+    for (separate, hatches) in [(1, 2), (0, 1)] {
+        let mut s = Session::new();
+        let circles = [0, 20].map(|x| {
+            let h = handle(&s.execute("circle", &json!({"center": [x, 0], "radius": 5})).unwrap());
+            Handle::parse_hex(&h).unwrap()
+        });
+        s.execute("setvar", &json!({"name": "HPSEPARATE", "value": separate})).unwrap();
+        s.start("hatch").unwrap();
+        s.input(cadcraft_engine::Input::Keyword("Select objects".into())).unwrap();
+        s.input(cadcraft_engine::Input::Pick(circles.to_vec())).unwrap();
+        let loops = |kinds: Vec<EntityKind>| -> Vec<usize> {
+            kinds.iter().filter_map(|k| if let EntityKind::Hatch(h) = k { Some(h.loops.len()) } else { None }).collect()
+        };
+        let shown = loops(s.preview(Vec2::ZERO).into_iter().map(|e| e.kind).collect());
+        assert_eq!((shown.len(), shown.iter().sum::<usize>()), (hatches, 2), "shown with HPSEPARATE {separate}");
+        s.input(cadcraft_engine::Input::Enter).unwrap();
+        assert_eq!(loops(s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect()), shown, "made");
+    }
+}
