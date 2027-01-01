@@ -253,16 +253,21 @@ pub(super) fn run_breakat(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// A saved selection can span layouts. JOIN can work in a space other than the current
 /// one, but must never erase objects in one space to extend a source in another.
-fn spans_spaces(d: &cadcraft_doc::Drawing, hs: &[Handle]) -> bool {
-    let mut spaces = hs.iter().filter_map(|h| d.space_of(*h));
+fn spans_spaces<'a>(d: &cadcraft_doc::Drawing, hs: impl IntoIterator<Item = &'a Handle>) -> bool {
+    let mut spaces = hs.into_iter().filter_map(|h| d.space_of(*h));
     spaces.next().is_some_and(|first| spaces.any(|space| space != first))
+}
+
+pub(crate) fn check_join_space<'a>(d: &cadcraft_doc::Drawing, hs: impl IntoIterator<Item = &'a Handle>) -> Result<()> {
+    if spans_spaces(d, hs) {
+        return Err(EngineError::Other("The objects are not in the same space.".into()));
+    }
+    Ok(())
 }
 
 /// Join lines/arcs/polylines that share endpoints into one polyline (or merge collinear lines).
 pub(crate) fn join(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
-    if spans_spaces(s.doc()?, hs) {
-        return Err(EngineError::Other("The objects are not in the same space.".into()));
-    }
+    check_join_space(s.doc()?, hs)?;
     if let Some(h) = crate::cmd::modify2::join_curves(s, hs)? {
         return Ok(Some(h));
     }

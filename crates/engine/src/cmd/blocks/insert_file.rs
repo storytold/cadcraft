@@ -6,10 +6,10 @@
 //! (names this drawing already has keep this drawing's definitions). The file is read through the
 //! host's io hooks like OPEN, so the engine stays I/O-agnostic.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use cadcraft_doc::{Block, Drawing, Entity, EntityKind, Handle};
+use cadcraft_doc::{Block, Drawing, Entity, EntityKind, Handle, name_key};
 use serde_json::{Value, json};
 
 use super::super::file::io;
@@ -55,14 +55,15 @@ impl FileRef {
 
 /// The file `t` names at the block name prompt: `name=path` (`name=` alone: the file `name`), or a
 /// path (it has a folder separator or a .dwg/.dxf extension) that isn't the name of a block.
-pub(super) fn file_ref(s: &Session, t: &str) -> Option<FileRef> {
+/// Only an `=` outside double quotes starts a redefinition.
+pub(super) fn file_ref(s: &Session, t: &str, allow_explicit: bool) -> Option<FileRef> {
     let t = t.trim();
     // A block of this drawing is that block, whatever its name looks like: a name read from a file
     // must not pass for `name=path` and make INSERT read another file (CWE-74).
     if s.doc().is_ok_and(|d| d.block(t).is_some()) {
         return None;
     }
-    if let Some((name, path)) = t.split_once('=') {
+    if allow_explicit && let Some((name, path)) = t.split_once('=') {
         let name = name.trim();
         let path = if path.trim().is_empty() { name } else { path.trim() };
         return (!name.is_empty()).then(|| FileRef { name: name.to_string(), path: path.to_string(), explicit: true });
@@ -177,6 +178,8 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
         return Err(bad("insert", format!("Block \"{name}\" is being edited in place; finish with REFCLOSE first.")));
     }
     let own_dim_styles = names_of(&d, Kind::Dimstyles);
+    let own_layers = d.layers.len();
+    let own_objects: HashSet<Handle> = d.foreign.objects.iter().map(|o| o.handle).collect();
     merge_tables(&mut d, src);
     // With `only_needed` the other blocks of the file are not copied at all.
     // A picked associative array keeps its source and replacement blocks: no object names them.
@@ -227,6 +230,8 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
     super::roomtag::check_transferred_blocks(&d, "insert", renames.exact.values().chain(std::iter::once(&name)))?;
     if only_needed {
         drop_unused_new(&mut d, &before, &name);
+        // What XDATA alone names doesn't come beside a layer of this drawing spelled otherwise.
+        crate::cmd::drop_xdata_respellings(&mut d, own_layers, &[]);
     }
     // After the unused blocks are gone, so a dropped block leaves no copied dictionary behind.
     copied.retain(|b| d.block(&b.to).is_some());
@@ -239,12 +244,57 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
         others = objects;
     }
     let cleared = crate::cmd::merge::adopt_record_xdicts(&mut d, src, &copied, &others);
+    if only_needed {
+        let brought = brought_xdata_layers(&d, &name, &copied, &own_objects);
+        restore_xdata_layers(&mut d, src, &brought);
+        crate::cmd::respell_xdata_layers(&mut d, brought.iter().map(String::as_str));
+    }
     *s.doc_mut()? = d;
     if cleared > 0 {
         s.echo(format!("Block \"{name}\" defined{}.", crate::cmd::exchange::cleared_note(cleared)));
     }
     renames.case_notes(s.doc()?).into_iter().for_each(|n| s.echo(n));
     Ok((name, cleared))
+}
+
+/// The layer names XDATA brings with the block `name` just defined: on its objects, on those of the
+/// `copied` blocks, and in the kept objects copied along (those not among `own`, which `d` had).
+/// What the file holds besides, or `d` held already, is not brought.
+fn brought_xdata_layers(d: &Drawing, name: &str, copied: &[crate::cmd::merge::CopiedBlock], own: &HashSet<Handle>) -> BTreeSet<String> {
+    let blocks = std::iter::once(name).chain(copied.iter().map(|b| b.to.as_str())).filter_map(|n| d.block(n));
+    let drawn = blocks.flat_map(|b| b.entities.iter()).map(|e| e.common.xdata.as_slice());
+    let kept = d.foreign.objects.iter().filter(|o| !own.contains(&o.handle)).map(|o| o.tags.as_slice());
+    drawn.chain(kept).flat_map(cadcraft_doc::xdata_layer_names).map(str::to_string).collect()
+}
+
+/// Put back the source layers `brought` names: the dictionaries copied after the unused layers were
+/// dropped can name one.
+fn restore_xdata_layers(d: &mut Drawing, src: &Drawing, brought: &BTreeSet<String>) {
+    let named: HashSet<String> = brought.iter().map(|n| n.to_ascii_lowercase()).collect();
+    // Each name once, without a scan of a table for each; a layer's whatever the case of its letters.
+    let mut have: HashSet<String> = d.layers.iter().map(|l| name_key(&l.name)).collect();
+    let mut types: HashSet<String> = d.linetypes.iter().map(|t| t.name.to_ascii_lowercase()).collect();
+    let mut styles: HashSet<String> = d.text_styles.iter().map(|t| t.name.to_ascii_lowercase()).collect();
+    // In the source's order, so the table is the same every time.
+    for l in src.layers.iter().filter(|l| named.contains(&l.name.to_ascii_lowercase())) {
+        if !have.insert(name_key(&l.name)) {
+            continue;
+        }
+        if !types.contains(&l.linetype.to_ascii_lowercase())
+            && let Some(t) = src.linetype(&l.linetype)
+        {
+            for style in t.pattern.iter().filter_map(|e| e.style.as_deref()) {
+                if let Some(s) = src.text_style(style)
+                    && styles.insert(style.to_ascii_lowercase())
+                {
+                    d.text_styles.push(s.clone());
+                }
+            }
+            types.insert(l.linetype.to_ascii_lowercase());
+            d.linetypes.push(t.clone());
+        }
+        d.layers.push(l.clone());
+    }
 }
 
 /// Copy the blocks of `src` that `renames` names into `d` under their new names, each object under
@@ -475,12 +525,14 @@ mod tests {
         assert_eq!(stem("/parts/nut.v2.DWG"), "nut.v2");
         assert_eq!(stem("washer"), "washer");
         let s = Session::new();
-        let f = file_ref(&s, "M8=parts/bolt.dwg").unwrap();
+        let f = file_ref(&s, "M8=parts/bolt.dwg", true).unwrap();
         assert_eq!((f.name.as_str(), f.path.as_str(), f.explicit), ("M8", "parts/bolt.dwg", true));
-        let f = file_ref(&s, "bolt=").unwrap();
+        let f = file_ref(&s, "bolt=", true).unwrap();
         assert_eq!((f.name.as_str(), f.path.as_str()), ("bolt", "bolt"));
-        assert_eq!(file_ref(&s, "C:\\parts\\bolt.dxf").map(|f| f.name), Some("bolt".into()));
-        assert!(file_ref(&s, "BOLT").is_none());
+        assert_eq!(file_ref(&s, "C:\\parts\\bolt.dxf", true).map(|f| f.name), Some("bolt".into()));
+        assert!(file_ref(&s, "BOLT", true).is_none());
+        let f = file_ref(&s, "dir=foo/part one.dwg", false).unwrap();
+        assert_eq!((f.name.as_str(), f.path.as_str(), f.explicit), ("part one", "dir=foo/part one.dwg", false));
     }
 
     /// A block holding very many references still reaches every block it needs.
@@ -553,6 +605,16 @@ mod tests {
         drop_unused_new(&mut d, &before, "Z");
         assert!(d.layers.iter().any(|l| l.name == "Late"));
         assert!(d.dim_styles.iter().any(|t| t.name == "Late"));
+        // Nor is a layer taken out as a second spelling: its objects may be past the limit too.
+        d.layers.push(cadcraft_doc::Layer { name: "Été".into(), ..Default::default() });
+        let own = d.layers.len();
+        d.layers.push(cadcraft_doc::Layer { name: "été".into(), ..Default::default() });
+        let mut on = (**filler.entities.iter().next().unwrap()).clone();
+        on.handle = Handle(0x5000);
+        on.common.layer = "été".into();
+        Arc::make_mut(d.blocks.get_mut("Z").unwrap()).entities.push(on);
+        crate::cmd::drop_xdata_respellings(&mut d, own, &[]);
+        assert!(d.layers.iter().any(|l| l.name == "été"));
     }
 
     #[test]
@@ -830,6 +892,110 @@ mod tests {
             let copy = d.block("Arrow").and_then(|b| b.entities.iter().next().map(|e| e.handle.hex()));
             assert_eq!(link, Some(copy.unwrap_or_else(|| "0".into())));
         }
+    }
+
+    /// A kept block's dictionary whose XDATA names a layer nothing else uses: the layer comes, with
+    /// its linetype and that linetype's text style.
+    #[test]
+    fn the_block_library_brings_the_layers_a_dictionarys_xdata_names() {
+        use cadcraft_doc::foreign::{ForeignExtra, ForeignObject};
+        let mut src = Drawing::new_metric();
+        src.blocks.insert("Kept".into(), Arc::new(Block::new("Kept")));
+        src.model.push(reference(0x50, "Kept"));
+        let mut style = src.text_styles[0].clone();
+        style.name = "InLinetype".into();
+        src.text_styles.push(style);
+        let dash = cadcraft_doc::DashElement { style: Some("InLinetype".into()), ..cadcraft_doc::DashElement::dash(1.0) };
+        src.linetypes.push(cadcraft_doc::Linetype { name: "WithText".into(), description: String::new(), pattern: vec![dash] });
+        src.layers.push(cadcraft_doc::Layer { name: "Linked".into(), linetype: "WithText".into(), ..Default::default() });
+        let f = Arc::make_mut(&mut src.foreign);
+        f.records.insert(("BLOCK_RECORD".into(), "KEPT".into()), ForeignExtra { xdict: Some(Handle(0x60)), ..Default::default() });
+        let tag = |code: i32, value: &str| cadcraft_doc::RawTag { code, value: value.into() };
+        f.objects.push(ForeignObject { handle: Handle(0x60), kind: "DICTIONARY".into(), tags: vec![tag(5, "60"), tag(3, "X"), tag(360, "61")] });
+        f.objects.push(ForeignObject {
+            handle: Handle(0x61),
+            kind: "XRECORD".into(),
+            tags: vec![tag(5, "61"), tag(330, "60"), tag(1001, "DEMOAPP"), tag(1003, "Linked")],
+        });
+        let mut s = Session::new();
+        define_from(&mut s, &src, "Part", true, None).unwrap();
+        let d = s.doc().unwrap();
+        assert!(d.layer("Linked").is_some() && d.linetype("WithText").is_some() && d.text_style("InLinetype").is_some());
+    }
+
+    /// The drawing's `Étage` and the file's `étage` are one name in a saved file: the layer is not
+    /// put back beside it for a dictionary's XDATA.
+    #[test]
+    fn the_block_library_puts_back_no_second_spelling_of_a_layer() {
+        use cadcraft_doc::foreign::{ForeignExtra, ForeignObject};
+        let mut src = Drawing::new_metric();
+        src.blocks.insert("Kept".into(), Arc::new(Block::new("Kept")));
+        src.model.push(reference(0x50, "Kept"));
+        src.layers.push(cadcraft_doc::Layer { name: "étage".into(), ..Default::default() });
+        let f = Arc::make_mut(&mut src.foreign);
+        f.records.insert(("BLOCK_RECORD".into(), "KEPT".into()), ForeignExtra { xdict: Some(Handle(0x60)), ..Default::default() });
+        let tag = |code: i32, value: &str| cadcraft_doc::RawTag { code, value: value.into() };
+        f.objects.push(ForeignObject { handle: Handle(0x60), kind: "DICTIONARY".into(), tags: vec![tag(5, "60"), tag(3, "X"), tag(360, "61")] });
+        f.objects.push(ForeignObject {
+            handle: Handle(0x61),
+            kind: "XRECORD".into(),
+            tags: vec![tag(5, "61"), tag(330, "60"), tag(1001, "DEMOAPP"), tag(1003, "étage")],
+        });
+        // Named by an object's own XDATA too, which keeps a layer through the dropping of unused ones.
+        for own in [false, true] {
+            let mut src = src.clone();
+            if own {
+                src.model.modify_each(|_| Some(()), |e, ()| e.common.xdata = vec![tag(1001, "DEMOAPP"), tag(1003, "étage")]);
+                src.blocks.insert(
+                    "Kept".into(),
+                    Arc::new({
+                        let mut b = Block::new("Kept");
+                        let mut line = Entity::new(Handle(0x70), reference(0, "Nothing").kind);
+                        line.common.xdata = vec![tag(1001, "DEMOAPP"), tag(1003, "étage")];
+                        b.entities.push(line);
+                        b
+                    }),
+                );
+            }
+            let mut s = Session::new();
+            s.doc_mut().unwrap().ensure_layer("Étage");
+            define_from(&mut s, &src, "Part", true, None).unwrap();
+            let d = s.doc().unwrap();
+            assert!(d.layer("Étage").is_some() && d.layer("étage").is_none(), "{own}");
+            let kept = d.foreign.objects.iter().flat_map(|o| &o.tags).filter(|t| t.code == 1003).map(|t| t.value.as_str());
+            let drawn = d.blocks.values().flat_map(|b| b.entities.iter()).flat_map(|e| &e.common.xdata).filter(|t| t.code == 1003);
+            let named: Vec<&str> = kept.chain(drawn.map(|t| t.value.as_str())).collect();
+            assert!(!named.is_empty() && named.iter().all(|n| *n == "Étage"), "{named:?}");
+        }
+    }
+
+    /// A block the drawing already has is not brought: what the file's definition of it names
+    /// renames nothing here.
+    #[test]
+    fn the_block_library_reads_no_names_from_a_block_the_drawing_has() {
+        let named = |value: &str| {
+            let tag = |code: i32, value: &str| cadcraft_doc::RawTag { code, value: value.into() };
+            vec![tag(1001, "DEMOAPP"), tag(1003, value)]
+        };
+        let line = |handle: u64| {
+            let mut e = Entity::new(Handle(handle), reference(0, "Nothing").kind);
+            e.common.xdata = named("étage");
+            e
+        };
+        let mut src = Drawing::new_metric();
+        src.layers.push(cadcraft_doc::Layer { name: "étage".into(), ..Default::default() });
+        let mut kept = Block::new("Kept");
+        kept.entities.push(line(0x70));
+        src.blocks.insert("Kept".into(), Arc::new(kept));
+        src.model.push(reference(0x50, "Kept"));
+        let mut s = Session::new();
+        let d = s.doc_mut().unwrap();
+        d.ensure_layer("Étage");
+        d.blocks.insert("Kept".into(), Arc::new(Block::new("Kept")));
+        let own = d.new_handle();
+        d.model.push(line(own.0));
+        define_from(&mut s, &src, "Part", true, None).unwrap();
+        assert_eq!(s.doc().unwrap().entity(own).unwrap().common.xdata, named("étage"));
     }
 
     /// Block names are case-insensitive, so `*u1` is the file's `*U1` and takes its new name.

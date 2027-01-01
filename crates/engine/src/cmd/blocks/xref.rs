@@ -595,9 +595,11 @@ impl Interactive for XrefM {
             XStage::PathNames => Prompt::new("Edit path for which xref(s)", Accept::TEXT),
             XStage::NewPath(names) => {
                 let old = names.first().and_then(|n| s.doc().ok()?.block(n)?.xref_path.clone()).unwrap_or_default();
-                Prompt::new(format!("Enter new path for \"{}\"", names.first().cloned().unwrap_or_default()), Accept::TEXT).default(old)
+                Prompt::new(format!("Enter new path for \"{}\"", names.first().cloned().unwrap_or_default()), Accept::TEXT).quoted_name().default(old)
             }
-            XStage::File { overlay } => Prompt::new(format!("Enter name of file to {}", if *overlay { "overlay" } else { "attach" }), Accept::TEXT),
+            XStage::File { overlay } => {
+                Prompt::new(format!("Enter name of file to {}", if *overlay { "overlay" } else { "attach" }), Accept::TEXT).quoted_name()
+            }
             XStage::Insert(m) => m.prompt(s),
         }
     }

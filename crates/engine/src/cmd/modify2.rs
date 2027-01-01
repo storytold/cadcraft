@@ -51,7 +51,10 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("align", "Align", run_align)
             .menu(&["Modify", "3D Operations", "Align"])
             .alias(&["al"])
-            .params("{handles?, s1, d1, s2?, d2?, scale?: bool}")
+            .params(concat!(
+                "{handles?, s1, d1, s2?, d2?, scale?: bool} (points [x, y] or [x, y, z]; height placement requires Z for s1 and d1; ",
+                "with scale, the factor comes from XY if any point lacks Z) → {handles, skipped, height_kept: objects whose height ALIGN could not change}"
+            ))
             .interactive(|_| Ok(Box::new(AlignM::default()))),
         CommandSpec::new("blend", "Blend", run_blend)
             .menu(&["Modify", "Blend"])
@@ -96,6 +99,29 @@ fn other(m: impl Into<String>) -> EngineError {
 fn set_kind(s: &mut Session, h: Handle, k: EntityKind) -> Result<()> {
     s.doc_mut()?.modify_entity(h, |e| e.kind = k)?;
     Ok(())
+}
+
+/// A step that puts back just one object. Keep it until the object matches again,
+/// even if other objects have changed while the command waited.
+#[derive(Default)]
+struct ObjectUndo(Vec<(EntityKind, std::sync::Arc<Entity>)>);
+
+impl ObjectUndo {
+    fn record(&mut self, s: &Session, h: Handle, before: EntityKind) -> Result<()> {
+        let after = s.doc()?.entity(h).ok_or_else(|| other("no such object"))?;
+        self.0.push((before, after.clone()));
+        Ok(())
+    }
+
+    fn undo(&mut self, s: &mut Session) -> Result<bool> {
+        let Some((before, after)) = self.0.last() else { return Ok(false) };
+        if s.doc()?.entity(after.handle).is_none_or(|e| e.kind != after.kind) {
+            return Err(other(crate::cmd::own_undo::REFUSED));
+        }
+        set_kind(s, after.handle, before.clone())?;
+        self.0.pop();
+        Ok(true)
+    }
 }
 
 fn push_entity(s: &mut Session, space: &Space, common: Common, kind: EntityKind) -> Result<Handle> {

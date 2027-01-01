@@ -238,6 +238,53 @@ fn picks_merge_into_the_state() {
     assert_eq!((st.fill.specified, st.fill.origin), (true, Some([1.0, 2.0])));
 }
 
+#[test]
+fn object_picks_that_change_the_shown_outlines_are_refused_in_the_dialog() {
+    use cadcraft_engine::Input;
+
+    let (mut s, outer) = session_with_rect();
+    s.doc_mut().unwrap().header.set_f64("HPGAPTOL", 1.0);
+    let hatch = s.execute("hatch", &json!({"handles": [outer.hex()]})).unwrap();
+    let uid = s.state().unwrap().uid;
+    let created = |s: &mut cadcraft_engine::Session, cmd, params| {
+        s.execute(cmd, &params).unwrap();
+        *s.doc().unwrap().model.handles().last().unwrap()
+    };
+    let a = created(&mut s, "pline", json!({"vertices": [[0, 0], [10, 0], [10, -10], [0, -10], [0, 0], [-1, 0]]}));
+    let b = created(&mut s, "pline", json!({"vertices": [[0, 0.5], [10, 0.5], [10, 10.5], [0, 10.5], [0, 0.5], [-1, 0.5]]}));
+    let stray = created(&mut s, "line", json!({"points": [[-100, -100], [-1.1, 0]]}));
+    let pick = |s: &mut cadcraft_engine::Session, handles| {
+        s.start("hatchpick").unwrap();
+        s.input(Input::Text("Objects".into())).unwrap();
+        s.input(Input::Pick(handles)).unwrap();
+        s.input(Input::Enter).unwrap();
+        s.hatch_picks.take().unwrap()
+    };
+
+    for gradient in [false, true] {
+        let mut create = create_state(s.doc().unwrap(), uid, gradient);
+        let first = pick(&mut s, vec![a]);
+        stage_picks(&mut create, &s, first);
+        assert_eq!(create.handles, [a]);
+        let shown = create.object_loops.len();
+        let repeated = pick(&mut s, vec![a]);
+        stage_picks(&mut create, &s, repeated);
+        assert_eq!(create.object_loops.len(), shown);
+        let next = pick(&mut s, vec![b]);
+        stage_picks(&mut create, &s, next);
+        assert_eq!(create.handles, [a]);
+        assert!(create.error.as_deref().is_some_and(|e| e.contains("different outlines")), "{:?}", create.error);
+    }
+
+    let hatch = hatch["handle"].as_str().and_then(Handle::parse_hex).unwrap();
+    let mut edit = edit_state(s.doc().unwrap(), uid, vec![hatch]).unwrap();
+    let shown = pick(&mut s, vec![a, b, stray]);
+    assert!(shown.handles.contains(&stray));
+    stage_picks(&mut edit, &s, shown);
+    assert!(edit.handles.is_empty());
+    assert!(edit.error.as_deref().is_some_and(|e| e.contains("closes no boundary")), "{:?}", edit.error);
+}
+
 fn frames(app: &mut CadApp) -> egui::Context {
     let ctx = egui::Context::default();
     crate::framework::install_headless(&ctx);

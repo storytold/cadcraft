@@ -638,7 +638,7 @@ impl Interactive for ExportM {
     fn prompt(&self, s: &Session) -> Prompt {
         match self.table {
             None => Prompt::new("Select a table", Accept::SELECT),
-            Some(_) => Prompt::new("Enter file name", Accept::TEXT).default(default_path(s)),
+            Some(_) => Prompt::new("Enter file name", Accept::TEXT).quoted_name().default(default_path(s)),
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
@@ -704,7 +704,9 @@ impl Interactive for CellStyleM {
     }
     fn prompt(&self, _s: &Session) -> Prompt {
         match (&self.cell, self.option) {
-            (None, _) => Prompt::new(format!("Enter cell style name of table style {}", self.style), Accept::TEXT).default(CellStyle::DATA),
+            (None, _) => {
+                Prompt::new(format!("Enter cell style name of table style {}", self.style), Accept::TEXT).quoted_name().default(CellStyle::DATA)
+            }
             (Some(_), None) => Prompt::new("Enter an option", Accept::TEXT).kw(OPTIONS).default("eXit"),
             (Some(_), Some(o)) => {
                 let msg = match o {
@@ -718,7 +720,8 @@ impl Interactive for CellStyleM {
                     "Precision" => "Enter precision (0-8)",
                     _ => "Enter text style name",
                 };
-                Prompt::new(msg, Accept::TEXT)
+                let p = Prompt::new(msg, Accept::TEXT);
+                if o == "Textstyle" { p.quoted_name() } else { p }
             }
         }
     }

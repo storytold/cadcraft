@@ -11,7 +11,7 @@
 //! The UI reads [`grip_dims`] and sends the resolved point as a plain point input, so the edit
 //! itself is the GRIP command's.
 
-use cadcraft_doc::EntityKind;
+use cadcraft_doc::{EntityKind, Handle};
 use cadcraft_geom::{TAU, Vec2};
 use serde::Serialize;
 
@@ -181,10 +181,33 @@ impl Locus {
 /// DYNDIVIS and DYNDIGRIP ask; empty when no single grip is being stretched or Dynamic Input
 /// is off.
 pub fn grip_dims(s: &Session) -> Vec<GripDim> {
+    let Some((h, i)) = s.current_prompt().and_then(|p| p.grip) else { return Vec::new() };
+    chosen_dims(s, h, i)
+}
+
+/// The lengths a stretch of grip `i` of object `h` would change, to show while the cursor rests on
+/// the grip, before any edit: what [`grip_dims`] would choose, keeping the resulting lengths and
+/// radius (a change is zero until the grip moves, and an angle is no length). Empty while a command
+/// runs, for an object that isn't selected, and for a line whose ends differ in Z: the stretch
+/// dimension is its plan length, and at rest the details card gives its true length.
+pub fn hover_grip_dims(s: &Session, h: Handle, i: usize) -> Vec<GripDim> {
+    if s.running.is_some() || s.prompting() || !s.selection().contains(&h) {
+        return Vec::new();
+    }
+    let sloped = |k: &EntityKind| matches!(k, EntityKind::Line(l) if (l.b.z - l.a.z).abs() > cadcraft_geom::EPS);
+    if s.doc().ok().and_then(|d| d.entity(h)).is_some_and(|e| sloped(&e.kind)) {
+        return Vec::new();
+    }
+    let mut dims = chosen_dims(s, h, i);
+    dims.retain(|d| matches!(d.kind, GripDimKind::Length | GripDimKind::Radius));
+    dims
+}
+
+/// The dimensions of grip `i` of object `h` that Dynamic Input, DYNDIVIS and DYNDIGRIP ask for.
+fn chosen_dims(s: &Session, h: Handle, i: usize) -> Vec<GripDim> {
     if !s.settings.dynmode {
         return Vec::new();
     }
-    let Some((h, i)) = s.current_prompt().and_then(|p| p.grip) else { return Vec::new() };
     let Ok(d) = s.doc() else { return Vec::new() };
     let Some(e) = d.entity(h) else { return Vec::new() };
     let all = dims_of(&d.anno_shown_in(e, s.anno_view()), i);

@@ -37,6 +37,7 @@ pub(super) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, h: &Hatch, rgb: Ink, 
     let (loops, region, coarser) = drawn_region(h, tol, b.opts.coarser_hatches, b.opts.fill && (solid || h.background.is_some()));
     let tris = region.map(|(tris, whole)| {
         b.list.truncated |= !whole;
+        b.list.left_out |= !whole;
         tris
     });
     if solid {
@@ -67,6 +68,7 @@ pub(super) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, h: &Hatch, rgb: Ink, 
         if let Some(loops) = resampled {
             let (again, whole) = super::fill::triangulate_evenodd_whole(&loops);
             b.list.truncated |= !whole;
+            b.list.left_out |= !whole;
             tris = again;
         }
         b.tris(ctx, ink(bg, layer_color, ctx.block_color), &tris);

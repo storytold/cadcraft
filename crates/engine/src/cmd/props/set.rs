@@ -1,17 +1,18 @@
 //! `properties.set`: change properties of the selected objects, the way the Properties palette
 //! edits them. Keys that no selected object takes come back in `ignored`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use cadcraft_color::Color;
 use cadcraft_doc::{
-    AnnoScale, Arc, Attrib, Circle, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Hatch, Image, Insert, Line, Lineweight, MText,
-    Polyline3d, Text, Transparency, VAlign, Viewport,
+    AnnoScale, Arc, Attrib, Circle, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Hatch, Image, Insert, Leader, Line, Lineweight,
+    MText, Polyline3d, Text, Transparency, VAlign, Viewport,
 };
 use cadcraft_geom::{Vec2, Vec3};
 use serde_json::{Value, json};
 
 use super::{parse_color, parse_transparency};
+use crate::cmd::hyperlink::{LinkEdit, Took};
 use crate::cmd::layout::{MIN_VIEW, parse_scale, view_height_at};
 use crate::cmd::{bad, point_value, str_param, targets};
 use crate::properties::{LINE_PITCH, is_dim_linetype, join_post, split_post};
@@ -53,6 +54,7 @@ const SET_KEYS: &[&str] = &[
     "altPrefix",
     "altSuffix",
     "xdata",
+    "hyperlink",
     // An insert's, hatch's or layout viewport's scale; a dimension's overall scale is `dimScale`
     // (or DIMSCALE).
     "scale",
@@ -96,7 +98,8 @@ impl DimVars {
             };
             given.insert(k.clone(), v);
         }
-        let rejected = DimStyle::default().apply_fields(&given);
+        // Looked up once per key: one variable may come in many spellings, all refused together.
+        let rejected: HashSet<String> = DimStyle::default().apply_fields(&given).into_iter().collect();
         let mut out = DimVars { fields: Vec::new(), keys: Vec::new() };
         for (k, v) in given {
             if rejected.contains(&k) {
@@ -130,6 +133,9 @@ struct Prepared {
     /// Multileaders with block content: the block's attachment anchor X (its extents centre or
     /// its insertion point, whichever is nearer a landing end), used to pick the dogleg side.
     mleader_block_x: HashMap<Handle, f64>,
+    /// References with a negative scale or different X and Y scales: how each attribute stands to
+    /// its definition.
+    attdef_poses: HashMap<Handle, Vec<Definition>>,
 }
 
 impl Prepared {
@@ -139,7 +145,8 @@ impl Prepared {
         let moves_text = p.get("textPositionX").is_some() || p.get("textPositionY").is_some();
         let sets_dogleg = p.get("dogleg").and_then(Value::as_f64).is_some_and(|x| x.is_finite() && x >= 0.0);
         let posts = ["prefix", "suffix", "altPrefix", "altSuffix"].iter().any(|k| p.get(*k).is_some());
-        if !(two_points || moves_text || sets_dogleg || posts) {
+        let scales = p.get("scale").is_some();
+        if !(two_points || moves_text || sets_dogleg || posts || scales) {
             return out;
         }
         for h in hs {
@@ -175,6 +182,9 @@ impl Prepared {
                         out.mleader_block_x.insert(*h, mleader_block_anchor_x(d, m, b));
                     }
                 }
+                EntityKind::Insert(i) if scales && (i.scale.y < 0.0 || i.scale.x < 0.0 || i.scale.x != i.scale.y) && !i.attribs.is_empty() => {
+                    out.attdef_poses.insert(*h, attdef_poses(d, i));
+                }
                 _ => {}
             }
         }
@@ -183,6 +193,66 @@ impl Prepared {
         }
         out
     }
+}
+
+#[derive(Clone, Copy)]
+struct AttributePose {
+    rotation: f64,
+    multiline: Option<(f64, u8)>,
+}
+
+/// How an attribute stands to its definition.
+#[derive(Clone, Copy)]
+enum Definition {
+    /// The block has no definition for it.
+    Missing,
+    /// MIRROR swapped its left and right or shifted its baseline across the letters: it no longer
+    /// is where the definition puts it, and keeps that placement.
+    Moved,
+    /// It is placed as the definition places it.
+    Placed(AttributePose),
+}
+
+/// How each of `i`'s attributes stands to its definition: of attributes with one tag, the first
+/// is of the block's first definition with it, and so on.
+fn attdef_poses(d: &Drawing, i: &Insert) -> Vec<Definition> {
+    let mut defs: HashMap<String, std::collections::VecDeque<&Attrib>> = HashMap::new();
+    let Some(block) = d.block(&i.block) else { return Vec::new() };
+    let placement = i.transform(block.base.xy());
+    for e in block.entities.iter() {
+        if let EntityKind::AttDef(a) = &e.kind
+            && !a.constant
+        {
+            defs.entry(a.tag.to_ascii_uppercase()).or_default().push_back(a);
+        }
+    }
+    i.attribs
+        .iter()
+        .map(|a| {
+            let Some(def) = defs.get_mut(&a.tag.to_ascii_uppercase()).and_then(|q| q.pop_front()) else { return Definition::Missing };
+            let placed = placement.apply(def.text.justify_point());
+            if def.text.halign != a.text.halign || crate::cmd::modify::has_mirror_shift(d, a, placed) {
+                return Definition::Moved;
+            }
+            // With two positive scales the reference turns its attributes' text the way it turns the
+            // definition's, and no turn of the reference changes that. MIRROR may have left the
+            // text of a reference that ends with them reversed, which for centred, middle, aligned
+            // and fit text moves no point and changes no justification: its angle tells.
+            if i.scale.x > 0.0 && i.scale.y > 0.0 {
+                let mut fresh = EntityKind::Text(def.text.clone());
+                fresh.transform(&placement);
+                if let EntityKind::Text(fresh) = fresh
+                    && !Vec2::from_angle(fresh.rotation).near(Vec2::from_angle(a.text.rotation), 1e-7)
+                {
+                    return Definition::Moved;
+                }
+            }
+            Definition::Placed(AttributePose {
+                rotation: def.text.rotation,
+                multiline: def.multiline.as_ref().map(|ml| (ml.mtext.rotation, ml.mtext.attach)),
+            })
+        })
+        .collect()
 }
 
 /// Give TEXT a justification. It keeps the point it is placed by, so the text moves (as
@@ -220,11 +290,17 @@ fn shift(t: &mut Text, d: Vec2) {
 /// Set a per-dimension override, replacing the same variable under another spelling (a DIM*
 /// name read from a file).
 fn set_override(dm: &mut cadcraft_doc::Dimension, field: &'static str, v: Value) {
-    dm.overrides.retain(|k, _| DimStyle::field_name(k) != Some(field));
     if field == "textInside" {
         crate::cmd::annotate::forget_text_inside(dm);
     }
-    dm.overrides.insert(field.to_string(), v);
+    replace_override(&mut dm.overrides, field, v);
+}
+
+/// Set style field `field` in a dimension's or leader's own overrides `o`, in place of the same
+/// variable under any spelling.
+pub(super) fn replace_override(o: &mut serde_json::Map<String, Value>, field: &str, v: Value) {
+    o.retain(|k, _| DimStyle::field_name(k) != Some(field));
+    o.insert(field.to_string(), v);
 }
 
 /// A `properties.set` call, checked before any object changes: the values every object takes,
@@ -260,8 +336,8 @@ impl Call<'_> {
 
 /// The objects `properties.set` leaves alone, as CHPROP, MATCHPROP and MOVE do: those on locked
 /// layers and, while a reference is edited in place, those outside the working set. LAYMCH, LAYCUR
-/// and FIND's replacing leave the same objects alone, DIMOVERRIDE the same dimensions
-/// ([`LeftOut::split_dimensions`]).
+/// and FIND's replacing leave the same objects alone, DIMOVERRIDE the same dimensions and leaders
+/// ([`LeftOut::split_dimensions_and_leaders`]).
 #[derive(Default)]
 pub(in crate::cmd) struct LeftOut {
     locked: usize,
@@ -291,11 +367,17 @@ impl LeftOut {
         Ok((free, out))
     }
 
-    /// [`LeftOut::split`] for a command that changes dimensions only (DIMOVERRIDE): the dimensions
+    /// [`LeftOut::split`] for a command that changes dimensions only (DIMTEDIT): the dimensions
     /// of `hs` that can be edited, and how many could not. Whatever else `hs` names is passed over
     /// and not counted, so an empty answer means the command has nothing to change.
     pub(in crate::cmd) fn split_dimensions(s: &Session, hs: Vec<Handle>) -> Result<(Vec<Handle>, LeftOut)> {
         Self::split_kind(s, hs, |k| matches!(k, EntityKind::Dimension(_)))
+    }
+
+    /// [`LeftOut::split_dimensions`] for a command that changes leaders too: they have a dimension
+    /// style and overrides of their own, as dimensions do.
+    pub(in crate::cmd) fn split_dimensions_and_leaders(s: &Session, hs: Vec<Handle>) -> Result<(Vec<Handle>, LeftOut)> {
+        Self::split_kind(s, hs, |k| matches!(k, EntityKind::Dimension(_) | EntityKind::Leader(_)))
     }
 
     /// [`LeftOut::split_dimensions`] for a command that changes images only (IMAGEADJUST).
@@ -436,7 +518,10 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     // keeps even when the command then fails): no object may end up with more xdata than a
     // file holds for one.
     let xd = p.get("xdata").filter(|v| !v.is_null()).map(super::xdata::xdata_from_json).transpose().map_err(|m| bad("properties.set", m))?;
+    let link = p.get("hyperlink").filter(|v| !v.is_null()).map(LinkEdit::from_json).transpose().map_err(|m| bad("properties.set", m))?;
     if let Some(changes) = &xd {
+        // One lookup of the layers' names for every object: none is made until all are checked.
+        let mut keys = crate::cmd::layer::LayerKeys::default();
         for h in &hs {
             let Some(e) = d.entity(*h) else { continue };
             // A dimension's `ACAD` run is written from its overrides (textHeight, arrowSize…) and
@@ -481,9 +566,25 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                     format!("{}: the frozen layers a hatch is traced without are kept by CADCraft and can't be set as raw data", h.hex()),
                 ));
             }
+            // The link is in the xdata too: what counts is the size with both changes made.
+            if let Some(link) = &link {
+                link.apply(&mut after).map_err(|m| bad("properties.set", format!("{}: {m}", h.hex())))?;
+            }
             if after.len() > cadcraft_doc::MAX_XDATA_GROUPS {
                 return Err(bad("properties.set", format!("{}: xdata would exceed {} groups", h.hex(), cadcraft_doc::MAX_XDATA_GROUPS)));
             }
+            if let Some(name) = crate::cmd::unusable_xdata_layer(d, &mut keys, &after, &e.common.xdata) {
+                let why = match d.layers.colliding(name) {
+                    Some(other) => format!("but layer \"{}\" already exists", other.name),
+                    None => "which is not a layer name".to_string(),
+                };
+                return Err(bad("properties.set", format!("{}: xdata group 1003 names \"{name}\", {why}", h.hex())));
+            }
+        }
+    } else if let Some(link) = &link {
+        for h in &hs {
+            let Some(e) = d.entity(*h) else { continue };
+            link.apply(&mut e.common.xdata.clone()).map_err(|m| bad("properties.set", format!("{}: {m}", h.hex())))?;
         }
     }
     // A multileader's landing length; zero is no landing (#3134).
@@ -568,10 +669,17 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(l) = str_param(p, "layer") {
         d.ensure_layer(l);
     }
+    // What the objects carried before, which keeps its spelling.
+    let had: Vec<cadcraft_doc::RawTag> = match &xd {
+        Some(_) => hs.iter().filter_map(|h| d.entity(*h)).flat_map(|e| e.common.xdata.iter().filter(|t| t.code == 1003).cloned()).collect(),
+        None => Vec::new(),
+    };
     let mut used = Used::new();
     // An object counts as changed when it took one of the keys: one that took none (a key no
     // object of its kind has, or an unusable value) is not reported as changed (#3729).
     let mut changed = 0;
+    // Whether anything but the link an object has already was given to it.
+    let mut wrote = false;
     for h in &hs {
         let h = *h;
         let mut taken = Used::new();
@@ -600,8 +708,9 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                 }
                 EntityKind::Polyline3d(pl) => polyline3d(pl, &c, took),
-                EntityKind::Insert(i) => insert(i, &c, took),
+                EntityKind::Insert(i) => insert(i, &c, h, took),
                 EntityKind::Dimension(dm) => dimension(dm, &c, h, took),
+                EntityKind::Leader(l) => leader(l, &c, took),
                 EntityKind::Hatch(ha) => hatch(ha, &c, took),
                 EntityKind::Viewport(v) => viewport(v, &c, took),
                 EntityKind::Image(i) => image(i, &c, took),
@@ -611,14 +720,30 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                 super::xdata::apply(&mut e.common.xdata, changes);
                 took.insert("xdata");
             }
+            wrote |= !took.is_empty();
+            // Checked above: it doesn't fail here.
+            let linked = link.as_ref().and_then(|link| link.apply(&mut e.common.xdata).ok()).unwrap_or(Took::Nothing);
+            if linked != Took::Nothing {
+                took.insert("hyperlink");
+            }
+            wrote |= linked == Took::Changed;
         })?;
         changed += usize::from(!taken.is_empty());
         used.extend(taken);
     }
-    if changed == 0 {
-        // No object took a key (nor `layer`, so none was made): the drawing is as it was, and stays
-        // the same one, or the call would leave an empty undo step and empty Redo (#4991).
+    if !wrote {
+        // No object took a key (nor `layer`, so none was made), or only the link it has already: the
+        // drawing is as it was, and stays the same one, or the call would leave an empty undo step
+        // and empty Redo (#4991).
         s.state_mut()?.doc = before;
+    } else {
+        // What the call leaves on the objects (an application given twice, or given and removed,
+        // in other letters leaves only the last), not every group it listed.
+        let mut given = Vec::new();
+        if let Some(changes) = &xd {
+            super::xdata::apply(&mut given, changes);
+        }
+        crate::cmd::ensure_xdata_layers(d, &given, &had);
     }
     let ignored: Vec<&str> = p
         .as_object()
@@ -1080,7 +1205,7 @@ fn mtext_spacing(t: &mut MText, c: &Call<'_>, used: &mut Used<'_>) {
     }
 }
 
-fn insert(i: &mut Insert, c: &Call<'_>, used: &mut Used<'_>) {
+fn insert(i: &mut Insert, c: &Call<'_>, h: Handle, used: &mut Used<'_>) {
     if let Some(x) = c.num("rotation") {
         let turn = x.to_radians() - i.rotation;
         i.rotation = x.to_radians();
@@ -1104,16 +1229,75 @@ fn insert(i: &mut Insert, c: &Call<'_>, used: &mut Used<'_>) {
         used.insert("rotation");
     }
     if let Some(x) = c.num("scale").filter(|x| *x != 0.0) {
-        // A new positive scale carries the attached attribute text with it, like SCALE about the insertion point.
-        if x > 0.0 && i.scale.x > 0.0 {
-            let m = cadcraft_geom::Mat3::scale_about(i.insert.xy(), x / i.scale.x);
-            for a in &mut i.attribs {
+        // A new scale carries the attached attribute text with it, each axis by its own change. A
+        // negative one turns the reference half way, as two negative axes do.
+        if i.scale.x != 0.0 && i.scale.y != 0.0 {
+            use cadcraft_geom::Mat3;
+            let (at, even) = (i.insert.xy(), i.scale.x == i.scale.y && i.scale.x > 0.0);
+            let placed = |sx, sy| Mat3::translate(at).then_before(Mat3::rotate(i.rotation)).then_before(Mat3::scale(sx, sy));
+            let (old, new) = (placed(i.scale.x, i.scale.y), placed(x, x));
+            // Where an attribute keeps its side of the insertion point: the X ratio. A reference
+            // with two positive scales set negative turns half way with the rest of the block, and
+            // so does the attribute; with a negative scale already it keeps its side, turned by nothing.
+            let half_turn = x < 0.0 && i.scale.x > 0.0 && i.scale.y > 0.0;
+            let by_x = Mat3::scale_about(at, if half_turn { x / i.scale.x } else { x.abs() / i.scale.x.abs() });
+            let m = match old.inverse() {
+                Some(back) if !even => new.then_before(back),
+                // An even positive scale: the ratio, a half turn when the new one is negative.
+                _ => Mat3::scale_about(at, x / i.scale.x),
+            };
+            let negative = i.scale.x < 0.0 || i.scale.y < 0.0;
+            let defined = c.prep.attdef_poses.get(&h);
+            for (n, a) in i.attribs.iter_mut().enumerate() {
                 let mut k = EntityKind::Text(a.text.clone());
-                k.transform(&m);
+                let definition = defined.and_then(|r| r.get(n).copied()).unwrap_or(Definition::Missing);
+                // Only a negative scale leaves an attribute turned as its definition is.
+                let pose = match definition {
+                    Definition::Placed(pose) if negative => Some(pose),
+                    _ => None,
+                };
+                if let (EntityKind::Text(t), Some(pose)) = (&mut k, pose) {
+                    // INSERT leaves the text of a mirrored reference facing as its definition does,
+                    // and turning the reference later turns it. The reference has one angle for both,
+                    // so the definition says how the text faced before it was turned.
+                    let mut placed = EntityKind::Text(Text { rotation: pose.rotation, ..t.clone() });
+                    placed.transform(&old);
+                    if let EntityKind::Text(placed) = placed {
+                        t.rotation = placed.rotation;
+                    }
+                }
+                // Out of the old scales and into the new ones: the text of a mirrored reference
+                // keeps reading forward, so its stretch isn't undone by one matrix for both.
+                // Without the definition's say, or when MIRROR moved the attribute off it, the text
+                // stays on its side of the point (with two positive scales, only then).
+                let keep_side = match definition {
+                    Definition::Moved => true,
+                    Definition::Missing => negative,
+                    Definition::Placed(_) => false,
+                };
+                let change = if keep_side { &by_x } else { &m };
+                if !even && !keep_side && k.transform_back(&old) {
+                    k.transform(&new);
+                } else {
+                    k.transform(change);
+                }
                 if let EntityKind::Text(t) = k {
                     a.text = t;
                 }
-                a.transform_multiline(&m);
+                // A multiline attribute keeps its mean size. When the mirror is
+                // removed, its direction and attachment follow the definition too.
+                let turned = a.multiline.as_ref().map(|ml| ml.mtext.rotation);
+                a.transform_multiline(change);
+                if let (Some(ml), Some(rotation)) = (&mut a.multiline, turned) {
+                    if let Some((angle, attach)) = pose.and_then(|p| p.multiline) {
+                        ml.mtext.rotation = cadcraft_geom::norm_angle(angle + new.rotation());
+                        ml.mtext.attach = attach;
+                    } else {
+                        // It keeps its direction, and turns half way as the reference does.
+                        let turn = if half_turn { std::f64::consts::PI } else { 0.0 };
+                        ml.mtext.rotation = cadcraft_geom::norm_angle(rotation + turn);
+                    }
+                }
             }
         }
         i.scale = Vec3::new(x, x, x);
@@ -1173,6 +1357,33 @@ fn dimension<'c>(dm: &mut Dimension, c: &'c Call<'_>, h: Handle, used: &mut Used
     // The geometry block read from a file no longer matches: draw and save it anew.
     if *dm != before {
         dm.block = None;
+    }
+}
+
+/// A leader's arrowhead, on or off, and its size as an override of the leader's dimension style.
+fn leader<'c>(l: &mut Leader, c: &'c Call<'_>, used: &mut Used<'c>) {
+    if let Some(arrow) = c.p.get("arrow").and_then(Value::as_bool) {
+        l.arrow = arrow;
+        used.insert("arrow");
+    }
+    // Overrides: clear first, then set, as on a dimension.
+    if c.p.get("clearOverrides").and_then(Value::as_bool) == Some(true) {
+        l.overrides.clear();
+        used.insert("clearOverrides");
+    }
+    // Taken only when it names a variable: an empty or unknown list leaves the leader as it was,
+    // so the call makes no undo step and keeps Redo.
+    if let Some(names) = c.p.get("clear").and_then(Value::as_array) {
+        for f in names.iter().filter_map(Value::as_str).filter_map(DimStyle::field_name) {
+            l.overrides.retain(|k, _| DimStyle::field_name(k) != Some(f));
+            used.insert("clear");
+        }
+    }
+    for ((field, v), key) in c.dim_vars.fields.iter().zip(&c.dim_vars.keys) {
+        if *field == "arrowSize" {
+            replace_override(&mut l.overrides, field, v.clone());
+            used.insert(key);
+        }
     }
 }
 
