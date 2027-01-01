@@ -336,13 +336,18 @@ fn a_viewport_turned_off_is_refused_by_name() {
     assert_eq!(s.state().unwrap().active_viewport().map(|(h, _)| h), Some(right));
     s.cancel();
 
-    // With none left to choose there is nothing to ask for.
-    s.execute("mview", &json!({ "option": "off", "handles": [right.hex()] })).unwrap();
-    s.execute("select", &json!({ "handles": [left.hex()] })).unwrap();
-    let mark = s.log_mark();
-    starts(&mut s);
-    assert!(s.log_since(mark).iter().any(|m| m.starts_with(&off)), "{:?}", s.log_since(mark));
-    assert!(s.running.is_none());
+    // With none left that can be entered there is nothing to ask for: the other one is locked,
+    // shows the model from below, or is off too.
+    let blocks: [fn(&mut Viewport); 3] =
+        [|v| v.locked = true, |v| (v.locked, v.from_below) = (false, true), |v| (v.from_below, v.on) = (false, false)];
+    for block in blocks {
+        change(&mut s, right, block);
+        s.execute("select", &json!({ "handles": [left.hex()] })).unwrap();
+        let mark = s.log_mark();
+        starts(&mut s);
+        assert!(s.log_since(mark).iter().any(|m| m.starts_with(&off)), "{:?}", s.log_since(mark));
+        assert!(s.running.is_none(), "{:?}", viewport(&s, right));
+    }
 }
 
 /// Two lines that run the same way, through points whose coordinates are rounded.

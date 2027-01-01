@@ -252,8 +252,8 @@ impl Interactive for AlignSpaceM {
             && let Err(e) = self.enter(s, h)
         {
             s.echo(e.to_string());
-            // With no other to choose, there is nothing to ask for.
-            if open.iter().all(|(o, _)| *o == h) {
+            // With no other that can be entered, there is nothing to ask for.
+            if !open.iter().any(|(o, v)| *o != h && !v.from_below && pickable(s, *o).is_ok()) {
                 return Ok(Step::Done);
             }
             self.leave(s, Stage::Viewport)?;
