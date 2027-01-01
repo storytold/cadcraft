@@ -77,6 +77,29 @@ fn remembered_lengths_are_shown_in_the_drawings_units() {
 }
 
 #[test]
+fn fillet_reports_current_settings_before_the_first_pick() {
+    let mut s = Session::new();
+    for (name, value) in [("LUNITS", 2), ("LUPREC", 4), ("TRIMMODE", 1)] {
+        s.execute("setvar", &json!({ "name": name, "value": value })).unwrap();
+    }
+    s.doc_mut().unwrap().header.set_f64("FILLETRAD", 25.125);
+    s.cmdline("FILLET").unwrap();
+    assert!(s.log.iter().any(|l| l.contains("Mode = TRIM, Radius = 25.125")));
+    let before = s.log.len();
+    s.cmdline("R").unwrap();
+    s.cmdline("50.25").unwrap();
+    assert!(s.log[before..].iter().any(|l| l.contains("Mode = TRIM, Radius = 50.25")));
+    assert!(s.prompt_text().contains("Select first object"));
+    let before = s.log.len();
+    s.cmdline("T").unwrap();
+    s.cmdline("N").unwrap();
+    assert!(s.log[before..].iter().any(|l| l.contains("Mode = NOTRIM, Radius = 50.25")));
+    assert!(s.prompt_text().contains("Select first object"));
+    assert!(s.doc().unwrap().model.is_empty());
+    s.cancel();
+}
+
+#[test]
 fn corner_preview_follows_the_picked_side_and_matches_the_second_click() {
     for command in ["FILLET R 1", "CHAMFER D 2 1", "CHAMFER A 1 45"] {
         let mut s = corner(false);
