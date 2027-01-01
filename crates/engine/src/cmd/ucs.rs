@@ -402,6 +402,23 @@ fn unname_where(d: &mut Drawing, stale: impl Fn(&Ucs) -> bool) {
     }
 }
 
+/// A named UCS renamed from `old` to `new` keeps being the one in use: model space's current UCS,
+/// every layout's and the UCS Previous histories take the new name. `old` is the record's name as it
+/// is, as [`crate::ucs::named`] looks a UCS up: `SITE ` read from a file is another UCS than `SITE`.
+pub(super) fn follow_rename(d: &mut Drawing, old: &str, new: &str) {
+    // An unnamed UCS holds the empty name: a record without a name isn't it.
+    if old.is_empty() {
+        return;
+    }
+    if d.header.str("UCSNAME", "").trim().eq_ignore_ascii_case(old) {
+        d.header.set_str("UCSNAME", new);
+    }
+    let layouts = d.layouts.iter_mut().flat_map(|l| l.ucs.iter_mut().chain(&mut l.ucs_previous));
+    for u in d.ucs_previous.iter_mut().chain(layouts).filter(|u| u.name.trim().eq_ignore_ascii_case(old)) {
+        u.name = new.to_string();
+    }
+}
+
 /// Whether `name` matches one of the comma-separated wildcard patterns.
 fn matches(patterns: &str, name: &str) -> bool {
     patterns
@@ -527,8 +544,8 @@ impl Interactive for UcsM {
             Stage::XPoint(o) => Prompt::new("Specify point on X-axis", Accept::POINT).default("Accept").base(o.xy()),
             Stage::XyPoint(o, _) => Prompt::new("Specify point on the XY plane", Accept::POINT).default("Accept").base(o.xy()),
             Stage::Named => Prompt::new("Enter an option", Accept::TEXT).kw(&["Restore", "Save", "Delete", "?"]),
-            Stage::Restore => Prompt::new("Enter name of UCS to restore", Accept::TEXT).kw(&["?"]),
-            Stage::Save => Prompt::new("Enter name to save current UCS", Accept::TEXT).kw(&["?"]),
+            Stage::Restore => Prompt::new("Enter name of UCS to restore", Accept::TEXT).quoted_name().kw(&["?"]),
+            Stage::Save => Prompt::new("Enter name to save current UCS", Accept::TEXT).quoted_name().kw(&["?"]),
             Stage::Replace(n) => Prompt::new(format!("UCS \"{n}\" already exists. Replace it?"), Accept::TEXT).kw(&["Yes", "No"]).default("No"),
             Stage::Delete => Prompt::new("Enter UCS name(s) to delete", Accept::TEXT).default("none"),
             Stage::List => Prompt::new("Enter UCS name(s) to list", Accept::TEXT).default("*"),

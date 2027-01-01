@@ -1,7 +1,7 @@
 //! Multilines (#510): the MLINE entity with its style's elements, MLSTYLE, MLEDIT, and the
 //! edits, grips, snaps, selection and rendering every object gets.
 
-use cadcraft_doc::{EntityKind, Handle, MLine, Space};
+use cadcraft_doc::{EntityKind, Handle, MLine, MLineStyle, Space};
 use cadcraft_engine::Session;
 use cadcraft_engine::snap::{self, mode};
 use cadcraft_geom::Vec2;
@@ -90,6 +90,32 @@ fn mlstyle_defines_elements_caps_and_fill() {
     s.execute("mlstyle", &json!({"name": "STANDARD"})).unwrap();
     s.execute("mlstyle", &json!({"delete": "Slim"})).unwrap();
     assert!(s.doc().unwrap().mline_style("Slim").is_none());
+}
+
+#[test]
+fn a_refused_mlstyle_rename_is_no_step() {
+    let mut s = Session::new();
+    s.execute("mlstyle", &json!({"name": "Wall", "current": false})).unwrap();
+    s.execute("mlstyle", &json!({"name": "Thin", "current": false})).unwrap();
+    s.execute("u", &json!({})).unwrap();
+    for to in ["a|b", "STANDARD"] {
+        assert!(s.execute("mlstyle", &json!({"name": "Wall", "rename": to})).is_err(), "{to}");
+    }
+    s.execute("redo", &json!({})).unwrap();
+    assert!(s.doc().unwrap().mline_style("Thin").is_some(), "Redo is kept");
+}
+
+/// What a file can bring: no STANDARD, and a style with a name that can't be typed.
+#[test]
+fn mlstyle_takes_the_styles_of_a_file_as_they_are() {
+    let mut s = Session::new();
+    s.doc_mut().unwrap().mline_styles = vec![MLineStyle { name: "a|b".into(), ..MLineStyle::default() }];
+    s.execute("mlstyle", &json!({"name": "a|b", "description": "wall"})).unwrap();
+    assert_eq!(s.doc().unwrap().current_mline_style().description, "wall");
+    assert!(s.execute("mlstyle", &json!({"name": "a|b", "rename": "Standard"})).is_err(), "STANDARD is always there");
+    s.execute("mlstyle", &json!({"name": "a|b", "rename": "Wall"})).unwrap();
+    assert_eq!(s.doc().unwrap().current_mline_style().name, "Wall");
+    assert!(s.execute("mlstyle", &json!({"name": "c|d"})).is_err(), "a new name is checked");
 }
 
 #[test]
@@ -187,6 +213,68 @@ fn mledit_tees_and_corner() {
     s.execute("mledit", &json!({"tool": "cj", "first": a.hex(), "p1": [2, 0], "second": b.hex(), "p2": [12, 8]})).unwrap();
     assert_eq!(s.doc().unwrap().model.len(), 1);
     assert_eq!(mline(&s, a).points(), vec![Vec2::new(0.0, 0.0), Vec2::new(12.0, 0.0), Vec2::new(12.0, 10.0)]);
+}
+
+/// Put `hd` on the layer KEEP, locked or not.
+fn on_keep(s: &mut Session, hd: Handle, locked: bool) {
+    let _ = s.execute("layer.new", &json!({"name": "KEEP"}));
+    s.execute("layer.set", &json!({"name": "KEEP", "locked": false})).unwrap();
+    s.execute("properties.set", &json!({"handles": [hd.hex()], "layer": "KEEP"})).unwrap();
+    s.execute("layer.set", &json!({"name": "KEEP", "locked": locked})).unwrap();
+}
+
+/// No MLEDIT tool changes or erases a multiline on a locked layer, picked first or second (#5380).
+#[test]
+fn mledit_leaves_multilines_on_locked_layers_alone() {
+    for lock_first in [false, true] {
+        for tool in ["cc", "oc", "mc", "ct", "ot", "mt", "cj"] {
+            let mut s = Session::new();
+            let a = h(&s.execute("mline", &json!({"points": [[0, 0], [10, 0]]})).unwrap());
+            // Reaches past the first one, or ends short of it for the corner joint.
+            let b = if tool == "cj" { [[12, 2], [12, 10]] } else { [[5, -5], [5, 5]] };
+            let p2 = if tool == "cj" { [12, 8] } else { [5, 3] };
+            let b = h(&s.execute("mline", &json!({ "points": b })).unwrap());
+            on_keep(&mut s, if lock_first { a } else { b }, true);
+            let before = (mline(&s, a), mline(&s, b));
+            let p = json!({"tool": tool, "first": a.hex(), "p1": [2, 0], "second": b.hex(), "p2": p2});
+            let e = s.execute("mledit", &p).unwrap_err().to_string();
+            assert!(e.contains("on a locked layer"), "{tool}: {e}");
+            assert_eq!((mline(&s, a), mline(&s, b)), before, "{tool}");
+            // Unlocked, the same call works.
+            s.execute("layer.set", &json!({"name": "KEEP", "locked": false})).unwrap();
+            s.execute("mledit", &p).unwrap();
+        }
+    }
+    let mut s = Session::new();
+    let a = h(&s.execute("mline", &json!({"points": [[0, 0], [10, 0], [10, 5]]})).unwrap());
+    on_keep(&mut s, a, true);
+    let before = mline(&s, a);
+    for tool in ["av", "dv", "cs", "ca", "wa"] {
+        let p = json!({"tool": tool, "handle": a.hex(), "point": [5, 0], "p1": [3, 0], "p2": [6, 0]});
+        assert!(s.execute("mledit", &p).unwrap_err().to_string().contains("on a locked layer"), "{tool}");
+        assert_eq!(mline(&s, a), before, "{tool}");
+    }
+}
+
+/// Picking a multiline on a locked layer says so, and MLEDIT asks for another one.
+#[test]
+fn mledit_asks_again_after_a_locked_pick() {
+    let mut s = Session::new();
+    let a = h(&s.execute("mline", &json!({"points": [[0, 0], [10, 0]]})).unwrap());
+    let locked = h(&s.execute("mline", &json!({"points": [[12, 2], [12, 10]]})).unwrap());
+    let free = h(&s.execute("mline", &json!({"points": [[20, 2], [20, 10]]})).unwrap());
+    on_keep(&mut s, locked, true);
+    let before = mline(&s, locked);
+    for t in ["mledit", "cj", "2,0", "12,8"] {
+        s.cmdline(t).unwrap();
+    }
+    assert!(s.log.iter().any(|l| l.contains("The multiline is on a locked layer.")), "{:?}", s.log);
+    assert!(s.prompt_text().contains("Select second mline"), "{}", s.prompt_text());
+    assert_eq!(mline(&s, locked), before);
+    s.cmdline("20,8").unwrap();
+    s.cmdline("").unwrap();
+    assert!(s.doc().unwrap().entity(free).is_none(), "joined into the first one");
+    assert_eq!(mline(&s, a).points(), vec![Vec2::new(0.0, 0.0), Vec2::new(20.0, 0.0), Vec2::new(20.0, 10.0)]);
 }
 
 #[test]

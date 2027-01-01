@@ -238,6 +238,13 @@ impl Session {
         if u.is_planar() { u } else { UcsFrame::WORLD }
     }
 
+    /// What ordinate dimensions measure from when no datum is picked, the origin of the UCS points
+    /// are typed in, and the direction of its X axis, which they measure along (radians).
+    pub(crate) fn ordinate_frame(&self) -> (Vec2, f64) {
+        let u = self.input_ucs();
+        (u.origin.xy(), u.x.xy().angle())
+    }
+
     /// A typed point as the user means it: in the current UCS (`*` for world coordinates), with
     /// the drawing's angle settings; relative forms from `last`. A world point.
     pub fn parse_typed_point(&self, text: &str, last: Vec2) -> Option<Vec2> {

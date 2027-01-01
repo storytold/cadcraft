@@ -42,6 +42,11 @@ pub struct FlatFill {
 /// have more edges than that, or the fill leaves part of the region out. Past [`MAX_CROSSING_CUTS`] crossings the area is that
 /// of what is drawn, which is only near the exact one.
 pub fn flat_fill(loops: &[Polyline]) -> Option<FlatFill> {
+    flat_fill_with(loops, triangulate_evenodd_whole)
+}
+
+/// [`flat_fill`] with the fill its tries run.
+fn flat_fill_with(loops: &[Polyline], mut fill: impl FnMut(&[Vec<Vec2>]) -> (Vec<Vec2>, bool)) -> Option<FlatFill> {
     if loops.iter().map(|l| l.vertices.len()).sum::<usize>() > MAX_FILL_EDGES {
         return None;
     }
@@ -58,6 +63,9 @@ pub fn flat_fill(loops: &[Polyline]) -> Option<FlatFill> {
     };
     // Lines are the same at any tolerance.
     let coarsest = if arcs.is_empty() { 0 } else { 13 };
+    // The outlines a fill has left part of out. Arcs small beside the hatch are the same few chords at several steps, and the
+    // same outline can only fail again.
+    let mut failed: Vec<Vec<Vec<Vec2>>> = Vec::new();
     finest_step(coarsest, |n| {
         let tol = finest * 10_f64.powf(f64::from(n) / 2.0);
         // Points are counted before those two segments share are joined: two for each straight one.
@@ -77,10 +85,16 @@ pub fn flat_fill(loops: &[Polyline]) -> Option<FlatFill> {
         if flat.iter().map(Vec::len).sum::<usize>() > MAX_FILL_EDGES {
             return None;
         }
-        let (triangles, whole) = triangulate_evenodd_whole(&flat);
-        let filled = triangles.as_chunks::<3>().0.iter().map(|t| cadcraft_geom::shoelace(t).abs()).sum();
-        whole.then(|| FlatFill {
-            filled,
+        if failed.contains(&flat) {
+            return None;
+        }
+        let (triangles, whole) = fill(&flat);
+        if !whole {
+            failed.push(flat);
+            return None;
+        }
+        Some(FlatFill {
+            filled: triangles.as_chunks::<3>().0.iter().map(|t| cadcraft_geom::shoelace(t).abs()).sum(),
             loops: flat.iter().map(|l| cadcraft_geom::shoelace(l).abs()).collect(),
             slack: arcs.iter().map(|a| off(a, tol)).sum(),
         })
@@ -514,6 +528,12 @@ pub(crate) fn sample_within(seg: &Segment, tol: f64, budget: &mut usize, pts: &m
     }
 }
 
+/// The width drawn for the stored width `w`: a negative or non-finite one, which only a file holds,
+/// is no width, as in the extents.
+pub(crate) fn drawn_width(w: f64) -> f64 {
+    if w.is_finite() { w.max(0.0) } else { 0.0 }
+}
+
 /// The start and end width of each segment of [`Polyline::segments`], which leaves out a segment of no
 /// length (a repeated vertex): the others keep the widths of the vertex they start at (#4280).
 pub(crate) fn segment_widths(p: &LwPolyline) -> Vec<(f64, f64)> {
@@ -521,7 +541,11 @@ pub(crate) fn segment_widths(p: &LwPolyline) -> Vec<(f64, f64)> {
     let next = p.vertices.iter().cycle().skip(1);
     let width = |(v, w): (&PolyVertex, &PolyVertex)| {
         let left_out = v.p.near(w.p, cadcraft_geom::EPS) && v.bulge.abs() < 1e-12;
-        (!left_out).then_some(if p.const_width > 0.0 { (p.const_width, p.const_width) } else { (v.start_width, v.end_width) })
+        (!left_out).then_some(if p.const_width > 0.0 {
+            (p.const_width, p.const_width)
+        } else {
+            (drawn_width(v.start_width), drawn_width(v.end_width))
+        })
     };
     p.vertices.iter().zip(next).take(count).filter_map(width).collect()
 }
@@ -1329,6 +1353,41 @@ pub(crate) mod tests {
                     assert_eq!(found, Some(first).filter(|n| *n < end), "steps {first} to {end}");
                 }
                 assert!(tries <= steps / 2, "{tries} tries for steps {first} to {end}");
+            }
+        }
+    }
+
+    /// An outline that failed is not filled again at a coarser step that flattens it the same (#4936), and no hatch loses
+    /// its area to that: whichever outline of the steps tried a fill can take, there is an answer, also when each step has
+    /// only a few edges less than the one before.
+    #[test]
+    fn a_fill_that_failed_is_not_repeated_for_the_same_outline() {
+        let square = |bulges: [f64; 4]| {
+            let at = [Vec2::ZERO, Vec2::new(1000.0, 0.0), Vec2::new(1000.0, 1000.0), Vec2::new(0.0, 1000.0)];
+            [Polyline { vertices: at.into_iter().zip(bulges).map(|(p, b)| cadcraft_geom::PolyVertex::with_bulge(p, b)).collect(), closed: true }]
+        };
+        // The outlines filled when a fill takes those of at most `most` edges, and whether there was an answer.
+        let fills = |loops: &[Polyline], most: usize| {
+            let mut seen: Vec<Vec<Vec<Vec2>>> = Vec::new();
+            let found = flat_fill_with(loops, |flat| {
+                seen.push(flat.to_vec());
+                (Vec::new(), flat.iter().map(Vec::len).sum::<usize>() <= most)
+            });
+            let edges: Vec<usize> = seen.iter().map(|f| f.iter().map(Vec::len).sum()).collect();
+            let again = |i: usize| edges[i] > most && seen[..i].contains(&seen[i]);
+            assert!(!(0..seen.len()).any(again), "an outline that failed was filled again: {edges:?}");
+            (edges, found.is_some())
+        };
+        // One edge bulges less than any step tells from a straight one.
+        let (edges, found) = fills(&square([1e-9, 0.0, 0.0, 0.0]), 0);
+        assert!(!found && edges.len() == 1, "one fill tells it all: {edges:?}");
+        for bulges in [[0.3, 0.0, 0.0, 0.0], [0.001, 0.0, 0.0, 0.0], [1.0, 0.5, 0.01, 0.0001]] {
+            let loops = square(bulges);
+            let (all, found) = fills(&loops, 0);
+            assert!(!found && all.len() > 1, "{all:?}");
+            for &most in &all {
+                let (edges, found) = fills(&loops, most);
+                assert!(found, "{bulges:?}: an outline of {most} edges can be filled, after {edges:?}");
             }
         }
     }

@@ -228,9 +228,9 @@ impl Interactive for DashGroupM {
                 .kw(&["?", "Order", "Add", "Remove", "Explode", "REName", "Selectable", "Create"])
                 .default("Create"),
             Stage::List => Prompt::new("Enter group name(s) to list", Accept::TEXT).default("*"),
-            Stage::Name if self.op == Op::Create => Prompt::new("Enter a group name", Accept::TEXT).kw(&["?"]),
-            Stage::Name if self.op == Op::Rename => Prompt::new("Enter old group name", Accept::TEXT).kw(&["?"]),
-            Stage::Name => Prompt::new("Enter a group name", Accept::TEXT).kw(&["?"]),
+            Stage::Name if self.op == Op::Create => Prompt::new("Enter a group name", Accept::TEXT).quoted_name().kw(&["?"]),
+            Stage::Name if self.op == Op::Rename => Prompt::new("Enter old group name", Accept::TEXT).quoted_name().kw(&["?"]),
+            Stage::Name => Prompt::new("Enter a group name", Accept::TEXT).quoted_name().kw(&["?"]),
             Stage::Description => Prompt::new("Enter a group description", Accept::TEXT),
             Stage::Select if self.sel.removing => self.sel.prompt(),
             Stage::Select => Prompt::new(
@@ -241,7 +241,7 @@ impl Interactive for DashGroupM {
                 },
                 Accept::SELECT,
             ),
-            Stage::NewName => Prompt::new("Enter new group name", Accept::TEXT).kw(&["?"]),
+            Stage::NewName => Prompt::new("Enter new group name", Accept::TEXT).quoted_name().kw(&["?"]),
             Stage::Selectable => {
                 let on = s.try_doc().and_then(|d| d.groups.iter().find(|x| x.name.eq_ignore_ascii_case(&g))).is_some_and(|x| x.selectable);
                 let msg = if on {

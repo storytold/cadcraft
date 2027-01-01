@@ -12,7 +12,7 @@ use cadcraft_doc::{Common, Drawing, Entity, EntityKind, EntityStore, Point};
 use cadcraft_geom::Vec3;
 use serde_json::{Value, json};
 
-use super::super::file::{drops_unknown, dwg_notes, io, not_saved, not_saved_message, report_dwg_notes};
+use super::super::file::{check_save_refedit, drops_unknown, dwg_notes, io, lost_writing, own_version, report_dwg_notes, report_lost};
 use super::super::{bad, str_param};
 use super::layout_name;
 use super::prompts::current_layout;
@@ -71,8 +71,11 @@ pub(super) fn template_of(d: &Drawing, layouts: &[String]) -> Result<Drawing> {
     // A drawing of its own: the handles it takes below must not move the open drawing's floor.
     let mut t = d.clone();
     t.detach_floor();
+    t.blocks.remove(crate::blockedit::OUTSIDE);
     t.layouts.retain(|l| layouts.contains(&l.name));
     t.active_layout = layouts.first().cloned();
+    // As before $TILEMODE was written, the template opens on Model, not on the tab the drawing was saved on.
+    t.header.set_i64("TILEMODE", 1);
     t.model = EntityStore::new();
     t.hidden_objects.clear();
     let gone: Vec<u32> = t.constraints.iter().filter(|c| c.refs.iter().any(|r| t.entity(r.handle).is_none())).map(|c| c.id).collect();
@@ -112,9 +115,7 @@ pub(super) fn template_of(d: &Drawing, layouts: &[String]) -> Result<Drawing> {
 /// `layout.saveas {name?, path}`: write a layout as a drawing template.
 pub(super) fn run_saveas(s: &mut Session, p: &Value) -> Result<Value> {
     let path = template_path(str_param(p, "path").ok_or_else(|| bad("layout.saveas", "`path` is required"))?)?;
-    if s.doc()?.refedit.is_some() {
-        return Err(bad("layout.saveas", "A block reference is being edited in place: finish with REFCLOSE (Save or Discard) before saving."));
-    }
+    check_save_refedit(s.state()?, true).map_err(|why| bad("layout.saveas", why))?;
     let name = match str_param(p, "name") {
         Some(n) => n.to_string(),
         None => current_layout(s).ok_or_else(|| bad("layout.saveas", "the drawing has no layout"))?,
@@ -129,17 +130,10 @@ pub(super) fn run_saveas(s: &mut Session, p: &Value) -> Result<Value> {
     store(&path, &bytes)?;
     let mut r = json!({ "name": name, "path": path, "bytes": bytes.len() });
     super::super::file::report_new_folder(s, &mut r, folder);
-    let lost = not_saved(&t);
-    if drops_unknown(&path)
-        && let Some(msg) = not_saved_message(&lost)
-    {
-        s.echo(msg);
-        if let Some(o) = r.as_object_mut() {
-            o.insert("notSaved".into(), json!(lost));
-        }
-    }
+    let version = own_version(&t, &path);
+    report_lost(s, &mut r, &path, version, &lost_writing(&t, &path, version));
     if drops_unknown(&path) {
-        report_dwg_notes(s, &mut r, dwg_notes(&t));
+        report_dwg_notes(s, &mut r, dwg_notes(&t, version));
     }
     Ok(r)
 }
@@ -213,6 +207,7 @@ mod template_tests {
             on: true,
             ucs: None,
             ucs_per_viewport: false,
+            from_below: false,
             extra: Vec::new(),
             twist: 0.0,
         };
