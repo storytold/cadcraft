@@ -562,6 +562,10 @@ pub(super) fn run_hatchedit(s: &mut Session, p: &Value) -> Result<Value> {
     if grad.is_some() && str_param(p, "pattern").map(|v| v.trim().to_ascii_uppercase()).is_some_and(|v| !v.is_empty() && v != "SOLID") {
         return Err(bad("hatchedit", "give `pattern` or `gradient`, not both"));
     }
+    let from = super::pattern_from(s, "hatchedit", p)?;
+    if from.is_some() && (grad.is_some() || str_param(p, "pattern").is_some()) {
+        return Err(bad("hatchedit", "give `patternFrom`, `pattern` or `gradient`, not two of them"));
+    }
     // Like the prompt: a pattern must be one CADCraft defines, SOLID, or the hatches' own (a
     // pattern read from a file keeps its definition).
     let local = str_param(p, "pattern").and_then(|n| super::drawing_lines(s.try_doc()?, n.trim()));
@@ -592,6 +596,12 @@ pub(super) fn run_hatchedit(s: &mut Session, p: &Value) -> Result<Value> {
         let Some((EntityKind::Hatch(mut h), extrusion)) = s.doc()?.entity(*handle).map(|e| (e.kind.clone(), e.common.extrusion)) else { continue };
         notes.extend(changes.apply(s.doc()?, *handle, &mut h, p, &mut budget)?);
         properties(&mut h, p, local.as_deref());
+        if let Some((pattern, lines)) = &from {
+            h.solid = pattern == "SOLID";
+            h.gradient = None;
+            h.pattern.clone_from(pattern);
+            h.pattern_lines.clone_from(lines);
+        }
         if let Some(g) = &grad {
             g.apply(&mut h);
         }

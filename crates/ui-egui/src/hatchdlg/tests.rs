@@ -154,6 +154,76 @@ fn inherit_properties_changes_an_edited_hatch() {
     assert_eq!((h.pattern.as_str(), h.scale, h.gradient.is_none()), ("ANSI37", 2.5, true));
 }
 
+/// Picks `source` for Inherit Properties in the dialog that is open, and presses OK.
+fn inherit_and_ok(app: &mut CadApp, source: Handle) {
+    start_inherit(app);
+    app.session.input(cadcraft_engine::Input::Pick(vec![source])).unwrap();
+    resume(app);
+    assert!(ok(app), "{:?}", app.hatch_dlg.as_ref().and_then(|st| st.error.clone()));
+}
+
+/// A hatch of a new rectangle at `x`, made by HATCH with `params`.
+fn hatch_in_rect(app: &mut CadApp, x: f64, mut params: serde_json::Value) -> Handle {
+    let r = app.session.execute("rectang", &json!({ "p1": [x, 0], "p2": [x + 10.0, 10] })).unwrap();
+    params["handles"] = json!([r["handle"]]);
+    let h = app.session.execute("hatch", &params).unwrap();
+    Handle::parse_hex(h["handle"].as_str().unwrap()).unwrap()
+}
+
+/// The dialog shows the first of several hatches. What is inherited goes to all of them, also
+/// where it is what the first one had.
+#[test]
+fn inherit_properties_changes_every_edited_hatch() {
+    let (mut app, _) = app_with_rect();
+    let like_source = json!({ "pattern": "ANSI31", "scale": 1, "angle": 0, "style": "normal" });
+    let first = hatch_in_rect(&mut app, 20.0, like_source.clone());
+    let second = hatch_in_rect(&mut app, 40.0, json!({ "pattern": "ANSI37", "scale": 2, "angle": 30, "style": "outer" }));
+    let source = hatch_in_rect(&mut app, 60.0, like_source);
+    app.session.set_selection(vec![first, second]);
+    open_edit(&mut app);
+    inherit_and_ok(&mut app, source);
+    let d = app.session.doc().unwrap();
+    for h in [first, second] {
+        let h = hatch_at(d, h).unwrap();
+        assert_eq!((h.pattern.as_str(), h.scale, h.angle, h.style), ("ANSI31", 1.0, 0.0, 0));
+    }
+}
+
+/// Hatches made before and after a pattern was defined again have different lines under one name:
+/// the picked hatch's are the ones inherited.
+#[test]
+fn inherit_properties_takes_the_lines_of_the_picked_hatch() {
+    // The picked hatch is the older one, then the newer one.
+    for (source_gap, other_gap, source_first) in [(1.0, 3.0, true), (3.0, 1.0, false)] {
+        let (mut app, _) = app_with_rect();
+        let spaced = |d: f64| json!({ "pattern": "INHERITTWICE", "patternText": format!("*INHERITTWICE\n0,0,0,0,{d}\n") });
+        let (source, other) = if source_first {
+            let source = hatch_in_rect(&mut app, 20.0, spaced(source_gap));
+            (source, hatch_in_rect(&mut app, 40.0, spaced(other_gap)))
+        } else {
+            let other = hatch_in_rect(&mut app, 20.0, spaced(other_gap));
+            (hatch_in_rect(&mut app, 40.0, spaced(source_gap)), other)
+        };
+        let lines = |app: &CadApp, h: Handle| hatch_at(app.session.doc().unwrap(), h).unwrap().pattern_lines.clone();
+        let wanted = lines(&app, source);
+        assert_ne!(lines(&app, other), wanted);
+
+        app.session.set_selection(Vec::new());
+        open_create(&mut app, false);
+        app.hatch_dlg.as_mut().unwrap().points.push([5.0, 5.0]);
+        inherit_and_ok(&mut app, source);
+        let made = app.session.doc().unwrap().model.iter().filter(|e| matches!(e.kind, EntityKind::Hatch(_))).map(|e| e.handle);
+        let made = made.filter(|h| ![other, source].contains(h)).collect::<Vec<_>>();
+        assert_eq!(made.len(), 1);
+        assert_eq!(lines(&app, made[0]), wanted, "a new hatch, source first: {source_first}");
+
+        app.session.set_selection(vec![other]);
+        open_edit(&mut app);
+        inherit_and_ok(&mut app, source);
+        assert_eq!(lines(&app, other), wanted, "an edited hatch of the same pattern name");
+    }
+}
+
 #[test]
 fn a_cancelled_inherit_pick_brings_the_dialog_back_unchanged() {
     use egui_kittest::{Harness, kittest::Queryable};
