@@ -45,11 +45,13 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["Draw", "Line"])
             .alias(&["l"])
             .params("{points: [[x,y] | [x,y,z],...] (z 0 when not given), closed?: bool}")
+            .takes(&["points", "closed"])
             .interactive(|_| Ok(Box::new(LineM::default()))),
         CommandSpec::new("pline", "Polyline", run_pline)
             .menu(&["Draw", "Polyline"])
             .alias(&["pl"])
             .params("{vertices: [[x,y] | {p:[x,y], bulge, startWidth, endWidth}], closed?, width? (default PLINEWID unless vertices give widths)}")
+            .takes(&["vertices", "points", "closed", "width"])
             .interactive(|_| Ok(Box::new(PlineM::default()))),
         CommandSpec::new("circle", "Circle", run_circle)
             .menu(&["Draw", "Circle", "Center, Radius"])
@@ -60,6 +62,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["Draw", "Arc", "3 Points"])
             .alias(&["a"])
             .params("{p1, p2, p3} | {center, radius, start, end (degrees)} | {start, center, end}")
+            .takes(&["p1", "p2", "p3", "center", "radius", "start", "end"])
             .interactive(|_| Ok(super::draw2::arc_machine())),
         CommandSpec::new("rectang", "Rectangle", super::draw2::run_rectang2)
             .menu(&["Draw", "Rectangle"])
@@ -70,44 +73,53 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["Draw", "Polygon"])
             .alias(&["pol"])
             .params("{sides, center, radius, inscribed?: bool, angle?: deg to a vertex (inscribed) or edge midpoint (default: bottom edge horizontal)} | {sides, edge: [[x,y],[x,y]]}")
+            .takes(&["sides", "center", "radius", "inscribed", "angle", "edge"])
             .interactive(|_| Ok(Box::new(PolygonM::default()))),
         CommandSpec::new("ellipse", "Ellipse", run_ellipse)
             .menu(&["Draw", "Ellipse", "Center"])
             .alias(&["el"])
             .params("{center, major: [dx,dy], ratio, start?, end? (degrees)} | {isocircle: {center, radius | diameter, plane?}}")
+            .takes(&["center", "major", "ratio", "start", "end", "isocircle"])
             .interactive(|_| Ok(Box::new(EllipseM::default()))),
         CommandSpec::new("point", "Point", run_point)
             .menu(&["Draw", "Point", "Single Point"])
             .alias(&["po"])
             .params("{at: [x,y] | [x,y,z]} | {points: [...]} (z 0 when not given)")
+            .takes(&["at", "points"])
             .interactive(|_| Ok(Box::new(PointM { multiple: false }))),
         CommandSpec::new("point.multiple", "Multiple Point", run_point)
             .menu(&["Draw", "Point", "Multiple Point"])
             .params("{points: [[x,y] | [x,y,z],...]} (z 0 when not given)")
+            .takes(&["at", "points"])
             .interactive(|_| Ok(Box::new(PointM { multiple: true }))),
         CommandSpec::new("xline", "Construction Line", super::draw2::run_xline2)
             .menu(&["Draw", "Construction Line"])
             .alias(&["xl"])
             .params("{base, through} | {base, angle (degrees)} | {base, hor|ver: true} | {vertex, start, end} (bisect) | {handle, distance, side} | {handle, through} (offset)")
+            .takes(&["base", "through", "angle", "hor", "ver", "vertex", "start", "end", "handle", "distance", "side"])
             .interactive(|_| Ok(Box::new(super::draw2::XlineM2::default()))),
         CommandSpec::new("ray", "Ray", run_ray)
             .menu(&["Draw", "Ray"])
             .params("{base, through}")
+            .takes(&["base", "through"])
             .interactive(|_| Ok(Box::new(RayM::default()))),
         CommandSpec::new("spline", "Spline", run_spline)
             .menu(&["Draw", "Spline", "Fit Points"])
             .alias(&["spl"])
             .params("{fit: [[x,y],...], closed?, knots?: chord|sqrt|uniform, startTangent?, endTangent? ([dx,dy]), tolerance?} | {control: [...], degree?} | {object: handle|true, handles?} (polyline to spline)")
+            .takes(&["fit", "closed", "knots", "startTangent", "endTangent", "tolerance", "control", "degree", "object", "handle", "handles"])
             .interactive(|_| Ok(Box::new(SplineM::default()))),
         CommandSpec::new("donut", "Donut", run_donut)
             .menu(&["Draw", "Donut"])
             .alias(&["do", "doughnut"])
             .params("{center, inside, outside}")
+            .takes(&["center", "inside", "outside"])
             .interactive(|_| Ok(Box::new(DonutM::default()))),
         CommandSpec::new("solid", "2D Solid", run_solid)
             .menu(&["Draw", "2D Solid"])
             .alias(&["so"])
             .params("{points: [[x,y],...]} (three or four for the first solid, two more for each next one, chained on its last two corners)")
+            .takes(&["points"])
             .interactive(|_| Ok(Box::new(SolidM::default()))),
         CommandSpec::new("text", "Single Line Text", run_text)
             .menu(&["Draw", "Text", "Single Line Text"])
@@ -125,6 +137,25 @@ pub fn specs() -> Vec<CommandSpec> {
                  list?: bullet|number|lower|upper, indent?, firstIndent?, rightIndent?, tabs?: [..], align?: left|center|right|justify|distributed, \
                  columns?: {type: static|dynamic, count?, gutter?, height, heights?, reversed?}} (indents and tabs in text heights; width = one column)",
             )
+            .takes(&[
+                "at",
+                "text",
+                "height",
+                "width",
+                "attach",
+                "justify",
+                "rotation",
+                "style",
+                "lineSpacing",
+                "lineSpacingExact",
+                "list",
+                "indent",
+                "firstIndent",
+                "rightIndent",
+                "tabs",
+                "align",
+                "columns",
+            ])
             .interactive(|_| Ok(Box::new(MTextM::default()))),
     ]
 }
