@@ -276,8 +276,9 @@ fn keys_go_to_the_save_prompt_over_the_dialog() {
     app.qleader_dlg.as_mut().unwrap().draft.underline = true;
     assert!(app.request_quit());
     assert!(app.close_prompt().is_some());
-    // Enter is not the dialog's OK while the prompt is up.
+    // A bare Enter neither saves the drawing nor confirms the dialog underneath.
     key(&mut app, egui::Key::Enter);
+    assert!(app.close_prompt().is_some());
     assert!(app.qleader_dlg.as_ref().is_some_and(|st| st.draft.underline));
     assert!(!app.session.last_used.qleader.underline);
     // Escape cancels the prompt only: the dialog keeps its draft and QLEADER still waits on it.
@@ -304,7 +305,7 @@ fn keys_go_to_a_framework_dialog_over_the_dialog() {
         let screen = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0)));
         let mut output = ctx.run_ui(egui::RawInput { screen_rect: screen, ..Default::default() }, |ui| app.ui(ui));
         output.textures_delta.clear();
-        app.framework_dialogs.open(craft_ui::dialog::HostedAlert::new(craft_ui::dialog::Alert::new("Alert", "Over the dialog")));
+        app.framework_dialogs.open(craft::ui::dialog::HostedAlert::new(craft::ui::dialog::Alert::new("Alert", "Over the dialog")));
         let input = egui::RawInput {
             screen_rect: screen,
             events: vec![egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
@@ -338,7 +339,7 @@ fn a_dropped_pdf_waits_for_the_settings_dialog() {
     // The Import PDF window would open beside Leader Settings and share its Enter and Escape.
     let mut app = opened();
     app.ui.start_tab = false;
-    app.open_dropped(std::path::Path::new("plan.pdf"));
+    app.open_dropped(&egui::Context::default(), std::path::Path::new("plan.pdf"), false);
     assert!(app.status.as_ref().is_some_and(|(s, _)| s.contains("not imported")), "{:?}", app.status);
 }
 
@@ -386,4 +387,300 @@ fn enter_on_focused_ok_in_the_frame_a_prompt_opens_leaves_the_dialog_to_the_prom
 #[test]
 fn enter_on_focused_cancel_in_the_frame_a_prompt_opens_leaves_the_dialog_to_the_prompt() {
     enter_on_a_focused_button_leaves_the_dialog_to_the_prompt(crate::tl!("Cancel"));
+}
+
+/// Choosing an annotation from the keyboard must update the draft and its dependent controls,
+/// while Escape in the arrowhead list only closes that list.
+#[test]
+fn settings_keep_the_draft_through_keyboard_picks_and_popup_dismissal() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    let mut app = app();
+    app.cmdline("qleader");
+    app.cmdline("s");
+    let mut h = app_harness(app);
+    h.run_steps(8);
+    h.get_by_role_and_label(Role::RadioButton, "Copy an Object").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Space);
+    h.run_steps(4);
+    assert_eq!(h.state().qleader_dlg.as_ref().unwrap().draft.annotation, QLeaderAnnotation::Copy);
+    assert!(h.get_by_role_and_label(Role::CheckBox, "Prompt for width").accesskit_node().is_disabled());
+    assert!(h.get_by_label("Attachment").accesskit_node().is_disabled());
+    h.get_by_label("Leader Line & Arrow").click();
+    h.run_steps(6);
+    h.get_by_role_and_label(Role::ComboBox, "Arrowhead").click();
+    h.run_steps(6);
+    h.get_by_label("Closed filled");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(6);
+    assert!(h.query_by_label("Closed filled").is_none());
+    let draft = &h.state().qleader_dlg.as_ref().unwrap().draft;
+    assert_eq!(draft.annotation, QLeaderAnnotation::Copy);
+    assert!(draft.arrowhead.is_none());
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(4);
+    assert!(h.state().qleader_dlg.is_none());
+    assert_eq!(h.state().session.last_used.qleader.annotation, QLeaderAnnotation::MText);
+}
+
+/// Run the same input hooks as the host, so settled views can replay between interactions.
+fn host_steps(h: &mut egui_kittest::Harness<'_, CadApp>, n: usize) {
+    for _ in 0..n {
+        let ctx = h.ctx.clone();
+        let mut input = std::mem::take(h.input_mut());
+        h.state_mut().raw_input_hook(&ctx, &mut input);
+        h.state_mut().before_input(&ctx);
+        *h.input_mut() = input;
+        h.run_steps(1);
+    }
+}
+
+/// Without pointer input the frame after a page change can replay before the dialog
+/// learns the new size. Make sure a taller page still shows the whole footer.
+#[test]
+fn changing_pages_without_pointer_input_keeps_the_footer_inside_the_tool() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+
+    let mut app = app();
+    app.cmdline("qleader");
+    app.cmdline("s");
+    let mut h = app_harness(app);
+    host_steps(&mut h, 10);
+    for tab in [1, 2, 0] {
+        h.state_mut().qleader_dlg.as_mut().unwrap().tab = tab;
+        host_steps(&mut h, 8);
+        let bounds = h.get_by_role_and_label(Role::Dialog, "Leader Settings").rect();
+        for action in ["OK", "Cancel"] {
+            let rect = h.get_by_role_and_label(Role::Button, action).rect();
+            assert!(rect.is_positive() && bounds.contains_rect(rect), "{action} on {}", TABS[tab]);
+        }
+    }
+}
+
+/// A common description sits between two radio groups. Each row must still identify both
+/// controls, and activating the right-hand button must not change the left attachment.
+#[test]
+fn attachment_labels_line_up_with_both_independent_choices() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+
+    let mut app = app();
+    app.cmdline("qleader");
+    app.cmdline("s");
+    let mut h = app_harness(app);
+    h.run_steps(8);
+    h.get_by_label("Attachment").click();
+    // Advance the host runtime too. AccessKit must retain both radio names when the
+    // settled form is replayed, including after the pointer has moved away.
+    h.run_steps(2);
+    h.event(egui::Event::PointerGone);
+    host_steps(&mut h, 8);
+    let before = h.state().qleader_dlg.as_ref().unwrap().draft.attach_left;
+    let name = "Bottom of bottom line";
+    {
+        let label = h.get_by_role_and_label(Role::Label, name).rect();
+        let mut choices: Vec<_> = h.query_all_by_role_and_label(Role::RadioButton, name).collect();
+        choices.sort_by(|a, b| a.rect().left().total_cmp(&b.rect().left()));
+        assert_eq!(choices.len(), 2);
+        assert!(choices[0].rect().right() < label.left() && label.right() < choices[1].rect().left());
+        for button in &choices {
+            assert!((button.rect().center().y - label.center().y).abs() <= 1.0, "the description is centred on its row");
+        }
+        choices[1].click();
+    }
+    h.run_steps(4);
+    let draft = &h.state().qleader_dlg.as_ref().unwrap().draft;
+    assert_eq!(draft.attach_left, before);
+    assert_eq!(draft.attach_right, QLeaderAttach::BottomOfBottomLine);
+}
+
+/// Keep number edits in the command draft and convert the displayed angle to radians once.
+#[test]
+fn limits_and_angles_reach_the_command_only_on_accept() {
+    use egui::accesskit::{Action, ActionData, ActionRequest, Role};
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut app = app();
+    app.cmdline("qleader");
+    app.cmdline("s");
+    let mut h = app_harness(app);
+    h.run_steps(8);
+    h.get_by_label("Leader Line & Arrow").click();
+    h.run_steps(6);
+    h.get_by_role_and_label(Role::CheckBox, "No limit").click();
+    h.run_steps(4);
+    assert_eq!(h.state().qleader_dlg.as_ref().unwrap().draft.max_points, None);
+    assert!(h.get_by_role_and_label(Role::SpinButton, "Maximum").accesskit_node().is_disabled());
+    h.get_by_role_and_label(Role::CheckBox, "No limit").click();
+    h.run_steps(4);
+    for (name, value) in [("Maximum", 7.0), ("First segment", 25.125), ("Second segment", 360.0)] {
+        let (target_node, target_tree) = h.get_by_role_and_label(Role::SpinButton, name).accesskit_node().locate();
+        h.event(egui::Event::AccessKitActionRequest(ActionRequest {
+            action: Action::SetValue,
+            target_node,
+            target_tree,
+            data: Some(ActionData::NumericValue(value)),
+        }));
+        h.run_steps(3);
+    }
+    let draft = &h.state().qleader_dlg.as_ref().unwrap().draft;
+    assert_eq!(draft.max_points, Some(7));
+    assert_eq!(draft.angles.map(degrees), [25.125, 360.0]);
+    assert_eq!(h.state().session.last_used.qleader.max_points, Some(3));
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(4);
+    assert!(h.state().qleader_dlg.is_none());
+    assert_eq!(h.state().session.last_used.qleader.max_points, Some(7));
+    assert_eq!(h.state().session.last_used.qleader.angles.map(degrees), [25.125, 360.0]);
+}
+
+/// Escape cancels Leader Settings even when an untouched number field has keyboard focus and the
+/// MemoView has settled onto replays.
+#[test]
+fn escape_cancels_leader_settings_with_untouched_number_field_focused() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+
+    for field_name in ["Maximum", "First segment", "Second segment"] {
+        let mut a = app();
+        a.cmdline("qleader");
+        a.cmdline("s");
+        let mut h = app_harness(a);
+        host_steps(&mut h, 8);
+        h.get_by_label("Leader Line & Arrow").click();
+        host_steps(&mut h, 6);
+        h.state_mut().qleader_dlg.as_mut().unwrap().draft.underline = true;
+        h.get_by_role_and_label(Role::SpinButton, field_name).focus();
+        host_steps(&mut h, 8);
+        assert!(h.get_by_role_and_label(Role::SpinButton, field_name).is_focused(), "{field_name} focused");
+        h.key_press(egui::Key::Escape);
+        host_steps(&mut h, 4);
+        assert!(h.state().qleader_dlg.is_none(), "{field_name}: Escape cancels Leader Settings");
+        assert!(!h.state().session.last_used.qleader.underline, "{field_name}: draft was discarded");
+        assert_eq!(h.state().session.settings_dialog(), None, "{field_name}");
+        assert_eq!(
+            h.state().session.current_prompt().unwrap().display(),
+            "Specify first leader point, or [Settings] <Settings>:",
+            "{field_name}: QLEADER resumes at the first point"
+        );
+    }
+}
+
+/// After Enter commits a number field, or after an arrowhead is picked, focus is released so the
+/// next Enter confirms OK.
+#[test]
+fn enter_confirms_ok_after_number_commit_or_arrowhead_pick() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+
+    // 1. Commit Maximum with Enter, then Enter confirms OK.
+    let mut a = app();
+    a.cmdline("qleader");
+    a.cmdline("s");
+    let mut h = app_harness(a);
+    host_steps(&mut h, 8);
+    h.get_by_label("Leader Line & Arrow").click();
+    host_steps(&mut h, 6);
+    h.get_by_role_and_label(Role::SpinButton, "Maximum").focus();
+    host_steps(&mut h, 3);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    host_steps(&mut h, 1);
+    h.event(egui::Event::Text("6".into()));
+    host_steps(&mut h, 2);
+    h.key_press(egui::Key::Enter);
+    host_steps(&mut h, 4);
+    assert!(h.state().qleader_dlg.is_some(), "first Enter commits the number without closing");
+    assert_eq!(h.state().qleader_dlg.as_ref().unwrap().draft.max_points, Some(6));
+    assert!(!h.get_by_role_and_label(Role::SpinButton, "Maximum").is_focused(), "focus released after commit");
+    h.key_press(egui::Key::Enter);
+    host_steps(&mut h, 4);
+    assert!(h.state().qleader_dlg.is_none(), "second Enter confirms OK");
+    assert_eq!(h.state().session.last_used.qleader.max_points, Some(6));
+
+    // 2. Commit First segment with Enter, then Enter confirms OK.
+    let mut a = app();
+    a.cmdline("qleader");
+    a.cmdline("s");
+    let mut h = app_harness(a);
+    host_steps(&mut h, 8);
+    h.get_by_label("Leader Line & Arrow").click();
+    host_steps(&mut h, 6);
+    h.get_by_role_and_label(Role::SpinButton, "First segment").focus();
+    host_steps(&mut h, 3);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    host_steps(&mut h, 1);
+    h.event(egui::Event::Text("45".into()));
+    host_steps(&mut h, 2);
+    h.key_press(egui::Key::Enter);
+    host_steps(&mut h, 4);
+    assert!(h.state().qleader_dlg.is_some(), "first Enter commits First segment without closing");
+    assert!(!h.get_by_role_and_label(Role::SpinButton, "First segment").is_focused(), "focus released after commit");
+    h.key_press(egui::Key::Enter);
+    host_steps(&mut h, 4);
+    assert!(h.state().qleader_dlg.is_none(), "second Enter confirms OK");
+    assert!((degrees(h.state().session.last_used.qleader.angles[0]) - 45.0).abs() < 1e-6);
+
+    // 3. Pick an arrowhead from the dropdown, then Enter confirms OK.
+    let mut a = app();
+    a.cmdline("qleader");
+    a.cmdline("s");
+    let mut h = app_harness(a);
+    host_steps(&mut h, 8);
+    h.get_by_label("Leader Line & Arrow").click();
+    host_steps(&mut h, 6);
+    h.get_by_role_and_label(Role::ComboBox, "Arrowhead").click();
+    host_steps(&mut h, 4);
+    h.get_by_label("Dot").click();
+    host_steps(&mut h, 4);
+    assert!(h.state().qleader_dlg.is_some(), "picking an arrowhead keeps the dialog open");
+    assert!(!h.get_by_role_and_label(Role::ComboBox, "Arrowhead").is_focused(), "focus released after arrowhead pick");
+    h.key_press(egui::Key::Enter);
+    host_steps(&mut h, 4);
+    assert!(h.state().qleader_dlg.is_none(), "Enter after arrowhead pick confirms OK");
+    assert_eq!(h.state().session.last_used.qleader.arrowhead.as_deref(), Some("_DOT"));
+}
+
+/// Clicking Arrowhead and picking with arrow keys and Enter disarms the wheel on that list so
+/// turning the wheel without moving the pointer does not step to another arrowhead.
+#[test]
+fn wheel_over_arrowhead_after_keyboard_pick_does_not_change_it() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+
+    let mut a = app();
+    a.cmdline("qleader");
+    a.cmdline("s");
+    let mut h = app_harness(a);
+    host_steps(&mut h, 8);
+    h.get_by_label("Leader Line & Arrow").click();
+    host_steps(&mut h, 6);
+
+    let arrow_center = h.get_by_role_and_label(Role::ComboBox, "Arrowhead").rect().center();
+    h.get_by_role_and_label(Role::ComboBox, "Arrowhead").click();
+    host_steps(&mut h, 4);
+    h.key_press(egui::Key::ArrowDown);
+    host_steps(&mut h, 3);
+    h.key_press(egui::Key::Enter);
+    host_steps(&mut h, 4);
+
+    let picked = h.state().qleader_dlg.as_ref().unwrap().draft.arrowhead.clone();
+    assert!(picked.is_some(), "ArrowDown + Enter picked a non-default arrowhead");
+    assert!(!h.get_by_role_and_label(Role::ComboBox, "Arrowhead").is_focused(), "focus released after pick");
+
+    // Turn the wheel down and up without moving the pointer off Arrowhead.
+    for dy in [-1.0_f32, 1.0_f32] {
+        h.event(egui::Event::PointerMoved(arrow_center));
+        host_steps(&mut h, 2);
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, dy),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        host_steps(&mut h, 4);
+        assert_eq!(h.state().qleader_dlg.as_ref().unwrap().draft.arrowhead, picked, "wheel (dy={dy}) after keyboard pick must not step Arrowhead");
+    }
 }

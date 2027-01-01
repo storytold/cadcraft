@@ -133,18 +133,16 @@ pub(super) fn apart(d: &Drawing) -> Option<Drawing> {
     let mut out = d.clone();
     // The handles given out here are the file's: the open drawing goes on where it was.
     out.detach_floor();
-    for (from, to) in &names {
+    for (from, to) in names.iter().rev() {
         if let Some(mut block) = out.blocks.remove(from) {
             Arc::make_mut(&mut block).name.clone_from(to);
             out.blocks.insert(to.clone(), block);
         }
-    }
-    // What is kept for a block goes by its name without ASCII case, and stays with the block that
-    // still has that name.
-    for (from, to) in &names {
-        if !out.blocks.keys().any(|n| n.eq_ignore_ascii_case(from)) {
-            Foreign::rename_shared(&mut out.foreign, &["BLOCK_RECORD", "BLOCK", "ENDBLK"], from, to);
-        }
+        // What is kept for a block goes by its name without ASCII case: where another block still
+        // has that name, also one that gets its new name after this, only what is known to be this
+        // one's follows it. So what is not known goes to the first of them, hence the order.
+        let twin = out.blocks.keys().any(|n| n.eq_ignore_ascii_case(from));
+        Foreign::rename_block(&mut out.foreign, from, to, twin);
     }
     for var in ["DIMBLK", "DIMBLK1", "DIMBLK2", "DIMLDRBLK"] {
         if let Some(to) = out.header.get(var).and_then(|v| new(v.as_str()?.trim())) {

@@ -43,8 +43,8 @@ pub(crate) const MAX_NEW_CHECKED: usize = 1000;
 /// be purged while the hatch still names it.
 const FROZEN_APP: &str = "CADCRAFT_HATCH_FROZEN";
 /// The most that record may take, in bytes. An entity's xdata is limited to 16K, all applications
-/// together, and Bind makes the names a little longer. A rename or a Bind that would take the
-/// record past it unlinks the hatch ([`rename_traced_layers`]).
+/// together, and Bind can make the names longer. A layer remap that exceeds this limit unlinks
+/// the hatch unless a merge can use a shorter trace record.
 const MAX_FROZEN_BYTES: usize = 12 * 1024;
 /// What an entity's xdata may take in all, in bytes, the record and other applications' data
 /// together.
@@ -94,85 +94,185 @@ fn fits_record(layers: &[String], others: usize) -> bool {
         && check_xdata_groups(&record_groups(layers)).is_ok()
 }
 
-/// Point every hatch traced without a layer at its new name: `renames` holds the new names by
-/// lower-case old name. A record the new names make too long to write is not written: the hatch
-/// keeps its shape and loses its link. Returns the messages to show.
+/// Point each host hatch traced without a renamed layer at its new name.
 pub(crate) fn rename_traced_layers(d: &mut Drawing, renames: &HashMap<String, String>) -> Vec<String> {
+    reconcile_traced_layers(d, renames, &HashSet::new(), None)
+}
+
+/// Remap saved exclusions from lower-case old names, naming each resulting layer once. After a
+/// merge, check hatches excluding the target layers (`merged`, lower case) against their boundaries.
+/// `moved` holds the objects the merge moved to a target layer, those that the merge gave another
+/// layer's graphics included; `None` when the caller doesn't know them. A hatch whose record
+/// already named the target, and whose boundary objects (nested block parts too) the merge didn't
+/// touch, is left as it is: the merge cannot have changed what it leaves out.
+/// Try dropping just the merged names, then the whole list, if the remapped record cannot be saved
+/// or no longer gives the same fill. The whole list may also be confirmed in a temporary view with
+/// all layers on and thawed. A shorter record has to give the fill in that view: what another layer
+/// only hides for now must not change the fill once it shows. If no usable record remains, keep
+/// the fill and report the lost link once for each hatch, in a block definition and its open copy
+/// too.
+pub(crate) fn reconcile_traced_layers(
+    d: &mut Drawing,
+    renames: &HashMap<String, String>,
+    merged: &HashSet<String>,
+    moved: Option<&HashSet<Handle>>,
+) -> Vec<String> {
     let mut notes = Vec::new();
-    if renames.is_empty() {
+    if renames.is_empty() && merged.is_empty() {
         return notes;
     }
-    // The hatch, the layers it is traced without now, whether it still had its link and whether the
-    // record with the new names fits beside the entity's other xdata.
-    let renamed = |e: &Entity| {
-        let EntityKind::Hatch(h) = &e.kind else { return None };
-        let mut layers = traced_without(e);
-        let mut any = false;
-        for l in &mut layers {
-            if let Some(new) = renames.get(&l.to_ascii_lowercase()) {
-                l.clone_from(new);
-                any = true;
-            }
-        }
-        any.then(|| {
-            let fits = fits_record(&layers, other_xdata_bytes(e));
-            (e.handle, layers, h.associative, fits)
+    let mut shown = None;
+    let mut lost = HashSet::new();
+    reconcile_spaces(d, renames, merged, moved, &mut shown, (&mut notes, &mut lost));
+
+    // Attached xrefs and their dependent definitions keep their source records. Once bound, a
+    // definition's hatches find their sources in that definition, as do the hatches in the model
+    // space waiting in the Block Editor. Reuse the two drawing views across affected definitions.
+    let blocks: Vec<_> = d
+        .blocks
+        .iter()
+        .filter(|(_, b)| b.xref_path.is_none() && !b.name.contains('|'))
+        .filter(|(_, b)| {
+            b.entities.iter().any(|e| {
+                let EntityKind::Hatch(h) = &e.kind else { return false };
+                traced_without(e).iter().any(|l| {
+                    let key = l.to_ascii_lowercase();
+                    renames.contains_key(&key) || (h.associative && merged.contains(&key))
+                })
+            })
         })
-    };
-    let write = |e: &mut Entity, layers: &[String], fits: bool| match &mut e.kind {
-        EntityKind::Hatch(h) if !fits => detach(h),
-        _ => set_traced_without(e, layers),
-    };
-    let mut check = |handle: Handle, linked: bool, fits: bool| {
-        if linked && !fits {
-            notes.push(unlinked(handle, "has parts on layers whose names no longer fit in its saved data"));
-        }
-    };
-    for store in std::iter::once(&mut d.model).chain(d.layouts.iter_mut().map(|l| &mut l.entities)) {
-        for (h, layers, linked, fits) in store.iter().filter_map(|e| renamed(e)).collect::<Vec<_>>() {
-            check(h, linked, fits);
-            store.modify(h, |e| write(e, &layers, fits));
-        }
+        .map(|(name, _)| name.clone())
+        .collect();
+    if blocks.is_empty() {
+        return notes;
     }
-    for block in d.blocks.values_mut() {
-        let found: Vec<_> = block.entities.iter().filter_map(|e| renamed(e)).collect();
-        for (h, layers, linked, fits) in found {
-            check(h, linked, fits);
-            Arc::make_mut(block).entities.modify(h, |e| write(e, &layers, fits));
+    let mut view = d.clone();
+    view.layouts.clear();
+    for name in blocks {
+        let Some(block) = d.blocks.get_mut(&name) else { continue };
+        view.model = block.entities.clone();
+        if let Some(all) = &mut shown {
+            all.layouts.clear();
+            all.model = view.model.clone();
+        }
+        if reconcile_spaces(&mut view, renames, merged, moved, &mut shown, (&mut notes, &mut lost)) {
+            Arc::make_mut(block).entities = std::mem::take(&mut view.model);
         }
     }
     notes
 }
 
-/// After the layers `merged` (lower case) took in others: check that the hatches traced without
-/// one of them still come out as they are, since parts they do use may be on it. One that doesn't is
-/// traced with the whole objects when that gives its loops, or loses its link. Returns the messages
-/// to show.
-pub(crate) fn recheck_traced(d: &mut Drawing, merged: &HashSet<String>) -> Vec<String> {
-    let mut found = Vec::new();
-    for e in std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).flat_map(|s| s.iter()) {
-        let EntityKind::Hatch(h) = &e.kind else { continue };
-        let kept = traced_without(e);
-        if !h.associative || !kept.iter().any(|l| merged.contains(&l.to_ascii_lowercase())) {
+/// Whether the merge moved an object `h` is traced from, or one inside the blocks those objects
+/// are references to, nested ones included (`moved`: the handles of the objects it moved).
+fn touches_moved(d: &Drawing, h: &Hatch, moved: &HashSet<Handle>) -> bool {
+    let block_of = |e: &Entity| if let EntityKind::Insert(i) = &e.kind { Some(i.block.to_ascii_lowercase()) } else { None };
+    let mut blocks = Vec::new();
+    for s in h.loops.iter().flat_map(|l| &l.sources) {
+        if moved.contains(s) {
+            return true;
+        }
+        blocks.extend(d.entity(*s).and_then(|e| block_of(e)));
+    }
+    let mut seen = HashSet::new();
+    while let Some(name) = blocks.pop() {
+        if !seen.insert(name.clone()) {
             continue;
         }
-        let way = traced_layers(d, &sourced(h), &[&kept, &[]]).map(<[String]>::to_vec);
-        if way.as_ref() != Some(&kept) {
-            found.push((e.handle, way));
+        for e in d.block(&name).into_iter().flat_map(|b| b.entities.iter()) {
+            if moved.contains(&e.handle) {
+                return true;
+            }
+            blocks.extend(block_of(e));
         }
     }
-    let mut notes = Vec::new();
-    for (handle, way) in found {
-        if way.is_none() {
-            notes.push(unlinked(handle, "is on a layer it was traced without"));
+    false
+}
+
+/// Reconcile model space and the layouts. Returns whether any record or link changed. `report`: the
+/// messages, and the hatches already reported, so a hatch that is in two stores (the Block Editor's
+/// model space and its saved definition) is reported once.
+fn reconcile_spaces(
+    d: &mut Drawing,
+    renames: &HashMap<String, String>,
+    merged: &HashSet<String>,
+    moved: Option<&HashSet<Handle>>,
+    shown: &mut Option<Drawing>,
+    report: (&mut Vec<String>, &mut HashSet<Handle>),
+) -> bool {
+    let (notes, lost) = report;
+    let mut found = Vec::new();
+    for (space, store) in std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).enumerate() {
+        for e in store.iter() {
+            let EntityKind::Hatch(h) = &e.kind else { continue };
+            let mut kept = traced_without(e);
+            let named = kept.iter().any(|l| merged.contains(&l.to_ascii_lowercase()));
+            let mut renamed = false;
+            for layer in &mut kept {
+                if let Some(new) = renames.get(&layer.to_ascii_lowercase()) {
+                    layer.clone_from(new);
+                    renamed = true;
+                }
+            }
+            if renamed {
+                let mut seen = HashSet::new();
+                kept.retain(|l| seen.insert(l.to_ascii_lowercase()));
+            }
+            // The record already left out the target's parts: the merge changes what is left out
+            // only where it moved a part of the boundary.
+            let recheck = h.associative
+                && kept.iter().any(|l| merged.contains(&l.to_ascii_lowercase()))
+                && (!named || moved.is_none_or(|moved| touches_moved(d, h, moved)));
+            if !renamed && !recheck {
+                continue;
+            }
+            let others = other_xdata_bytes(e);
+            let fits = !renamed || fits_record(&kept, others);
+            let way = if recheck {
+                let loops = sourced(h);
+                let mut shown_fill =
+                    |layers: &[String]| traced_layers(shown.get_or_insert_with(|| with_layers_shown(d)), &loops, &[layers]).is_some();
+                if fits && (traced_layers(d, &loops, &[&kept]).is_some() || shown_fill(&kept)) {
+                    if !renamed {
+                        continue;
+                    }
+                    Some(kept)
+                } else {
+                    // A shorter record stands in for what the merge changed, so it has to give the
+                    // fill with every layer shown too: another layer may only hide parts for now.
+                    kept.retain(|l| !merged.contains(&l.to_ascii_lowercase()));
+                    if !kept.is_empty() && fits_record(&kept, others) && shown_fill(&kept) { Some(kept) } else { shown_fill(&[]).then(Vec::new) }
+                }
+            } else {
+                fits.then_some(kept)
+            };
+            if h.associative && way.is_none() && lost.insert(e.handle) {
+                let why =
+                    if fits { "is on a layer it was traced without" } else { "has parts on layers whose names no longer fit in its saved data" };
+                notes.push(unlinked(e.handle, why));
+            }
+            found.push((space, e.handle, way));
         }
-        let _ = d.modify_entity(handle, |e| match (&way, &mut e.kind) {
+    }
+    let changed = !found.is_empty();
+    for (space, handle, way) in found {
+        let store = if space == 0 { &mut d.model } else { &mut d.layouts[space - 1].entities };
+        store.modify(handle, |e| match (&way, &mut e.kind) {
             (Some(layers), _) => set_traced_without(e, layers),
             (None, EntityKind::Hatch(h)) => detach(h),
             _ => {}
         });
     }
-    notes
+    changed
+}
+
+/// `d` with every layer on and thawed.
+fn with_layers_shown(d: &Drawing) -> Drawing {
+    let mut d = d.clone();
+    for l in d.layers.iter_mut() {
+        l.on = true;
+        l.frozen = false;
+    }
+    d
 }
 
 /// The message for a hatch that loses its link: `why` says what its boundary did.
@@ -334,6 +434,12 @@ fn refill(
         Some((pts, edges)) => Refill::Loop(super::arcs::with_arcs(&pts, &edges, &pieces, tol)),
         None => Refill::Open,
     }
+}
+
+/// Whether tracing a new loop's objects again gives the loop back, as the check of a new hatch
+/// does ([`update`]); a loop that doesn't would lose its link at once.
+pub(super) fn reproduces(d: &Drawing, l: &HatchLoop) -> bool {
+    matches!(refill(d, d, l, None, true, &mut HashSet::new(), Trace::default()), Refill::Loop(vs) if same_shape(&vs, &l.vertices))
 }
 
 fn region_of(d: &Drawing, h: Handle) -> Option<&cadcraft_doc::Region> {

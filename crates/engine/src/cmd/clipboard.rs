@@ -115,9 +115,7 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     }
     // The groups as they were copied: here their handles may name other objects, or none, as
     // after a cut.
-    if let Some(c) = defs {
-        super::groups::replicate_groups_from(&mut d, &c.groups, &copies);
-    }
+    let left_out = defs.map_or(0, |c| super::groups::replicate_groups_from(&mut d, &c.groups, &copies));
     // The records the clipboard took with the objects ([`copy`]); the system clipboard has none.
     if let Some(c) = &defs {
         super::modify::keep_read_records(&mut d, super::modify::read_records(&c.foreign, &copies));
@@ -134,6 +132,7 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     let notes = renames.case_notes(&d);
     let had = std::mem::replace(s.doc_mut()?, d).groups.len();
     super::groups::tell_added(s, had);
+    s.groups_left_out = s.groups_left_out.saturating_add(left_out);
     notes.into_iter().for_each(|n| s.echo(n));
     s.set_selection(out.clone());
     Ok(out)
@@ -155,7 +154,8 @@ fn still_named<'a>(
 }
 
 /// PASTEBLOCK: the clipboard becomes a new block (named `A$C…`, base point = the clipboard's), and
-/// a reference to it is inserted at `at`. Returns the block reference.
+/// a reference to it is inserted at `at`. The name is one no block has and nothing in this drawing
+/// or on the clipboard refers to. Returns the block reference.
 pub(crate) fn paste_block(s: &mut Session, at: Vec2) -> Result<Handle> {
     let ents = &s.clipboard;
     if ents.is_empty() {
@@ -165,9 +165,13 @@ pub(crate) fn paste_block(s: &mut Session, at: Vec2) -> Result<Handle> {
     let (mut d, renames, in_blocks) = paste_definitions(s, "pasteblock")?;
     let mut links = in_blocks.clone();
     let seed = d.handseed;
+    // A reference to a missing block of this name would start drawing the new one, or make it
+    // hold itself.
+    let defs = s.clipboard_source.as_ref().map(|c| c.defs.clone()).unwrap_or_default();
+    let avoid = crate::cmd::merge::reserved_names(&d, &defs, ents);
     let name = (0..1_000_000u64)
         .map(|i| format!("A$C{:08X}", seed.wrapping_add(i) & 0xFFFF_FFFF))
-        .find(|n| d.block(n).is_none())
+        .find(|n| d.block(n).is_none() && !avoid.contains(n))
         .ok_or_else(|| bad("pasteblock", "no free block name"))?;
     let mut b = Block::new(&name);
     b.base = base.to3(0.0);
@@ -207,6 +211,8 @@ pub fn system_text(s: &Session) -> Option<String> {
         None => Default::default(),
     };
     d.header.set("INSBASE", HVal::Point(s.clipboard_base.to3(0.0)));
+    // Its objects are all in model space, whatever tab the source drawing was saved on.
+    d.header.set_i64("TILEMODE", 1);
     // The text travels as UTF-8 whatever version the source drawing has: written in its own (R12
     // or 2000, say), the text of its objects is in the header's code page, and one accented
     // letter ("ÁRVORE") made the bytes invalid UTF-8, so nothing reached the system clipboard
@@ -436,7 +442,7 @@ fn merge(d: &mut Drawing, defs: &Drawing, ents: &[Entity]) -> (Renames, BTreeMap
     let mut copies = Vec::new();
     // `defs` holds every spelling of a name `ents` use ([`defs_for`]): copy only those they need.
     let need = super::blocks::insert_file::needed_blocks(defs, ents.iter());
-    let renames = Renames::new(crate::cmd::merge::block_renames_of(d, defs, None, None, |n| need.contains(n)));
+    let renames = Renames::new(crate::cmd::merge::block_renames_of(d, defs, ents, None, None, |n| need.contains(n)));
     crate::cmd::merge::rename_style_arrows(d, &own_dim_styles, &renames);
     for (from, to) in &renames.exact {
         let Some(b) = defs.blocks.get(from) else { continue };
