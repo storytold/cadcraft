@@ -827,3 +827,20 @@ fn the_background_of_an_mtext_selects_it_below_the_letters() {
         }
     }
 }
+
+/// A new dimension names a block made in the session and is still drawn from its definition, so
+/// text that stands far past its definition points, as with a text style of fixed height, is
+/// picked where it is drawn.
+#[test]
+fn a_new_dimension_with_a_block_is_picked_on_its_text_past_its_box() {
+    let mut s = Session::new();
+    s.doc_mut().unwrap().text_styles[0].height = 5.0;
+    s.execute("dimlinear", &json!({"p1": [0, 0], "p2": [1, 0], "at": [0.5, 3], "text": "A LONG NOTE BESIDE A SHORT DIMENSION"})).unwrap();
+    let (h, c, half, angle) = text_of(&s, "Dimension");
+    let d = s.doc().unwrap();
+    let EntityKind::Dimension(dm) = &d.entity(h).unwrap().kind else { panic!("not a dimension") };
+    assert!(dm.block.as_ref().is_some_and(|n| d.block(n).is_some()), "the fixture names no block");
+    for u in [-0.95, 0.95] {
+        assert_eq!(pick(d, &Space::Model, at(c, half, angle, u, 0.0), half.y * 0.01), Some(h), "{u} along the text");
+    }
+}
