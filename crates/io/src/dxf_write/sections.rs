@@ -563,11 +563,14 @@ fn write_plot_settings(w: &mut W, d: &Drawing, page: &PageSetup, model: bool, na
     w.s(4, page.paper.replace(' ', "_"));
     w.s(6, "");
     let (paper_w, paper_h, rotation) = cadcraft_render::paper::plot_paper(page);
+    // The page has the margins on the sheet as it lies, the file on the unturned media.
+    let mut margins = page.margins_mm;
+    margins.rotate_left(rotation.clamp(0, 3) as usize);
     for (c, v) in [
-        (40, page.margins_mm[0]),
-        (41, page.margins_mm[1]),
-        (42, page.margins_mm[2]),
-        (43, page.margins_mm[3]),
+        (40, margins[0]),
+        (41, margins[1]),
+        (42, margins[2]),
+        (43, margins[3]),
         (44, paper_w),
         (45, paper_h),
         (46, page.plot_offset[0]),
@@ -618,8 +621,18 @@ fn write_plot_settings(w: &mut W, d: &Drawing, page: &PageSetup, model: bool, na
         };
         let kept_75 = kept.tags.iter().find(|tag| tag.code == 75).map(Tag::i64).filter(|_| written);
         let stale_75 = (kept_75 == Some(0), kept_75.filter(|c| (1..=32).contains(c))) != (page.scale_to_fit, file_standard);
+        let differs = |code| current.iter().find(|tag| tag.code == code) != baseline.iter().find(|tag| tag.code == code);
+        // The margins are written for the generated rotation. Where the file's own was read as
+        // another one (it had no paper size to go with it), a change to either writes the margins,
+        // paper size and rotation together; kept in part, they would turn the margins wrongly.
+        let rotation = |groups: &[Tag]| groups.iter().find(|tag| tag.code == 73).map(Tag::i64);
+        let file_rotation = rotation(&kept.tags);
+        let read_rotation = file_rotation.filter(|r| (0..=3).contains(r)).unwrap_or(0);
+        let new_turn = rotation(&baseline) != Some(read_rotation)
+            && (file_rotation.is_some_and(|r| r != read_rotation) || [40, 41, 42, 43, 73].into_iter().any(differs));
         let changed = |code| {
             (code == 1 && name.is_some())
+                || (matches!(code, 40..=45 | 73) && new_turn)
                 || (code == 70 && no_flags)
                 || (code == 75 && stale_75)
                 || (matches!(code, 142 | 143 | 147) && page.scale != kept.page.scale)
@@ -635,7 +648,7 @@ fn write_plot_settings(w: &mut W, d: &Drawing, page: &PageSetup, model: bool, na
                                 .find(|tag| tag.code == 72)
                                 .zip(current.iter().find(|tag| tag.code == 72))
                                 .is_some_and(|(old, now)| matches!(old.i64(), 0 | 1) && old.i64() != now.i64()))))
-                || current.iter().find(|tag| tag.code == code) != baseline.iter().find(|tag| tag.code == code)
+                || differs(code)
         };
         // A group 70 written without a kept one (a named setup's, or any changed one) goes where
         // the written order has it: before the first kept group that comes after it there.
@@ -1206,8 +1219,9 @@ pub(crate) fn page_setups_foreign(d: &Drawing) -> Option<Foreign> {
     }
     let mut out = f.clone();
     // Handles for new objects: free ones, above every handle the drawing and its kept data hold
-    // where there is room (the kept objects get new handles on save anyway).
-    let used: HashSet<u64> = f.objects.iter().map(|o| o.handle.0).chain(f.targets.keys().map(|h| h.0)).chain(super::entity_handles(d)).collect();
+    // where there is room.
+    let held = f.objects.iter().map(|o| o.handle.0).chain(f.targets.keys().map(|h| h.0)).chain(super::entity_handles(d));
+    let used: HashSet<u64> = held.chain(super::file_handles(d)).collect();
     let mut next = used.iter().max().copied().unwrap_or(0);
     let mut fresh = || loop {
         next = next.wrapping_add(1);
@@ -1837,12 +1851,12 @@ pub(super) fn tags_kept_for(
     // So does what an edited table's content object says.
     let tables = crate::dxf_table_content::prepare(d);
     let d: &Drawing = tables.as_ref().unwrap_or(d);
-    // Structural handles start above every entity handle.
+    // Structural handles start above every entity handle, and skip what the file read has.
     let mut w = W {
         dwg_text,
         t: Vec::new(),
         next: structural_start(d),
-        used: entity_handles(d).collect(),
+        used: entity_handles(d).chain(super::file_handles(d)).collect(),
         pstyles: HashMap::new(),
         layers: HashMap::new(),
         ucss: HashMap::new(),
@@ -1867,16 +1881,20 @@ pub(super) fn tags_kept_for(
     // Layouts the writer emits under a different name than the one they
     // stored (the active layout takes `*Paper_Space`, a collision gets a
     // numbered fallback) map the written name back to their source name for
-    // foreign BLOCK/BLOCK_RECORD extras and retained-pointer roles. A source
-    // name another layout writes under, or the reserved `*Model_Space`, is
-    // not remapped.
+    // foreign BLOCK/BLOCK_RECORD extras and retained-pointer roles, also when
+    // another layout writes under that source name (the layouts that exchange
+    // `*Paper_Space` names). The reserved `*Model_Space` is not remapped.
     let layout_sources: HashMap<String, String> = ps_brs
         .iter()
         .filter_map(|(written, _, l)| {
             let source = l.block_name.as_deref().filter(|s| !s.is_empty())?;
             let (written_up, source_up) = (written.to_ascii_uppercase(), source.to_ascii_uppercase());
-            (written_up != source_up && source_up != "*MODEL_SPACE" && !layout_names.contains(&source_up)).then_some((written_up, source_up))
+            (written_up != source_up && source_up != "*MODEL_SPACE").then_some((written_up, source_up))
         })
+        .collect();
+    let paper_sources: HashMap<String, Option<String>> = ps_brs
+        .iter()
+        .map(|(written, _, l)| (written.to_ascii_uppercase(), l.block_name.as_deref().filter(|s| !s.is_empty()).map(str::to_ascii_uppercase)))
         .collect();
     let dim_plan = dim_block_plan(d);
     let block_renames = renamed_user_blocks(d, &layout_names, &dim_plan);
@@ -2256,7 +2274,12 @@ pub(super) fn tags_kept_for(
             old_visual_styles,
             bridge,
             columns_from_xdata: bridge && target >= Version::R2018,
-            renames: crate::dxf_raw::BlockRenames { user: &cx.block_renames, dim: &cx.dim_block_renames, layout: &layout_sources },
+            renames: crate::dxf_raw::BlockRenames {
+                user: &cx.block_renames,
+                dim: &cx.dim_block_renames,
+                layout: &layout_sources,
+                paper: &paper_sources,
+            },
         },
     );
     // Kept constraint groups go in the order their reader expects: a DXF's own version. The

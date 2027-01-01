@@ -369,6 +369,8 @@ pub struct CadApp {
     pub(crate) alt_tap: menus::AltTap,
     pub session: Session,
     pub ui: UiState,
+    /// The last command reported for each reserved Restore Interface chord, kept across history trimming.
+    last_restore_shortcut_notices: Vec<(egui::KeyboardShortcut, String)>,
     /// The interface's own preferences from the Options dialog ([`options`]).
     pub options: options::UiOptions,
     pub services: Services,
@@ -467,6 +469,8 @@ pub struct CadApp {
     pub quit_requested: bool,
     /// Close the open dialog as its title bar's × does ([`dialogs::show`]).
     pub(crate) close_dialog: dialogs::Close,
+    /// The drawing UID and refusal shown by the Layer Properties Manager's delete alert.
+    layer_delete_refusal: Option<(u64, String)>,
     /// The app may close although drawings have unsaved changes (they were dealt with, or the
     /// quit came from the control channel, which never asks).
     pub quit_confirmed: bool,
@@ -573,6 +577,7 @@ impl CadApp {
             alt_tap: menus::AltTap::default(),
             session,
             ui: UiState::default(),
+            last_restore_shortcut_notices: Vec::new(),
             options: options::UiOptions::default(),
             services,
             file_providers: file_providers::Host::default(),
@@ -623,6 +628,7 @@ impl CadApp {
             frame_ms: 0.0,
             quit_requested: false,
             close_dialog: dialogs::Close::No,
+            layer_delete_refusal: None,
             quit_confirmed: false,
             closing: None,
             save_loss: None,
@@ -800,11 +806,25 @@ impl CadApp {
         Ok(())
     }
 
-    /// The interface language shown: the chosen one, or English when this computer has no font
-    /// for it (Chinese or Korean without a suitable font would be boxes).
+    /// The interface language shown. Auto skips Japanese if its font is unavailable. A chosen
+    /// language that needs a missing font, or whose catalog this build does not have yet (Dutch,
+    /// European Portuguese), displays English.
     pub fn language(&self) -> &'static str {
-        let l = self.ui.interface_language.resolve(&self.system_languages);
-        if theme::can_show(l) { l } else { "en" }
+        let l = self.ui.interface_language.resolve_with(&self.system_languages, |code| code != "ja" || theme::can_show(code));
+        if i18n::has_catalog(l) && theme::can_show(l) { l } else { "en" }
+    }
+
+    /// Explain an English interface when Japanese was requested and could not be displayed.
+    fn japanese_font_warning(&self) -> Option<&'static str> {
+        (self.ui.interface_language.resolve(&self.system_languages) == "ja" && self.language() == "en").then_some(menus::NO_JAPANESE_FONT)
+    }
+
+    /// Report the language shown alongside the saved choice in interface state replies.
+    fn report_interface_language(&self, report: &mut Value) {
+        report["shownLanguage"] = json!(self.language());
+        if let Some(warning) = self.japanese_font_warning() {
+            report["languageWarning"] = json!(warning);
+        }
     }
 
     /// Draw the canvas on the GPU with the app's wgpu render state (eframe's
@@ -831,7 +851,7 @@ impl CadApp {
             return r;
         }
         // The bars as the interface shows them now (a `ui.set` may have just changed one), and any
-        // MENUBAR or TOOLBAR request applied at once.
+        // MENUBAR, TOOLBAR or RESTOREINTERFACE request applied at once.
         self.sync_bars();
         let r = self.session.execute(id, &params).map_err(|error| match &error {
             cadcraft_engine::EngineError::BadParams { cmd, msg } if cmd == "area" && msg == "Too many hatch islands to measure the filled area." => {
@@ -848,6 +868,7 @@ impl CadApp {
             _ => error.to_string(),
         });
         self.sync_bars();
+        layers::clear_inactive_delete_alert(self);
         if self.ui.start_tab && r.is_ok() && cadcraft_engine::cmd::find_command(id).is_some_and(|c| matches!(c.id, "open" | "recover")) {
             // Control opens do not go through the file picker or its completion handler.
             self.ui.start_tab = false;
@@ -867,7 +888,8 @@ impl CadApp {
 
     /// Change interface state fields by name (`ui.set` and the Options dialog's All settings tab):
     /// `patch` is merged into [`UiState`]'s JSON and the result must still be a valid state, or
-    /// nothing changes.
+    /// nothing changes. Shortcuts reserved for Restore Interface are dropped, with the same
+    /// command history notice as when loading preferences.
     pub fn set_ui_state(&mut self, patch: &serde_json::Map<String, Value>) -> Result<(), String> {
         let mut cur = serde_json::to_value(&self.ui).map_err(|e| e.to_string())?;
         if let Some(o) = cur.as_object_mut() {
@@ -876,10 +898,14 @@ impl CadApp {
             }
         }
         let mut u: UiState = serde_json::from_value(cur).map_err(|e| e.to_string())?;
-        // Shortcuts are checked as the preferences check them.
-        u.shortcuts = keys::from_prefs(&serde_json::json!(u.shortcuts));
         docking::validate(&u.docking).map_err(|e| e.to_string())?;
+        u.shortcuts = keys::load(self, &serde_json::json!(u.shortcuts));
         self.ui = u;
+        if patch.contains_key("interfaceLanguage") {
+            menus::warn_if_language_font_missing(self);
+        }
+        // A patch can close the manager, or close and reopen it before a frame is drawn.
+        layers::clear_inactive_delete_alert(self);
         Ok(())
     }
 
@@ -1076,9 +1102,13 @@ impl CadApp {
         Some(e)
     }
 
-    /// Apply a menu bar / tool bar change MENUBAR or TOOLBAR asked for, and report the bars shown.
+    /// Apply a menu bar / tool bar change MENUBAR, TOOLBAR or RESTOREINTERFACE asked for, and report
+    /// the bars shown.
     fn sync_bars(&mut self) {
         let b = std::mem::take(&mut self.session.bars_request);
+        if b.restore {
+            options::restore_layout(self);
+        }
         if let Some(on) = b.menubar {
             self.ui.in_window_menu = on;
         }
@@ -1130,7 +1160,9 @@ impl CadApp {
         prefs.to_string()
     }
 
-    /// Restore preferences saved by [`Self::prefs_json`]; unknown or malformed values are ignored.
+    /// Restore preferences saved by [`Self::prefs_json`]. Unknown or malformed values are ignored.
+    /// For each reserved Restore Interface chord, the command history names the first command
+    /// that would have kept it. Retries of the last reported binding for that chord are silent.
     pub fn load_prefs(&mut self, json: &str) {
         let Ok(v) = serde_json::from_str::<Value>(json) else { return };
         if let Some(patterns) = v["hatchPatterns"].as_object() {
@@ -1177,7 +1209,7 @@ impl CadApp {
             self.ui.last_pgp_dir = Some(dir.to_string());
         }
         if let Some(keys) = v.get("shortcuts").filter(|k| k.is_object()) {
-            self.ui.shortcuts = keys::from_prefs(keys);
+            self.ui.shortcuts = keys::load(self, keys);
         }
     }
 
@@ -1809,6 +1841,16 @@ impl CadApp {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
         let language = self.language();
+        if self.fonts_language.is_none()
+            && let Some(warning) = self.japanese_font_warning()
+        {
+            // Keep any startup error in the status bar and explain the language in the history.
+            if self.status.as_ref().is_some_and(|(message, _)| message != warning) {
+                self.session.echo(warning.to_owned());
+            } else {
+                self.set_status(warning);
+            }
+        }
         let generation = cadcraft_fonts::ttf::generation();
         if self.fonts_language != Some(language) || self.fonts_generation != Some(generation) {
             if self.fonts_language != Some(language) {

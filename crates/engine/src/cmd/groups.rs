@@ -482,7 +482,7 @@ impl Interactive for GroupM {
         match self.stage {
             GroupStage::Select if self.sel.removing => self.sel.prompt(),
             GroupStage::Select => Prompt::new("Select objects", Accept::SELECT).kw(&["Name", "Description"]),
-            GroupStage::Name => Prompt::new("Enter a group name", Accept::TEXT).kw(&["?"]),
+            GroupStage::Name => Prompt::new("Enter a group name", Accept::TEXT).quoted_name().kw(&["?"]),
             GroupStage::Description => Prompt::new("Enter group description", Accept::TEXT),
         }
     }
@@ -583,7 +583,7 @@ impl Interactive for UngroupM {
     }
     fn prompt(&self, _s: &Session) -> Prompt {
         if self.by_name {
-            Prompt::new("Enter a group name", Accept::TEXT).kw(&["?"])
+            Prompt::new("Enter a group name", Accept::TEXT).quoted_name().kw(&["?"])
         } else {
             Prompt::new("Select group", Accept::SELECT).kw(&["Name"])
         }
@@ -658,12 +658,12 @@ impl Interactive for GroupEditM {
     fn prompt(&self, _s: &Session) -> Prompt {
         match self.stage {
             EditStage::Pick => Prompt::new("Select group", Accept::SELECT).kw(&["Name"]),
-            EditStage::Name => Prompt::new("Enter a group name", Accept::TEXT).kw(&["?"]),
+            EditStage::Name => Prompt::new("Enter a group name", Accept::TEXT).quoted_name().kw(&["?"]),
             EditStage::Option => Prompt::new("Enter an option", super::curves::KW).kw(&["Add objects", "Remove objects", "REName"]),
             EditStage::Add if self.sel.removing => self.sel.prompt(),
             EditStage::Add => Prompt::new("Select objects to add to the group", Accept::SELECT),
             EditStage::Remove => Prompt::new("Select objects to remove from the group", Accept::SELECT),
-            EditStage::Rename => Prompt::new("Enter a new name for the group", Accept::TEXT).kw(&["?"]).default(self.group.clone()),
+            EditStage::Rename => Prompt::new("Enter a new name for the group", Accept::TEXT).quoted_name().kw(&["?"]).default(self.group.clone()),
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {

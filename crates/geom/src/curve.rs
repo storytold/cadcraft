@@ -496,20 +496,27 @@ impl Polyline {
     }
     /// The segments, including the closing segment when closed.
     pub fn segments(&self) -> Vec<Segment> {
+        self.spans().map(|(_, segment)| segment).collect()
+    }
+    /// The start and end width of each of [`Self::segments`], in the same order.
+    pub fn segment_widths(&self) -> Vec<(f64, f64)> {
+        self.spans().map(|(v, _)| (v.start_width, v.end_width)).collect()
+    }
+    /// Each segment with the vertex it starts at. A repeated vertex makes no segment.
+    fn spans(&self) -> impl Iterator<Item = (&PolyVertex, Segment)> {
         let n = self.vertices.len();
-        let mut out = Vec::with_capacity(n);
         let count = if self.closed { n } else { n.saturating_sub(1) };
-        for i in 0..count {
-            let (Some(v), Some(w)) = (self.vertices.get(i), self.vertices.get((i + 1) % n.max(1))) else { continue };
+        (0..count).filter_map(move |i| {
+            let (v, w) = (self.vertices.get(i)?, self.vertices.get((i + 1) % n.max(1))?);
             if v.p.near(w.p, EPS) && v.bulge.abs() < 1e-12 {
-                continue;
+                return None;
             }
-            match bulge_to_arc(v.p, w.p, v.bulge) {
-                Some((arc, ccw)) => out.push(Segment::Arc { arc, ccw }),
-                None => out.push(Segment::Line(Line::new(v.p, w.p))),
-            }
-        }
-        out
+            let segment = match bulge_to_arc(v.p, w.p, v.bulge) {
+                Some((arc, ccw)) => Segment::Arc { arc, ccw },
+                None => Segment::Line(Line::new(v.p, w.p)),
+            };
+            Some((v, segment))
+        })
     }
     pub fn len(&self) -> f64 {
         self.segments().iter().map(Segment::len).sum()

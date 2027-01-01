@@ -74,7 +74,7 @@ const NOT_IN_EDITOR: &[&str] = &[
 
 /// Commands that only edit layouts or paper-space viewports: refused while editing a block
 /// definition (where BCLOSE puts the host's layouts back), allowed in `BEDIT <Current Drawing>`.
-const LAYOUT_EDIT_IN_BLOCK_DEF: &[&str] = &["layout.newarea", "layout.setarea", "vpclip", "viewport.set", "vplayer"];
+const LAYOUT_EDIT_IN_BLOCK_DEF: &[&str] = &["layout.newarea", "layout.setarea", "alignspace", "vpclip", "viewport.set", "vplayer"];
 
 fn editor_refusal(name: &str) -> String {
     format!("Not available in the Block Editor (editing \"{name}\"); close it first (BCLOSE).")
@@ -346,6 +346,7 @@ impl Interactive for BeditM {
             return Prompt::new(format!("Save changes to block \"{name}\"?"), KW).kw(&["Yes", "No"]).default("Y");
         }
         Prompt::new("Enter block name or select a block reference [?]", Accept { point: true, number: false, text: true, select: true, enter: true })
+            .quoted_name()
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if let Some(name) = self.pending.clone() {
@@ -434,7 +435,7 @@ impl Interactive for BsaveasM {
     fn prompt(&self, _s: &Session) -> Prompt {
         match &self.name {
             Some(n) => Prompt::new(format!("Block \"{n}\" already exists. Redefine it?"), KW).kw(&["Yes", "No"]).default("N"),
-            None => Prompt::new("Enter block name", Accept::TEXT),
+            None => Prompt::new("Enter block name", Accept::TEXT).quoted_name(),
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {

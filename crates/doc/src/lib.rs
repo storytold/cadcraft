@@ -24,6 +24,7 @@ mod store;
 mod tables;
 pub mod vp_layers;
 mod xclip;
+mod xdata_layers;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -40,7 +41,7 @@ pub use extents::{
 pub use format::Format;
 pub use gdt::*;
 pub use header::{HVal, Header};
-pub use names::{Named, NamedList, NamedMap};
+pub use names::{Named, NamedList, NamedMap, name_key};
 pub use ole::{
     bitmap_file as ole_bitmap_file, compound_file as ole_compound_file, dib_fits, dib_of_rgba, emf_bytes as ole_emf_bytes,
     frame_data as ole_frame_data, is_metafile as ole_is_metafile,
@@ -52,6 +53,7 @@ pub use refedit::{Originals, RefEdit, WorkItem, XrefSource};
 pub use store::EntityStore;
 pub use tables::*;
 pub use xclip::{ClipBoundary, MAX_CLIP_VERTICES};
+pub use xdata_layers::{xdata_layer_names, xdata_layer_names_mut};
 
 /// Handles at or above this are not followed: a file may name one (an object's handle, or its
 /// `$HANDSEED`), and the four billion handles above the limit stay free for the drawing's own
