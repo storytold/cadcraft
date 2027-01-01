@@ -517,6 +517,8 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     // file holds for one.
     let xd = p.get("xdata").filter(|v| !v.is_null()).map(super::xdata::xdata_from_json).transpose().map_err(|m| bad("properties.set", m))?;
     if let Some(changes) = &xd {
+        // One lookup of the layers' names for every object: none is made until all are checked.
+        let mut keys = crate::cmd::layer::LayerKeys::default();
         for h in &hs {
             let Some(e) = d.entity(*h) else { continue };
             // A dimension's `ACAD` run is written from its overrides (textHeight, arrowSize…) and
@@ -563,6 +565,13 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
             }
             if after.len() > cadcraft_doc::MAX_XDATA_GROUPS {
                 return Err(bad("properties.set", format!("{}: xdata would exceed {} groups", h.hex(), cadcraft_doc::MAX_XDATA_GROUPS)));
+            }
+            if let Some(name) = crate::cmd::unusable_xdata_layer(d, &mut keys, &after, &e.common.xdata) {
+                let why = match d.layers.colliding(name) {
+                    Some(other) => format!("but layer \"{}\" already exists", other.name),
+                    None => "which is not a layer name".to_string(),
+                };
+                return Err(bad("properties.set", format!("{}: xdata group 1003 names \"{name}\", {why}", h.hex())));
             }
         }
     }
@@ -648,6 +657,11 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(l) = str_param(p, "layer") {
         d.ensure_layer(l);
     }
+    // What the objects carried before, which keeps its spelling.
+    let had: Vec<cadcraft_doc::RawTag> = match &xd {
+        Some(_) => hs.iter().filter_map(|h| d.entity(*h)).flat_map(|e| e.common.xdata.iter().filter(|t| t.code == 1003).cloned()).collect(),
+        None => Vec::new(),
+    };
     let mut used = Used::new();
     // An object counts as changed when it took one of the keys: one that took none (a key no
     // object of its kind has, or an unusable value) is not reported as changed (#3729).
@@ -700,6 +714,14 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
         // No object took a key (nor `layer`, so none was made): the drawing is as it was, and stays
         // the same one, or the call would leave an empty undo step and empty Redo (#4991).
         s.state_mut()?.doc = before;
+    } else {
+        // What the call leaves on the objects (an application given twice, or given and removed,
+        // in other letters leaves only the last), not every group it listed.
+        let mut given = Vec::new();
+        if let Some(changes) = &xd {
+            super::xdata::apply(&mut given, changes);
+        }
+        crate::cmd::ensure_xdata_layers(d, &given, &had);
     }
     let ignored: Vec<&str> = p
         .as_object()
