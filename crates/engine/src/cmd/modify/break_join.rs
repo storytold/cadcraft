@@ -56,6 +56,7 @@ pub(crate) fn break_entity(s: &mut Session, h: Handle, p1: Vec2, p2: Vec2) -> Re
         EntityKind::LwPolyline(p) => {
             let pl = Polyline { vertices: p.vertices.clone(), closed: p.closed };
             let segs = pl.segments();
+            let widths = pl.segment_widths();
             let total: f64 = segs.iter().map(Segment::len).sum();
             let lp = |q: Vec2| {
                 let mut acc = 0.0;
@@ -80,13 +81,13 @@ pub(crate) fn break_entity(s: &mut Session, h: Handle, p1: Vec2, p2: Vec2) -> Re
                     if lo < tol || lo > total - tol {
                         return Ok(vec![h]);
                     }
-                    vec![lwpoly(sub_polyline(&segs, 0.0, lo), false), lwpoly(sub_polyline(&segs, lo, total), false)]
+                    vec![lwpoly(sub_polyline(&segs, &widths, 0.0, lo), false), lwpoly(sub_polyline(&segs, &widths, lo, total), false)]
                 } else {
                     // The stretch between the points that doesn't run through the start vertex
                     // goes, whichever point came first; what is left runs from the later point
                     // round through the start vertex to the earlier one.
                     let doubled: Vec<Segment> = segs.iter().chain(segs.iter()).copied().collect();
-                    vec![lwpoly(sub_polyline(&doubled, hi, lo + total), false)]
+                    vec![lwpoly(sub_polyline(&doubled, &widths, hi, lo + total), false)]
                 }
             } else {
                 if t1 > t2 {
@@ -94,10 +95,10 @@ pub(crate) fn break_entity(s: &mut Session, h: Handle, p1: Vec2, p2: Vec2) -> Re
                 }
                 let mut v = Vec::new();
                 if t1 > 1e-12 {
-                    v.push(lwpoly(sub_polyline(&segs, 0.0, t1), false));
+                    v.push(lwpoly(sub_polyline(&segs, &widths, 0.0, t1), false));
                 }
                 if t2 < total - 1e-12 {
-                    v.push(lwpoly(sub_polyline(&segs, t2, total), false));
+                    v.push(lwpoly(sub_polyline(&segs, &widths, t2, total), false));
                 }
                 v
             }
@@ -250,8 +251,23 @@ pub(super) fn run_breakat(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "handles": r.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
 }
 
+/// A saved selection can span layouts. JOIN can work in a space other than the current
+/// one, but must never erase objects in one space to extend a source in another.
+fn spans_spaces<'a>(d: &cadcraft_doc::Drawing, hs: impl IntoIterator<Item = &'a Handle>) -> bool {
+    let mut spaces = hs.into_iter().filter_map(|h| d.space_of(*h));
+    spaces.next().is_some_and(|first| spaces.any(|space| space != first))
+}
+
+pub(crate) fn check_join_space<'a>(d: &cadcraft_doc::Drawing, hs: impl IntoIterator<Item = &'a Handle>) -> Result<()> {
+    if spans_spaces(d, hs) {
+        return Err(EngineError::Other("The objects are not in the same space.".into()));
+    }
+    Ok(())
+}
+
 /// Join lines/arcs/polylines that share endpoints into one polyline (or merge collinear lines).
 pub(crate) fn join(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
+    check_join_space(s.doc()?, hs)?;
     if let Some(h) = crate::cmd::modify2::join_curves(s, hs)? {
         return Ok(Some(h));
     }
@@ -334,6 +350,8 @@ pub(crate) fn join(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
     }
     // A new polyline goes in the source's space, whichever space is current.
     let space = first.and_then(|h| d.space_of(h)).unwrap_or_else(|| s.space());
+    // The dimensions on the arcs of the polylines go along to the joined one.
+    let was = crate::cmd::modify2::polylines(s, &hs.iter().copied().filter(|h| used(h)).collect::<Vec<_>>());
     let doc = s.doc_mut()?;
     // A polyline source takes the other pieces and keeps its handle (AutoCAD 2024: "1 segments
     // added to polyline").
@@ -345,6 +363,7 @@ pub(crate) fn join(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
             doc.remove_entity(*h);
         }
         doc.modify_entity(src, |e| e.kind = EntityKind::LwPolyline(onto))?;
+        crate::assoc::follow_join(doc, &was, src);
         s.set_selection(Vec::new());
         return Ok(Some(src));
     }
@@ -365,6 +384,7 @@ pub(crate) fn join(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
     if let Some(st) = doc.space_mut(&space) {
         st.push(Entity { handle: nh, common, kind });
     }
+    crate::assoc::follow_join(doc, &was, nh);
     s.set_selection(Vec::new());
     Ok(Some(nh))
 }
@@ -391,7 +411,7 @@ pub(crate) fn join_makes_circle(s: &Session, hs: &[Handle]) -> bool {
     let Ok(d) = s.doc() else { return false };
     // Elliptical arcs and splines join another way, and a locked object stops the join.
     let other_way = |h: &Handle| d.entity(*h).is_some_and(|e| matches!(e.kind, EntityKind::Ellipse(_) | EntityKind::Spline(_)));
-    if hs.iter().any(|h| other_way(h) || crate::cmd::curves::is_locked(s, *h)) {
+    if spans_spaces(d, hs) || hs.iter().any(|h| other_way(h) || crate::cmd::curves::is_locked(s, *h)) {
         return false;
     }
     let picks = joinable_picks(d, hs);
@@ -665,9 +685,26 @@ fn join_on_source(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
     Ok(Some(src_h))
 }
 
+/// Leave only the objects of the current editing space in the selection set `hs`: it can cover the
+/// whole drawing, and JOIN has no source yet that would tell the space. True when some were left out.
+pub(super) fn retain_current_space(s: &Session, hs: &mut Vec<Handle>) -> Result<bool> {
+    let store = s.doc()?.space(&s.space());
+    let before = hs.len();
+    hs.retain(|h| store.is_some_and(|st| st.contains(*h)));
+    Ok(hs.len() < before)
+}
+
 pub(super) fn run_join(s: &mut Session, p: &Value) -> Result<Value> {
-    let hs = targets(s, p)?;
-    if p.get("close").and_then(Value::as_bool) == Some(true) {
+    let mut hs = targets(s, p)?;
+    let close = p.get("close").and_then(Value::as_bool) == Some(true);
+    let from_selection = p.get("handles").is_none_or(Value::is_null) && p.get("handle").is_none_or(Value::is_null);
+    if from_selection && retain_current_space(s, &mut hs)? {
+        s.set_selection(hs.clone());
+        if !close && hs.len() < 2 {
+            return Err(EngineError::Other("Select at least two objects to join.".into()));
+        }
+    }
+    if close {
         let h = crate::cmd::modify2::join_close(s, &hs)?;
         return Ok(json!({ "handle": h.hex() }));
     }
@@ -718,6 +755,9 @@ pub(super) struct BreakM {
 }
 
 impl Interactive for BreakM {
+    fn holds_point(&self) -> bool {
+        self.obj.is_some()
+    }
     fn name(&self) -> &'static str {
         "BREAK"
     }
@@ -770,6 +810,9 @@ pub(super) struct BreakAtPointM {
 }
 
 impl Interactive for BreakAtPointM {
+    fn holds_point(&self) -> bool {
+        self.obj.is_some()
+    }
     fn name(&self) -> &'static str {
         "BREAKATPOINT"
     }

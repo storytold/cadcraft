@@ -21,11 +21,16 @@ mod griphot;
 pub(crate) mod groups;
 pub(crate) mod hatch;
 mod image;
+pub use image::adjust::{ImageAdjust, ImageSettings};
 pub(crate) mod inquiry;
 pub use inquiry::hatch_area;
 pub mod interface;
 mod layer;
 pub(crate) use layer::valid_name as valid_layer_name;
+pub(crate) use layer::{
+    LayerKeys, drop_xdata_respellings, ensure_kept_xdata_layers, ensure_xdata_layers, free_detached_xdata_layers, gone_xdata_layer,
+    respell_xdata_layers, unusable_xdata_layer,
+};
 mod layout;
 pub(crate) use layout::parse_scale;
 mod lisp;
@@ -39,6 +44,7 @@ pub use modify::applied_scale_factor;
 mod modify2;
 mod mtext_opts;
 mod overkill;
+pub(crate) mod own_undo;
 mod pline_opts;
 pub mod plotstyle_folder;
 pub mod plotters;
@@ -46,7 +52,10 @@ pub(crate) mod props;
 pub use blocks::library::{clear_library_cache, list_library, read_library_file};
 pub use dimstyle_cli::usable_dim_style_name;
 pub use draw2::breakline::BreaklineOptions;
+pub use draw2::mline::{mline_style_in_use, usable_mline_style_name};
+pub use image::is_image_ext;
 pub use layer::state_is_applied as layer_state_is_applied;
+pub use layer::walk::{LayerWalk, WalkLayer};
 pub(crate) use props::UNIT_RANGES;
 pub use props::{MatchProps, text_styles_in_use};
 pub(crate) use props::{current_color_value, set_current_color_value};
@@ -55,6 +64,7 @@ mod selecttools;
 mod settings;
 mod spline_opts;
 pub mod table;
+mod text_contents;
 mod text_justify;
 mod textstyle_cli;
 mod tolerance;
@@ -64,8 +74,9 @@ mod txt2mtxt;
 pub use txt2mtxt::Txt2MtxtOptions;
 mod ucs;
 mod utility;
-mod view;
+pub(crate) mod view;
 pub use view::WHEEL_NOTCH;
+mod xdata_links;
 
 pub mod curves;
 pub mod helpers;
@@ -82,6 +93,8 @@ use crate::{EngineError, Interactive, Result, Session};
 pub type Run = fn(&mut Session, &Value) -> Result<Value>;
 pub type Enabled = fn(&Session) -> std::result::Result<(), String>;
 pub type Factory = fn(&Session) -> Result<Box<dyn Interactive>>;
+/// Whether a call with these parameters only reports on objects.
+pub type Reports = fn(&Value) -> bool;
 
 pub struct CommandSpec {
     pub id: &'static str,
@@ -97,9 +110,9 @@ pub struct CommandSpec {
     pub interactive: Option<Factory>,
     /// Can run inside another command with a leading apostrophe.
     pub transparent: bool,
-    /// The result only describes existing objects: a caller that chains commands by the handles
-    /// they return (`{last}` in `cadcraft-cli run`) passes over it.
-    pub report_only: bool,
+    /// Whether the result of a call only describes existing objects: a caller that chains commands
+    /// by the handles they return (`{last}` in `cadcraft-cli run`) passes over it.
+    pub report_only: Reports,
 }
 
 impl CommandSpec {
@@ -116,7 +129,7 @@ impl CommandSpec {
             undoable: true,
             interactive: None,
             transparent: false,
-            report_only: false,
+            report_only: |_| false,
         }
     }
     pub const fn menu(mut self, m: &'static [&'static str]) -> Self {
@@ -152,7 +165,12 @@ impl CommandSpec {
         self
     }
     pub const fn report_only(mut self) -> Self {
-        self.report_only = true;
+        self.report_only = |_| true;
+        self
+    }
+    /// For a command that only reports with some parameters, such as a query option.
+    pub const fn report_only_if(mut self, f: Reports) -> Self {
+        self.report_only = f;
         self
     }
     pub fn info(&self, s: &Session) -> CommandInfo {
@@ -242,6 +260,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(tolerance::specs());
         v.extend(txt2mtxt::specs());
         v.extend(text_justify::specs());
+        v.extend(text_contents::specs());
         v.extend(constraints::specs());
         v.extend(lisp::specs());
         v

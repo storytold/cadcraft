@@ -5,12 +5,13 @@ use super::dim_draw::{
 };
 use super::display::{NO_LAYER, VIEWPORT_CONTENT};
 use super::linetype::Layout;
-use super::props::{contents_outlive_layer, layer_drawn_on, resolve, transparency};
-use super::text_entity::{mtext, place_text_entity};
+use super::props::{contents_outlive_layer, is_shown, layer_drawn_on, resolve, transparency};
+use super::text_entity::{mtext, place_proxy_text_entity, place_text_entity};
 use super::{
     Builder, Ctx, DimGeometry, Drawing, Entity, EntityKind, Handle, Ink, Mat3, Polyline, Prim, Vec2, dim, fill, hatch, linetype, linetype_text,
     mline, point, table, tolerance, wide,
 };
+use cadcraft_doc::AnnoDraw;
 use cadcraft_geom::Segment;
 
 /// The layer an object with properties `c` is drawn on, as an index in the layer table: layer 0
@@ -22,7 +23,7 @@ pub(crate) fn common_layer(ctx: &Ctx, c: &cadcraft_doc::Common) -> u32 {
 /// [`common_layer`] for an object on layer `layer`.
 pub(crate) fn named_layer(ctx: &Ctx, layer: &str) -> u32 {
     let name = layer_drawn_on(ctx, layer);
-    ctx.d.layers.iter().position(|l| l.name.eq_ignore_ascii_case(name)).and_then(|i| u32::try_from(i).ok()).unwrap_or(NO_LAYER)
+    ctx.d.layers.position_by_name(name).and_then(|i| u32::try_from(i).ok()).unwrap_or(NO_LAYER)
 }
 
 /// When plotting: put what has been drawn and not yet claimed by a layer on `layer` (an index in
@@ -48,10 +49,14 @@ pub(crate) fn entity(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     if ctx.d.is_hidden_object(e.handle) || b.opts.cancelled() {
         return;
     }
-    // Once the build holds all the points or primitives it may, nothing more is drawn (or
-    // computed).
-    if b.spent() {
-        b.list.truncated = true;
+    // Once the build holds all the points or primitives it may and has left something out,
+    // nothing more is drawn (or computed). A list filled exactly has left nothing out yet: an
+    // object that draws nothing (text with text display off) leaves it whole, and the first that
+    // draws something is refused when it is charged, which marks it.
+    if b.spent() && b.list.truncated {
+        // A list marked only by the dash limit has left no object out yet. An object that is not
+        // drawn anyway (see [`would_draw`]) is not left out.
+        b.list.left_out |= would_draw(ctx, e, b);
         return;
     }
     // The entity's named plot style and transparency (set by `entity_parts`), for everything it
@@ -65,10 +70,39 @@ pub(crate) fn entity(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     claim_layer(b, ctx, || common_layer(ctx, &e.common));
 }
 
+/// Whether `e` would draw anything in build `b`: it is shown, or it is a block reference on a layer
+/// that is off, whose objects on layers of their own still show ([`drawn`]). Not when the draw path
+/// skips it whatever its layer: an annotative object hidden at the view's scale ([`anno_mode`]), text
+/// while text is off, or a record that is no OLE frame and has no proxy graphics. Its block is not
+/// read, so one with everything on layer 0 counts too.
+pub(crate) fn would_draw(ctx: &Ctx, e: &Entity, b: &Builder) -> bool {
+    let skipped = match &e.kind {
+        EntityKind::Text(_) | EntityKind::MText(_) => !b.opts.text,
+        EntityKind::Unknown(u) => u.graphics.is_empty() && !u.is_ole_frame(),
+        _ => false,
+    };
+    !skipped
+        && anno_mode(ctx, e) != AnnoDraw::Hidden
+        && (is_shown(ctx, e, b.plotting) || (matches!(e.kind, EntityKind::Insert(_)) && contents_outlive_layer(ctx, e)))
+}
+
+/// How `e` draws in `ctx` as an annotative object. Only a top-level one is scaled, at the view's
+/// annotation scale: a viewport's scale for model space seen through it, else the drawing's
+/// (CANNOSCALE in model space, 1:1 on paper).
+fn anno_mode(ctx: &Ctx, e: &Entity) -> AnnoDraw {
+    if ctx.depth != 0 || !cadcraft_doc::is_annotative(e) {
+        AnnoDraw::Plain
+    } else if ctx.top == VIEWPORT_CONTENT {
+        cadcraft_doc::anno_draw(e, 1.0 / ctx.xf.scale_factor().max(1e-12), ctx.d.anno_all_visible())
+    } else {
+        ctx.d.anno_draw(e)
+    }
+}
+
 /// Whether `e`, `visible` as resolved, is drawn: `None` not at all, `Some(true)` in full,
 /// `Some(false)` only for a block reference on a layer that is off, which still shows what its
 /// block has on other layers.
-fn drawn(ctx: &Ctx, e: &Entity, visible: bool) -> Option<bool> {
+pub(crate) fn drawn(ctx: &Ctx, e: &Entity, visible: bool) -> Option<bool> {
     if visible {
         Some(true)
     } else if matches!(e.kind, EntityKind::Insert(_)) && contents_outlive_layer(ctx, e) {
@@ -99,23 +133,15 @@ fn refedit_fade(b: &Builder, ctx: &Ctx, e: &Entity) -> u8 {
 }
 
 fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
-    // A top-level annotative object draws at the view's annotation scale: a viewport's scale for
-    // model space seen through it, else the drawing's (CANNOSCALE in model space, 1:1 on paper).
-    if ctx.depth == 0 && cadcraft_doc::is_annotative(e) {
-        let mode = if ctx.top == VIEWPORT_CONTENT {
-            cadcraft_doc::anno_draw(e, 1.0 / ctx.xf.scale_factor().max(1e-12), ctx.d.anno_all_visible())
-        } else {
-            ctx.d.anno_draw(e)
-        };
-        match mode {
-            cadcraft_doc::AnnoDraw::Hidden => return,
-            cadcraft_doc::AnnoDraw::Scaled { factor, by } => {
-                let mut scaled = ctx.d.anno_placed(e, factor, by);
-                scaled.common.anno_scales.clear();
-                return entity_parts(b, ctx, &scaled);
-            }
-            cadcraft_doc::AnnoDraw::Plain => {}
+    // A top-level annotative object draws at the view's annotation scale.
+    match anno_mode(ctx, e) {
+        AnnoDraw::Hidden => return,
+        AnnoDraw::Scaled { factor, by } => {
+            let mut scaled = ctx.d.anno_placed(e, factor, by);
+            scaled.common.anno_scales.clear();
+            return entity_parts(b, ctx, &scaled);
         }
+        AnnoDraw::Plain => {}
     }
     let (rgb, lw, lt, ltscale, visible, layer_transparency, fade) = resolve(ctx, e, b.plotting);
     let Some(shown) = drawn(ctx, e, visible) else { return };
@@ -130,7 +156,10 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     let lw = if b.opts.lineweights { lw } else { 0.0 };
     // Stroke a run with the entity's linetype in colour `col`, laid out as `how` says.
     // `dots`: whether the dots of the pattern (zero-length dashes) are drawn.
-    let stroke_in = |b: &mut Builder, col: Ink, pts: &[Vec2], how: Layout, dots: bool| match lt.as_ref().filter(|_| b.opts.linetypes) {
+    let stroke_in = |b: &mut Builder, col: Ink, pts: &[Vec2], how: Layout, dots: bool| match lt
+        .as_ref()
+        .filter(|lt| b.opts.linetypes && (b.opts.text || !cadcraft_doc::library::is_soft_insulation(lt)))
+    {
         Some(lt) => {
             let min = b.opts.min_dash / ctx.xf.scale_factor().max(1e-12);
             let dashes = linetype::apply_as(pts, lt, ltscale, min, how, b);
@@ -189,7 +218,7 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             } else {
                 t
             };
-            let (sh, _) = place_text_entity(ctx.d, t, &t.value);
+            let (sh, _) = if ctx.proxy { place_proxy_text_entity(ctx.d, t, &t.value) } else { place_text_entity(ctx.d, t, &t.value) };
             b.shaped(ctx, rgb, lw, &sh);
         }
         EntityKind::AttDef(a) => {
@@ -279,7 +308,7 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             }
         }
         EntityKind::Wipeout(w) => draw_wipeout(b, ctx, w, rgb, lw),
-        EntityKind::Image(i) => draw_image(b, ctx, i, rgb, lw),
+        EntityKind::Image(i) => draw_image(b, ctx, e.handle, i, rgb, lw),
         EntityKind::Table(t) => table(b, ctx, t, rgb, lw),
         EntityKind::Tolerance(t) => tolerance::draw(b, ctx, e, t, lw, tol),
         EntityKind::Leader(l) => {
@@ -456,7 +485,9 @@ fn draw_thin_runs(b: &mut Builder, runs: &[cadcraft_doc::LwPolyline], mut draw: 
     let mut budget = cadcraft_geom::MAX_TESSELLATED_POINTS;
     for run in runs {
         if b.spent() {
+            // The runs left are not drawn.
             b.list.truncated = true;
+            b.list.left_out = true;
         }
         if b.spent() || b.opts.cancelled() {
             break;
@@ -479,7 +510,7 @@ fn thin_runs(p: &cadcraft_doc::LwPolyline) -> Vec<cadcraft_doc::LwPolyline> {
         return Vec::new();
     }
     let segments = if p.closed { n } else { n - 1 };
-    let thin = |i: usize| p.vertices.get(i).is_some_and(|v| v.start_width <= 0.0 && v.end_width <= 0.0);
+    let thin = |i: usize| p.vertices.get(i).is_some_and(|v| [v.start_width, v.end_width].iter().all(|w| crate::fill::drawn_width(*w) == 0.0));
     let mut runs = Vec::new();
     let mut i = 0;
     while i < segments {
@@ -508,7 +539,12 @@ fn draw_mleader(b: &mut Builder, ctx: &Ctx, e: &Entity, m: &cadcraft_doc::MLeade
         }
         b.polyline(ctx, rgb, lw, &pts);
         if let (Some(a), Some(n)) = (pts.first(), pts.get(1)) {
-            b.tris(ctx, rgb, &dim::arrow(*a, (*a - *n).normalized(), m.arrow_size));
+            let head = dim::arrow(*a, (*a - *n).normalized(), m.arrow_size);
+            b.tris(ctx, rgb, &head);
+            // A selection along a fence takes the sides of the filled arrowhead.
+            if b.straight {
+                b.polyline(ctx, rgb, lw, &head.iter().chain(head.first()).copied().collect::<Vec<_>>());
+            }
         }
     }
     if let Some(t) = &m.text {
@@ -582,13 +618,13 @@ fn draw_unknown(b: &mut Builder, ctx: &Ctx, e: &Entity, u: &cadcraft_doc::Unknow
                 pixel_size: Vec2::new(1.0, 1.0),
                 resolution_units: 0,
             };
-            b.image(ctx, rgb, &image, r);
+            b.image(ctx, rgb, e.handle, &image, r);
         }
         b.polyline(ctx, rgb, lw, &q);
     }
 }
 
-fn draw_image(b: &mut Builder, ctx: &Ctx, i: &cadcraft_doc::Image, rgb: Ink, lw: f32) {
+fn draw_image(b: &mut Builder, ctx: &Ctx, h: Handle, i: &cadcraft_doc::Image, rgb: Ink, lw: f32) {
     let o = i.insert.xy();
     let u = i.u.xy() * i.size.x;
     let v = i.v.xy() * i.size.y;
@@ -596,7 +632,7 @@ fn draw_image(b: &mut Builder, ctx: &Ctx, i: &cadcraft_doc::Image, rgb: Ink, lw:
     let show_image = i.display & 1 != 0;
     let raster = if show_image { ctx.d.rasters.get(&i.path) } else { None };
     if let Some(r) = raster {
-        b.image(ctx, rgb, i, r);
+        b.image(ctx, rgb, h, i, r);
     }
     // The frame per IMAGEFRAME, as WIPEOUTFRAME and XCLIPFRAME: 0 = none, 1 = shown and plotted,
     // 2 = shown but not plotted. The pixels, placement and clip boundary are the same in every
@@ -688,7 +724,7 @@ fn draw_dimension(
             if !b.expand() {
                 break;
             }
-            if fill_pending && starts_text_marks(be, &g) {
+            if fill_pending && starts_text_marks(be, off, &g) {
                 for corners in &boxes {
                     dim_text_fill(b, ctx, e, &style, corners);
                 }
@@ -703,7 +739,7 @@ fn draw_dimension(
 
 /// Draw a polyline with a linetype (None: continuous).
 pub(crate) fn stroke_with(b: &mut Builder, ctx: &Ctx, rgb: Ink, lw: f32, lt: Option<&cadcraft_doc::Linetype>, ltscale: f64, pts: &[Vec2]) {
-    match lt.filter(|_| b.opts.linetypes) {
+    match lt.filter(|lt| b.opts.linetypes && !cadcraft_doc::library::is_soft_insulation(lt)) {
         Some(lt) => {
             let min = b.opts.min_dash / ctx.xf.scale_factor().max(1e-12);
             for dash in linetype::apply(pts, lt, ltscale, min, b) {

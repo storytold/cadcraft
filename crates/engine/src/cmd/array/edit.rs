@@ -156,7 +156,8 @@ fn rebuild(s: &mut Session, h: Handle, p: ArrayParams, insert: Option<Vec2>) -> 
 fn block_from(s: &mut Session, h: Handle, hs: &[Handle], base: Vec2) -> Result<String> {
     let d = s.doc()?;
     let (ins, blk, p) = array_of(d, h)?;
-    let inv = ins.transform(blk.base.xy()).inverse().ok_or_else(|| other("The array's scale is zero."))?;
+    let m = ins.transform(blk.base.xy());
+    let inv = m.inverse().ok_or_else(|| other("The array's scale is zero."))?;
     let ents: Vec<Entity> = hs.iter().filter(|x| **x != h).filter_map(|x| d.entity(*x).map(|e| (**e).clone())).collect();
     if ents.is_empty() {
         return Err(other("Select objects other than the array."));
@@ -174,7 +175,7 @@ fn block_from(s: &mut Session, h: Handle, hs: &[Handle], base: Vec2) -> Result<S
     b.base = v3(inv.apply(base));
     for mut e in ents {
         e.handle = d.new_handle();
-        e.kind.transform(&inv);
+        e.kind.transform_back(&m);
         b.entities.push(e);
     }
     d.blocks.insert(name.clone(), Arc::new(b));
@@ -183,7 +184,8 @@ fn block_from(s: &mut Session, h: Handle, hs: &[Handle], base: Vec2) -> Result<S
 
 /// The centre of objects `hs` (world).
 fn centroid(d: &Drawing, hs: &[Handle]) -> Vec2 {
-    let b = hs.iter().filter_map(|h| d.entity(*h)).fold(Bounds2::EMPTY, |a, e| a.union(&entity_bounds(d, e, 0)));
+    let mut cache = cadcraft_doc::BlockBoundsCache::default();
+    let b = hs.iter().filter_map(|h| d.entity(*h)).fold(Bounds2::EMPTY, |a, e| a.union(&cadcraft_doc::entity_bounds_cached(d, e, 0, &mut cache)));
     Some(b.center()).filter(|c| c.is_finite()).unwrap_or_default()
 }
 
@@ -294,7 +296,7 @@ fn open_source(s: &mut Session, h: Handle, item: (u32, u32, u32)) -> Result<Vec<
     let first_new = d.handseed;
     let mut b = (*blk).clone();
     if let Some(a) = &mut b.array {
-        a.editing = Some(SourceEdit { array: h, item, objects: out.clone(), first_new });
+        a.editing = Some(SourceEdit { array: h, item, objects: out.clone(), first_new, ..SourceEdit::default() });
     }
     d.blocks.insert(b.name.clone(), Arc::new(b));
     s.set_selection(out.clone());
@@ -307,6 +309,9 @@ fn open_source(s: &mut Session, h: Handle, item: (u32, u32, u32)) -> Result<Vec<
 fn close_source(s: &mut Session, save: bool) -> Result<Value> {
     let d = s.doc()?;
     let (blk_name, ed) = open_edit(d).ok_or_else(|| other("No array is being edited."))?;
+    if let Some(place) = crate::blockedit::edit_is_elsewhere(d, ed.array).filter(|_| save) {
+        return Err(other(format!("The objects of this edit {place}, or enter ARRAYCLOSE No to discard the changes.")));
+    }
     let space = d.space_of(ed.array).unwrap_or_default();
     let names: Vec<String> = {
         let b = d.block(&blk_name);
@@ -317,7 +322,7 @@ fn close_source(s: &mut Session, save: bool) -> Result<Value> {
     if let Some(st) = d.space(&space) {
         let fresh: Vec<Handle> = st
             .iter()
-            .filter(|e| e.handle.0 >= ed.first_new && e.handle != ed.array && !objs.contains(&e.handle) && !refers_to(d, e, &refs))
+            .filter(|e| ed.is_new(e.handle) && e.handle != ed.array && !objs.contains(&e.handle) && !refers_to(d, e, &refs))
             .map(|e| e.handle)
             .collect();
         objs.extend(fresh);
@@ -350,7 +355,10 @@ fn close_source(s: &mut Session, save: bool) -> Result<Value> {
     // they were placed at.
     let d = s.doc()?;
     let (ins, blk, mut p) = array_of(d, ed.array)?;
-    let inv = ins.transform(blk.base.xy()).then_before(item_place(&p, ed.item)?).inverse().ok_or_else(|| other("The array's scale is zero."))?;
+    let m = ins.transform(blk.base.xy()).then_before(item_place(&p, ed.item)?);
+    if m.inverse().is_none() {
+        return Err(other("The array's scale is zero."));
+    }
     let ents: Vec<Entity> = objs.iter().filter_map(|x| d.entity(*x).map(|e| (**e).clone())).collect();
     let er: Vec<&Entity> = ents.iter().collect();
     if nesting(d, &er, &mut Default::default(), 0) + 2 > MAX_BLOCK_DEPTH {
@@ -361,7 +369,7 @@ fn close_source(s: &mut Session, save: bool) -> Result<Value> {
     let mut nb = Block::new(&name);
     for mut e in ents {
         e.handle = d.new_handle();
-        e.kind.transform(&inv);
+        e.kind.transform_back(&m);
         nb.entities.push(e);
     }
     d.blocks.insert(name.clone(), Arc::new(nb));

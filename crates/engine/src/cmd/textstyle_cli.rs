@@ -178,9 +178,9 @@ impl Interactive for DashStyle {
         let dist = |v: f64| crate::units::format_distance(v, lu, lp);
         let yes_no = |b: bool| if b { "Yes" } else { "No" };
         match self.ask {
-            Ask::Name => Prompt::new("Enter name of text style", Accept::TEXT).kw(&["?"]).default(st.name.clone()),
+            Ask::Name => Prompt::new("Enter name of text style", Accept::TEXT).quoted_name().kw(&["?"]).default(st.name.clone()),
             Ask::ListPattern => Prompt::new("Enter text style(s) to list", Accept::TEXT).default("*"),
-            Ask::Font => Prompt::new("Specify full font name or font filename (TTF or SHX)", Accept::TEXT).default(st.font.clone()),
+            Ask::Font => Prompt::new("Specify full font name or font filename (TTF or SHX)", Accept::TEXT).quoted_name().default(st.font.clone()),
             Ask::Height => Prompt::new("Specify height of text", Accept::TEXT).kw(&["Annotative"]).default(dist(st.height)),
             // Asked after Annotative was picked: Enter says yes.
             Ask::Annotative => Prompt::new("Create annotative text style?", Accept::TEXT).kw(&["Yes", "No"]).default("Yes"),
