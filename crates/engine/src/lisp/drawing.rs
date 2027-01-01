@@ -1623,7 +1623,7 @@ pub fn entdel(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     // A layer of an xref detached since can't be made again: the reference takes layer 0, as
     // the detach gave it to the objects that stayed.
     let mut entity = Entity::clone(&t.entity);
-    crate::cmd::free_detached_xdata_layers(d, &mut entity.common.xdata);
+    crate::cmd::free_detached_xdata_layers(d, &mut crate::cmd::LayerKeys::default(), &mut entity.common.xdata);
     let restored = d.space_mut(&t.space).map(|store| store.push(entity)).is_some();
     // A layer only its XDATA named may have been purged since.
     if restored {

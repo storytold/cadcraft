@@ -289,10 +289,12 @@ pub(crate) fn ensure_drawing_xdata_layers(d: &mut cadcraft_doc::Drawing) {
 /// the objects still in the drawing. No such layer can be made again: `|` is not allowed in a
 /// layer's name. A drawing that has the layer again (UNDO of the detach) keeps the reference, also
 /// when it spells the layer with letters of another case (the later respelling gives it the layer's
-/// name).
-pub(crate) fn free_detached_xdata_layers(d: &cadcraft_doc::Drawing, xdata: &mut [cadcraft_doc::RawTag]) {
+/// name). `keys` answers the case question (an ASCII-case lookup that misses then costs one hash
+/// lookup, not a scan of the layer table): share one across the objects of a batch, as long as the
+/// layer table does not change between them.
+pub(crate) fn free_detached_xdata_layers(d: &cadcraft_doc::Drawing, keys: &mut LayerKeys, xdata: &mut [cadcraft_doc::RawTag]) {
     for name in cadcraft_doc::xdata_layer_names_mut(xdata) {
-        if name.contains('|') && d.layers.colliding(name).is_none() {
+        if name.contains('|') && d.layer(name).is_none() && keys.colliding(d, name).is_none() {
             *name = "0".to_string();
         }
     }
