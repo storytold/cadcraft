@@ -188,6 +188,7 @@ dimensions are edited).
 | ZOOM Realtime (drag), Dynamic | yes | yes (`zoom.realtime`, `zoom.dynamic`, `cmd/view.rs`) |
 | Wheel zoom about cursor, ZOOMFACTOR, ZOOMWHEEL | yes | ZOOMFACTOR (3–100, default 60) is the percentage one wheel notch zooms by; ZOOMWHEEL 1 reverses the wheel (#3959). Both are profile settings, also set in Options ▸ User Preferences (#4220) |
 | Crosshair size (CURSORSIZE 1–100, Options) | yes; 100 spans the whole drawing area | yes (#951): a share of the drawing area's height; at 100 the arms run out to every edge wherever the cursor is |
+| Crosshair color | yes | yes (#4307): Options ▸ Display, `crosshairColor`; the automatic color is used where the chosen one would not show |
 | Middle-drag pan, double-middle-click extents | yes | yes (`canvas.rs:538-583`) |
 | Trackpad two-finger pan, pinch zoom (macOS) | yes | yes (#58); two fingers can zoom instead, ⇧ pans (`trackpadZooms`) |
 | Named views (VIEW) | yes | yes (`cmd/view/named_views.rs`; the VIEW table is read and written); Orthographic views print "not available yet" |

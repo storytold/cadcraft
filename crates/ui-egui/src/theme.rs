@@ -269,6 +269,12 @@ pub(crate) fn crosshair_color(background: Color32) -> Color32 {
     if luminance(background) > 0.5 { Color32::from_rgb(0x20, 0x20, 0x20) } else { Tokens::DARK.crosshair }
 }
 
+/// The crosshair's ink over `background`: the user's colour, or the automatic one when none is
+/// set or the user's would not show there.
+pub(crate) fn crosshair_over(background: Color32) -> Color32 {
+    CANVAS.with(Cell::get).crosshair_on(background).unwrap_or_else(|| crosshair_color(background))
+}
+
 /// The user's drawing-area preferences (Options ▸ Display and Drafting); `None` keeps the theme's
 /// colour.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -279,7 +285,13 @@ pub struct Canvas {
     pub snap_marker: f32,
     /// The colour selected objects are highlighted in.
     pub selection: Option<Color32>,
+    /// The crosshair and its pick box; `None` contrasts with the background.
+    pub crosshair: Option<Color32>,
 }
+
+/// The least contrast with the background at which the user's crosshair colour is drawn. It is
+/// low so that a chosen colour is replaced only where it would be lost (white on a white sheet).
+const CROSSHAIR_MIN_CONTRAST: f64 = 1.5;
 
 /// How opaque [`Tokens::selection_faded`] is next to the selection colour.
 const SELECTION_FADE: f32 = 0.45;
@@ -289,11 +301,16 @@ pub const SNAP_MARKER: f32 = 11.0;
 
 impl Default for Canvas {
     fn default() -> Self {
-        Canvas { model: None, paper: None, snap_marker: SNAP_MARKER, selection: None }
+        Canvas { model: None, paper: None, snap_marker: SNAP_MARKER, selection: None, crosshair: None }
     }
 }
 
 impl Canvas {
+    /// The user's crosshair colour, if one is set and it shows on `background`.
+    fn crosshair_on(self, background: Color32) -> Option<Color32> {
+        self.crosshair.filter(|&c| contrast(c, background) >= CROSSHAIR_MIN_CONTRAST)
+    }
+
     fn over(self, t: Tokens) -> Tokens {
         let t = match self.model {
             Some(bg) => t.with_model_background(bg),
@@ -303,7 +320,8 @@ impl Canvas {
             Some(c) => (c, c.gamma_multiply(SELECTION_FADE)),
             None => (t.selection, t.selection_faded),
         };
-        Tokens { paper: self.paper.unwrap_or(t.paper), selection, selection_faded, ..t }
+        let crosshair = self.crosshair_on(t.canvas).unwrap_or(t.crosshair);
+        Tokens { paper: self.paper.unwrap_or(t.paper), selection, selection_faded, crosshair, ..t }
     }
 }
 
@@ -324,6 +342,17 @@ pub fn snap_marker_half() -> f32 {
 /// Relative luminance of `c` (0 black … 1 white).
 pub fn luminance(c: Color32) -> f32 {
     (0.299 * f32::from(c.r()) + 0.587 * f32::from(c.g()) + 0.114 * f32::from(c.b())) / 255.0
+}
+
+/// WCAG 2.x contrast ratio of two opaque colours (1 to 21).
+fn contrast(a: Color32, b: Color32) -> f64 {
+    let lin = |c: u8| {
+        let c = f64::from(c) / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    let lum = |c: Color32| 0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b());
+    let (hi, lo) = (lum(a).max(lum(b)), lum(a).min(lum(b)));
+    (hi + 0.05) / (lo + 0.05)
 }
 
 /// `a` moved the fraction `f` towards `b`.
@@ -1430,16 +1459,7 @@ mod tests {
         assert_eq!(super::ui_font_choice(installed(), true, |_| false), None);
     }
 
-    /// WCAG 2.x contrast ratio of two opaque colours (1 to 21).
-    fn contrast(a: egui::Color32, b: egui::Color32) -> f64 {
-        let lin = |c: u8| {
-            let c = f64::from(c) / 255.0;
-            if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
-        };
-        let lum = |c: egui::Color32| 0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b());
-        let (hi, lo) = (lum(a).max(lum(b)), lum(a).min(lum(b)));
-        (hi + 0.05) / (lo + 0.05)
-    }
+    use super::contrast;
 
     /// The text colours of the dark theme read at WCAG AA (4.5:1 for normal text) on the six
     /// surfaces below: the panels, chrome, fields and lists (#4170). The dim and faint colours

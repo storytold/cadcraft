@@ -90,6 +90,7 @@ fn json_form_sets_interface_and_engine_preferences_all_or_nothing() {
         json!({"theme": "sepia", "PICKBOX": 9}),
         json!({"modelBackground": "#12345", "PICKBOX": 9}),
         json!({"modelBackground": 7}),
+        json!({"crosshairColor": "orange", "PICKBOX": 9}),
         json!({"snapMarkerSize": 400}),
         json!({"snapMarkerSize": f64::NAN}),
         json!({"historyLines": 99}),
@@ -118,7 +119,7 @@ fn profile_survives_a_restart_and_keeps_the_prefs_format() {
         json!({"OSMODE": 7, "ORTHOMODE": 1, "AUTOSNAP": 37, "POLARANG": 45, "SNAPMODE": 1, "SNAPUNIT": [2, 2], "GRIDUNIT": [5, 5],
                "DYNMODE": 0, "DYNPIFORMAT": 1, "DYNPICOORDS": 1, "PICKBOX": 6, "APERTURE": 14, "GRIPSIZE": 9, "CURSORSIZE": 100,
                "PICKFIRST": 0, "PICKADD": 0, "QPMODE": 1, "systemCursor": true, "modelBackground": "#000000",
-               "paperBackground": "#f0f0e8", "snapMarkerSize": 21}),
+               "paperBackground": "#f0f0e8", "crosshairColor": "#ff8000", "snapMarkerSize": 21}),
     )
     .unwrap();
     assert_eq!(a.prefs_json(), prefs, "the interface prefs keep their own key and format");

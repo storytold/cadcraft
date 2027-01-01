@@ -29,6 +29,7 @@
 //! | `commandLineWidth` | the floating command line's width in points, 360–8192; `null`: it follows the drawing area's (default) |
 //! | `modelBackground`, `paperBackground` | `"#rrggbb"`, or `null` for the default |
 //! | `selectionColor` | the colour selected objects are highlighted in: `"#rrggbb"`, or `null` for the theme's |
+//! | `crosshairColor` | the colour of the crosshair and its pick box: `"#rrggbb"`, or `null` for one that contrasts with the background (also used where the chosen colour would not show) |
 //! | `snapMarkerSize` | object snap marker size in points, 5–31 |
 //! | `interfaceScale` | the interface's size, 0.5–3 (1: the system's own) |
 //! | `dimStyle` | `{"DIMDEC": 2, "DIMDSEP": ","}`: dimension variables ([`DIM_OPTION_VARS`]) set on the current dimension style of the open drawing and kept for the drawings made from now on; reported as the current style's values |
@@ -183,6 +184,8 @@ pub struct UiOptions {
     pub snap_marker_size: f32,
     /// The selection highlight colour; `None` keeps the theme's.
     pub selection_color: Option<Color32>,
+    /// The crosshair colour; `None` contrasts with the background.
+    pub crosshair_color: Option<Color32>,
     /// A quick right-click is Enter and a held one opens the shortcut menu (AutoCAD's
     /// time-sensitive right-click). Between commands that Enter runs what was typed, or repeats
     /// the last command; with neither, the click opens the shortcut menu. Off:
@@ -219,6 +222,7 @@ impl Default for UiOptions {
             paper_background: None,
             snap_marker_size: theme::SNAP_MARKER,
             selection_color: None,
+            crosshair_color: None,
             time_sensitive_right_click: true,
             right_click_hold_ms: (crate::context_menu::HOLD_SECS * 1000.0) as u32,
             right_click_default: IdleClick::Menu,
@@ -241,6 +245,7 @@ impl UiOptions {
             paper: self.paper_background,
             snap_marker: self.snap_marker_size,
             selection: self.selection_color,
+            crosshair: self.crosshair_color,
         }
     }
 }
@@ -291,6 +296,7 @@ struct UiChanges {
     model_background: Option<Option<Color32>>,
     paper_background: Option<Option<Color32>>,
     selection_color: Option<Option<Color32>>,
+    crosshair_color: Option<Option<Color32>>,
     snap_marker_size: Option<f32>,
     save_version: Option<crate::SaveVersion>,
     savetime: Option<u32>,
@@ -354,6 +360,7 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
         "modelBackground" => c.model_background = Some(color_param(key, v)?),
         "paperBackground" => c.paper_background = Some(color_param(key, v)?),
         "selectionColor" => c.selection_color = Some(color_param(key, v)?),
+        "crosshairColor" => c.crosshair_color = Some(color_param(key, v)?),
         "snapMarkerSize" => {
             let n = v.as_f64().filter(|n| SNAP_MARKER_SIZES.contains(&(*n as f32)) && n.is_finite()).ok_or("snapMarkerSize must be from 5 to 31")?;
             c.snap_marker_size = Some(n as f32);
@@ -437,6 +444,7 @@ fn ui_json(app: &CadApp) -> Map<String, Value> {
     m.insert("modelBackground".into(), color_json(o.model_background));
     m.insert("paperBackground".into(), color_json(o.paper_background));
     m.insert("selectionColor".into(), color_json(o.selection_color));
+    m.insert("crosshairColor".into(), color_json(o.crosshair_color));
     m.insert("snapMarkerSize".into(), json!(o.snap_marker_size));
     m.insert("interfaceScale".into(), json!(o.interface_scale));
     m.insert("saveVersion".into(), json!(app.ui.save_version));
@@ -558,6 +566,9 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
     }
     if let Some(c) = ui.selection_color {
         app.options.selection_color = c;
+    }
+    if let Some(c) = ui.crosshair_color {
+        app.options.crosshair_color = c;
     }
     if let Some(n) = ui.snap_marker_size {
         app.options.snap_marker_size = n;
@@ -710,6 +721,7 @@ impl CadApp {
             "modelBackground": color_json(self.options.model_background),
             "paperBackground": color_json(self.options.paper_background),
             "selectionColor": color_json(self.options.selection_color),
+            "crosshairColor": color_json(self.options.crosshair_color),
             "snapMarkerSize": self.options.snap_marker_size,
             "timeSensitiveRightClick": self.options.time_sensitive_right_click,
             "hoverDetails": self.options.hover_details,
@@ -754,6 +766,7 @@ impl CadApp {
             "modelBackground",
             "paperBackground",
             "selectionColor",
+            "crosshairColor",
             "snapMarkerSize",
             "timeSensitiveRightClick",
             "hoverDetails",
@@ -785,6 +798,9 @@ impl CadApp {
         }
         if let Some(sel) = c.selection_color {
             self.options.selection_color = sel;
+        }
+        if let Some(color) = c.crosshair_color {
+            self.options.crosshair_color = color;
         }
         if let Some(n) = c.snap_marker_size {
             self.options.snap_marker_size = n;

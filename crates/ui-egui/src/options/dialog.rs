@@ -283,7 +283,7 @@ fn preview_square(ui: &mut egui::Ui, side: f32, color: Color32) {
     p.rect_stroke(egui::Rect::from_center_size(rect.center(), vec2(side, side)), 0.0, Stroke::new(2.0, color), egui::StrokeKind::Middle);
 }
 
-/// Display tab: interface theme, animation preference and scale, drawing-area colours, crosshair size, history length and the system-cursor option; edits accumulate in `changes`.
+/// Display tab: interface theme, animation preference and scale, drawing-area and crosshair colours, crosshair size, history length and the system-cursor option; edits accumulate in `changes`.
 fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
     grid(ui, "options_display", |ui| {
         let theme_caption = Text::new(crate::tl!("Interface theme")).show(ui);
@@ -324,6 +324,10 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
 
         let paper_caption = Text::new(crate::tl!("Layout paper")).show(ui);
         color_row(ui, app.options.paper_background, Tokens::DARK.paper, "paperBackground", changes, paper_caption.id);
+        ui.end_row();
+
+        let crosshair_color_caption = Text::new(crate::tl!("Crosshair color")).show(ui);
+        color_row(ui, app.options.crosshair_color, Tokens::DARK.crosshair, "crosshairColor", changes, crosshair_color_caption.id);
         ui.end_row();
 
         let crosshair_caption = Text::new(crate::tl!("Crosshair size")).show(ui);

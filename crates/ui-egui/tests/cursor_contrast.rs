@@ -123,6 +123,33 @@ fn model_cursor_keeps_following_live_background_preferences() {
     c.assert_ink(at, LIGHT_INK, "reset model with light interface");
 }
 
+/// #4307: a chosen crosshair colour is drawn over the model, the sheet and the grey around it,
+/// except where it would be lost against the surface. `null` goes back to the automatic ink.
+#[test]
+fn a_chosen_crosshair_colour_is_drawn_wherever_it_shows() {
+    let red = Color32::from_rgb(0xff, 0, 0);
+    let mut c = Canvas::new(false);
+    let at = c.screen(Vec2::new(100.0, 100.0));
+    c.app.run("options", json!({"crosshairColor": "#ff0000"})).unwrap();
+    c.assert_ink(at, red, "red on the dark model");
+    c.app.run("options", json!({"modelBackground": "#ffffff"})).unwrap();
+    c.assert_ink(at, red, "red on a white model");
+    c.app.run("options", json!({"crosshairColor": "#ffffff"})).unwrap();
+    c.assert_ink(at, DARK_INK, "white on a white model");
+    c.app.run("options", json!({"crosshairColor": null, "modelBackground": null})).unwrap();
+    c.assert_ink(at, LIGHT_INK, "back to the default");
+
+    let mut c = Canvas::new(true);
+    let sheet = c.screen(Vec2::new(30.0, 40.0));
+    let outside = c.screen(Vec2::new(-20.0, 40.0));
+    c.app.run("options", json!({"crosshairColor": "#ff0000"})).unwrap();
+    c.assert_ink(sheet, red, "red on the sheet");
+    c.assert_ink(outside, red, "red around the sheet");
+    c.app.run("options", json!({"crosshairColor": "#ffffff"})).unwrap();
+    c.assert_ink(sheet, DARK_INK, "white on the white sheet");
+    c.assert_ink(outside, Color32::WHITE, "white around the sheet");
+}
+
 #[test]
 fn paper_and_surround_follow_the_sheet_after_pan_and_zoom() {
     let mut c = Canvas::new(true);
