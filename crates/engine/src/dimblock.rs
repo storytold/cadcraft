@@ -188,6 +188,14 @@ fn named_block(e: &Entity) -> Option<&str> {
     }
 }
 
+/// Whether the drawing has the block of `job` already, named in `dm` with its measurement: making
+/// it again would change only the drawing's identity, and record an undo step for nothing.
+fn is_current(d: &Drawing, dm: &Dimension, job: &Job) -> bool {
+    dm.block.as_deref() == Some(job.name.as_str())
+        && dm.measurement == job.measurement
+        && d.block(&job.name).is_some_and(|b| b.entities.iter().map(|e| (&e.common, &e.kind)).eq(job.entities.iter().map(|e| (&e.common, &e.kind))))
+}
+
 /// Make the block of `job` (again), with the handles its entities had, and name it in the
 /// dimension.
 fn apply(d: &mut Drawing, job: Job) {
@@ -224,7 +232,11 @@ pub(crate) fn sync(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
         let Some(name) = block_name(&mut names, dm, prev.and_then(|p| as_dimension(p))) else { continue };
         let paper = d.space_of(e.handle).is_some_and(|s| s.is_paper());
         let entities = cadcraft_render::dim_block_entities(d, dm, &e.common.layer, paper);
-        jobs.push(Job { handle: e.handle, name, entities, measurement: measurement(d, dm, paper) });
+        let job = Job { handle: e.handle, name, entities, measurement: measurement(d, dm, paper) };
+        // `before` can be older than a dimension a program made or edited during the command.
+        if !is_current(d, dm, &job) {
+            jobs.push(job);
+        }
     }
     let taken = names.taken;
     let generated = |n: &str| d.block(n).is_some_and(|b| b.generated);

@@ -602,3 +602,13 @@ fn a_block_made_in_the_session_is_saved_without_an_offset() {
     let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(s.doc().unwrap()).as_bytes()).unwrap();
     assert_eq!(dimension(&back, &copy).0.insertion_point.x, 0.0, "the block would be drawn away from its dimension");
 }
+
+#[test]
+fn a_cancelled_command_records_no_step_for_a_dimension_made_during_it() {
+    let mut s = Session::new();
+    s.start("line").unwrap();
+    linear(&mut s, 10.0);
+    s.cancel();
+    s.undo().unwrap();
+    assert!(s.execute("entities", &json!({ "type": "Dimension" })).unwrap()["entities"].as_array().unwrap().is_empty());
+}
