@@ -255,6 +255,7 @@
 	Drawing Template (DWT)	Predložak crteža (DWT)
 	Drawing Utilities	Uslužni programi za crteže
 	Drawings (DWG, DXF)	Crteži (DWG, DXF)
+	Raster images (PNG, JPEG, BMP, TIFF)	Rasterske slike (PNG, JPEG, BMP, TIFF)
 	Dynamic	Dinamično
 	Dynamic Dimensions	Dinamičke kote
 	Dynamic Input	Dinamički unos
@@ -1226,6 +1227,8 @@ menu	Modify	Izmijeni
 	Check for Updates…	Provjeri ažuriranja…
 	CADCraft is up to date.	CADCraft je ažuran.
 	Could not check for updates.	Nije moguće provjeriti ažuriranja.
+	Check for Updates	Provjeri ažuriranja
+	Release updates are disabled for this development build.	Ažuriranja izdanja su isključena za ovu razvojnu verziju.
 	3D Mouse	3D miš
 	3D Mouse Navigation	Navigacija 3D mišem
 	3D Mouse...	3D miš...
@@ -1494,3 +1497,4 @@ menu	Modify	Izmijeni
 	Drawing list	Popis crteža
 	Scroll tabs left	Pomjeri kartice ulijevo
 	Scroll tabs right	Pomjeri kartice udesno
+	Exit	Izlaz

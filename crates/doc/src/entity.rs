@@ -80,6 +80,15 @@ impl Unknown {
     }
 }
 
+/// The grips of a picture: its four corners (lower left, lower right, upper right, upper left),
+/// which resize it, and its centre, which moves it.
+fn picture_grips(corners: [Vec2; 4]) -> Vec<Vec2> {
+    let [a, _, c, _] = corners;
+    let mut g = corners.to_vec();
+    g.push(a.mid(c));
+    g
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum EntityKind {
@@ -363,7 +372,10 @@ impl EntityKind {
             }
             EntityKind::Ray(r) | EntityKind::XLine(r) => {
                 t3(&mut r.base);
-                r.dir = m.apply_vec(r.dir.xy()).normalized().to3(0.0);
+                // A move keeps the direction as it is; otherwise its Z takes the scale, so the slope stays.
+                if (m.a, m.b, m.c, m.d) != (1.0, 0.0, 0.0, 1.0) {
+                    r.dir = m.apply_vec(r.dir.xy()).to3(r.dir.z * s).normalized();
+                }
             }
             EntityKind::Text(t) => transform_text(t, m, s, rot, mirror),
             EntityKind::AttDef(a) => {
@@ -381,27 +393,7 @@ impl EntityKind {
                 // MIRROR itself keeps the angle (`mirror_kind`).
                 t.rotation = reflected_rotation(t.rotation, rot, mirror);
             }
-            EntityKind::Insert(i) => {
-                t3(&mut i.insert);
-                i.scale.x *= s;
-                i.scale.y *= s;
-                i.scale.z *= s;
-                i.rotation = cadcraft_geom::norm_angle(i.rotation + rot);
-                // Mirrored as AutoCAD 2024 mirrors a block reference: the X scale factor
-                // negated, the rotation 180 degrees plus twice the mirror line's angle less the
-                // old one, and a MINSERT grid's columns running the other way.
-                if mirror {
-                    i.scale.x = -i.scale.x;
-                    i.rotation = cadcraft_geom::norm_angle(std::f64::consts::PI + rot - (i.rotation - rot));
-                    i.col_spacing = -i.col_spacing;
-                }
-                for a in &mut i.attribs {
-                    transform_text(&mut a.text, m, s, rot, false);
-                    a.transform_multiline(m);
-                }
-                i.col_spacing *= s;
-                i.row_spacing *= s;
-            }
+            EntityKind::Insert(i) => transform_insert(i, m, s, rot, mirror),
             EntityKind::Dimension(d) => {
                 for p in [&mut d.defpt, &mut d.text_mid, &mut d.p13, &mut d.p14, &mut d.p15, &mut d.p16] {
                     t3(p);
@@ -411,6 +403,7 @@ impl EntityKind {
                     // `rot` is twice the mirror line's angle, so `a` lands at `rot - a`.
                     *rotation = cadcraft_geom::norm_angle(if mirror { rot - *rotation } else { *rotation + rot });
                 }
+                d.kind.transform_ordinate_axis(m);
                 d.marks.transform(&t3, rot, s, mirror);
                 d.block = None;
             }
@@ -460,9 +453,10 @@ impl EntityKind {
                 // (`rot` is twice that line's angle), so a reflection maps `a` to `rot - a`.
                 let turned = |a: f64| if mirror { rot - a } else { a + rot };
                 h.angle = cadcraft_geom::norm_angle(turned(h.angle));
-                // The gradient fill's direction is its own angle: it follows the hatch.
+                // The gradient fill's direction is its own angle: it follows the hatch, reflecting
+                // its highlight side when mirrored so radial shapes stay on the mirrored side.
                 if let Some(g) = &mut h.gradient {
-                    g.angle = cadcraft_geom::norm_angle(turned(g.angle));
+                    g.angle = if mirror { g.mirrored_angle(rot) } else { cadcraft_geom::norm_angle(g.angle + rot) };
                 }
                 // A file-defined line family turns with the hatch by itself, as its angle and
                 // offset are kept from the hatch's. A mirror reflects each family in the hatch's
@@ -620,6 +614,15 @@ impl EntityKind {
         }
     }
 
+    /// Whether this is a picture: an IMAGE or an OLE2FRAME, which show four corner grips and a centre grip.
+    pub fn is_picture(&self) -> bool {
+        match self {
+            EntityKind::Image(_) => true,
+            EntityKind::Unknown(u) => u.is_ole_frame() && crate::ole_frame(&u.tags).is_some(),
+            _ => false,
+        }
+    }
+
     /// Grip points (editable defining points), in display order.
     pub fn grips(&self) -> Vec<Vec2> {
         // A broken table has a grip for each part.
@@ -689,13 +692,49 @@ impl EntityKind {
                 let h = Vec2::new(v.width / 2.0, v.height / 2.0);
                 Bounds2::new(c - h, c + h).corners().to_vec()
             }
-            EntityKind::Image(i) => vec![i.insert.xy()],
+            EntityKind::Image(i) => picture_grips(i.corners()),
             EntityKind::Wipeout(w) => w.vertices().to_vec(),
             EntityKind::Table(t) => vec![t.insert.xy()],
             EntityKind::Tolerance(t) => vec![t.insert.xy()],
+            // An OLE object has its frame's corners, in this order whichever two the file gives; its
+            // content has none.
+            EntityKind::Unknown(u) if u.is_ole_frame() => {
+                crate::ole_frame(&u.tags).map_or_else(Vec::new, |f| picture_grips(Bounds2::from_points(f).corners()))
+            }
             EntityKind::Unknown(_) => Vec::new(),
         }
     }
+}
+
+fn transform_insert(i: &mut Insert, m: &Mat3, s: f64, rot: f64, mirror: bool) {
+    let at = m.apply(i.insert.xy());
+    (i.insert.x, i.insert.y) = (at.x, at.y);
+    for a in &mut i.attribs {
+        transform_text(&mut a.text, m, s, rot, false);
+        a.transform_multiline(m);
+    }
+    i.scale.z *= s;
+    if let Some((stretch, turned)) = i.stretched(m) {
+        i.scale.x *= stretch.x;
+        i.scale.y *= stretch.y;
+        i.col_spacing *= stretch.x;
+        i.row_spacing *= stretch.y;
+        i.rotation = turned;
+        return;
+    }
+    i.scale.x *= s;
+    i.scale.y *= s;
+    i.rotation = cadcraft_geom::norm_angle(i.rotation + rot);
+    // Mirrored as AutoCAD 2024 mirrors a block reference: the X scale factor
+    // negated, the rotation 180 degrees plus twice the mirror line's angle less the
+    // old one, and a MINSERT grid's columns running the other way.
+    if mirror {
+        i.scale.x = -i.scale.x;
+        i.rotation = cadcraft_geom::norm_angle(std::f64::consts::PI + rot - (i.rotation - rot));
+        i.col_spacing = -i.col_spacing;
+    }
+    i.col_spacing *= s;
+    i.row_spacing *= s;
 }
 
 fn transform_text(t: &mut Text, m: &Mat3, s: f64, rot: f64, mirror: bool) {

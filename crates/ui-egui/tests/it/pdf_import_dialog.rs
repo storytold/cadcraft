@@ -77,7 +77,10 @@ fn page_focus_placement_acceptance_and_escape_cancellation_work() {
     h.get_by_role_and_label(Role::Button, "Import Page").click();
     h.run_steps(3);
     assert!(h.state().ui.dialog.is_some(), "a failed import keeps the options window open");
-    assert_eq!(h.get_by_label_contains("Import failed").accesskit_node().live(), Live::Assertive);
+    let message = h.get_by_label_contains("Import failed");
+    assert_eq!(message.accesskit_node().live(), Live::Assertive);
+    let window = h.get_by_role_and_label(Role::Dialog, "Import PDF").rect();
+    assert!(window.contains_rect(message.rect()), "the reader error must be visible without scrolling");
 
     set_number(&mut h, "Page number", 2.0);
     set_number(&mut h, "Scale factor", 2.0);
@@ -134,7 +137,7 @@ impl egui::DroppedFile for Dropped {
 }
 
 /// The whole window of `app`, which files are dropped on.
-fn drop_harness(app: CadApp) -> Harness<'static, CadApp> {
+pub(super) fn drop_harness(app: CadApp) -> Harness<'static, CadApp> {
     Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(900.0, 700.0)).build_ui_state(
         |ui, app: &mut CadApp| {
             app.logic(&ui.ctx().clone());
@@ -144,7 +147,7 @@ fn drop_harness(app: CadApp) -> Harness<'static, CadApp> {
     )
 }
 
-fn drop_files(h: &mut Harness<'_, CadApp>, paths: &[&std::path::Path]) {
+pub(super) fn drop_files(h: &mut Harness<'_, CadApp>, paths: &[&std::path::Path]) {
     for path in paths {
         h.input_mut().dropped_files.push(std::sync::Arc::new(Dropped(path.to_path_buf())));
     }
@@ -258,5 +261,20 @@ fn a_pdf_dropped_on_the_start_page_opens_as_a_drawing() {
     assert!(app.ui.dialog.is_none(), "there is no drawing to import it into");
     assert!(!app.ui.start_tab, "the drawing it opened as is shown");
     assert!(!app.session.doc().unwrap().model.is_empty(), "the page is in that drawing");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn escape_closes_import_pdf_while_an_untouched_other_field_is_focused() {
+    set_pdf_import(read_pdf);
+    let (path, name) = pdf_path();
+    let mut h = harness(name);
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::SpinButton, "Scale factor").focus();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::SpinButton, "Scale factor").is_focused());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().ui.dialog.is_none(), "Escape closes Import PDF from an untouched Scale factor field");
     std::fs::remove_file(path).unwrap();
 }

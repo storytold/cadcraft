@@ -193,3 +193,12 @@ fn a_long_name_is_cut_in_the_message() {
     let err = launch_defaults::parse(&format!("{}=1\n", "X".repeat(5000))).unwrap_err();
     assert!(err.contains("line 1") && err.len() < 300, "{} bytes", err.len());
 }
+
+#[test]
+fn an_lwdisplay_line_from_an_older_template_is_skipped_with_a_warning() {
+    let mut s = Session::new();
+    let set = launch_defaults::apply(&mut s, "LWDISPLAY=1\nDIMLAYER=QUOTE\n").unwrap();
+    assert_eq!(set, ["DIMLAYER"]);
+    assert_eq!(var(&mut s, "DIMLAYER"), "QUOTE", "the rest of the file still applies");
+    assert!(s.log.iter().any(|m| m.contains("line 1: LWDISPLAY")), "the user is told the line was skipped");
+}

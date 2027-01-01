@@ -197,15 +197,18 @@ fn restore(s: &mut Session, name: &str) -> Result<Value> {
         }
     }
     let mut msg = format!("View \"{}\" restored.", v.name);
+    let mut kept = Vec::new();
     if let Some(state) = &v.layer_state {
         let d = s.doc_mut()?;
         match d.layer_states.iter().find(|l| l.name.eq_ignore_ascii_case(state)).cloned() {
-            Some(saved) => super::super::layer::restore_layers(d, saved.layers),
+            Some(saved) => kept = super::super::layer::restore_layers(d, saved.layers),
             None => msg.push_str(&format!(" Its layer snapshot \"{state}\" is missing.")),
         }
     }
     s.touch();
-    Ok(json!({ "name": v.name, "message": msg }))
+    let mut out = json!({ "name": v.name, "message": msg });
+    super::super::layer::report_kept_linetypes(&mut out, &kept);
+    Ok(out)
 }
 
 fn delete(s: &mut Session, pats: &[String]) -> Result<Value> {

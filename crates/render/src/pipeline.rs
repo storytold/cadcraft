@@ -1,9 +1,10 @@
+use super::blocks::draws_past_box;
 use super::display::{DisplayList, Kind, NO_LAYER, PlotText, VIEWPORT_CONTENT};
 use super::draw::entity;
 use super::viewports::{MAX_VIEWPORTS, viewport};
 use super::{
-    Bounds2, Builder, Color, Ctx, Drawing, Entity, EntityKind, Fade, Handle, Lineweight, MAX_DASH_ELEMENTS, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS,
-    Mat3, Space, Vec2, paper, pen, plotstyle, point,
+    Bounds2, Builder, Color, Ctx, Cull, Drawing, Entity, EntityKind, Fade, Handle, Lineweight, MAX_DASH_ELEMENTS, MAX_DISPLAY_POINTS,
+    MAX_DISPLAY_PRIMS, Mat3, Space, Vec2, paper, pen, plotstyle, point,
 };
 
 /// Build options.
@@ -32,9 +33,16 @@ pub struct Options {
     /// Plot style table to draw with. When `None`, [`build`] of a layout whose page setup has
     /// "Display plot styles" on uses the layout's table; [`build_plot`] uses none.
     pub plot_style_table: Option<std::sync::Arc<cadcraft_doc::PlotStyleTable>>,
-    /// The area being looked at (world units of the space being built), for on-screen builds:
-    /// hatch patterns are only generated inside it. `None` = everywhere (plots, exports, most picks;
-    /// a pick near a point of a huge block reference sets it, [`build_entities_near`]).
+    /// Paper units per drawing unit when a layout is plotted at a scale (1 = full size); on screen,
+    /// the scale its page setup saves. The layout's pens are drawn for it, so they keep their width
+    /// on paper.
+    pub plot_scale: f64,
+    /// The area being looked at (world units of the space being built): hatch patterns are only
+    /// generated inside it. `None` = everywhere (non-window plots, exports, most picks; a pick near
+    /// a point of a huge block reference sets it, [`build_entities_near`]). A PDF window plot passes
+    /// the window grown by the reach of its widest stroke, and a model-space [`build_plot`] also
+    /// leaves out what cannot reach it (#1455): plain shapes, at the top level and in blocks, and
+    /// the attributes of an arrayed reference's copies.
     pub view: Option<Bounds2>,
     /// Draw objects with their transparency ([`DPrim::transparency`]). Off by default: the screen
     /// follows TRANSPARENCYDISPLAY, plots the page setup's "Plot transparency".
@@ -58,6 +66,10 @@ pub struct Options {
     pub view_twist: f64,
     /// Centre of the view-twist rotation, in the space being built.
     pub view_center: Vec2,
+    /// Plots only: draw stroke-font text (SHX too) with only the points this chord tolerance needs
+    /// (world units; curves follow `tolerance`). For a picture shown at the scale it was chosen
+    /// for; `None`, the default, keeps every point.
+    pub thin_text: Option<f64>,
 }
 
 impl Options {
@@ -79,6 +91,7 @@ impl Default for Options {
             lineweights: false,
             view_height: 0.0,
             plot_style_table: None,
+            plot_scale: 1.0,
             view: None,
             skip_viewport: None,
             transparency: false,
@@ -87,6 +100,7 @@ impl Default for Options {
             clip_frames: false,
             view_twist: 0.0,
             view_center: Vec2::ZERO,
+            thin_text: None,
         }
     }
 }
@@ -130,7 +144,7 @@ fn build_space(d: &Drawing, space: &Space, opts: &Options, plotting: bool) -> Di
 
 /// The layers frozen in a layout's paper-space viewport (id 1), which hide the layout's own
 /// objects; empty when the layout has no such viewport.
-fn main_viewport_frozen(store: &cadcraft_doc::EntityStore) -> Vec<String> {
+pub(crate) fn main_viewport_frozen(store: &cadcraft_doc::EntityStore) -> Vec<String> {
     store
         .iter()
         .find_map(|e| match &e.kind {
@@ -165,6 +179,7 @@ pub(crate) fn build_space_within(
     let styler = style_table(d, space, opts, plotting).map(|t| plotstyle::Styler::new(d, t));
     let (points, prims, dashes) =
         (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+    let thinned = std::sync::atomic::AtomicUsize::new(0);
     let loops = std::sync::OnceLock::new();
     let fade = Fade::of(d);
     let mut b = Builder {
@@ -178,6 +193,7 @@ pub(crate) fn build_space_within(
         transparency: 0,
         own_transparency: 0,
         points: &points,
+        thinned: &thinned,
         max_points,
         prims: &prims,
         max_prims,
@@ -199,6 +215,13 @@ pub(crate) fn build_space_within(
             b.list.dash_elements = dashes.load(std::sync::atomic::Ordering::Relaxed);
             return b.list;
         }
+        // The window of a model-space plot. Its margin is for a view that is the bare window and for
+        // rounding; the caller adds the reach of its strokes. A layout builds all its own objects,
+        // and each of its viewports has a window of its own.
+        let cull = opts.view.filter(|_| plotting && !paper).map(|view| {
+            let window = view.expand(view.width().max(view.height()) * PLOT_MARGIN);
+            Cull::with(d, window, &Mat3::IDENTITY, d.linetypes.iter().any(crate::decorated))
+        });
         let mut viewports = 0usize;
         for e in store.iter() {
             if paper && let EntityKind::Viewport(vp) = &e.kind {
@@ -211,21 +234,30 @@ pub(crate) fn build_space_within(
                 }
                 continue;
             }
+            let ctx = Ctx { cull: cull.as_ref(), ..top_ctx(d, Mat3::IDENTITY, e.handle, &paper_frozen, &[]) };
+            // As for the objects in a block: what may draw past its box is built and clipped later.
+            if cull.as_ref().is_some_and(|c| !c.reaches(e, &ctx.xf, ctx.depth)) && !draws_past_box(&b, &ctx, e) {
+                continue;
+            }
             b.opts = paper_point_opts.as_ref().unwrap_or(opts);
-            entity(&mut b, &top_ctx(d, Mat3::IDENTITY, e.handle, &paper_frozen, &[]), e);
+            entity(&mut b, &ctx, e);
             b.opts = opts;
         }
     }
     // A layout is drawn in paper units, so its pens become geometry now.
     if let Some(sheet) = b.list.sheet {
-        pen::apply_within(&mut b.list, sheet.unit_mm, b.max_points);
+        pen::apply_within(&mut b.list, sheet.unit_mm * opts.plot_scale, b.max_points);
     }
     twist_view(&mut b.list, opts);
+    b.list.thinned = thinned.load(std::sync::atomic::Ordering::Relaxed) > 0;
     if *space == Space::Model {
         b.list.dash_elements = dashes.load(std::sync::atomic::Ordering::Relaxed);
     }
     b.list
 }
+
+/// Margin around a plot's view, as a fraction of its larger side, within which objects are built.
+const PLOT_MARGIN: f64 = 0.02;
 
 /// Rotate a model-space plot by the saved view twist, as AutoCAD plots the model
 /// tab in its current view: display point = centre + R(twist)(point - centre)
@@ -304,8 +336,8 @@ pub(crate) const PARALLEL_CHUNK: usize = 256;
 fn build_parallel(b: &mut Builder, d: &Drawing, ents: &[&std::sync::Arc<Entity>]) {
     use rayon::prelude::*;
     let budget = std::sync::atomic::AtomicUsize::new(0);
-    let (opts, plotting, straight, points, max_points, prims, max_prims, dashes, max_dashes, loops, fade) =
-        (b.opts, b.plotting, b.straight, b.points, b.max_points, b.prims, b.max_prims, b.dashes, b.max_dashes, b.loops, b.fade);
+    let (opts, plotting, straight, points, thinned, max_points, prims, max_prims, dashes, max_dashes, loops, fade) =
+        (b.opts, b.plotting, b.straight, b.points, b.thinned, b.max_points, b.prims, b.max_prims, b.dashes, b.max_dashes, b.loops, b.fade);
     let parts: Vec<DisplayList> = ents
         .par_chunks(PARALLEL_CHUNK)
         .map(|chunk| {
@@ -320,6 +352,7 @@ fn build_parallel(b: &mut Builder, d: &Drawing, ents: &[&std::sync::Arc<Entity>]
                 transparency: 0,
                 own_transparency: 0,
                 points,
+                thinned,
                 max_points,
                 prims,
                 max_prims,
@@ -348,6 +381,7 @@ pub(crate) fn build_model_objects(d: &Drawing, ents: &[&std::sync::Arc<Entity>],
     let opts = &with_point_view(d, &Space::Model, opts);
     let (points, prims, dashes) =
         (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+    let thinned = std::sync::atomic::AtomicUsize::new(0);
     let loops = std::sync::OnceLock::new();
     let fade = Fade::of(d);
     let mut b = Builder {
@@ -361,6 +395,7 @@ pub(crate) fn build_model_objects(d: &Drawing, ents: &[&std::sync::Arc<Entity>],
         transparency: 0,
         own_transparency: 0,
         points: &points,
+        thinned: &thinned,
         max_points: MAX_DISPLAY_POINTS,
         prims: &prims,
         max_prims: MAX_DISPLAY_PRIMS,
@@ -481,6 +516,7 @@ fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
     };
     let (points, prims, dashes) =
         (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+    let thinned = std::sync::atomic::AtomicUsize::new(0);
     let loops = std::sync::OnceLock::new();
     let fade = Fade::of(d);
     let mut b = Builder {
@@ -494,6 +530,7 @@ fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
         transparency: 0,
         own_transparency: 0,
         points: &points,
+        thinned: &thinned,
         max_points: MAX_DISPLAY_POINTS,
         prims: &prims,
         max_prims: MAX_DISPLAY_PRIMS,

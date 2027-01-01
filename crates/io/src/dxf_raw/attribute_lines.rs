@@ -790,7 +790,15 @@ impl Extent {
     fn new(own: &[Tag], m: &MText, lines: usize) -> Self {
         let widened = own.iter().find(|t| t.code == 41).map(Tag::f64).filter(|w| w.is_finite()).map_or(1.0, |w| w.abs().max(1.0));
         // As it is laid out: with the heights and the indents in its codes, and wrapped.
-        let size = cadcraft_geom::mtext_size(&m.contents, m.height, 1.0, m.line_spacing, m.line_spacing_exact, widened, 0.0);
+        let setting = cadcraft_geom::MTextSetting {
+            height: m.height,
+            advance: 1.0,
+            line_spacing: m.line_spacing,
+            line_spacing_exact: m.line_spacing_exact,
+            width_factor: widened,
+            ..Default::default()
+        };
+        let size = cadcraft_geom::mtext_size(&m.contents, &setting);
         let pitch = m.height * m.line_spacing.max(0.0) * 5.0 / 3.0;
         let all = size.height.max(m.height + pitch * lines.saturating_sub(1) as f64);
         Extent { all, reach: size.width.max(m.width) + size.offset + all }
