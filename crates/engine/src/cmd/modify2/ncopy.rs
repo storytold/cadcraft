@@ -117,7 +117,7 @@ fn nested_leaves(
                 charge(visits, most - 1)?;
                 let mut pieces = split.then(|| stretched_pieces(e, &mm)).flatten().unwrap_or_else(|| {
                     let mut copy = (**e).clone();
-                    copy.kind.transform(&mm);
+                    d.transform(&mut copy.kind, &mm);
                     vec![copy]
                 });
                 if let Some(z) = z {

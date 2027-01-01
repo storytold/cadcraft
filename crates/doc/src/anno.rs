@@ -279,9 +279,14 @@ pub fn anno_placed(e: &Entity, f: f64, by: Vec2) -> Entity {
 /// attributes) multiplied by `f`. A dimension is drawn from its definition at that scale, not
 /// from a stored geometry block. Other kinds come back unchanged.
 pub fn anno_scaled(e: &Entity, f: f64) -> Entity {
-    let f = if f.is_finite() && f > 0.0 { f } else { 1.0 };
     let mut out = e.clone();
-    match &mut out.kind {
+    scale_paper_sizes(&mut out.kind, f);
+    out
+}
+
+fn scale_paper_sizes(k: &mut EntityKind, f: f64) {
+    let f = if f.is_finite() && f > 0.0 { f } else { 1.0 };
+    match k {
         EntityKind::Text(t) => t.height *= f,
         EntityKind::MText(t) => {
             t.height *= f;
@@ -330,7 +335,6 @@ pub fn anno_scaled(e: &Entity, f: f64) -> Entity {
         }
         _ => {}
     }
-    out
 }
 
 impl Drawing {
@@ -339,50 +343,10 @@ impl Drawing {
     /// height a new text gets, and that is scaled by `f`. Scaling the stored height instead would
     /// leave 0 at paper size, or turn the reader's 1e-9 into a usable but invisible height.
     pub fn anno_scaled(&self, e: &Entity, f: f64) -> Entity {
-        let mut resolved;
-        let e = match &e.kind {
-            EntityKind::Text(t) if self.text_height(t) != t.height => {
-                resolved = e.clone();
-                if let EntityKind::Text(r) = &mut resolved.kind {
-                    r.height = self.text_height(t);
-                }
-                &resolved
-            }
-            EntityKind::MText(t) if self.mtext_height(t) != t.height => {
-                resolved = e.clone();
-                if let EntityKind::MText(r) = &mut resolved.kind {
-                    r.height = self.mtext_height(t);
-                }
-                &resolved
-            }
-            EntityKind::Insert(ins)
-                if ins.attribs.iter().any(|a| {
-                    self.text_height(&a.text) != a.text.height || a.multiline.as_ref().is_some_and(|m| self.mtext_height(&m.mtext) != m.mtext.height)
-                }) =>
-            {
-                resolved = e.clone();
-                if let EntityKind::Insert(r) = &mut resolved.kind {
-                    for a in &mut r.attribs {
-                        a.text.height = self.text_height(&a.text);
-                        if let Some(m) = &mut a.multiline {
-                            m.mtext.height = self.mtext_height(&m.mtext);
-                        }
-                    }
-                }
-                &resolved
-            }
-            EntityKind::MLeader(m) if m.text.as_ref().is_some_and(|t| self.mtext_height(t) != t.height) => {
-                resolved = e.clone();
-                if let EntityKind::MLeader(r) = &mut resolved.kind
-                    && let Some(t) = &mut r.text
-                {
-                    t.height = self.mtext_height(t);
-                }
-                &resolved
-            }
-            _ => e,
-        };
-        anno_scaled(e, f)
+        let mut out = e.clone();
+        self.set_drawn_heights(&mut out.kind);
+        scale_paper_sizes(&mut out.kind, f);
+        out
     }
     /// [`anno_placed`] for drawing and measuring: [`Drawing::anno_scaled`], then [`shift_position`].
     pub fn anno_placed(&self, e: &Entity, f: f64, by: Vec2) -> Entity {

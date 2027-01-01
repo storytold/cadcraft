@@ -23,7 +23,11 @@ pub(crate) fn transform_entities_quiet(s: &mut Session, hs: &[Handle], m: &Mat3,
     refuse_ole_frames(s, hs, m, copy)?;
     let pairs = clip_pairs(s, hs);
     let sizes = mirror_sizes(s.doc()?, hs, &pairs, m);
+    let drawn = drawn_kinds(s.doc()?, hs, m);
     edit_entities(s, hs, copy, &pairs, |e| {
+        if let Some(k) = drawn.get(&e.handle) {
+            e.kind = k.clone();
+        }
         // Of the callers, only grip MIRROR reflects.
         transform_reading_forward(&mut e.kind, m, sizes.get(&e.handle));
         e.common.transform_moves(m);
@@ -300,6 +304,26 @@ fn mirror_sizes(d: &Drawing, hs: &[Handle], pairs: &[(Handle, Handle)], m: &Mat3
     hs.iter().copied().chain(partners).filter_map(|h| Some((h, mirror_size(d, d.entity(h)?, m)?))).collect()
 }
 
+/// The objects among `hs` with a text stored without a height, as they are before an `m` that
+/// scales ([`Drawing::ready_to_scale`]), by handle. Read before the edit, like [`mirror_sizes`]:
+/// a kept copy of the drawing would make the edit copy its tables, for each of COPY's copies.
+fn drawn_kinds(d: &Drawing, hs: &[Handle], m: &Mat3) -> std::collections::HashMap<Handle, EntityKind> {
+    let mut out = std::collections::HashMap::new();
+    if !Drawing::scales(m) {
+        return out;
+    }
+    for e in hs.iter().filter_map(|h| d.entity(*h)) {
+        if matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_) | EntityKind::Insert(_) | EntityKind::MLeader(_)) {
+            let mut k = e.kind.clone();
+            d.ready_to_scale(&mut k, m);
+            if k != e.kind {
+                out.insert(e.handle, k);
+            }
+        }
+    }
+    out
+}
+
 /// After MIRROR's matrix `m` moved `t` and its angle was kept: when the mirror line crosses the
 /// text's direction at right angles (a vertical line for horizontal text), move the insertion point
 /// across the width of its columns (`span`, else the defined width), so the copy fills the box its
@@ -400,7 +424,11 @@ fn place_entities(
     refuse_ole_frames(s, hs, m, copy)?;
     say_skipped(s, hs);
     let originals = if copy { Some(s.state()?.doc.clone()) } else { None };
+    let drawn = drawn_kinds(s.doc()?, hs, m);
     edit_entities(s, hs, copy, pairs, |e| {
+        if let Some(k) = drawn.get(&e.handle) {
+            e.kind = k.clone();
+        }
         e.kind.transform(m);
         e.common.transform_moves(m);
         // The elevation of a polyline or hatch runs along its normal: for one facing down it is the

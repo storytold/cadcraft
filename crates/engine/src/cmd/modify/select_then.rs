@@ -170,7 +170,7 @@ impl SelectThen {
                     k
                 } else {
                     let mut k = e.kind.clone();
-                    k.transform(&m);
+                    d.transform(&mut k, &m);
                     k
                 }
             })

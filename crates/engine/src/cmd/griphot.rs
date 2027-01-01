@@ -567,6 +567,7 @@ impl Interactive for GripEdit {
                         // Only a reflection lays text out, and previews it as it shows: MOVE, ROTATE and SCALE
                         // skip both and transform the object as stored.
                         let mut k = if m.is_mirroring() { previewed_kind(d, e, s.anno_view()) } else { e.kind.clone() };
+                        d.ready_to_scale(&mut k, &m);
                         transform_reading_forward(&mut k, &m, mirror_size(d, e, &m).as_ref());
                         k
                     })
