@@ -223,6 +223,12 @@ pub(crate) fn dimension(
     for t in &g.fills {
         b.tris(ctx, dim_rgb, t);
     }
+    // A selection along a fence takes the straight sides of a filled arrowhead.
+    if b.straight {
+        for s in &g.fill_sides {
+            b.polyline(ctx, dim_rgb, dim_lw, s);
+        }
+    }
     dim_text_fill(b, ctx, e, &style, &g.text_fill);
     for (i, l) in g.lines.iter().enumerate().filter(|(i, _)| g.text_marks.contains(i) && !skipped.contains(i)) {
         let (rgb, w, t) = line_style(i);
@@ -261,9 +267,10 @@ pub(crate) fn dim_text_fill(b: &mut Builder, ctx: &Ctx, e: &Entity, style: &cadc
 
 /// A dimension block's text, or one of the text's marks in `g` as the `*D` block writer makes
 /// them: where the background goes. A mark is a line or, of several pieces, one open polyline;
-/// blocks of earlier versions have a line for each piece.
-pub(crate) fn starts_text_marks(be: &Entity, g: &DimGeometry) -> bool {
-    let near = |p: Vec2, q: Vec2| p.dist(q) < 1e-6;
+/// blocks of earlier versions have a line for each piece. The block is drawn moved by `off`, to
+/// where `g` has the marks.
+pub(crate) fn starts_text_marks(be: &Entity, off: Vec2, g: &DimGeometry) -> bool {
+    let near = |p: Vec2, q: Vec2| p.dist(q + off) < 1e-6;
     let mut marks = g.text_marks.iter().filter_map(|i| g.lines.get(*i));
     match &be.kind {
         EntityKind::MText(_) | EntityKind::Text(_) => true,

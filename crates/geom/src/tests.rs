@@ -394,6 +394,29 @@ fn polyline_tessellation_is_bounded() {
 }
 
 #[test]
+fn polyline_preserves_arcs_at_the_point_budget() {
+    let mut pl = Polyline::from_points(&[Vec2::ZERO, Vec2::X, Vec2::Y], false);
+    pl.vertices[0].bulge = 1.0;
+    let mut budget = 100;
+    let expected = pl.tessellate_preserving_arcs(0.01, &mut budget).unwrap();
+    let arc_points = 100 - budget;
+    let mut budget = arc_points;
+    assert_eq!(pl.tessellate_preserving_arcs(0.01, &mut budget), Some(expected));
+    assert_eq!(budget, 0);
+    pl.vertices[1].bulge = 1.0;
+    budget = arc_points;
+    assert!(pl.tessellate_preserving_arcs(0.01, &mut budget).is_none());
+}
+
+#[test]
+fn polyline_preserves_shallow_zero_rise_arc() {
+    let mut pl = Polyline::from_points(&[Vec2::ZERO, Vec2::X, Vec2::new(1.0, 1.0), Vec2::Y], true);
+    pl.vertices[0].bulge = 2.5e-9;
+    let mut budget = MAX_TESSELLATED_POINTS;
+    assert!(pl.tessellate_preserving_arcs(1e-3, &mut budget).is_some());
+}
+
+#[test]
 fn arc_segments_bounded() {
     assert_eq!(arc_segments(0.0, 1.0, 0.1), 1);
     assert!(arc_segments(1e9, TAU, 1e-12) <= 4096);

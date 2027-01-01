@@ -95,7 +95,7 @@ fn plain_dsettings_queued_after_osnap_keeps_no_pending_scroll() {
     h.run_steps(30);
     assert_eq!(h.state().ui.dialog.as_deref(), Some("dsettings"));
     assert!(h.query_by_label("Showing Object Snap settings").is_none());
-    assert!(osnap_checkbox_top(&h) > 420.0, "the plain window stays at its top");
+    assert!(!osnap_checkbox_shown(&h), "the plain window stays at its top");
 }
 
 #[test]
@@ -175,7 +175,7 @@ fn closing_the_settings_opened_over_the_array_window_brings_it_back() {
     typed(h.state_mut(), "'osnap");
     h.run_steps(3);
     assert_eq!(h.state().ui.dialog.as_deref(), OPENED);
-    h.get_by_label("Close window").click();
+    h.get_by_role_and_label(Role::Dialog, "Drafting Settings").get_by_role_and_label(Role::Button, "Close").click();
     h.run_steps(3);
     assert_eq!(h.state().ui.dialog.as_deref(), Some("array"));
     assert_eq!(running(h.state()), Some("arrayrect"));
@@ -250,9 +250,9 @@ fn f3_and_the_status_bar_button_still_toggle() {
     assert_eq!((snap_on(h.state()), h.state().ui.dialog.as_deref()), (true, None), "status bar");
 }
 
-/// The top of the Object Snap checkbox in the open Drafting Settings window.
-fn osnap_checkbox_top(h: &Harness<'_, CadApp>) -> f32 {
-    h.get_by_label("Object Snap On (F3)").rect().top()
+/// Whether any of the Object Snap checkbox is in view: scrolled out, it has no height.
+fn osnap_checkbox_shown(h: &Harness<'_, CadApp>) -> bool {
+    h.get_by_label("Object Snap On (F3)").rect().height() > 0.0
 }
 
 /// The Edit Text field that holds `text`.
@@ -290,24 +290,17 @@ fn typed_osnap_keeps_an_unfinished_text_edit() {
     assert_eq!(h.state().ui.dialog.as_deref(), OPENED);
 }
 
-/// A window the title bar collapsed shows no body, so the request expands it, then scrolls it, and
-/// says where it went without taking the keyboard from the drawing.
+/// The request scrolls the open window to Object Snap and says where it went, without taking the
+/// keyboard from the drawing. Plain DSETTINGS says nothing. (The window has no collapsed state.)
 #[test]
 fn typed_osnap_expands_a_collapsed_window_and_announces_the_section() {
-    let height = 420.0;
-    let mut h = harness(height);
+    let mut h = harness(420.0);
     typed(h.state_mut(), "dsettings");
     h.run_steps(10);
-    let id = egui::Id::unique("Drafting Settings").with("collapsing");
-    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(&h.ctx, id, true);
-    state.set_open(false);
-    state.store(&h.ctx);
-    h.run_steps(10);
-    assert!(h.query_by_label("Object Snap On (F3)").is_none(), "the body is hidden while collapsed");
     let focus = h.ctx.memory(|m| m.focused());
     typed(h.state_mut(), "osnap");
     h.run_steps(30);
-    assert!((0.0..height).contains(&osnap_checkbox_top(&h)), "{}", osnap_checkbox_top(&h));
+    assert!(osnap_checkbox_shown(&h));
     let said = h.get_by_label("Showing Object Snap settings");
     assert_eq!(said.accesskit_node().live(), egui::accesskit::Live::Polite);
     assert_eq!(h.ctx.memory(|m| m.focused()), focus, "the keyboard stays where it was");
@@ -323,14 +316,39 @@ fn typed_osnap_scrolls_a_short_window_to_object_snap() {
     let mut plain = harness(height);
     typed(plain.state_mut(), "dsettings");
     plain.run_steps(30);
-    assert!(osnap_checkbox_top(&plain) > height, "Object Snap starts below the window: the test needs a shorter one");
+    assert!(!osnap_checkbox_shown(&plain), "Object Snap starts below the window: the test needs a shorter one");
     // With the window already open and at its top, typing OSNAP scrolls it.
     typed(plain.state_mut(), "osnap");
     plain.run_steps(30);
-    assert!((0.0..height).contains(&osnap_checkbox_top(&plain)), "{}", osnap_checkbox_top(&plain));
+    assert!(osnap_checkbox_shown(&plain));
 
     let mut fresh = harness(height);
     typed(fresh.state_mut(), "os");
     fresh.run_steps(30);
-    assert!((0.0..height).contains(&osnap_checkbox_top(&fresh)), "{}", osnap_checkbox_top(&fresh));
+    assert!(osnap_checkbox_shown(&fresh));
+}
+
+/// The window OSNAP opens scrolls its options itself: Tab and Shift+Tab still bring each one into view.
+#[test]
+fn tabbing_through_the_osnap_window_keeps_the_focused_option_in_view() {
+    let mut h = harness(420.0);
+    typed(h.state_mut(), "osnap");
+    h.run_steps(30);
+    h.get_by_label("Snap On (F9)").focus();
+    h.run_steps(30);
+    for (modifiers, last) in [(egui::Modifiers::NONE, "Ortho (F8)"), (egui::Modifiers::SHIFT, "Snap On (F9)")] {
+        let mut reached = false;
+        for _ in 0..80 {
+            h.key_press_modifiers(modifiers, egui::Key::Tab);
+            h.run_steps(30);
+            let focused = h.query_all(egui_kittest::kittest::By::new().predicate(|n| n.is_focused())).next().expect("a focused control");
+            let label = focused.accesskit_node().label();
+            assert!(focused.rect().height() > 0.0, "{label:?} has the keyboard out of view");
+            if label.as_deref() == Some(last) {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "Tab reaches {last}");
+    }
 }
