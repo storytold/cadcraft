@@ -1127,7 +1127,7 @@ fn check_disk(s: &Session, cmd: &str, path: &str, overwrite: bool) -> Result<()>
 
 /// REFCLOSE in the Block Editor can finish the edit on its copy alone. A drawing
 /// file would then omit the changes still pending in the host.
-pub(super) fn check_save_refedit(state: &crate::DocState, writing_drawing: bool) -> std::result::Result<(), &'static str> {
+pub fn check_save_refedit(state: &crate::DocState, writing_drawing: bool) -> std::result::Result<(), &'static str> {
     if state.doc.refedit.is_some() {
         return Err("A block reference is being edited in place: finish with REFCLOSE (Save or Discard) before saving.");
     }
