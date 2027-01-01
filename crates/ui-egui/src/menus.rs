@@ -1,6 +1,8 @@
 //! Menus (in-window menu bar; the native macOS menu is built from the same tree), UI-only
 //! commands and keyboard shortcuts.
 
+use craft::ui::contract::{Props as _, Show as _};
+use craft::ui::menu::{Menu, MenuBar, MenuItem, MenuTitle};
 use serde_json::{Value, json};
 
 use crate::{CadApp, Pick};
@@ -130,6 +132,7 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("ui.start", "Start", &["Window", "Start"], None),
     ("ui.dialog.layers", "Layer Properties Manager", &["Window", "Layers"], None),
     ("ui.dialog.blocks", "Blocks", &["Window", "Blocks"], None),
+    (crate::blocks_palette::INSERT_DRAWING, "Drawing File...", &["Insert", "Drawing File..."], None),
     ("ui.dialog.qselect", "Quick Select...", &[], None),
     ("ui.dialog.parameters", "Parameters Manager", &["Window", "Parameters Manager"], None),
     ("ui.dialog.dsettings", "Drafting Settings...", &[], None),
@@ -571,7 +574,13 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
     let r = match id {
         "ui.open" | "open" if no_path => app
             .pick_then_open(Pick::Open, |app, p| {
-                app.open_path(std::path::Path::new(&p));
+                let path = std::path::Path::new(&p);
+                if crate::is_lisp_file(path) {
+                    app.open_path(path);
+                } else {
+                    // The person at the window chose the drawing, also when an agent asked for the dialog.
+                    cadcraft_engine::file_access::confine(None, || app.open_path(path));
+                }
                 Ok(Value::Null)
             })
             .unwrap_or(Ok(Value::Null)),
@@ -919,22 +928,23 @@ pub(crate) fn shortcut_label(s: &str, mac: bool) -> String {
     format!("{shift}{cmd}{}", s.replace("Cmd+", "").replace("Shift+", ""))
 }
 
-pub(crate) fn entry_ui(ui: &mut egui::Ui, e: &Entry, clicked: &mut Option<String>) {
-    match e {
+/// The native menu and the in-window and context menus share the command tree.
+/// Escape literal ampersands in labels and filenames before Craft parses access keys.
+pub(crate) fn entry_ui(ui: &mut egui::Ui, entry: &Entry, clicked: &mut Option<String>) {
+    match entry {
         Entry::Item { label, id, shortcut, enabled } => {
-            let mut b = egui::Button::new(crate::i18n::t(label));
-            if let Some(s) = shortcut {
-                b = b.shortcut_text(shortcut_label(s, ui.ctx().os().is_mac()));
+            let mut row = MenuItem::new(crate::i18n::t(label).replace('&', "&&")).enabled(*enabled);
+            if let Some(shortcut) = shortcut {
+                row = row.shortcut(shortcut_label(shortcut, ui.ctx().os().is_mac()));
             }
-            if ui.add_enabled(*enabled, b).clicked() {
+            if row.show(ui).ran {
                 *clicked = Some(id.clone());
-                ui.close();
             }
         }
         Entry::Sub { label, children } => {
-            ui.menu_button(crate::i18n::menu(label), |ui| {
-                for c in children {
-                    entry_ui(ui, c, clicked);
+            Menu::submenu_row(ui, crate::i18n::menu(label).replace('&', "&&"), |ui, _| {
+                for child in children {
+                    entry_ui(ui, child, clicked);
                 }
             });
         }
@@ -942,56 +952,53 @@ pub(crate) fn entry_ui(ui: &mut egui::Ui, e: &Entry, clicked: &mut Option<String
 }
 
 pub fn menu_bar(app: &mut CadApp, ui: &mut egui::Ui) {
-    let t = crate::theme::Tokens::get();
+    use std::cell::Cell;
     let tree = tree(app);
-    let mut clicked = None;
-    egui::Panel::top("cc_menubar").exact_size(22.0).frame(egui::Frame::NONE.fill(t.chrome_dark).inner_margin(egui::Margin::symmetric(6, 0))).show(
-        ui,
-        |ui| {
-            egui::MenuBar::new().ui(ui, |ui| {
-                // Titles first, so a hovered title can take over before any menu is drawn.
-                let titles: Vec<egui::Response> = tree.iter().map(|(name, _)| ui.add(egui::Button::new(crate::i18n::menu(name)))).collect();
-                switch_on_hover(ui.ctx(), &titles);
-                for ((menu, entries), title) in tree.iter().zip(&titles) {
-                    egui::Popup::menu(title).show(|ui| {
-                        if menu == "File" && app.file_providers.enabled() {
-                            let resource = ui.menu_button("Open Recent — file provider", |ui| app.file_providers.recent_ui(ui)).inner.flatten();
-                            if let Some(resource) = resource
-                                && app.run(PROVIDER_RECENT_OPEN, json!({"resource":resource})).is_ok()
-                            {
-                                ui.close();
-                            }
-                        }
-                        for e in entries {
-                            entry_ui(ui, e, &mut clicked);
+    // Each title owns its body callback. Dispatch once after all the callbacks release
+    // the menu tree, so a command can switch drawings and rebuild the recent list.
+    let command = Cell::new(None);
+    let provider = Cell::new(None);
+    let titles = tree
+        .iter()
+        .map(|(menu, entries)| {
+            let (command, provider, files) = (&command, &provider, &app.file_providers);
+            MenuTitle::new(crate::i18n::menu(menu).to_owned(), move |ui| {
+                if menu == "File" && files.enabled() {
+                    Menu::submenu_row(ui, crate::tl!("Open Recent — file provider"), |ui, _| {
+                        if let Some(resource) = files.recent_menu(ui) {
+                            provider.set(Some(resource));
                         }
                     });
                 }
-            });
-        },
-    );
-    if let Some(id) = clicked {
+                let mut clicked = None;
+                for entry in entries {
+                    entry_ui(ui, entry, &mut clicked);
+                }
+                if clicked.is_some() {
+                    command.set(clicked);
+                }
+            })
+        })
+        .collect();
+    let frame = egui::Frame::NONE.fill(crate::theme::Tokens::get().chrome_dark).inner_margin(egui::Margin::symmetric(6, 0));
+    egui::Panel::top("cc_menubar").resizable(false).frame(frame).show(ui, |ui| {
+        // The native and browser shells explicitly choose whether the in-window menu is visible.
+        // F10 toggles polar tracking. The command recorder also owns Alt chords.
+        MenuBar::new(crate::tl!("Main menu"), titles).keyboard(false).in_view(true).size(craft::theme::ControlSize::Sm).show(ui);
+    });
+    if let Some(resource) = provider.take() {
+        let _ = app.run(PROVIDER_RECENT_OPEN, json!({"resource":resource}));
+    } else if let Some(id) = command.take() {
         activate(app, &id);
     }
 }
 
-/// While one menu of the bar is open, pointing at another title opens that menu instead.
-fn switch_on_hover(ctx: &egui::Context, titles: &[egui::Response]) {
-    let is_open = |title: &egui::Response| egui::Popup::is_id_open(ctx, egui::Popup::default_response_id(title));
-    if !titles.iter().any(is_open) {
-        return;
-    }
-    // A click on a title toggles its menu by itself.
-    if let Some(title) = titles.iter().find(|t| t.hovered() && !t.clicked() && !is_open(t)) {
-        egui::Popup::open_id(ctx, egui::Popup::default_response_id(title));
-    }
-}
-
-/// Activate a menu command. QuickCalc toggles transparently, and Reference Manager closes its
-/// palette when it is open (typed XREF only opens it); other items clear pending command-line
-/// text and start their command interactively.
+/// Activate a menu command. QuickCalc toggles and RESTOREINTERFACE runs transparently, and
+/// Reference Manager closes its palette when it is open (typed XREF only opens it); other items
+/// clear pending command-line text and start their command interactively.
 pub fn activate(app: &mut CadApp, id: &str) {
-    if id == "ui.toggle.quickcalc" {
+    // Neither cancels a command waiting for input.
+    if matches!(id, "ui.toggle.quickcalc" | "restoreinterface") {
         run_transparent(app, id);
         return;
     }
@@ -1047,8 +1054,8 @@ pub fn activate_native(app: &mut CadApp, ctx: &egui::Context, id: &str) {
         }
         TextCommand::Events(events) => {
             // The menu took the key from the floating panel's own window: it reaches that window as the key pressed.
-            let host = craft_ui::runtime::windows::WindowHost::of(ctx);
-            let platform = craft_keymap::egui::platform(ctx);
+            let host = craft::ui::runtime::windows::WindowHost::of(ctx);
+            let platform = craft::keymap::egui::platform(ctx);
             for equivalent in events.iter().filter_map(|event| key_equivalent(event, platform)) {
                 host.key_equivalent(window, equivalent);
             }
@@ -1057,14 +1064,14 @@ pub fn activate_native(app: &mut CadApp, ctx: &egui::Context, id: &str) {
 }
 
 /// The key equivalent the native menu took for `event`: a copy, a cut, or a key press as a tap of its chord.
-fn key_equivalent(event: &egui::Event, platform: craft_keymap::Platform) -> Option<craft_ui::runtime::windows::KeyEquivalent> {
-    use craft_ui::runtime::windows::KeyEquivalent;
+fn key_equivalent(event: &egui::Event, platform: craft::keymap::Platform) -> Option<craft::ui::runtime::windows::KeyEquivalent> {
+    use craft::ui::runtime::windows::KeyEquivalent;
     match event {
         egui::Event::Copy => Some(KeyEquivalent::Copy),
         egui::Event::Cut => Some(KeyEquivalent::Cut),
         egui::Event::Key { key, pressed: true, modifiers, .. } => {
-            let key = craft_keymap::Key::from_egui(*key)?;
-            Some(KeyEquivalent::Tap(craft_keymap::Chord::new(craft_keymap::Mods::from_egui(modifiers, platform), key)))
+            let key = craft::keymap::Key::from_egui(*key)?;
+            Some(KeyEquivalent::Tap(craft::keymap::Chord::new(craft::keymap::Mods::from_egui(modifiers, platform), key)))
         }
         _ => None,
     }
@@ -1073,7 +1080,7 @@ fn key_equivalent(event: &egui::Event, platform: craft_keymap::Platform) -> Opti
 /// The window whose text field has the keyboard: the window that has the keys (a floating panel's own OS window, or
 /// the main window) while a text field there has the focus.
 pub fn text_field_window(ctx: &egui::Context) -> Option<egui::ViewportId> {
-    let host = craft_ui::runtime::windows::WindowHost::of(ctx);
+    let host = craft::ui::runtime::windows::WindowHost::of(ctx);
     host.typing().then(|| host.key_window())
 }
 
@@ -1112,8 +1119,9 @@ fn text_command(id: &str, mac: bool) -> Option<TextCommand> {
 pub fn run_transparent(app: &mut CadApp, id: &str) {
     match app.session.execute(id, &json!({})) {
         Ok(v) => {
-            if let Some(m) = v.get("message").and_then(Value::as_str) {
-                app.session.echo(m.to_string());
+            // One history entry per line: the history gives each entry one row.
+            for line in v.get("message").and_then(Value::as_str).into_iter().flat_map(str::lines) {
+                app.session.echo(line.to_string());
             }
         }
         Err(_) => {
@@ -1165,7 +1173,33 @@ pub(crate) fn builtin_shortcuts() -> Vec<(egui::KeyboardShortcut, &'static str)>
         (sc(Modifiers::NONE, Key::F10), "polar"),
         (sc(Modifiers::NONE, Key::F11), "otrack"),
         (sc(Modifiers::NONE, Key::F12), "dynmode"),
+        (restore_shortcut(), "restoreinterface"),
     ]
+}
+
+/// RESTOREINTERFACE's key, which no other command can take ([`crate::keys::allowed`]).
+pub(crate) fn restore_shortcut() -> egui::KeyboardShortcut {
+    egui::KeyboardShortcut::new(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::F12)
+}
+
+/// Whether the restore key was pressed in `viewport`, taking its events so nothing else reads them.
+/// Alt must be up: the chord with Alt is one a user can give a command. A held key's repeats are
+/// taken and run nothing. While a shortcut is recorded every key is the recorder's.
+pub(crate) fn take_restore_key(ctx: &egui::Context, viewport: egui::ViewportId) -> bool {
+    if crate::keys::recording(ctx) {
+        return false;
+    }
+    let restore = restore_shortcut().logical_key;
+    ctx.input_mut_for(viewport, |input| {
+        let mut pressed = false;
+        input.events.retain(|e| {
+            let egui::Event::Key { key, pressed: true, repeat, modifiers, .. } = e else { return true };
+            let hit = *key == restore && modifiers.command && modifiers.shift && !modifiers.alt;
+            pressed |= hit && !repeat;
+            !hit
+        });
+        pressed
+    })
 }
 
 /// Where an Alt tap stands between frames: `None` while Alt is up, `Some(true)` while it is down with
@@ -1338,6 +1372,11 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
     }
     let pairs = crate::keys::effective_cached(ctx, &app.ui.shortcuts);
     crate::clipboard::mirror(app, ctx);
+    // Restoring the interface works from anywhere: with a text field focused, on the Start page and
+    // with every bar hidden.
+    if take_restore_key(ctx, ctx.viewport_id()) {
+        run_transparent(app, "restoreinterface");
+    }
     if app.closing.is_some() {
         return;
     }
@@ -1401,6 +1440,11 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
     }
     ctx.input_mut(|i| {
         for (s, id) in &pairs {
+            // The restore chord was taken above with its exact modifiers. egui would also match it
+            // here with Alt held, which is a chord that stays free.
+            if id == "restoreinterface" && *s == restore_shortcut() {
+                continue;
+            }
             if i.consume_shortcut(s)
                 && !(pasted_table && matches!(id.as_str(), "pasteclip" | "pasteblock"))
                 && !(command_line_paste && crate::clipboard::paste_id(id).is_some())
@@ -1496,6 +1540,23 @@ mod tests {
             }
         }
         Some(egui::KeyboardShortcut::new(m, egui::Key::from_name(key)?))
+    }
+
+    /// A floating panel's own window has its own input: the key is taken from it there.
+    #[test]
+    fn the_restore_key_is_taken_from_the_window_it_was_pressed_in() {
+        let ctx = egui::Context::default();
+        let float = egui::ViewportId::from_hash_of("float");
+        let chord = |modifiers, repeat| egui::Event::Key { key: egui::Key::F12, physical_key: None, pressed: true, repeat, modifiers };
+        let plain = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+        ctx.input_mut_for(float, |i| i.events.push(chord(plain, false)));
+        assert!(!super::take_restore_key(&ctx, egui::ViewportId::ROOT));
+        assert!(super::take_restore_key(&ctx, float));
+        assert!(ctx.input_for(float, |i| i.events.is_empty()));
+        ctx.input_mut_for(float, |i| i.events.push(chord(plain, true)));
+        assert!(!super::take_restore_key(&ctx, float), "a held key restores once");
+        ctx.input_mut_for(float, |i| i.events.push(chord(plain | egui::Modifiers::ALT, false)));
+        assert!(!super::take_restore_key(&ctx, float), "with Alt it is another key");
     }
 
     #[test]

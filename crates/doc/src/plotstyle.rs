@@ -423,12 +423,22 @@ impl PlotStyleTable {
 /// [`set_plot_style_folder`]). Empty until a host reads a folder.
 static FOLDER: std::sync::RwLock<Option<std::sync::Arc<Vec<PlotStyleTable>>>> = std::sync::RwLock::new(None);
 
+/// Monotonic generation bumped whenever [`set_plot_style_folder`] replaces the folder's tables, so
+/// UI caches of plot style table lists rebuild even when the folder path itself did not change.
+static FOLDER_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Replace the tables of the user's plot style folder that every drawing can use. The host reads
 /// the folder (this crate does no file I/O) and calls this again after each change.
 pub fn set_plot_style_folder(tables: Vec<PlotStyleTable>) {
     if let Ok(mut f) = FOLDER.write() {
         *f = Some(std::sync::Arc::new(tables));
+        FOLDER_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
     }
+}
+
+/// Generation counter incremented on every [`set_plot_style_folder`] call.
+pub fn plot_style_folder_generation() -> u64 {
+    FOLDER_GENERATION.load(std::sync::atomic::Ordering::Acquire)
 }
 
 /// The tables of the user's plot style folder (empty when the host has read none).
@@ -607,5 +617,12 @@ mod tests {
         assert_eq!(back, t);
         let s: PlotStyle = serde_json::from_value(serde_json::json!({"name": "Thick", "lineweight": 50})).unwrap();
         assert_eq!((s.screening, s.lineweight, s.color), (100, Some(50), None));
+    }
+
+    #[test]
+    fn setting_plot_style_folder_advances_generation() {
+        let before = plot_style_folder_generation();
+        set_plot_style_folder((*plot_style_folder()).clone());
+        assert!(plot_style_folder_generation() > before);
     }
 }

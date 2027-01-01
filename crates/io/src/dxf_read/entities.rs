@@ -8,6 +8,7 @@ use super::{
     Unknown, Vec2, Vec3, Viewport, ViewportUcs, Wipeout, record_slices,
 };
 use cadcraft_doc::PolyfaceMesh;
+use cadcraft_geom::{Mat3, Mat4};
 
 /// VIEWPORT groups that are not kept raw in [`Viewport::extra`]: those read into the model, and
 /// the view twist, direction and target (51, 16, 17), which say where the view centre is measured
@@ -261,16 +262,20 @@ fn spline(t: &T, from_dwg: bool) -> Spline {
     // AutoCAD writes no fit tolerance as 1e-10; read as a tolerance, an approximation could meet it.
     let tolerance = t.fd(44, 0.0);
     let tolerance = if tolerance <= 1e-10 { 0.0 } else { tolerance };
-    // A DWG fit-point record keeps fit data and its knot spacing, not knots: the converter's knots
-    // are its own clamped interpolation, so a square-root or uniform one is rebuilt as ours.
-    let spacing = match flags & 0x1e0 {
-        64 if from_dwg => Some(cadcraft_geom::KnotParam::SqrtChord),
-        128 if from_dwg => Some(cadcraft_geom::KnotParam::Uniform),
+    // The square-root or uniform knot spacing the file states for the fit data (the writer's bits).
+    let stated = match flags & 0x1e0 {
+        64 => Some(cadcraft_geom::KnotParam::SqrtChord),
+        128 => Some(cadcraft_geom::KnotParam::Uniform),
         _ => None,
     };
+    // A DWG fit-point record keeps fit data and its knot spacing, not knots: the converter's knots
+    // are its own clamped interpolation, so a square-root or uniform one is rebuilt as ours. A DXF
+    // has the curve's own knots and control points, which stay; there the spacing is for later
+    // refits.
+    let spacing = stated.filter(|_| from_dwg);
     // AutoCAD takes a 12/13 tangent with its length (for a closed spline, its tangent where it
     // closes), keeps it through fit-point edits and writes it back as it read it.
-    let fit_opts = cadcraft_geom::FitOptions { knots: spacing.unwrap_or_default(), start_tangent: tangent(12), end_tangent: tangent(13), tolerance }
+    let fit_opts = cadcraft_geom::FitOptions { knots: stated.unwrap_or_default(), start_tangent: tangent(12), end_tangent: tangent(13), tolerance }
         .sanitized_keeping_length();
     let mut sp = Spline { degree, knots, control, weights, fit: fit.clone(), closed, fit_opts };
     // Rebuilt only while the fitter passes through the points: an open fit of up to
@@ -284,8 +289,9 @@ fn spline(t: &T, from_dwg: bool) -> Spline {
         sp = Spline::fit_with_end_derivatives(&fit, sp.closed, fit_opts);
     } else if !sp.is_valid() && sp.control.len() >= 2 {
         sp = Spline::from_control(sp.control.clone(), degree);
-    } else if spacing.is_none() && fit.len() >= 3 {
-        // DXF keeps the knots, not how they were spaced: recover it for later refits.
+    } else if stated.is_none() && fit.len() >= 3 {
+        // A file that doesn't state the spacing: recover it from the knots for later refits. They
+        // don't always show it (four fit points with free ends have no knot inside).
         sp.fit_opts.knots = sp.infer_knot_param();
     }
     // The writer gives every closed spline its curve's tangents where it closes, but only one
@@ -400,7 +406,19 @@ pub(super) fn entity_with_table_budget(
                 3 => DimKind::Diameter,
                 4 => DimKind::Radius,
                 5 => DimKind::Angular3P,
-                6 => DimKind::Ordinate { x_type: t.i(70).unwrap_or(0) & 64 != 0 },
+                // Group 51 is minus the angle from the OCS X axis to the UCS X axis.
+                // Tilt can make the projected axes oblique, so project the measured one.
+                // Without the group, keep measuring along the world axes as before.
+                6 => {
+                    let x_type = t.i(70).unwrap_or(0) & 64 != 0;
+                    let angle = t.f(51);
+                    let mut kind = DimKind::Ordinate { x_type, rotation: -angle.unwrap_or_default().to_radians() };
+                    if angle.is_some() {
+                        let m = Mat4::ocs(c.extrusion).m;
+                        kind.transform_ordinate_axis(&Mat3 { a: m[0][0], b: m[1][0], c: m[0][1], d: m[1][1], ..Mat3::IDENTITY });
+                    }
+                    kind
+                }
                 8 => DimKind::ArcLength,
                 _ => DimKind::Aligned,
             };
@@ -476,8 +494,12 @@ pub(super) fn entity_with_table_budget(
                 if !h.solid {
                     h.angle = plan_angle(h.angle);
                 }
+                // Project the direction before reflecting the highlight around it.
+                // A tilted plane foreshortens one axis, so turning first would
+                // change the angle between the gradient and its highlight.
                 if let Some(g) = h.gradient.as_mut() {
-                    g.angle = plan_angle(g.angle);
+                    let direction = plan_angle(g.angle);
+                    g.angle = if n.z < 0.0 { cadcraft_geom::norm_angle(direction - 2.0 * g.highlight_turn()) } else { direction };
                 }
                 h.origin = m.apply(Vec3::new(h.origin.x, h.origin.y, h.elevation)).xy();
                 if count > 0 {
@@ -487,7 +509,8 @@ pub(super) fn entity_with_table_budget(
             } else if c.extrusion.z < 0.0
                 && let EntityKind::Hatch(h) = &mut k
             {
-                // Boundary in the mirrored OCS, like LWPOLYLINE; the pattern direction mirrors too.
+                // Boundary in the mirrored OCS, like LWPOLYLINE; the pattern and gradient
+                // directions mirror too.
                 for v in h.loops.iter_mut().flat_map(|l| l.vertices.iter_mut()) {
                     v.p.x = -v.p.x;
                     v.bulge = -v.bulge;
@@ -496,6 +519,9 @@ pub(super) fn entity_with_table_budget(
                     let ocs_angle = h.angle;
                     h.angle = cadcraft_geom::norm_angle(std::f64::consts::PI - h.angle);
                     super::hatch::mirror_pattern_lines(&mut h.pattern_lines, h.origin, h.scale, ocs_angle, h.angle);
+                }
+                if let Some(g) = h.gradient.as_mut() {
+                    g.angle = g.mirrored_angle(std::f64::consts::PI);
                 }
             }
             k

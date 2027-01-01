@@ -605,7 +605,7 @@ fn defpoints_objects(crowded: bool) -> OnDefpoints {
     let model = Space::Model;
     let dimension = measured(DimKind::Aligned, [40.0, 40.0], [0.0, 5.0], [40.0, 15.0], "*D1");
     let dim = d.add(&model, Common::default(), EntityKind::Dimension(dimension)).unwrap();
-    let ordinate = measured(DimKind::Ordinate { x_type: true }, [0.0, 100.0], [60.0, 100.0], [60.0, 85.0], "*D3");
+    let ordinate = measured(DimKind::Ordinate { x_type: true, rotation: 0.0 }, [0.0, 100.0], [60.0, 100.0], [60.0, 85.0], "*D3");
     let ord = d.add(&model, Common::default(), EntityKind::Dimension(ordinate)).unwrap();
     let held = Insert { block: "BDIM".into(), insert: Vec3::new(200.0, 0.0, 0.0), ..Insert::default() };
     let holder = d.add(&model, Common::default(), EntityKind::Insert(held)).unwrap();

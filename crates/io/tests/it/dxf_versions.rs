@@ -41,6 +41,7 @@ fn table() -> Table {
         breaks: Default::default(),
         data_link: Default::default(),
         kept: None,
+        origin: None,
     }
 }
 
