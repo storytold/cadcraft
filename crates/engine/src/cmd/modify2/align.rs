@@ -150,7 +150,15 @@ impl AlignM {
                 return Err(e);
             }
         };
-        align(s, &self.objs, &a)?;
+        if let Err(e) = align(s, &self.objs, &a) {
+            // With the first pair at another height, neither answer to the scale question can
+            // get an object past a refusal that depends on the heights: end the command.
+            if a.heights.is_some_and(|(from, to)| (to - from).abs() > 1e-9) {
+                s.echo(e.to_string());
+                return Ok(Step::Cancel);
+            }
+            return Err(e);
+        }
         s.set_selection(Vec::new());
         Ok(Step::Done)
     }

@@ -397,6 +397,31 @@ fn align_judges_a_tilted_polyline_by_the_height_map() {
     assert_eq!(elevation(&s, h), 2.0);
 }
 
+/// When the first pair changes the height, no answer to the scale question gets a tilted polyline
+/// past the refusal, so the command ends with nothing moved; with the height kept, it can go on.
+#[test]
+fn align_ends_when_a_tilted_polyline_is_refused_after_the_scale_question() {
+    for (points, answer, ends_command) in [
+        ("5,5,8 12,0,2 17,5,8", "n", true),
+        ("5,5,8 12,0,2 17,5,8", "y", true),
+        // The heights stay: "No" would go through, so "Yes" is refused and the question stays.
+        ("5,5,2 12,0,2 27,5,2", "y", false),
+    ] {
+        let (mut s, _) = sloping();
+        let vertices = [Vec2::ZERO, Vec2::X].map(PolyVertex::new).to_vec();
+        let pl = LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 2.0, plinegen: false };
+        let h = s.add_entity(EntityKind::LwPolyline(pl)).unwrap();
+        s.doc_mut().unwrap().modify_entity(h, |e| e.common.extrusion = Vec3::new(0.0, 0.6, 0.8)).unwrap();
+        s.set_selection(vec![h]);
+        s.cmdline(&format!("ALIGN 0,0,2 {points}")).unwrap();
+        s.cmdline("").unwrap();
+        let _ = s.cmdline(answer);
+        assert_eq!(s.running.is_none(), ends_command, "{points} {answer}: {}", s.prompt_text());
+        let EntityKind::LwPolyline(p) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!() };
+        assert_eq!(p.elevation, 2.0, "{points} {answer}");
+    }
+}
+
 /// A distance typed at "Next point" of TK is measured from the tracking point and keeps its height.
 #[test]
 fn a_distance_at_tk_keeps_the_height_of_the_tracking_point() {
