@@ -173,16 +173,19 @@ fn canonical_fallback_script(script: &str) -> Option<&'static str> {
     }
 }
 
-/// The script fallbacks in `fonts`: for each non-Latin fallback script, the first family in
-/// manifest order that lists it, as `(script, family)` in order of first appearance.
-pub fn script_fallbacks(fonts: &[ServedFont]) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = Vec::new();
+/// The script fallbacks in `fonts`: for each non-Latin fallback script, all families in manifest
+/// order that list it, deduplicated, as `(script, families)` in order of first appearance.
+pub fn script_fallbacks(fonts: &[ServedFont]) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
     for f in fonts {
         for s in &f.scripts {
-            if let Some(code) = canonical_fallback_script(s)
-                && !out.iter().any(|(have, _)| have == code)
-            {
-                out.push((code.to_string(), f.family.clone()));
+            let Some(code) = canonical_fallback_script(s) else { continue };
+            if let Some((_, families)) = out.iter_mut().find(|(have, _)| have == code) {
+                if !families.contains(&f.family) {
+                    families.push(f.family.clone());
+                }
+            } else {
+                out.push((code.to_string(), vec![f.family.clone()]));
             }
         }
     }
@@ -330,10 +333,13 @@ struct State {
     entries: Vec<Entry>,
     /// Families the host can serve, in order of first appearance.
     families: Vec<String>,
-    /// Script fallbacks `(script, family)`: first served family per script wins.
-    fallbacks: Vec<(String, String)>,
+    /// Script fallbacks `(script, families)`: manifest families per script in order of first
+    /// appearance.
+    fallbacks: Vec<(String, Vec<String>)>,
     /// Canonical face stems requested and not yet taken by [`take_requests`].
     requested: Vec<String>,
+    /// Canonical face stems whose download retries are exhausted.
+    failed: Vec<String>,
     /// Preferred CJK script order for shared Han ideographs.
     han_order: [&'static str; 4],
 }
@@ -345,6 +351,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     families: Vec::new(),
     fallbacks: Vec::new(),
     requested: Vec::new(),
+    failed: Vec::new(),
     han_order: ["Jpan", "Hans", "Hant", "Kore"],
 });
 
@@ -364,13 +371,14 @@ pub fn add_fonts(fonts: &[ServedFont]) {
     let changed = {
         let mut s = state();
         let before_entries = s.entries.len();
-        let before_fallbacks = s.fallbacks.len();
         let mut accepted = Vec::new();
+        let mut fallback_changed = false;
         for f in fonts {
             let stem = f.stem();
             if s.entries.iter().any(|e| e.stem == stem) {
                 continue;
             }
+            s.failed.retain(|failed_stem| failed_stem != &stem);
             if !s.families.contains(&f.family) {
                 s.families.push(f.family.clone());
             }
@@ -381,18 +389,71 @@ pub fn add_fonts(fonts: &[ServedFont]) {
             s.entries.push(Entry { family: f.family.clone(), style: f.style.clone(), stem, entry_file, norm_family, norm_stem, raw_file_stem });
             accepted.push(f.clone());
         }
-        for pair in script_fallbacks(&accepted) {
-            if !s.fallbacks.iter().any(|(script, _)| script == &pair.0) {
-                s.fallbacks.push(pair);
+        for (code, new_families) in script_fallbacks(&accepted) {
+            if let Some((_, families)) = s.fallbacks.iter_mut().find(|(have, _)| have == &code) {
+                for family in new_families {
+                    if !families.contains(&family) {
+                        families.push(family);
+                        fallback_changed = true;
+                    }
+                }
+            } else {
+                s.fallbacks.push((code, new_families));
+                fallback_changed = true;
             }
         }
         let any = !s.entries.is_empty();
         HAS_SERVED.store(any, Ordering::Release);
-        s.entries.len() != before_entries || s.fallbacks.len() != before_fallbacks
+        s.entries.len() != before_entries || fallback_changed
     };
     if changed {
         crate::ttf::notify_served_changed();
     }
+}
+
+/// Marks a served face's canonical stem as terminally failed after download retries are exhausted.
+/// Removes any queued request for it, skips it when choosing fallback or family download
+/// candidates, and invalidates cached font lookups so the next render tries the next sibling or
+/// fallback family.
+pub fn mark_failed(stem: &str) {
+    if !has_any() {
+        return;
+    }
+    let changed = {
+        let mut s = state();
+        let k = crate::ttf::key(stem);
+        let Some(canonical) = s.entries.iter().find(|e| e.stem == k).map(|e| e.stem.clone()) else {
+            return;
+        };
+        s.requested.retain(|r| r != &canonical);
+        if s.failed.contains(&canonical) {
+            false
+        } else {
+            s.failed.push(canonical);
+            true
+        }
+    };
+    if changed {
+        crate::ttf::notify_served_changed();
+    }
+}
+
+/// Whether `stem` has been marked terminally failed via [`mark_failed`].
+pub fn is_failed(stem: &str) -> bool {
+    if !has_any() {
+        return false;
+    }
+    let k = crate::ttf::key(stem);
+    state().failed.iter().any(|f| f == &k)
+}
+
+/// Removes `stem` from the terminally failed set (e.g. once registered successfully).
+pub(crate) fn clear_failed(stem: &str) {
+    if !has_any() {
+        return;
+    }
+    let k = crate::ttf::key(stem);
+    state().failed.retain(|f| f != &k);
 }
 
 /// Updates the CJK Han script preference from the active UI language (`"zh"`, `"zh-TW"`, `"ko"`, …).
@@ -433,8 +494,9 @@ pub(crate) fn font_entries() -> Vec<(String, FontEntry)> {
 }
 
 /// Matches a normalised font lookup key (`ttf::key(name)`) to a served entry, preferring the exact
-/// stem or file stem over a family-level match (and Regular when matching by family).
-fn find_entry<'a>(entries: &'a [Entry], k: &str) -> Option<&'a Entry> {
+/// stem or file stem over a family-level match (and non-failed Regular when matching by file stem
+/// or family).
+fn find_entry<'a>(entries: &'a [Entry], k: &str, failed: &[String]) -> Option<&'a Entry> {
     let want = norm(k);
     if want.is_empty() {
         return None;
@@ -443,18 +505,28 @@ fn find_entry<'a>(entries: &'a [Entry], k: &str) -> Option<&'a Entry> {
         .iter()
         .find(|e| e.stem == k)
         .or_else(|| entries.iter().find(|e| e.norm_stem == want))
-        .or_else(|| entries.iter().filter(|e| e.raw_file_stem.as_deref() == Some(k)).min_by_key(|e| !e.style.eq_ignore_ascii_case("Regular")))
+        .or_else(|| {
+            entries
+                .iter()
+                .filter(|e| e.raw_file_stem.as_deref() == Some(k))
+                .min_by_key(|e| (failed.contains(&e.stem), !e.style.eq_ignore_ascii_case("Regular")))
+        })
         .or_else(|| {
             entries
                 .iter()
                 .filter(|e| e.norm_family == want || format!("{}regular", e.norm_family) == want)
-                .min_by_key(|e| !e.style.eq_ignore_ascii_case("Regular"))
+                .min_by_key(|e| (failed.contains(&e.stem), !e.style.eq_ignore_ascii_case("Regular")))
         })
 }
 
-/// Preferred default face stem for `family` (Regular when present, else first in manifest order).
-fn preferred_stem_for_family(entries: &[Entry], family: &str) -> Option<String> {
-    entries.iter().filter(|e| e.family == family).min_by_key(|e| !e.style.eq_ignore_ascii_case("Regular")).map(|e| e.stem.clone())
+/// Preferred non-failed default face stem for `family` (Regular when present, else first in
+/// manifest order).
+fn preferred_stem_for_family(entries: &[Entry], family: &str, failed: &[String]) -> Option<String> {
+    entries
+        .iter()
+        .filter(|e| e.family == family && !failed.contains(&e.stem))
+        .min_by_key(|e| !e.style.eq_ignore_ascii_case("Regular"))
+        .map(|e| e.stem.clone())
 }
 
 /// Whether `stem` is a canonical stem in the served catalog.
@@ -476,7 +548,8 @@ pub(crate) fn has_name(name: &str) -> bool {
         return false;
     }
     let k = crate::ttf::key(name);
-    find_entry(&state().entries, &k).is_some()
+    let s = state();
+    find_entry(&s.entries, &k, &s.failed).is_some()
 }
 
 /// Canonical registered stem for a lookup key `k` when `k` names a served face (including its
@@ -485,18 +558,23 @@ pub(crate) fn stem_for_key(k: &str) -> Option<String> {
     if !has_any() {
         return None;
     }
-    find_entry(&state().entries, k).map(|e| e.stem.clone())
+    let s = state();
+    find_entry(&s.entries, k, &s.failed).map(|e| e.stem.clone())
 }
 
-/// Queues the canonical stem of the served face matching lookup key `k` (`ttf::key(name)`), if any.
+/// Queues the canonical stem of the served face matching lookup key `k` (`ttf::key(name)`), if any
+/// and not already terminally failed.
 pub(crate) fn request_for_key(k: &str) {
     if !has_any() {
         return;
     }
     let mut s = state();
-    let Some(stem) = find_entry(&s.entries, k).map(|e| e.stem.clone()) else {
+    let Some(stem) = find_entry(&s.entries, k, &s.failed).map(|e| e.stem.clone()) else {
         return;
     };
+    if s.failed.contains(&stem) {
+        return;
+    }
     if !s.requested.contains(&stem) {
         s.requested.push(stem);
     }
@@ -513,8 +591,30 @@ pub fn request(name: &str) {
     request_for_key(&k);
 }
 
-/// Candidate served canonical stems for `c`'s script fallback family, with Regular style ordered
-/// first, if the host serves a fallback for `c`'s script.
+fn family_stems(entries: &[Entry], family: &str, failed: &[String]) -> (Vec<String>, bool) {
+    let mut stems: Vec<(bool, usize, String)> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.family == family)
+        .map(|(idx, e)| (!e.style.eq_ignore_ascii_case("Regular"), idx, e.stem.clone()))
+        .collect();
+    stems.sort();
+    let mut had_failed = false;
+    let mut usable = Vec::with_capacity(stems.len());
+    for (_, _, stem) in stems {
+        if failed.contains(&stem) {
+            had_failed = true;
+        } else {
+            usable.push(stem);
+        }
+    }
+    (usable, had_failed)
+}
+
+/// Candidate served canonical stems for `c`'s script fallback families, with Regular style ordered
+/// first within each family and terminally failed stems skipped. When a family has no failed faces,
+/// later families for the same script are not included so missing glyphs do not trigger downloads
+/// across every font in the manifest.
 pub(crate) fn fallback_for_char(c: char) -> Option<Vec<String>> {
     if !has_any() {
         return None;
@@ -523,24 +623,24 @@ pub(crate) fn fallback_for_char(c: char) -> Option<Vec<String>> {
     if s.fallbacks.is_empty() {
         return None;
     }
-    let family = if is_han(c) {
-        s.han_order.iter().find_map(|script| s.fallbacks.iter().find(|(have, _)| have == script).map(|(_, f)| f.as_str()))?
-    } else {
-        let script = script_of(c, &s.han_order)?;
-        s.fallbacks.iter().find(|(have, _)| have == script).map(|(_, f)| f.as_str())?
-    };
-    let mut stems: Vec<(bool, usize, String)> = s
-        .entries
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| e.family == family)
-        .map(|(idx, e)| (!e.style.eq_ignore_ascii_case("Regular"), idx, e.stem.clone()))
-        .collect();
-    if stems.is_empty() {
-        return None;
+    let scripts: Vec<&str> = if is_han(c) { s.han_order.to_vec() } else { vec![script_of(c, &s.han_order)?] };
+    let mut out = Vec::new();
+    for script in scripts {
+        let Some((_, families)) = s.fallbacks.iter().find(|(have, _)| have == script) else {
+            continue;
+        };
+        for family in families {
+            let (usable, had_failed) = family_stems(&s.entries, family, &s.failed);
+            out.extend(usable);
+            if !had_failed && !out.is_empty() {
+                return Some(out);
+            }
+        }
+        if !out.is_empty() {
+            return Some(out);
+        }
     }
-    stems.sort();
-    Some(stems.into_iter().map(|(_, _, stem)| stem).collect())
+    None
 }
 
 /// Asks up front for the default (Regular) face stem of each fallback family matching the scripts
@@ -553,12 +653,15 @@ pub fn request_for_languages<'a>(languages: impl IntoIterator<Item = &'a str>) {
     if s.fallbacks.is_empty() {
         return;
     }
-    let stems: Vec<String> = languages
-        .into_iter()
-        .filter_map(language_script)
-        .filter_map(|script| s.fallbacks.iter().find(|(have, _)| have == script).map(|(_, f)| f.as_str()))
-        .filter_map(|family| preferred_stem_for_family(&s.entries, family))
-        .collect();
+    let mut stems = Vec::new();
+    for script in languages.into_iter().filter_map(language_script) {
+        let Some((_, families)) = s.fallbacks.iter().find(|(have, _)| have == script) else {
+            continue;
+        };
+        if let Some(stem) = families.iter().find_map(|family| preferred_stem_for_family(&s.entries, family, &s.failed)) {
+            stems.push(stem);
+        }
+    }
     for stem in stems {
         if !s.requested.contains(&stem) {
             s.requested.push(stem);
@@ -682,11 +785,11 @@ mod tests {
         assert_eq!(
             script_fallbacks(&fonts),
             [
-                ("Arab".to_string(), "Vazirmatn".to_string()),
-                ("Jpan".to_string(), "BIZ UDPGothic".to_string()),
-                ("Kore".to_string(), "Noto Sans KR".to_string()),
+                ("Arab".to_string(), vec!["Vazirmatn".to_string(), "Cairo".to_string()]),
+                ("Jpan".to_string(), vec!["BIZ UDPGothic".to_string()]),
+                ("Kore".to_string(), vec!["Noto Sans KR".to_string()]),
             ],
-            "Latin and Cyrillic are built-in; Hang maps to Kore"
+            "Latin and Cyrillic are built-in; Hang maps to Kore; manifest family order is preserved"
         );
     }
 
@@ -779,7 +882,7 @@ mod tests {
         assert_eq!(entries[1].stem, "opensans-regular");
         assert_eq!(entries[0].norm_stem, entries[1].norm_stem);
 
-        assert_eq!(find_entry(&entries, "opensans-regular").map(|e| e.stem.as_str()), Some("opensans-regular"));
-        assert_eq!(find_entry(&entries, "open-sans-regular").map(|e| e.stem.as_str()), Some("open-sans-regular"));
+        assert_eq!(find_entry(&entries, "opensans-regular", &[]).map(|e| e.stem.as_str()), Some("opensans-regular"));
+        assert_eq!(find_entry(&entries, "open-sans-regular", &[]).map(|e| e.stem.as_str()), Some("open-sans-regular"));
     }
 }

@@ -1070,10 +1070,11 @@ pub fn register_checked(name: &str, bytes: Vec<u8>) -> Option<Vec<String>> {
         return None;
     }
     g.files.insert(k.clone(), bytes);
-    g.registered.insert(k, Some(selected));
+    g.registered.insert(k.clone(), Some(selected));
     g.resolved.clear();
     g.fallback = Fallback::default();
     drop(g);
+    crate::served::clear_failed(&k);
     changed();
     Some(families)
 }
@@ -1402,7 +1403,7 @@ fn fallback_shared(c: char) -> Option<Face> {
                         matched = Some(face);
                         break;
                     }
-                } else if unloaded.is_none() {
+                } else if unloaded.is_none() && !crate::served::is_failed(stem) {
                     unloaded = Some(stem.clone());
                 }
             }

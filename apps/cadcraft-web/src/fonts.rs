@@ -27,7 +27,6 @@ use wasm_bindgen_futures::JsFuture;
 #[cfg(target_arch = "wasm32")]
 const FETCH_TIMEOUT_MS: i32 = 120_000;
 /// Path of the optional host font manifest next to `index.html`.
-#[cfg(target_arch = "wasm32")]
 const FONTS_MANIFEST: &str = "fonts/manifest.txt";
 /// Largest host manifest accepted (matches `crates/fonts/build.rs`).
 #[cfg(target_arch = "wasm32")]
@@ -64,6 +63,44 @@ impl FontFetcher for BrowserFetcher {
             wake();
         });
     }
+}
+
+/// Outcome of recording a failed download attempt for a canonical stem.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FailureOutcome {
+    /// Retry after this backoff delay, in milliseconds.
+    RetryIn(f64),
+    /// All download attempts are exhausted; terminal failure was just recorded.
+    Exhausted,
+    /// Stem is unknown, already loaded, or already terminally failed.
+    Ignored,
+}
+
+/// Registers downloaded font payloads in [`cadcraft_fonts::ttf`]. When a payload is rejected as
+/// empty, oversized, or invalid (e.g. an HTTP 200 HTML SPA fallback), marks its stem terminally
+/// failed in [`cadcraft_fonts::served`] and returns the rejected stems so the caller records
+/// exhaustion in [`HostFontsState`] and requests a repaint.
+fn register_arrived(arrived: Vec<ArrivedFont>) -> Vec<String> {
+    let mut rejected = Vec::new();
+    for item in arrived {
+        match cadcraft_fonts::ttf::register_checked(&item.stem, item.bytes) {
+            Some(registered_families) => {
+                if !registered_families.is_empty() && !registered_families.iter().any(|f| f.eq_ignore_ascii_case(&item.family)) {
+                    log::warn!(
+                        "a served font file listed as {:?} registers {:?}; the family in {FONTS_MANIFEST} should match the font's own",
+                        item.family,
+                        registered_families
+                    );
+                }
+            }
+            None => {
+                log::warn!("served font {} is not a valid font file", item.file);
+                cadcraft_fonts::served::mark_failed(&item.stem);
+                rejected.push(item.stem);
+            }
+        }
+    }
+    rejected
 }
 
 /// Per-stem download status in [`HostFontsState`].
@@ -193,23 +230,38 @@ impl HostFontsState {
         self.arrived.push(ArrivedFont { family: slot.info.family.clone(), stem: slot.info.stem.clone(), file: slot.info.file.clone(), bytes });
     }
 
-    /// Records a failed download attempt for `stem` at `now_ms`. Returns the backoff delay in
-    /// milliseconds when another retry remains, or `None` once [`MAX_ATTEMPTS`] are exhausted.
-    fn record_failure(&mut self, stem: &str, now_ms: f64) -> Option<f64> {
+    /// Records a failed download attempt for `stem` at `now_ms`. Returns the backoff delay when
+    /// another retry remains, [`FailureOutcome::Exhausted`] once [`MAX_ATTEMPTS`] are first
+    /// exhausted, or [`FailureOutcome::Ignored`] when unknown, already loaded, or already
+    /// terminally failed.
+    fn record_failure(&mut self, stem: &str, now_ms: f64) -> FailureOutcome {
         let now_ms = Self::sanitize_now(now_ms);
-        let slot = self.entries.get_mut(stem)?;
-        if slot.state == Some(DownloadState::Loaded) {
-            return None;
+        let Some(slot) = self.entries.get_mut(stem) else {
+            return FailureOutcome::Ignored;
+        };
+        match slot.state {
+            Some(DownloadState::Loaded) => return FailureOutcome::Ignored,
+            Some(DownloadState::Failed { attempts, .. }) if attempts >= MAX_ATTEMPTS => {
+                return FailureOutcome::Ignored;
+            }
+            _ => {}
         }
         let attempts = slot.attempts.max(1);
         if attempts < MAX_ATTEMPTS {
             let delay_ms = Self::backoff_ms(attempts);
             slot.state = Some(DownloadState::Failed { attempts, retry_after_ms: now_ms + delay_ms });
-            Some(delay_ms)
+            FailureOutcome::RetryIn(delay_ms)
         } else {
             slot.state = Some(DownloadState::Failed { attempts, retry_after_ms: f64::INFINITY });
-            None
+            FailureOutcome::Exhausted
         }
+    }
+
+    /// Marks `stem` terminally failed (e.g. after its downloaded payload was rejected as invalid).
+    fn mark_exhausted(&mut self, stem: &str) {
+        let Some(slot) = self.entries.get_mut(stem) else { return };
+        slot.attempts = MAX_ATTEMPTS;
+        slot.state = Some(DownloadState::Failed { attempts: MAX_ATTEMPTS, retry_after_ms: f64::INFINITY });
     }
 
     #[cfg(test)]
@@ -295,33 +347,33 @@ impl HostFonts {
                         wake.request_repaint();
                     }
                     Err(e) => {
-                        let retry_in = shared.lock().unwrap_or_else(PoisonError::into_inner).record_failure(&entry.stem, cadcraft_ui_egui::now_ms());
-                        match retry_in {
-                            Some(delay_ms) => {
+                        let outcome = shared.lock().unwrap_or_else(PoisonError::into_inner).record_failure(&entry.stem, cadcraft_ui_egui::now_ms());
+                        match outcome {
+                            FailureOutcome::RetryIn(delay_ms) => {
                                 log::warn!("couldn't fetch served font {} (retrying in {delay_ms:.0} ms): {e}", entry.file);
                                 let ms = delay_ms.ceil().clamp(0.0, f64::from(i32::MAX - 5)) as i32 + 5;
                                 crate::api::sleep(ms).await;
                                 wake.request_repaint();
                             }
-                            None => log::error!("couldn't fetch served font {} after {MAX_ATTEMPTS} attempts: {e}", entry.file),
+                            FailureOutcome::Exhausted => {
+                                log::error!("couldn't fetch served font {} after {MAX_ATTEMPTS} attempts: {e}", entry.file);
+                                cadcraft_fonts::served::mark_failed(&entry.stem);
+                                wake.request_repaint();
+                            }
+                            FailureOutcome::Ignored => {}
                         }
                     }
                 }
             });
         }
-        for item in arrived {
-            match cadcraft_fonts::ttf::register_checked(&item.stem, item.bytes) {
-                Some(registered_families) => {
-                    if !registered_families.is_empty() && !registered_families.iter().any(|f| f.eq_ignore_ascii_case(&item.family)) {
-                        log::warn!(
-                            "a served font file listed as {:?} registers {:?}; the family in {FONTS_MANIFEST} should match the font's own",
-                            item.family,
-                            registered_families
-                        );
-                    }
-                }
-                None => log::warn!("served font {} is not a valid font file", item.file),
+        let rejected = register_arrived(arrived);
+        if !rejected.is_empty() {
+            let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            for stem in rejected {
+                guard.mark_exhausted(&stem);
             }
+            drop(guard);
+            ctx.request_repaint();
         }
     }
 }
@@ -371,9 +423,15 @@ fn js(e: wasm_bindgen::JsValue) -> String {
 
 #[cfg(test)]
 mod tests {
-    use cadcraft_fonts::served::parse_manifest;
+    use std::sync::{Mutex, PoisonError};
 
-    use super::{DownloadState, HostFontsState, INITIAL_RETRY_MS, MAX_ATTEMPTS};
+    use cadcraft_fonts::served::{add_fonts, is_failed, mark_failed, parse_manifest, take_requests};
+    use cadcraft_fonts::ttf;
+
+    use super::{DownloadState, FailureOutcome, HostFontsState, INITIAL_RETRY_MS, MAX_ATTEMPTS, register_arrived};
+
+    /// Serialises tests that touch the process-wide `served` request queue and `ttf` cache.
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn duplicate_family_style_rows_map_deterministically_to_first_accepted_file() {
@@ -423,7 +481,7 @@ mod tests {
         assert_eq!(to_fetch.len(), 1);
         assert_eq!(to_fetch[0].stem, "lato-bold");
 
-        assert_eq!(state.record_failure("lato-bold", 50.0), Some(INITIAL_RETRY_MS));
+        assert_eq!(state.record_failure("lato-bold", 50.0), FailureOutcome::RetryIn(INITIAL_RETRY_MS));
         assert_eq!(state.state_of("lato-regular"), Some(DownloadState::Loaded));
         assert_eq!(state.state_of("lato-bold"), Some(DownloadState::Failed { attempts: 1, retry_after_ms: 50.0 + INITIAL_RETRY_MS }));
         assert_eq!(state.state_of("lato-italic"), None);
@@ -444,7 +502,7 @@ mod tests {
 
         // Failure transitions Pending -> Failed { attempts: 1, retry_after_ms: 1150.0 }.
         let delay = state.record_failure(stem, 150.0);
-        assert_eq!(delay, Some(1_000.0));
+        assert_eq!(delay, FailureOutcome::RetryIn(1_000.0));
         assert_eq!(state.state_of(stem), Some(DownloadState::Failed { attempts: 1, retry_after_ms: 1_150.0 }));
 
         // Polling before retry_after_ms (even if re-requested) waits for backoff.
@@ -485,7 +543,7 @@ mod tests {
         let expected_delays = [1_000.0, 2_000.0, 4_000.0];
         for (idx, expected_delay) in expected_delays.into_iter().enumerate() {
             let attempts = u32::try_from(idx + 1).unwrap_or(1);
-            assert_eq!(state.record_failure(stem, now), Some(expected_delay));
+            assert_eq!(state.record_failure(stem, now), FailureOutcome::RetryIn(expected_delay));
             assert_eq!(state.state_of(stem), Some(DownloadState::Failed { attempts, retry_after_ms: now + expected_delay }));
             now += expected_delay;
             let (retry_batch, _, _) = state.poll_step(&[], now);
@@ -494,10 +552,124 @@ mod tests {
         }
 
         // Final attempt fails (attempts == MAX_ATTEMPTS): no more retries scheduled or dispatched.
-        assert_eq!(state.record_failure(stem, now), None);
+        assert_eq!(state.record_failure(stem, now), FailureOutcome::Exhausted);
+        assert_eq!(state.record_failure(stem, now + 50.0), FailureOutcome::Ignored);
         assert_eq!(state.state_of(stem), Some(DownloadState::Failed { attempts: MAX_ATTEMPTS, retry_after_ms: f64::INFINITY }));
         let (to_fetch, _, next_retry) = state.poll_step(&[stem.to_string()], now + 1_000_000.0);
         assert!(to_fetch.is_empty(), "must stop retrying once MAX_ATTEMPTS is reached");
         assert_eq!(next_retry, None);
+    }
+
+    #[test]
+    fn exhausted_regular_publishes_terminal_failure_and_requests_sibling_fallback() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let family = "Web Exhausted Fallback Test";
+        let manifest = format!(
+            "{family} | Regular | fonts/weft/WEFT-Regular.ttf | Ethi\n\
+             {family} | Bold | fonts/weft/WEFT-Bold.ttf | Ethi\n"
+        );
+        let (fonts, skipped) = parse_manifest(&manifest);
+        assert!(skipped.is_empty());
+        add_fonts(&fonts);
+        let _ = take_requests();
+
+        let mut state = HostFontsState::default();
+        state.set_manifest(&fonts);
+        let reg_stem = fonts[0].stem();
+        let bold_stem = fonts[1].stem();
+
+        // First fallback lookup caches miss and requests Regular.
+        let _ = ttf::fallback_for('ሀ');
+        let requested = take_requests();
+        assert_eq!(requested, [reg_stem.as_str()]);
+        let (to_fetch, _, _) = state.poll_step(&requested, 0.0);
+        assert_eq!(to_fetch.len(), 1);
+        assert_eq!(to_fetch[0].stem, reg_stem);
+
+        // Exhaust all MAX_ATTEMPTS for Regular.
+        let mut now = 10.0;
+        for _ in 0..3 {
+            let outcome = state.record_failure(&reg_stem, now);
+            let FailureOutcome::RetryIn(delay_ms) = outcome else {
+                panic!("expected RetryIn, got {outcome:?}");
+            };
+            assert!(!is_failed(&reg_stem));
+            now += delay_ms;
+            let (retry_batch, _, _) = state.poll_step(&[], now);
+            assert_eq!(retry_batch.len(), 1);
+            now += 10.0;
+        }
+        let gen_before_fail = ttf::generation();
+        let rev_before_fail = ttf::revision();
+        let final_outcome = state.record_failure(&reg_stem, now);
+        assert_eq!(final_outcome, FailureOutcome::Exhausted);
+        mark_failed(&reg_stem);
+        assert!(is_failed(&reg_stem));
+        assert_ne!(ttf::generation(), gen_before_fail, "terminal failure must bump font generation");
+        assert_ne!(ttf::revision(), rev_before_fail, "terminal failure must invalidate cached lookups");
+
+        // Duplicate failure error is ignored.
+        assert_eq!(state.record_failure(&reg_stem, now + 10.0), FailureOutcome::Ignored);
+
+        // Next lookup automatically skips exhausted Regular and requests sibling Bold.
+        let _ = ttf::fallback_for('ሀ');
+        let next_req = take_requests();
+        assert_eq!(next_req, [bold_stem.as_str()], "must request sibling Bold after Regular exhausts retries");
+        let (to_fetch, _, _) = state.poll_step(&next_req, now + 20.0);
+        assert_eq!(to_fetch.len(), 1);
+        assert_eq!(to_fetch[0].stem, bold_stem);
+    }
+
+    #[test]
+    fn invalid_arrived_payload_marks_stem_failed_and_requests_sibling_fallback() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let family = "Web Invalid Payload Fallback";
+        let manifest = format!(
+            "{family} | Regular | fonts/wipf/WIPF-Regular.ttf | Sinh\n\
+             {family} | Bold | fonts/wipf/WIPF-Bold.ttf | Sinh\n"
+        );
+        let (fonts, skipped) = parse_manifest(&manifest);
+        assert!(skipped.is_empty());
+        add_fonts(&fonts);
+        let _ = take_requests();
+
+        let mut state = HostFontsState::default();
+        state.set_manifest(&fonts);
+        let reg_stem = fonts[0].stem();
+        let bold_stem = fonts[1].stem();
+
+        // Lookup caches miss and requests Regular.
+        let _ = ttf::fallback_for('අ');
+        let requested = take_requests();
+        assert_eq!(requested, [reg_stem.as_str()]);
+        let (to_fetch, _, _) = state.poll_step(&requested, 0.0);
+        assert_eq!(to_fetch.len(), 1);
+
+        // Host answers HTTP 200 with HTML (SPA fallback).
+        state.record_success(&reg_stem, b"<!doctype html>".to_vec());
+        let (_, arrived, _) = state.poll_step(&[], 10.0);
+        assert_eq!(arrived.len(), 1);
+
+        let rev_before = ttf::revision();
+        let rejected = register_arrived(arrived);
+        assert_eq!(rejected, [reg_stem.as_str()]);
+        for stem in &rejected {
+            state.mark_exhausted(stem);
+        }
+        assert!(is_failed(&reg_stem));
+        assert_eq!(state.state_of(&reg_stem), Some(DownloadState::Failed { attempts: MAX_ATTEMPTS, retry_after_ms: f64::INFINITY }));
+        assert_ne!(ttf::revision(), rev_before, "rejected payload must invalidate cached lookups");
+
+        // Re-requesting Regular is ignored; next fallback lookup advances to sibling Bold.
+        let (to_fetch, _, next_retry) = state.poll_step(std::slice::from_ref(&reg_stem), 1_000_000.0);
+        assert!(to_fetch.is_empty());
+        assert_eq!(next_retry, None);
+
+        let _ = ttf::fallback_for('අ');
+        let next_req = take_requests();
+        assert_eq!(next_req, [bold_stem.as_str()], "invalid Regular payload must advance fallback to Bold");
+        let (to_fetch, _, _) = state.poll_step(&next_req, 1_000_010.0);
+        assert_eq!(to_fetch.len(), 1);
+        assert_eq!(to_fetch[0].stem, bold_stem);
     }
 }

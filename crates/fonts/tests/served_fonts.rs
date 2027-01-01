@@ -5,7 +5,7 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use cadcraft_fonts::served::{add_fonts, parse_manifest, request_for_languages, take_requests};
+use cadcraft_fonts::served::{add_fonts, is_failed, mark_failed, parse_manifest, request_for_languages, take_requests};
 use cadcraft_fonts::ttf::{self, FontEntry};
 
 #[path = "support/sfnt.rs"]
@@ -358,4 +358,93 @@ fn collection_ribbi_subfamily_does_not_shadow_typographic_regular() {
     let listed = ttf::installed_fonts();
     assert!(listed.iter().any(|e| e.family == family && e.style == "Thin" && e.file == "servednotoweightttc-thin.ttf"));
     assert!(listed.iter().any(|e| e.family == family && e.style == "Regular" && e.file == "servednotoweightttc-regular.ttf"));
+}
+
+#[test]
+fn exhausted_regular_fallback_requests_sibling_then_next_family_and_serves_glyph() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let primary = "Served Kannada Primary";
+    let secondary = "Served Kannada Secondary";
+    let manifest = format!(
+        "{primary} | Regular | fonts/knda/SKP-Regular.ttf | Knda\n\
+         {primary} | Bold | fonts/knda/SKP-Bold.ttf | Knda\n\
+         {secondary} | Regular | fonts/knda/SKS-Regular.ttf | Knda\n"
+    );
+    let (parsed, skipped) = parse_manifest(&manifest);
+    assert!(skipped.is_empty());
+    add_fonts(&parsed);
+    let _ = take_requests();
+
+    let primary_reg = parsed[0].stem();
+    let primary_bold = parsed[1].stem();
+    let secondary_reg = parsed[2].stem();
+
+    // Initially requests only primary Regular.
+    let _ = ttf::fallback_for('ಕ');
+    assert_eq!(take_requests(), [primary_reg.as_str()]);
+
+    // Mark primary Regular exhausted: invalidates cache, removes any stale queued request, and
+    // the next fallback lookup requests sibling Bold (without touching secondary yet).
+    cadcraft_fonts::served::request(&primary_reg);
+    let rev_before = ttf::revision();
+    mark_failed(&primary_reg);
+    assert!(is_failed(&primary_reg));
+    assert_ne!(ttf::revision(), rev_before, "mark_failed must invalidate cached fallback lookups");
+    assert!(take_requests().is_empty(), "mark_failed must drop queued request for exhausted stem");
+
+    let _ = ttf::fallback_for('ಕ');
+    assert_eq!(take_requests(), [primary_bold.as_str()], "next fallback must be sibling Bold");
+
+    // Preload language request also skips exhausted Regular and picks sibling Bold.
+    request_for_languages(["kn-IN"]);
+    assert_eq!(take_requests(), [primary_bold.as_str()]);
+
+    // If primary Bold also fails, fallback advances to the next family for the script.
+    mark_failed(&primary_bold);
+    let _ = ttf::fallback_for('ಕ');
+    assert_eq!(take_requests(), [secondary_reg.as_str()], "next fallback must advance to secondary family");
+
+    // Registering secondary Regular resolves the glyph.
+    assert!(ttf::register_checked(&secondary_reg, single_char_sfnt('ಕ', secondary, "Regular")).is_some());
+    assert!(ttf::fallback_for('ಕ').is_some_and(|f| f.has_glyph('ಕ') && f.family_name().as_deref() == Some(secondary)));
+
+    // Registering a previously failed stem clears its failed mark.
+    assert!(ttf::register_checked(&primary_bold, single_char_sfnt('ಖ', primary, "Bold")).is_some());
+    assert!(!is_failed(&primary_bold));
+}
+
+#[test]
+fn exhausted_regular_does_not_block_family_lookup_or_loaded_sibling() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let family = "Served Family Exhausted Test";
+    let manifest = format!(
+        "{family} | Regular | fonts/sfet/SFET-Regular.ttf | Latn\n\
+         {family} | Bold | fonts/sfet/SFET-Bold.ttf | Latn\n"
+    );
+    let (parsed, skipped) = parse_manifest(&manifest);
+    assert!(skipped.is_empty());
+    add_fonts(&parsed);
+    let _ = take_requests();
+
+    let reg_stem = parsed[0].stem();
+    let bold_stem = parsed[1].stem();
+
+    // Initially family lookup queues Regular.
+    assert!(ttf::find(family).is_none());
+    assert_eq!(take_requests(), [reg_stem.as_str()]);
+
+    // Once Regular is exhausted, explicit Regular lookup does not re-queue it,
+    // while family lookup advances to sibling Bold.
+    mark_failed(&reg_stem);
+    assert!(ttf::find(&format!("{family} Regular")).is_none());
+    assert!(take_requests().is_empty(), "explicit lookup for exhausted Regular must not re-queue it");
+
+    assert!(ttf::find(family).is_none());
+    assert_eq!(take_requests(), [bold_stem.as_str()], "family lookup must request unloaded sibling Bold");
+
+    // Loading Bold makes family lookup return the loaded sibling immediately.
+    assert!(ttf::register_checked(&bold_stem, single_char_sfnt('B', family, "Bold")).is_some());
+    let resolved = ttf::find(family).expect("loaded Bold sibling stays usable when Regular is exhausted");
+    assert!(resolved.has_glyph('B'));
+    assert!(take_requests().is_empty());
 }
