@@ -280,7 +280,6 @@ pub(super) fn draw_highlight_gpu(
             dash: if look.dashed { 10.0 } else { 0.0 },
             points_per_mm: 0.0,
             stencil,
-            surround: None,
         },
     ));
 }
@@ -333,8 +332,7 @@ pub(super) fn draw_drag_gpu(
     // Positions are relative to the origin o: M(o + p) = L·p + (M(o) − o), turned with the view.
     let o = c.drag_origin;
     let center = xf.rect.center();
-    p.add(egui_wgpu::Callback::new_paint_callback(
-        xf.rect,
+    p.add(
         crate::gpu::CanvasCallback {
             key,
             slot: c.drag_slot.clone(),
@@ -346,9 +344,9 @@ pub(super) fn draw_drag_gpu(
             dash: 0.0,
             points_per_mm: 0.0,
             stencil: crate::gpu::Stencil::Off,
-            surround: bg.surround,
-        },
-    ));
+        }
+        .paint_callback(xf.rect, bg.surround),
+    );
 }
 
 /// Identifies the GPU vertex data of list `list_gen` converted at `origin` against `bg`.
@@ -381,8 +379,7 @@ pub(super) fn draw_list_gpu(c: &mut CanvasState, p: &egui::Painter, xf: &Xf, bg:
     }
     super::images::draw(p, xf, list);
     let center = xf.rect.center();
-    p.add(egui_wgpu::Callback::new_paint_callback(
-        xf.rect,
+    p.add(
         crate::gpu::CanvasCallback {
             key,
             slot: c.mesh_slot.clone(),
@@ -394,9 +391,9 @@ pub(super) fn draw_list_gpu(c: &mut CanvasState, p: &egui::Painter, xf: &Xf, bg:
             dash: 0.0,
             points_per_mm: weights.points_per_mm(),
             stencil: crate::gpu::Stencil::Off,
-            surround: bg.surround,
-        },
-    ));
+        }
+        .paint_callback(xf.rect, bg.surround),
+    );
     if !c.infinite.is_empty() {
         bg.paint(p, |p, bg, ink| {
             p.extend(c.infinite.iter().filter_map(|i| {

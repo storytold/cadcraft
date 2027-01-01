@@ -143,6 +143,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     // leaves Enter to the dialog while it is up).
     // Keys pressed while a shortcut is being recorded are the recorder's.
     let recording = crate::keys::recording(ctx);
+    let escape_blocked = crate::framework::editor_escape_blocked(app, ctx);
     let enter = !modal && !recording && ctx.input(|i| i.key_pressed(egui::Key::Enter)) && !crate::framework::widget_has_keyboard(ctx);
     let blocks: Vec<String> = app
         .session
@@ -152,6 +153,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     let t = Tokens::get();
     let mut done = Done::No;
     let Some(st) = app.qleader_dlg.as_mut() else { return };
+    let fresh = st.shown_at == now;
     egui::Window::new(crate::tl!("Leader Settings"))
         .id(egui::Id::unique(("Leader Settings", st.owner.0, st.owner.1)))
         .collapsible(false)
@@ -189,13 +191,13 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
                 }
             });
         });
-    if !modal && !recording && crate::framework::escape_pressed(ctx) {
+    if !fresh && !escape_blocked && crate::framework::take_fresh_escape(ctx) {
         done = Done::Cancel;
     } else if enter && matches!(done, Done::No) {
         done = Done::Ok;
     }
     // No answer before the dialog has been drawn for this command.
-    if app.qleader_dlg.as_ref().is_some_and(|st| st.shown_at == now) {
+    if fresh {
         done = Done::No;
     }
     match done {

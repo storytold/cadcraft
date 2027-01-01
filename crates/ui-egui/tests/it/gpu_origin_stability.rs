@@ -210,6 +210,9 @@ fn changing_the_layout_surround_recolors_off_sheet_adaptive_geometry() {
     h.state_mut().run("options", json!({"layoutBackground": "#000000"})).unwrap();
     let after = step_and_render(&mut h, &rs, 0);
     assert!(after.draw.lit > before.draw.lit, "the line gains white ink over the black surround");
+    h.state_mut().run("options", json!({"layoutBackground": null})).unwrap();
+    let restored = step_and_render(&mut h, &rs, 0);
+    assert!(restored.draw.lit < after.draw.lit, "the default surround restores the original ink");
 }
 
 /// Attempts at the reuse checks before the tests give up on a font set that keeps changing (see

@@ -1587,10 +1587,8 @@ mod tests {
     }
 
     /// COMPARE dims the whole view by painting the canvas colour at three quarters opacity over
-    /// it, the sheet and the grey around it included. The aids drawn over it (as on a drawing area
-    /// with no sheet) read at least as well as the colours they had before #4170 (`text_dim` and
-    /// `text_faint` of each theme), over the theme's default drawing area dimmed over the sheet
-    /// and over the grey around it.
+    /// it. On the sheet and default grey surround, the model palette reads at least as well as
+    /// the colours the aids had before #4170 (`text_dim` and `text_faint` of each theme).
     #[test]
     fn aids_over_a_dimmed_comparison_view_are_no_worse_than_the_colours_they_had() {
         let dim = |c: egui::Color32, under: egui::Color32| {

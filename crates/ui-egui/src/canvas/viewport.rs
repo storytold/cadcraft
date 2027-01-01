@@ -212,8 +212,7 @@ pub(super) fn draw_vp_content(c: &mut VpContent, gpu: bool, p: &egui::Painter, f
         c.mesh_origin = origin;
     }
     let center = xf.rect.center();
-    p.add(egui_wgpu::Callback::new_paint_callback(
-        xf.rect,
+    p.add(
         crate::gpu::CanvasCallback {
             key,
             slot: c.mesh_slot.clone(),
@@ -225,9 +224,9 @@ pub(super) fn draw_vp_content(c: &mut VpContent, gpu: bool, p: &egui::Painter, f
             dash: 0.0,
             points_per_mm: weights.points_per_mm(),
             stencil,
-            surround: bg.surround,
-        },
-    ));
+        }
+        .paint_callback(xf.rect, bg.surround),
+    );
 }
 
 /// Mask a clipped viewport's `outline` (paper units) in the stencil buffer: a triangle fan from
@@ -282,7 +281,6 @@ fn draw_vp_mask(c: &mut VpContent, p: &egui::Painter, outline: &[Vec2], xf_paper
             dash: 0.0,
             points_per_mm: 0.0,
             stencil: crate::gpu::Stencil::Mask,
-            surround: None,
         },
     ));
 }

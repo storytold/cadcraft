@@ -764,17 +764,13 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Background, sel: &[
     }
 }
 
-fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, surround: Color32, sheet: Option<cadcraft_render::Sheet>) {
+fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, aids: AidSurface, sheet: Option<cadcraft_render::Sheet>) {
     let app = &mut *frame.app;
     let ui = &mut *frame.ui;
     let painter = frame.painter;
     let t = frame.tokens;
-    let paper_for_aids = aid_paper(app, paper_rect);
-    let surround = if surround != crate::theme::SHEET_SURROUND && paper_rect.is_some() && paper_for_aids.is_none() {
-        surround.blend(compare::dimmer(&t))
-    } else {
-        surround
-    };
+    let paper_rect = aids.paper;
+    let surround = aids.surround;
     let rect = frame.rect;
     let full = frame.full;
     let tiles = frame.tiles;
@@ -867,7 +863,7 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
     {
         // A stretched grip shows its dimensions instead of the pointer boxes; a prompt asking for
         // a distance shows its one field and keeps the prompt and its options.
-        let fields = crate::grip_dyn::draw(app, painter, AidSurface { model: t.canvas, paper: paper_for_aids });
+        let fields = crate::grip_dyn::draw(app, painter, aids);
         if !fields || app.session.current_prompt().is_some_and(|p| p.distance) {
             dynamic_input(app, painter, hp, fields);
         }
@@ -938,30 +934,38 @@ fn unit_circle(xf: &Xf, base: Vec2, r: f64) -> Option<UnitArc> {
     Some(UnitArc { pts, along: radius * start.rem_euclid(TAU) })
 }
 
-/// The sheet the aids are drawn over: while a comparison is shown it dims the whole view, sheet
-/// and surround alike, so they are then drawn as on a drawing area with no sheet.
-fn aid_paper(app: &CadApp, paper_rect: Option<Rect>) -> Option<Rect> {
-    if compare::shown(app).is_some() { None } else { paper_rect }
-}
-
 /// What the drawing-area aids (grip dimension lines, the unit circle) are drawn over: the model
-/// background, or on a layout tab the sheet and its surround. [`AidSurface::paint`] draws the aids
-/// once per region with the ink of the surface that region shows.
+/// background, or on a layout tab the sheet and its surround. A custom surround includes the
+/// COMPARE wash when it was painted this frame.
 #[derive(Clone, Copy)]
 pub(crate) struct AidSurface {
-    pub model: Color32,
-    pub paper: Option<Rect>,
+    paper: Option<Rect>,
+    surround: Color32,
+    compared: bool,
 }
 
 impl AidSurface {
-    /// `draw` is called with a painter clipped to one region and the (ink, faint ink) pair for it:
-    /// once for the model background, or once for the part of the clip over the sheet and once for
-    /// each of up to four strips of it over the surround.
+    fn new(t: &Tokens, paper: Option<Rect>, compared: bool) -> Self {
+        let surround = if compared && paper.is_some() && t.layout_bg != crate::theme::SHEET_SURROUND {
+            t.layout_bg.blend(compare::dimmer(t))
+        } else {
+            t.layout_bg
+        };
+        Self { paper, surround, compared }
+    }
+
+    /// `draw` gets the (ink, faint ink) pair for each region. During COMPARE the sheet and default
+    /// surround use the model palette, and a custom surround gets ink chosen for its washed colour.
     pub fn paint(&self, painter: &egui::Painter, t: &Tokens, mut draw: impl FnMut(&egui::Painter, (Color32, Color32))) {
-        let Some(paper) = self.paper else { return draw(painter, t.aids_over(self.model)) };
+        let model = t.aids_over(t.canvas);
+        let Some(paper) = self.paper else { return draw(painter, model) };
+        if self.compared && t.layout_bg == crate::theme::SHEET_SURROUND {
+            return draw(painter, model);
+        }
+        let sheet = if self.compared { model } else { t.aids_over(t.paper) };
+        let surround = Tokens::aids_over_surround(self.surround);
         for (region, on_sheet) in Self::regions(painter.clip_rect(), paper) {
-            let ink = if on_sheet { t.aids_over(t.paper) } else { Tokens::aids_over_surround(t.layout_bg) };
-            draw(&painter.with_clip_rect(region), ink);
+            draw(&painter.with_clip_rect(region), if on_sheet { sheet } else { surround });
         }
     }
 
@@ -1872,7 +1876,7 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
         selection_look,
     );
     app.canvas.draw_ms = crate::now_ms() - t0;
-    compare::paint(app, ui.ctx(), painter, &xf_paper, rect);
+    let aids = AidSurface::new(&t, paper_rect, compare::paint(app, ui.ctx(), painter, &xf_paper, rect));
     crate::layout_mode::paint(app, painter, &xf);
     blockedit::paint(app, ui.ctx(), painter, &xf_paper, rect);
     refedit::paint(app, ui.ctx(), rect);
@@ -1950,8 +1954,7 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
         && let (Some(base), Some(r)) = (p.base, p.factor_unit)
     {
         let clip = painter.clip_rect();
-        let paper_for_aids = aid_paper(app, paper_rect);
-        AidSurface { model: t.canvas, paper: paper_for_aids }.paint(painter, &t, |p, (_, faint)| {
+        aids.paint(painter, &t, |p, (_, faint)| {
             p.extend(unit_circle_shapes(&xf, clip, base, r, Stroke::new(1.0, faint)));
         });
     }
@@ -2009,8 +2012,7 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
             hover_pos,
             raw_world,
         },
-        paper_rect,
-        surround,
+        aids,
         sheet,
     );
 }

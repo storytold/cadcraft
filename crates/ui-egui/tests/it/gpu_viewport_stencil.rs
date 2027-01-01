@@ -50,7 +50,6 @@ fn callback(list: &DisplayList, layer: usize, key: u64, stencil: Stencil) -> Can
         dash: 0.0,
         points_per_mm: 0.0,
         stencil,
-        surround: None,
     }
 }
 

@@ -481,7 +481,7 @@ pub type MeshSlot = Arc<Mutex<Option<MeshData>>>;
 
 /// Layout geometry uses its usual paper colors inside `paper` and reads the selected surround outside it.
 #[derive(Clone, Copy)]
-pub struct LayoutSurround {
+pub(crate) struct LayoutSurround {
     pub paper: egui::Rect,
     pub color: egui::Color32,
 }
@@ -510,8 +510,12 @@ pub struct CanvasCallback {
     pub points_per_mm: f32,
     /// How the draw uses the stencil buffer.
     pub stencil: Stencil,
-    /// Custom background and sheet bounds for adaptive layout colors.
-    pub surround: Option<LayoutSurround>,
+}
+
+/// The per-frame callback for geometry that adapts to a custom layout surround.
+struct LayoutCallback {
+    canvas: CanvasCallback,
+    surround: LayoutSurround,
 }
 
 /// How a [`CanvasCallback`] uses the stencil buffer ([`GpuTarget::stencil`]): a clipped
@@ -941,18 +945,25 @@ pub fn layer_uploads(rs: &egui_wgpu::RenderState, layer: usize) -> u64 {
     rs.renderer.read().callback_resources.get::<Resources>().and_then(|r| r.layers.get(layer)).map_or(0, |l| l.uploads)
 }
 
-impl egui_wgpu::CallbackTrait for CanvasCallback {
-    fn prepare(
+impl CanvasCallback {
+    pub(crate) fn paint_callback(self, rect: egui::Rect, surround: Option<LayoutSurround>) -> egui::epaint::PaintCallback {
+        match surround {
+            Some(surround) => egui_wgpu::Callback::new_paint_callback(rect, LayoutCallback { canvas: self, surround }),
+            None => egui_wgpu::Callback::new_paint_callback(rect, self),
+        }
+    }
+
+    fn prepare_with(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         screen: &egui_wgpu::ScreenDescriptor,
-        _encoder: &mut wgpu::CommandEncoder,
         resources: &mut egui_wgpu::CallbackResources,
-    ) -> Vec<wgpu::CommandBuffer> {
-        let Some(res) = resources.get_mut::<Resources>() else { return Vec::new() };
+        layout: Option<LayoutSurround>,
+    ) {
+        let Some(res) = resources.get_mut::<Resources>() else { return };
         let linear_out = res.linear_out;
-        let Some(res) = res.layers.get_mut(self.layer) else { return Vec::new() };
+        let Some(res) = res.layers.get_mut(self.layer) else { return };
         if res.key != Some(self.key) {
             let pending = self.slot.lock().ok().and_then(|mut s| s.take());
             if let Some(mut m) = pending {
@@ -975,17 +986,16 @@ impl egui_wgpu::CallbackTrait for CanvasCallback {
         let [ma, mb, mc, md, tx, ty] = self.xform;
         let d = [ma, mb, mc, md];
         let e = [tx, ty, 0.0, 0.0];
-        let (paper, surround) = self.surround.map_or(([0.0; 4], [0.0, 0.0, 0.0, -1.0]), |s| {
+        let (paper, surround) = layout.map_or(([0.0; 4], [0.0, 0.0, 0.0, -1.0]), |s| {
             let ink = crate::theme::contrasting_ink(s.color);
             let paper = [s.paper.min.x, s.paper.min.y, s.paper.max.x, s.paper.max.y].map(|v| v * ppp);
             (paper, [s.color.r(), s.color.g(), s.color.b(), ink.r()].map(|v| f32::from(v) / 255.0))
         });
         let bytes: Vec<u8> = [a, b, c, d, e, paper, surround].into_iter().flatten().flat_map(f32::to_le_bytes).collect();
         queue.write_buffer(&res.uniform, 0, &bytes);
-        Vec::new()
     }
 
-    fn paint(&self, info: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, resources: &egui_wgpu::CallbackResources) {
+    fn paint_layers(&self, info: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, resources: &egui_wgpu::CallbackResources) {
         let Some(shared) = resources.get::<Resources>() else { return };
         let Some(res) = shared.layers.get(self.layer) else { return };
         if res.key != Some(self.key) {
@@ -1030,6 +1040,42 @@ impl egui_wgpu::CallbackTrait for CanvasCallback {
             }
             from = to;
         }
+    }
+}
+
+impl egui_wgpu::CallbackTrait for CanvasCallback {
+    fn prepare(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        screen: &egui_wgpu::ScreenDescriptor,
+        _encoder: &mut wgpu::CommandEncoder,
+        resources: &mut egui_wgpu::CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        self.prepare_with(device, queue, screen, resources, None);
+        Vec::new()
+    }
+
+    fn paint(&self, info: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, resources: &egui_wgpu::CallbackResources) {
+        self.paint_layers(info, pass, resources);
+    }
+}
+
+impl egui_wgpu::CallbackTrait for LayoutCallback {
+    fn prepare(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        screen: &egui_wgpu::ScreenDescriptor,
+        _encoder: &mut wgpu::CommandEncoder,
+        resources: &mut egui_wgpu::CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        self.canvas.prepare_with(device, queue, screen, resources, Some(self.surround));
+        Vec::new()
+    }
+
+    fn paint(&self, info: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, resources: &egui_wgpu::CallbackResources) {
+        self.canvas.paint_layers(info, pass, resources);
     }
 }
 

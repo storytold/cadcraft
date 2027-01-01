@@ -85,6 +85,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     // No answer before the dialog has been drawn for this owner: whatever was confirmed was
     // confirmed at the dialog this one replaced.
     let fresh = st.shown_at == now;
+    let escape_blocked = crate::framework::editor_escape_blocked(app, ctx);
     let mut done = Done::No;
     let st_focused = st.focused;
     st.focused = true;
@@ -130,8 +131,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
                 ui.label(RichText::new(crate::tl!("Values typed at the command line work too")).small().color(t.text_dim));
             });
         });
-    // An Esc while a shortcut is being recorded is the recorder's.
-    if !crate::keys::recording(ctx) && crate::framework::escape_pressed(ctx) {
+    if !fresh && !escape_blocked && crate::framework::take_fresh_escape(ctx) {
         done = Done::Cancel;
     }
     if fresh {

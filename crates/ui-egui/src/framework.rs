@@ -219,6 +219,11 @@ pub(crate) fn overlay_open(app: &CadApp, ctx: &egui::Context) -> bool {
     crate::docking::native_input_blocked(app, ctx) || egui::Popup::is_any_open(ctx) || overlay::any_open(ctx, OpenFilter::Modal)
 }
 
+/// Whether a modal, popup or shortcut recorder gets Escape ahead of a drawing editor.
+pub(crate) fn editor_escape_blocked(app: &CadApp, ctx: &egui::Context) -> bool {
+    overlay_open(app, ctx) || app.framework_dialogs.shows_modal() || crate::keys::recording(ctx)
+}
+
 /// Whether a widget other than the drawing has the keyboard. The command line and CADCraft's shortcuts have it
 /// otherwise: with nothing focused, and while the drawing is the focused Tab stop.
 pub(crate) fn widget_has_keyboard(ctx: &egui::Context) -> bool {

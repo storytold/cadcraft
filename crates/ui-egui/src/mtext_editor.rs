@@ -154,7 +154,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     let pos = pos2(at.x.clamp(rect.left(), max_x), at.y.clamp(rect.top() + st.top, (rect.bottom() - 120.0).max(rect.top() + st.top)));
 
     // Read before the editor draws: a list closes itself on an Escape while it is drawn.
-    let popup_open = egui::Popup::is_any_open(ctx);
+    let escape_blocked = crate::framework::editor_escape_blocked(app, ctx);
     let mut done = Done::No;
     let top_start = pos.y - st.top;
     egui::Area::new(egui::Id::unique("mtext_editor_area")).order(egui::Order::Foreground).fixed_pos(pos2(pos.x, top_start)).show(ctx, |ui| {
@@ -181,7 +181,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     // Esc or Ctrl+Enter while a shortcut is being recorded is the recorder's; an Esc in an open
     // list closes the list and keeps the text.
     let recording = crate::keys::recording(ctx);
-    if !recording && !popup_open && crate::framework::escape_pressed(ctx) {
+    if !escape_blocked && crate::framework::take_fresh_escape(ctx) {
         done = Done::Cancel;
     } else if !recording && ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter)) {
         done = Done::Ok;

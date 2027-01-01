@@ -400,3 +400,39 @@ fn escape_cancels_the_drawings_command_before_it_closes_the_colors_window() {
     h.run_steps(3);
     assert!(h.query_by_label("Interface element:").is_none(), "the next one closed it");
 }
+
+#[test]
+fn escape_left_by_the_command_line_is_taken_by_the_drawing_editor_before_colors() {
+    for leader in [false, true] {
+        let mut a = app();
+        a.session.new_drawing(true);
+        a.ui.dialog = Some("options:display".into());
+        let mut h = harness(a);
+        h.get_by_label("Colors...").click();
+        h.run_steps(3);
+        let editor_open = |a: &CadApp| {
+            if leader { a.session.settings_dialog().is_some() } else { a.session.editing_mtext().is_some() }
+        };
+        let a = h.state_mut();
+        if leader {
+            a.cmdline("qleader");
+            a.cmdline("s");
+        } else {
+            a.start("mtext");
+            a.session.input(cadcraft_engine::Input::Point(cadcraft_engine::geom::Vec2::new(1.0, 1.0))).unwrap();
+            a.session.input(cadcraft_engine::Input::Point(cadcraft_engine::geom::Vec2::new(6.0, 0.0))).unwrap();
+        }
+        h.run_steps(3);
+        assert!(editor_open(h.state()));
+        h.get_by_label("Interface element:");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(!editor_open(h.state()), "Escape dismissed the drawing editor (Leader Settings: {leader})");
+        assert!(h.query_by_label("Interface element:").is_some(), "Colors stayed open (Leader Settings: {leader})");
+        if !leader {
+            h.key_press(egui::Key::Escape);
+            h.run_steps(3);
+            assert!(h.query_by_label("Interface element:").is_none(), "a separate Escape closed Colors");
+        }
+    }
+}
