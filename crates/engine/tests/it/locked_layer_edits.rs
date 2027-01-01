@@ -92,6 +92,21 @@ fn reference_updates_leave_locked_references() {
 }
 
 #[test]
+fn reference_updates_leave_locked_references_behind_the_block_editor() {
+    let (mut s, locked, free) = references();
+    run(&mut s, "battman", json!({"name": "B", "action": "edit", "tag": "T", "height": 2, "sync": false}));
+    let (before, other) = (entity(&s, locked), entity(&s, free));
+    // The drawing's model space waits behind the editor, its layers still locked.
+    run(&mut s, "bedit", json!({"name": "C"}));
+    refused(&mut s, "battman", json!({"name": "B", "action": "edit", "tag": "T", "newTag": "U"}));
+    let r = run(&mut s, "attsync", json!({"name": "B"}));
+    assert_eq!(r["locked"], 1, "{r}");
+    run(&mut s, "bclose", json!({"save": true}));
+    assert_eq!(entity(&s, locked), before);
+    assert_ne!(entity(&s, free), other);
+}
+
+#[test]
 fn battman_refuses_while_a_reference_is_locked() {
     let (mut s, locked, free) = references();
     let state = |s: &Session| (s.doc().unwrap().block("B").unwrap().clone(), entity(s, locked), entity(s, free));
@@ -150,4 +165,16 @@ fn hatchedit_leaves_locked_hatches() {
     assert_eq!(entity(&s, locked), before);
     assert_ne!(entity(&s, free), other);
     assert_eq!((&r["changed"], &r["locked"]), (&json!(1), &json!(1)), "{r}");
+}
+
+#[test]
+fn hatchedit_still_refuses_a_bad_loop_edit_on_locked_hatches() {
+    let mut s = Session::new();
+    let c = handle(&run(&mut s, "circle", json!({"center": [0, 0], "radius": 2})));
+    let h = handle(&run(&mut s, "hatch", json!({"handles": [c.hex()], "pattern": "ANSI31"})));
+    lock(&mut s, h);
+    let before = entity(&s, h);
+    // Its only loop: no hatch is left without one, locked or not.
+    assert!(s.execute("hatchedit", &json!({"handles": [h.hex()], "removeLoops": [0]})).is_err());
+    assert_eq!(entity(&s, h), before);
 }

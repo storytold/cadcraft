@@ -148,15 +148,24 @@ fn on_locked_layer(d: &cadcraft_doc::Drawing, store: &cadcraft_doc::EntityStore,
     store.get(h).and_then(|e| d.layer(&e.common.layer)).is_some_and(|l| l.locked)
 }
 
-/// The references of block `name` in model space and layouts that are on locked layers.
+/// Whether the block table entry `key` holds the drawing's model space while the Block Editor is
+/// open: its objects are drawn ones, not a definition's.
+fn is_outside(key: &str) -> bool {
+    key == crate::blockedit::OUTSIDE
+}
+
+/// The references of block `name` in model space and layouts (the drawing's model space too while
+/// the Block Editor is open) that are on locked layers.
 pub(super) fn locked_reference_count(d: &cadcraft_doc::Drawing, name: &str) -> usize {
-    let spaces = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities));
+    let outside = d.blocks.iter().filter(|(k, _)| is_outside(k)).map(|(_, b)| &b.entities);
+    let spaces = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).chain(outside);
     spaces.map(|st| references(d, st.iter(), name).into_iter().filter(|h| on_locked_layer(d, st, *h)).count()).sum()
 }
 
 /// Apply an edit to every reference of block `name` in model space, layouts and other blocks,
-/// except, unless `include_locked`, those in model space and layouts that are on locked layers.
-/// References inside other blocks are parts of a definition and follow whatever their layer.
+/// except, unless `include_locked`, those in model space and layouts (the drawing's model space too
+/// while the Block Editor is open) that are on locked layers. References inside other blocks are
+/// parts of a definition and follow whatever their layer.
 /// Returns how many references were edited and how many were left on locked layers.
 pub(super) fn update_reference_entities(
     d: &mut cadcraft_doc::Drawing,
@@ -182,7 +191,10 @@ pub(super) fn update_reference_entities(
         .iter()
         .filter(|(k, _)| k.as_str() != name)
         .filter_map(|(key, b)| {
-            let hs = references(d, b.entities.iter(), name);
+            let (left, hs): (Vec<Handle>, Vec<Handle>) = references(d, b.entities.iter(), name)
+                .into_iter()
+                .partition(|h| !include_locked && is_outside(key) && on_locked_layer(d, &b.entities, *h));
+            locked += left.len();
             (!hs.is_empty()).then(|| (key.clone(), hs))
         })
         .collect();
@@ -261,7 +273,7 @@ fn conflicts(d: &cadcraft_doc::Drawing, name: &str, defs: &[&Attrib]) -> Vec<Val
     let spaces = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities));
     spaces
         .map(|st| (st, true))
-        .chain(d.blocks.iter().filter(|(k, _)| k.as_str() != name).map(|(_, b)| (&b.entities, false)))
+        .chain(d.blocks.iter().filter(|(k, _)| k.as_str() != name).map(|(k, b)| (&b.entities, is_outside(k))))
         .flat_map(|(st, drawn)| {
             let hs = references(d, st.iter(), name).into_iter().filter(move |h| !(drawn && on_locked_layer(d, st, *h)));
             hs.filter_map(move |h| st.get(h))

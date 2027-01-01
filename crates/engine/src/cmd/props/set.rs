@@ -349,14 +349,18 @@ impl LeftOut {
 
     /// Adds `locked` (how many objects were left out) to the result `r` of a command that changed
     /// `changed` objects, and a `message` saying so when any were: after the command's own
-    /// message, when `r` has one.
+    /// message, when `r` has one, as a sentence of its own.
     pub(in crate::cmd) fn add_to(&self, r: &mut Value, changed: usize) {
         let note = self.note(changed);
         let Some(o) = r.as_object_mut() else { return };
         o.insert("locked".into(), json!(self.locked + self.outside));
         if let Some(note) = note {
-            let said = o.get("message").and_then(Value::as_str).map(str::to_string);
-            o.insert("message".into(), json!(said.into_iter().chain([note]).collect::<Vec<_>>().join(" ")));
+            let message = match o.get("message").and_then(Value::as_str).map(str::trim_end).filter(|m| !m.is_empty()) {
+                Some(said) if said.ends_with(['.', '!', '?']) => format!("{said} {note}"),
+                Some(said) => format!("{said}. {note}"),
+                None => note,
+            };
+            o.insert("message".into(), json!(message));
         }
     }
 
