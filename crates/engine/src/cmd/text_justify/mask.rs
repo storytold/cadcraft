@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use cadcraft_color::Color;
 use cadcraft_doc::{Common, Drawing, Entity, EntityKind, Handle, RawTag, Solid, Transparency, Wipeout, set_xdata_app, xdata_of};
-use cadcraft_geom::Vec2;
+use cadcraft_geom::{Bounds2, Vec2};
 use serde_json::{Value, json};
 
 use super::enclose::{TextBox, offset_factor};
@@ -30,8 +30,8 @@ pub(super) fn specs() -> [CommandSpec; 2] {
                 "{handles? (default the selection; TEXT and MTEXT of the current space), \
                  type?: \"wipeout\" (default: the background colour) | \"solid\", color? (of a solid: name, number 1-255 or \"r,g,b\"; default 8), \
                  offset? (how far the mask reaches past the text, as a factor of the text height; default 0.35)} \
-                 → {handles (the masks, in draw order), ignored, locked}. The masks come to the front of the draw order and all masked texts \
-                 above them. Mask and text are on the text's layer and in one group; a text that has a mask gets a new one in its place",
+                 → {handles (the masks, in draw order), ignored, locked}. The masks come to the front of the draw order, their texts and the \
+                 masked texts they touch above them. Mask and text are on the text's layer and in one group; a text that has a mask gets a new one in its place",
             )
             .interactive(|s| Ok(Box::new(MaskM::new(s)))),
         CommandSpec::new("textunmask", "Remove Mask Behind Text", run_unmask)
@@ -118,6 +118,19 @@ fn mask(b: &TextBox, o: &MaskOptions) -> EntityKind {
     EntityKind::Wipeout(Wipeout { boundary: c.to_vec() })
 }
 
+/// Those of the boxes `all` that touch one of `boxes`.
+fn touching(mut boxes: Vec<Bounds2>, all: impl Iterator<Item = (Handle, Bounds2)>) -> HashSet<Handle> {
+    boxes.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+    let widest = boxes.iter().map(|b| b.max.x - b.min.x).fold(0.0, f64::max);
+    all.filter(|(_, b)| {
+        // Only those that start close enough to the left of it to reach it.
+        let from = boxes.partition_point(|m| m.min.x < b.min.x - widest);
+        boxes.iter().skip(from).take_while(|m| m.min.x <= b.max.x).any(|m| m.intersects(b))
+    })
+    .map(|(h, _)| h)
+    .collect()
+}
+
 /// What TEXTMASK did.
 struct Done {
     masks: Vec<Handle>,
@@ -148,18 +161,26 @@ fn apply(s: &mut Session, hs: Vec<Handle>, o: &MaskOptions) -> Result<Done> {
     // A mask that can't be taken away would stay beside the new one.
     let stuck = |h: &Handle| had.get(h).is_some_and(|m| m.handles.iter().any(|m| !gone.contains(m)));
     let wanted: HashSet<Handle> = free.iter().copied().filter(|h| !stuck(h)).collect();
-    let mut items = Vec::new();
+    let (mut items, mut covered) = (Vec::new(), Vec::new());
     for e in d.space(&space).into_iter().flat_map(|st| st.iter()).filter(|e| wanted.contains(&e.handle) && is_text(e)) {
         let Some(b) = TextBox::of(d, s.anno_view(), e) else { continue };
-        if !corners(&b, o.offset).iter().all(|p| p.is_finite()) {
+        let reach = corners(&b, o.offset);
+        if !reach.iter().all(|p| p.is_finite()) {
             return Err(EngineError::Other("The masks would be too large.".into()));
         }
+        covered.push(Bounds2::from_points(reach));
         items.push(Item { text: e.handle, layer: e.common.layer.clone(), visible: e.common.visible, mask: mask(&b, o) });
     }
     let ignored = wanted.len() - items.len();
     if items.is_empty() {
         return Err(EngineError::Other(left_out.note(0).unwrap_or_else(|| "No text to mask.".into())));
     }
+    // The texts masked before that a new mask would hide. The others keep their place, and with it
+    // what was drawn over them since.
+    let now: HashSet<Handle> = items.iter().map(|i| i.text).collect();
+    let before = had.keys().filter(|h| !now.contains(h)).filter_map(|h| d.entity(*h));
+    let hidden =
+        touching(covered, before.filter_map(|e| TextBox::of(d, s.anno_view(), e).map(|b| (e.handle, Bounds2::from_points(corners(&b, 0.0))))));
     groups::room_for(d, items.iter().filter(|i| !had.contains_key(&i.text)).count(), "textmask")?;
 
     let d = s.doc_mut()?;
@@ -179,11 +200,9 @@ fn apply(s: &mut Session, hs: Vec<Handle>, o: &MaskOptions) -> Result<Done> {
         masks.push(h);
         pairs.push((item.text, h));
     }
-    // The texts above all the masks, also those masked before: the mask of one does not cover the
-    // one beside it.
+    // The texts above all the new masks: the mask of one does not cover the one beside it.
     if let Some(st) = d.space_mut(&space) {
-        let now: HashSet<Handle> = pairs.iter().map(|(text, _)| *text).collect();
-        let texts: Vec<Handle> = st.iter().map(|e| e.handle).filter(|h| now.contains(h) || had.contains_key(h)).collect();
+        let texts: Vec<Handle> = st.iter().map(|e| e.handle).filter(|h| now.contains(h) || hidden.contains(h)).collect();
         for h in texts {
             st.bring_to_front(h);
         }

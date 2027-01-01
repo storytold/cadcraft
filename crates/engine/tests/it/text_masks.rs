@@ -143,6 +143,27 @@ fn a_new_mask_does_not_cover_a_text_masked_before() {
 }
 
 #[test]
+fn a_new_mask_moves_only_the_masked_texts_it_touches() {
+    for locked in [true, false] {
+        let mut s = session();
+        s.execute("layer.new", &json!({"name": "NOTES"})).unwrap();
+        let (a, near, far) = (text(&mut s, 0.0, "A"), text(&mut s, 0.5, "B"), text(&mut s, 90.0, "C"));
+        change(&mut s, a, |e| e.common.layer = "NOTES".into());
+        mask(&mut s, &[a], json!({}));
+        s.execute("layer.set", &json!({"name": "NOTES", "locked": locked})).unwrap();
+        let over = made(&mut s, "wipeout", json!({"points": [[-5, -5], [5, -5], [5, 5], [-5, 5]]}));
+        let above = |s: &Session, h: Handle, other: Handle| {
+            let order = order(doc(s));
+            order.iter().position(|o| *o == h) > order.iter().position(|o| *o == other)
+        };
+        mask(&mut s, &[far], json!({}));
+        assert!(above(&s, over, a), "what was drawn over a text far away stays over it (locked: {locked})");
+        let new = mask(&mut s, &[near], json!({}))[0];
+        assert!(above(&s, a, new), "a text is not hidden by the mask of its neighbour (locked: {locked})");
+    }
+}
+
+#[test]
 fn textunmask_takes_away_the_masks_and_the_groups_made_for_them() {
     let mut s = session();
     let (a, b, c) = (text(&mut s, 0.0, "A"), text(&mut s, 20.0, "B"), text(&mut s, 40.0, "C"));
