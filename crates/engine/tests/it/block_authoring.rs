@@ -382,11 +382,29 @@ fn visibility_mask_stays_consistent_after_undo_redo() {
 
     let undone = s.execute("undo", &json!({})).unwrap();
     assert_eq!(undone["undone"].as_array().unwrap().len(), 1);
-    assert!(hidden(&s).is_empty(), "Inconsistent visibility after undo");
+    assert_eq!(hidden(&s), [r], "undo restores the partially hidden state");
+    assert_eq!(s.execute("bvstate", &json!({})).unwrap()["current"], "Hid");
 
     let redone = s.execute("redo", &json!({})).unwrap();
     assert_eq!(redone["redone"].as_array().unwrap().len(), 1);
     assert!(hidden(&s).is_empty(), "Inconsistent visibility after redo");
+    assert_eq!(s.execute("bvstate", &json!({})).unwrap()["current"], "VisibilityState0");
+}
+
+#[test]
+fn undoing_creation_restores_the_previous_visibility_state() {
+    let mut s = Session::new();
+    let (r, c, _) = boxed(&mut s);
+    s.execute("bedit", &json!({"name": "Box"})).unwrap();
+    s.execute("bparameter", &json!({"type": "visibility", "at": [0, 6]})).unwrap();
+    s.execute("bvstate", &json!({"new": "B", "visibility": "hide"})).unwrap();
+    s.execute("bvstate", &json!({"new": "C", "visibility": "show"})).unwrap();
+    s.undo().unwrap();
+    assert_eq!(hidden(&s), [h(&r), h(&c)]);
+    assert_eq!(s.execute("bvstate", &json!({})).unwrap()["current"], "B");
+    s.redo().unwrap();
+    assert!(hidden(&s).is_empty());
+    assert_eq!(s.execute("bvstate", &json!({})).unwrap()["current"], "C");
 }
 
 #[test]

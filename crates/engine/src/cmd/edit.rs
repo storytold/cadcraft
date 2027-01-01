@@ -623,7 +623,8 @@ fn run_clear(s: &mut Session, _p: &Value) -> Result<Value> {
     let mut hs = s.selection();
     hs.retain(|h| !super::curves::is_locked(s, *h));
     // The Block Editor's picked parameters and actions go too.
-    let n = super::modify::erase_with_elements(s, &hs)?;
+    let nodes = s.picked_elements();
+    let n = super::modify::erase_with_elements(s, &hs, &nodes)?;
     s.set_selection(Vec::new());
     Ok(json!({ "erased": n }))
 }

@@ -220,6 +220,9 @@ pub struct Drawing {
     /// Objects hidden for this session by ISOLATEOBJECTS / HIDEOBJECTS. Never written to a file:
     /// a drawing opens with everything shown again.
     pub hidden_objects: BTreeSet<Handle>,
+    /// Active state of a named block in the Block Editor. Travels with undo snapshots only,
+    /// never with the saved block definition or the host drawing.
+    pub block_editor_visibility: Option<String>,
     /// Model space's earlier UCSs for UCS Previous, oldest first (each layout keeps its own,
     /// [`Layout::ucs_previous`]). Part of the drawing so undo restores them with the UCS. Never
     /// written to a file.
@@ -311,6 +314,7 @@ impl Drawing {
             passed_over: Vec::new(),
             reserved_handles: BTreeSet::new(),
             hidden_objects: BTreeSet::new(),
+            block_editor_visibility: None,
             ucs_previous: Vec::new(),
             read_notes: Vec::new(),
             refedit: None,

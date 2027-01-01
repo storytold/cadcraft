@@ -108,6 +108,8 @@ impl Vis {
 
 /// Make `state` the one the editor shows and hide what it hides.
 fn show(s: &mut Session, state: Option<String>) -> Result<()> {
+    // Record the state even when two states have the same mask, or BVMODE shows everything.
+    s.doc_mut()?.block_editor_visibility.clone_from(&state);
     if let Some(be) = s.state_mut()?.block_edit.as_mut() {
         be.visibility = state;
     }

@@ -428,6 +428,7 @@ impl BlockEdit {
         d.constraints = host.constraints.clone();
         d.vports = host.vports.clone();
         d.hidden_objects = host.hidden_objects.clone();
+        d.block_editor_visibility.clone_from(&host.block_editor_visibility);
         let entities = self.block_objects(editor);
         // Saving a block definition keeps the entities it cloned, so the editor's lock state (a
         // deliberate lock or unlock there) is what the definition gets. This reports a writer that
@@ -898,15 +899,14 @@ impl crate::Session {
     /// Move the picked parameters and actions by `d` (MOVE with them picked); they stay picked.
     /// One that can't be moved yet (a kind from another file, such as a polar parameter) stays
     /// where it is and is reported, so MOVE never stops after the objects have moved.
-    pub(crate) fn move_picked_elements(&mut self, d: Vec2) -> Result<usize> {
-        let nodes = self.picked_elements();
+    pub(crate) fn move_block_elements(&mut self, nodes: &[i32], d: Vec2) -> Result<usize> {
         if nodes.is_empty() || d == Vec2::ZERO {
             return Ok(0);
         }
         let name = self.state()?.block_edit.as_ref().map(|b| b.name.clone()).unwrap_or_default();
         let mut doc = self.doc()?.clone();
         let (mut moved, mut stayed) = (0, 0);
-        for n in &nodes {
+        for n in nodes {
             // Each on a copy: a refused one leaves the others' moves alone.
             let mut trial = doc.clone();
             match cadcraft_doc::dynblock::move_element(&mut trial, &name, *n, d.to3(0.0)) {
@@ -928,14 +928,13 @@ impl crate::Session {
 
     /// Erase the picked parameters and actions (ERASE, Delete), as AutoCAD erases them: a
     /// parameter takes its actions along. Nothing is picked afterwards.
-    pub(crate) fn erase_picked_elements(&mut self) -> Result<usize> {
-        let nodes = self.picked_elements();
+    pub(crate) fn erase_block_elements(&mut self, nodes: &[i32]) -> Result<usize> {
         if nodes.is_empty() {
             return Ok(0);
         }
         let name = self.state()?.block_edit.as_ref().map(|b| b.name.clone()).unwrap_or_default();
         let mut doc = self.doc()?.clone();
-        let erased = cadcraft_doc::dynblock::erase_elements(&mut doc, &name, &nodes).map_err(EngineError::Other)?;
+        let erased = cadcraft_doc::dynblock::erase_elements(&mut doc, &name, nodes).map_err(EngineError::Other)?;
         *self.doc_mut()? = doc;
         self.pick_elements(&[], false)?;
         self.refresh_block_visibility()?;

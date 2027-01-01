@@ -306,7 +306,16 @@ fn write_table_in(d: &mut Drawing, block: &str, action: i32, columns: &[TableCol
         .and_then(|x| x.xdict)
         .and_then(|x| dict_entry(d, x, "ACAD_ENHANCEDBLOCK"))
         .ok_or("The block's evaluation graph is missing.")?;
-    let mut g = d.foreign.objects.iter().find(|o| o.handle == gh).and_then(Graph::read).ok_or("The block's evaluation graph can't be changed.")?;
+    // A table projection rebuilds every link of a sole lookup action. Other edits still
+    // require a full graph, since there could be dependencies we cannot reconstruct.
+    let compact = dedupe && m.actions.len() == 1 && m.grip_objects.is_empty();
+    let mut g = d
+        .foreign
+        .objects
+        .iter()
+        .find(|o| o.handle == gh)
+        .and_then(|o| Graph::read_nodes(o, compact))
+        .ok_or("The block's evaluation graph can't be changed.")?;
     let index = |id: i32| g.nodes.iter().find(|n| n.id == id).map(|n| n.index);
     let ai = index(action).ok_or("The lookup action is missing from the graph.")?;
     let mut edges = g.kept_edges(|e| e.from == ai || e.to == ai, Some);

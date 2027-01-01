@@ -200,12 +200,19 @@ impl Graph {
     /// The graph object `o` read back into nodes and edges, or `None` when its groups aren't
     /// laid out as a graph (it is then left alone).
     pub(super) fn read(o: &ForeignObject) -> Option<Graph> {
+        Self::read_nodes(o, false)
+    }
+
+    pub(super) fn read_nodes(o: &ForeignObject, allow_compact: bool) -> Option<Graph> {
         let at = o.tags.iter().position(|t| t.code == 100 && t.value.eq_ignore_ascii_case("AcDbEvalGraph"))?;
         let head = o.tags.get(..at)?.to_vec();
         let body = o.tags.get(at + 1..)?;
         let int = |t: Option<&RawTag>, code: i32| t.filter(|t| t.code == code).and_then(|t| t.value.trim().parse::<i32>().ok());
         let last_id = body.iter().take_while(|t| t.code == 96 || t.code == 97).filter_map(|t| t.value.trim().parse::<i32>().ok()).max().unwrap_or(0);
         let mut i = body.iter().position(|t| t.code != 96 && t.code != 97).unwrap_or(body.len());
+        // Some imported lookup tables list only node headers. Accept that form only when
+        // every header is complete and there are no partial link records or trailing edges.
+        let compact = allow_compact && body.get(i + 4).is_some_and(|t| t.code == 91);
         let (mut nodes, mut edges) = (Vec::new(), Vec::new());
         while body.get(i).is_some_and(|t| t.code == 91) {
             if nodes.len() >= MAX_NODES {
@@ -213,11 +220,11 @@ impl Graph {
             }
             let g = |k: usize| body.get(i + k);
             let handle = g(3).filter(|t| t.code == 360).and_then(|t| Handle::parse_hex(&t.value))?;
-            let links = [int(g(4), 92)?, int(g(5), 92)?, int(g(6), 92)?, int(g(7), 92)?];
+            let links = if compact { [-1; 4] } else { [int(g(4), 92)?, int(g(5), 92)?, int(g(6), 92)?, int(g(7), 92)?] };
             nodes.push(Node { index: int(g(0), 91)?, flags: int(g(1), 93)?, id: int(g(2), 95)?, handle, links });
-            i += 8;
+            i += if compact { 4 } else { 8 };
         }
-        while body.get(i).is_some_and(|t| t.code == 92) {
+        while !compact && body.get(i).is_some_and(|t| t.code == 92) {
             if edges.len() >= MAX_NODES.saturating_mul(16) {
                 return None;
             }

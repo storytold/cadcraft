@@ -95,6 +95,8 @@ pub struct State {
     /// Audit's verdict or why OK was refused (`true`: a problem).
     pub message: Option<(String, bool)>,
     dirty: bool,
+    /// Keep at most one text editor alive outside the visible rectangle.
+    focused_cell: Option<(usize, usize)>,
 }
 
 impl State {
@@ -144,6 +146,7 @@ impl State {
         let at = if column.lookup { self.columns.len() } else { self.inputs() };
         self.dirty = true;
         self.message = None;
+        self.focused_cell = None;
         self.columns.insert(at, column);
         for r in &mut self.rows {
             r.insert(at.min(r.len()), String::new());
@@ -157,6 +160,7 @@ impl State {
         }
         self.dirty = true;
         self.message = None;
+        self.focused_cell = None;
         self.columns.remove(j);
         for r in &mut self.rows {
             if j < r.len() {
@@ -411,10 +415,17 @@ fn table(ui: &mut egui::Ui, st: &mut State) {
     if let Some(r) = edits.delete_row
         && r < st.rows.len()
     {
+        st.focused_cell = None;
         st.rows.remove(r);
         st.message = None;
         st.dirty = true;
     }
+}
+
+/// Build only the visible cells and, when scrolled away, the one still receiving keystrokes.
+fn row_cells(visible: &[(usize, usize)], focus: Option<(usize, usize)>, start: usize, row: usize) -> impl Iterator<Item = (usize, usize)> {
+    let extra = focus.filter(|&(r, j)| r == row && !visible.iter().any(|&(_, col)| col == j));
+    visible.iter().copied().chain(extra.map(|(_, j)| (j - start, j)))
 }
 
 /// One side of the table: columns `cols` (with row numbers when `numbers`).
@@ -513,9 +524,13 @@ fn pane(ui: &mut egui::Ui, st: &mut State, title: &str, cols: std::ops::Range<us
             egui::Rect::from_min_size(egui::pos2(x, row_y(r)), vec2(widths.get(k).copied().unwrap_or(0.0), ROW_H)).shrink(1.0)
         };
         let blank = vec![String::new(); st.columns.len()];
-        for r in data {
+        let scope = ui.scope_id().with(("blookup-grid", st.action, numbers));
+        let focus = st.focused_cell.filter(|&(r, j)| r <= n && cols.contains(&j) && ui.ctx().memory(|m| m.has_focus(scope.with((r, j)))));
+        let extra_row = focus.map(|(r, _)| r).filter(|r| !data.contains(r));
+        for r in data.clone().chain(extra_row) {
             let mut row = st.rows.get(r).cloned().unwrap_or_else(|| blank.clone());
-            for &(k, j) in &visible {
+            let on_screen = if data.contains(&r) { visible.as_slice() } else { &[] };
+            for (k, j) in row_cells(on_screen, focus, cols.start, r) {
                 let (Some(c), Some(cell)) = (st.columns.get(j), row.get_mut(j)) else { continue };
                 let cr = cell_rect(k, r);
                 if c.states.is_empty() {
@@ -523,8 +538,10 @@ fn pane(ui: &mut egui::Ui, st: &mut State, title: &str, cols: std::ops::Range<us
                         .frame(egui::Frame::NONE)
                         .margin(vec2(8.0, 0.0))
                         .align(egui::Align2::LEFT_CENTER)
-                        .id_salt(("blookup-cell", r, j));
-                    ui.put(cr.with_min_x(cr.min.x + 6.0), edit);
+                        .id(scope.with((r, j)));
+                    if ui.put(cr.with_min_x(cr.min.x + 6.0), edit).has_focus() {
+                        st.focused_cell = Some((r, j));
+                    }
                 } else {
                     ui.scope_builder(egui::UiBuilder::new().max_rect(cr.shrink2(vec2(4.0, 1.0))), |ui| {
                         flat(ui);
@@ -575,7 +592,7 @@ fn pane(ui: &mut egui::Ui, st: &mut State, title: &str, cols: std::ops::Range<us
                 .frame(egui::Frame::NONE)
                 .margin(vec2(8.0, 0.0))
                 .align(egui::Align2::LEFT_CENTER)
-                .id_salt(("blookup-unmatched", j));
+                .id(scope.with(("blookup-unmatched", j)));
             let ur = cell_rect(k, n + 1);
             if ui.put(ur.with_min_x(ur.min.x + 6.0), edit).changed() {
                 st.message = None;
@@ -825,6 +842,16 @@ mod tests {
         dialog(&mut app, &egui::Context::default(), &mut opened);
         assert!(!opened);
         assert!(app.blookup.context.is_none());
+    }
+
+    #[test]
+    fn scrolling_keeps_only_the_focused_cell_outside_the_viewport() {
+        let visible = [(2, 12), (3, 13)];
+        let cells = |r, j| row_cells(&visible, Some((5, j)), 10, r).collect::<Vec<_>>();
+        assert_eq!(cells(5, 13), visible);
+        assert_eq!(cells(6, 18), visible);
+        assert_eq!(cells(5, 18), [(2, 12), (3, 13), (8, 18)]);
+        assert_eq!(row_cells(&[], Some((5, 18)), 10, 5).collect::<Vec<_>>(), [(8, 18)]);
     }
 
     #[test]

@@ -37,6 +37,8 @@ pub(super) struct SelectThen {
     op: Op,
     sel: SelectPhase,
     objs: Vec<Handle>,
+    /// Graph ids accepted alongside the geometry when the command started.
+    elements: Vec<i32>,
     pts: Vec<Vec2>,
     /// The base point taken as a displacement (Enter at the second point prompt), worked out when
     /// the base point was entered: typed text is a vector, anything else the point itself. Kept
@@ -79,6 +81,7 @@ impl SelectThen {
             op,
             sel: SelectPhase::default(),
             objs: Vec::new(),
+            elements: Vec::new(),
             pts: Vec::new(),
             base_displacement: None,
             reference: false,
@@ -103,8 +106,7 @@ impl SelectThen {
         // Immediate operations once selection is done.
         match self.op {
             Op::Erase => {
-                let n = erase(s, &self.objs, true)?;
-                let _ = n;
+                erase(s, &self.objs, &self.elements)?;
                 Ok(Step::Done)
             }
             Op::Explode => {
@@ -692,12 +694,15 @@ impl Interactive for SelectThen {
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
         self.sel = SelectPhase::begin(s);
         // Parameters or actions picked in the Block Editor are a selection for MOVE and ERASE.
-        if matches!(self.op, Op::Move | Op::Erase) && !s.picked_elements().is_empty() {
-            if !s.settings.pickfirst {
+        if matches!(self.op, Op::Move | Op::Erase) {
+            if s.settings.pickfirst {
+                self.elements = s.picked_elements();
+                if !self.elements.is_empty() && !self.sel.done {
+                    self.sel.picked = s.selection();
+                    self.sel.done = true;
+                }
+            } else if !s.picked_elements().is_empty() {
                 s.pick_elements(&[], false)?;
-            } else if !self.sel.done {
-                self.sel.picked = s.selection();
-                self.sel.done = true;
             }
         }
         if self.sel.done {
@@ -847,14 +852,14 @@ impl Interactive for SelectThen {
             (Op::Move, 1, Input::Point(p)) => {
                 let d = p - self.pts[0];
                 transform_entities(s, &self.objs, &Mat3::translate(d), false)?;
-                s.move_picked_elements(d)?;
+                s.move_block_elements(&self.elements, d)?;
                 s.set_selection(Vec::new());
                 Ok(Step::Done)
             }
             (Op::Move, 1, Input::Enter) => {
                 let d = self.base_displacement.unwrap_or(self.pts[0]);
                 transform_entities(s, &self.objs, &Mat3::translate(d), false)?;
-                s.move_picked_elements(d)?;
+                s.move_block_elements(&self.elements, d)?;
                 s.set_selection(Vec::new());
                 Ok(Step::Done)
             }
@@ -1038,7 +1043,7 @@ impl Interactive for DisplaceM {
             if d != Vec2::ZERO {
                 transform_entities(s, &self.inner.objs, &Mat3::translate(d), self.inner.op == Op::Copy)?;
                 if self.inner.op == Op::Move {
-                    s.move_picked_elements(d)?;
+                    s.move_block_elements(&self.inner.elements, d)?;
                 }
             }
             s.set_selection(Vec::new());

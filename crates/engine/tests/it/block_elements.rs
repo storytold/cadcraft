@@ -213,6 +213,48 @@ fn json_handles_leave_picked_elements_alone() {
     assert_eq!(*at, Vec3::new(3.0, 2.0, 0.0), "with the selection, it moves");
 }
 
+#[test]
+fn undo_does_not_select_a_replacement_at_the_same_graph_id() {
+    let (mut s, _) = authored();
+    s.pick_elements(&[9], false).unwrap();
+    s.undo().unwrap();
+    let replacement = s.execute("bparameter", &json!({"type": "point", "at": [4, 3]})).unwrap();
+    assert_eq!(replacement["node"], 9);
+    assert!(s.picked_elements().is_empty());
+}
+
+#[test]
+fn move_uses_the_graph_selection_accepted_at_the_prompt() {
+    let delta = || Input::Point(Vec2::new(1.0, 0.0));
+    for (first, second) in [(Input::Point(Vec2::ZERO), delta()), (delta(), Input::Enter), (Input::Enter, delta())] {
+        let (mut s, _) = authored();
+        s.pick_elements(&[9], false).unwrap();
+        s.script("MOVE\n").unwrap();
+        s.pick_elements(&[1], false).unwrap();
+        s.input(first).unwrap();
+        s.input(second).unwrap();
+        assert!(s.running.is_none());
+        let m = dynamic_block(s.doc().unwrap(), "Box").unwrap();
+        let ParameterKind::Point { at, .. } = &m.parameters[1].kind else { panic!() };
+        assert_eq!(*at, Vec3::new(3.0, 2.0, 0.0));
+        let ParameterKind::Linear { base, .. } = &m.parameters[0].kind else { panic!() };
+        assert_eq!(*base, Vec3::new(0.0, -1.0, 0.0));
+    }
+}
+
+#[test]
+fn erase_does_not_take_a_late_graph_pick_with_pickfirst_off() {
+    let (mut s, rect) = authored();
+    s.settings.pickfirst = false;
+    s.script("ERASE\n").unwrap();
+    s.input(Input::Pick(vec![rect])).unwrap();
+    s.pick_elements(&[9], false).unwrap();
+    s.input(Input::Enter).unwrap();
+    assert!(s.running.is_none());
+    assert!(s.doc().unwrap().entity(rect).is_none());
+    assert!(names(&s).iter().any(|n| n == "Point"));
+}
+
 /// With PICKFIRST off neither geometry nor graph picks skip the selection prompt.
 #[test]
 fn pickfirst_off_waits_for_targets_before_move_or_erase() {

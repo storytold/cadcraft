@@ -118,12 +118,12 @@ pub(crate) fn erase_kept(s: &mut Session, hs: &[Handle]) -> Result<usize> {
 }
 
 /// A single OOPS record covers the graph selection and the geometry erased with it.
-pub(crate) fn erase_with_elements(s: &mut Session, hs: &[Handle]) -> Result<usize> {
-    if s.picked_elements().is_empty() {
+pub(crate) fn erase_with_elements(s: &mut Session, hs: &[Handle], nodes: &[i32]) -> Result<usize> {
+    if nodes.is_empty() {
         return erase_kept(s, hs);
     }
     let before = s.doc()?.foreign.clone();
-    let count = s.erase_picked_elements()?;
+    let count = s.erase_block_elements(nodes)?;
     let after = s.doc()?.foreign.clone();
     let n = erase_kept(s, hs)?;
     if count > 0 {
