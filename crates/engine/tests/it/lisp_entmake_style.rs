@@ -180,6 +180,7 @@ fn entmake_style_redraws_the_dimensions_that_use_its_name() {
             })
             .unwrap();
     }
+    std::sync::Arc::make_mut(s.doc_mut().unwrap().blocks.get_mut("*D1").unwrap()).generated = false;
     s.cmdline(r#"(setq r (entmake '((0 . "STYLE") (2 . "fresh") (70 . 0))))"#).unwrap();
     assert!(!s.lisp_var("R").is_nil());
     let block = |s: &Session, handle| match &s.doc().unwrap().entity(handle).unwrap().kind {

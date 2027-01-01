@@ -37,7 +37,7 @@ fn one_of_each(s: &mut Session) -> Vec<String> {
     out.push(handle(&s.execute("dimradius", &json!({ "handle": c })).unwrap()));
     let c = circle(s, 60.0);
     out.push(handle(&s.execute("dimdiameter", &json!({ "handle": c, "at": [57, 0] })).unwrap()));
-    out.push(handle(&s.execute("dimangular", &json!({ "vertex": [0, 30], "p1": [10, 30], "p2": [0, 40], "at": [3, 33] })).unwrap()));
+    out.push(handle(&s.execute("dimangular", &json!({ "vertex": [0, 30], "p1": [10, 30], "p2": [0, 40], "at": [9, 39] })).unwrap()));
     out
 }
 
