@@ -296,7 +296,16 @@ mod native {
     fn has_own_sidecar(resolved: &Path, spelling: &Path) -> bool {
         let folder = |p: &Path| std::fs::canonicalize(p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."))).ok();
         let here = folder(spelling);
-        here.is_some() && (spelling.file_name() != resolved.file_name() || here != folder(resolved))
+        here.is_some() && !same_lock_file(resolved, spelling) && (spelling.file_name() != resolved.file_name() || here != folder(resolved))
+    }
+
+    /// Whether the lock files of `a` and `b` are one file, as when the names differ only in
+    /// letter case on a file system that ignores case. Such a copy would be the main lock itself.
+    fn same_lock_file(a: &Path, b: &Path) -> bool {
+        match (std::fs::canonicalize(lock_path(a)), std::fs::canonicalize(lock_path(b))) {
+            (Ok(x), Ok(y)) => x == y,
+            _ => false,
+        }
     }
 
     /// What this window keeps beside one spelling of a drawing's path.
@@ -350,7 +359,7 @@ mod native {
                     return true;
                 }
                 // A spelling that is a drawing of its own has its lock kept by that drawing.
-                if *state == Mirror::Ours && !open.contains_key(m.as_path()) {
+                if *state == Mirror::Ours && !open.contains_key(m.as_path()) && !same_lock_file(resolved, m) {
                     release(m, instance);
                 }
                 false
