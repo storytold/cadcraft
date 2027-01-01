@@ -532,8 +532,8 @@ fn run_delete(s: &mut Session, p: &Value) -> Result<Value> {
 /// Returns the deleted layer's name as the drawing has it.
 pub(crate) fn delete(s: &mut Session, name: &str) -> Result<String> {
     let d = s.doc()?;
-    if d.refedit.is_some() || s.state()?.block_edit.as_ref().is_some_and(|b| !b.current) {
-        return Err(bad("layer.delete", "finish REFEDIT or the Block Editor before deleting layers"));
+    if d.refedit.is_some() {
+        return Err(bad("layer.delete", "finish REFEDIT before deleting layers"));
     }
     let name = d.layer(name).or_else(|| d.layer(name.trim())).ok_or_else(|| bad("layer.delete", "unknown layer"))?.name.clone();
     if name == "0" || name.eq_ignore_ascii_case("Defpoints") || d.header.str("CLAYER", "0").eq_ignore_ascii_case(&name) {

@@ -255,18 +255,34 @@ fn grouped_edits_allow_unrelated_changes_to_a_frozen_current_layer() {
     assert!(!s.doc().unwrap().layer("B").unwrap().frozen);
 }
 
+/// The Block Editor keeps the drawing's other objects with it, so LAYMRG, LAYDEL and a delete made
+/// there reach them too: BCLOSE saving leaves nothing on a removed layer and is one undo step, and
+/// discarding leaves the drawing as it was.
 #[test]
-fn layer_transfer_and_empty_delete_refuse_named_block_editing() {
-    let mut s = drawing();
-    s.execute("bedit", &json!({"name":"Part"})).unwrap();
-    let before = s.doc().unwrap().clone();
-    let undo = s.state().unwrap().undo.len();
-    for (command, params) in [("laymrg", json!({"from":["A"],"to":"B"})), ("layer.delete", json!({"name":"C"}))] {
-        let err = s.execute(command, &params).unwrap_err();
-        assert!(err.to_string().contains("Block Editor"), "{err}");
+fn layer_merge_and_delete_in_the_block_editor_reach_the_rest_of_the_drawing() {
+    // Layer A has two lines outside the block Part and one inside it, B has one outside.
+    for (command, params, after) in
+        [("laymrg", json!({"from":["A"],"to":"B"}), (0, 4)), ("laydel", json!({"names":["A"]}), (0, 1)), ("laydel", json!({"names":["B"]}), (3, 0))]
+    {
+        for save in [true, false] {
+            let mut s = drawing();
+            let before = s.doc().unwrap().clone();
+            s.execute("bedit", &json!({"name":"Part"})).unwrap();
+            // B has no object in the edited block, but it has one outside.
+            let err = s.execute("layer.delete", &json!({"name":"B"})).unwrap_err();
+            assert!(err.to_string().contains("has objects"), "{err}");
+            s.execute("layer.delete", &json!({"name":"C"})).unwrap();
+            s.execute(command, &params).unwrap();
+            s.execute("bclose", &json!({ "save": save })).unwrap();
+            if save {
+                assert!(s.doc().unwrap().layer("C").is_none(), "{command}");
+                assert_eq!((count(&s, "A"), count(&s, "B")), after, "{command} {params}");
+                s.undo().unwrap();
+            }
+            assert_eq!(s.doc().unwrap().layers, before.layers, "{command} save {save}");
+            assert_eq!((count(&s, "A"), count(&s, "B")), (3, 1), "{command} save {save}");
+        }
     }
-    assert_eq!(s.doc().unwrap(), &before);
-    assert_eq!(s.state().unwrap().undo.len(), undo);
 }
 
 #[test]

@@ -310,7 +310,7 @@ fn section_body(app: &mut CadApp, ui: &mut egui::Ui, cap: f32) {
     }
     sync_layer_revision(&mut st, dst.revision);
     let d = &dst.doc;
-    st.allow_transfer = d.refedit.is_none() && !dst.block_edit.as_ref().is_some_and(|b| !b.current);
+    st.allow_transfer = d.refedit.is_none();
     if !st.allow_transfer {
         st.pending_delete.clear();
         st.destination.clear();
