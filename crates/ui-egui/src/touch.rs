@@ -42,7 +42,7 @@
 
 use std::collections::VecDeque;
 
-use cadcraft_doc::Space;
+use cadcraft_engine::OnScreen;
 use egui::{Event, Modifiers, PointerButton, Pos2, Rect, TouchId, TouchPhase, Vec2};
 
 /// A finger that moves no further than this (points) can still be a tap.
@@ -313,13 +313,15 @@ pub struct TouchMouse {
     /// ([`Self::classify`]).
     pens: Vec<Pen>,
     /// The drawing and space on screen, and whether they changed since the last frame.
-    drawing: Option<(u64, Space)>,
+    drawing: Option<OnScreen>,
     switched: bool,
     /// The last frame filtered got a button event of the virtual mouse's own.
     clicked: bool,
     seq: Option<Seq>,
     /// How many sequences have begun.
     begun: u64,
+    /// The sequence of two or more fingers that lifted in the frame being filtered and was no tap.
+    navigated: Option<u64>,
     /// When the last tap lifted.
     last_tap: Option<f64>,
     /// A tap's click waiting out the double-tap window: when it fires.
@@ -354,6 +356,7 @@ impl Default for TouchMouse {
             clicked: false,
             seq: None,
             begun: 0,
+            navigated: None,
             last_tap: None,
             pending: None,
             out: VecDeque::new(),
@@ -403,6 +406,12 @@ impl TouchMouse {
         self.begun
     }
 
+    /// The sequence ([`Self::sequence`]) of two or more fingers whose last lifted in this frame, if it
+    /// was no tap: the motion held back until that was known ([`Self::navigating`]) moves the view.
+    pub fn navigated(&self) -> Option<u64> {
+        self.navigated
+    }
+
     /// Whether any finger is down, on the canvas or off it.
     pub fn touching(&self) -> bool {
         self.mode != Mode::Idle
@@ -438,7 +447,7 @@ impl TouchMouse {
 
     /// Say which drawing and space is on screen, before [`Self::filter`]: what a gesture on one has
     /// still to do is not done to the next.
-    pub fn set_drawing(&mut self, drawing: Option<(u64, Space)>) {
+    pub fn set_drawing(&mut self, drawing: Option<OnScreen>) {
         self.switched |= self.drawing != drawing;
         self.drawing = drawing;
     }
@@ -446,14 +455,14 @@ impl TouchMouse {
     /// Whether this frame has a button event of the virtual mouse's own, made for another drawing or
     /// space than `shown`: a command of the same frame changed what is on screen after
     /// [`Self::filter`] ran.
-    pub fn clicked_on_another(&self, shown: &Option<(u64, Space)>) -> bool {
-        self.clicked && self.drawing != *shown
+    pub fn clicked_on_another(&self, shown: Option<&OnScreen>) -> bool {
+        self.clicked && self.drawing.as_ref() != shown
     }
 
     /// Whether the touches in progress are on `shown`, which a command may have changed since
     /// [`Self::filter`].
-    pub fn is_on(&self, shown: &Option<(u64, Space)>) -> bool {
-        self.drawing == *shown
+    pub fn is_on(&self, shown: Option<&OnScreen>) -> bool {
+        self.drawing.as_ref() == shown
     }
 
     /// Note which touches in `events` are a pen's, before [`Self::filter`]. A pen is asked about from
@@ -503,8 +512,9 @@ impl TouchMouse {
     }
 
     /// Drop all the virtual mouse has still to do; the fingers on the canvas do nothing more. A button
-    /// egui has seen go down comes up now, with the pointer gone so that it clicks nothing; true if
-    /// there was one.
+    /// egui has seen go down comes up now, and the pointer is gone; true if there was one. Egui may
+    /// count that as a click of the canvas, which drops it: the press was on another drawing
+    /// ([`crate::canvas`]'s `ownership`).
     fn abandon(&mut self, events: &mut Vec<Event>) -> bool {
         self.pending = None;
         self.right_until = None;
@@ -555,6 +565,7 @@ impl TouchMouse {
     pub fn filter(&mut self, events: &mut Vec<Event>, now: f64, canvas: Option<Rect>, target: &dyn Fn(Pos2) -> Target) {
         self.now = now;
         self.clicked = false;
+        self.navigated = None;
         let input = std::mem::take(events);
         let switched = std::mem::take(&mut self.switched);
         if canvas.is_none() {
@@ -746,6 +757,8 @@ impl TouchMouse {
                     if self.mode == Mode::Canvas {
                         if self.seq.is_some_and(|s| s.two_finger_tap(now)) {
                             self.act_at_once(Gesture::TwoFingerTap);
+                        } else if self.gesturing() {
+                            self.navigated = Some(self.begun);
                         }
                         self.ended_on_canvas = true;
                     } else if self.mode == Mode::Pass {
@@ -2056,7 +2069,7 @@ mod tests {
 
     #[test]
     fn a_tap_on_one_drawing_never_clicks_in_the_next() {
-        let space = |id| Some((id, Space::Model));
+        let space = |uid| Some(OnScreen { uid, drawing: 0, tab: cadcraft_engine::doc::Space::Model, viewport: None });
         // Still waiting, pressed, or held in a drag when the next drawing shows.
         for (case, wait) in [(0, 0.0), (1, DOUBLE_TIME + 0.1), (2, 0.4)] {
             let mut r = Rig::shown();
@@ -2078,7 +2091,7 @@ mod tests {
             r.frame(Vec::new());
             if case > 0 {
                 assert_eq!(r.buttons(), vec![(false, CENTRE)]);
-                assert_eq!(r.pointer(), None, "the release is nowhere, so it clicks nothing");
+                assert_eq!(r.pointer(), None, "the release leaves no pointer behind");
             }
             if case == 2 {
                 r.up(1, 100.0, 100.0);
@@ -2201,6 +2214,46 @@ mod tests {
         r.wait(TAP_TIME);
         assert!(r.m.navigating(), "down too long");
         assert!(!r.m.busy());
+    }
+
+    /// A slow drawing may give no frame between a finger's events: what the fingers did counts, not when
+    /// frames came. Lifts are just before each deadline, on it and just after it.
+    #[test]
+    fn a_gesture_does_the_same_with_and_without_frames_in_between() {
+        let at = Pos2::new(100.0, 100.0);
+        let around = |t: f64| [t - 0.01, t, t + 0.01];
+        let holds: Vec<f64> = [SETTLE_TIME, TAP_TIME, LONG_PRESS_TIME].into_iter().flat_map(around).collect();
+        for fingers in [1, 2] {
+            for tapped_before in [None, Some(0.05), Some(DOUBLE_TIME - 0.01), Some(DOUBLE_TIME + 0.01)] {
+                for moved in [0.0, 6.0, 40.0] {
+                    for &held in &holds {
+                        let run = |frames: bool| {
+                            let mut r = Rig::shown();
+                            let pause = |r: &mut Rig, secs: f64| {
+                                let until = r.t + secs;
+                                while frames && r.t + 0.004 < until {
+                                    r.t += 0.004;
+                                    r.frame(Vec::new());
+                                }
+                                r.t = until;
+                            };
+                            if let Some(gap) = tapped_before {
+                                r.tap(at.x, at.y);
+                                pause(&mut r, gap);
+                            }
+                            (0..fingers).for_each(|i| r.down(i, at.x + 90.0 * i as f32, at.y));
+                            (0..fingers).for_each(|i| r.mv(i, at.x + 90.0 * i as f32 + moved, at.y));
+                            pause(&mut r, held);
+                            (0..fingers).for_each(|i| r.up(i, at.x + 90.0 * i as f32 + moved, at.y));
+                            let navigated = r.m.navigated().is_some();
+                            r.wait(1.0);
+                            (r.buttons(), right(&r), r.m.crosshair(), navigated)
+                        };
+                        assert_eq!(run(true), run(false), "{fingers} fingers held {held}, moved {moved}, a tap {tapped_before:?} before");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

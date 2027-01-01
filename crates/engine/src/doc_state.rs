@@ -24,6 +24,20 @@ pub(crate) enum OpenModelView {
     Refused,
 }
 
+/// What the canvas shows for editing: two of these are equal while a point on screen means a point of
+/// the same drawing and space.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OnScreen {
+    /// The document ([`DocState::uid`]).
+    pub uid: u64,
+    /// Its own drawing (0) or an opening of the Block Editor.
+    pub drawing: u64,
+    /// The Model tab or a layout.
+    pub tab: Space,
+    /// The layout viewport whose model space is being edited (MSPACE).
+    pub viewport: Option<Handle>,
+}
+
 /// One open drawing.
 #[derive(Clone, Debug)]
 pub struct DocState {
@@ -301,6 +315,10 @@ impl DocState {
             self.space = Space::Model;
             self.mspace = None;
         }
+    }
+    /// What the canvas shows for editing.
+    pub fn on_screen(&self) -> OnScreen {
+        OnScreen { uid: self.uid, drawing: self.shown_drawing_id, tab: self.space.clone(), viewport: self.active_viewport_ref().map(|(h, _)| h) }
     }
     /// The space edits, picks and snaps act on: model space inside an active viewport.
     pub fn edit_space(&self) -> Space {

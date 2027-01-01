@@ -5,7 +5,7 @@
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::Drawing;
 use cadcraft_engine::geom::Vec2;
-use cadcraft_ui_egui::touch::{DOUBLE_TIME, LONG_PRESS_TIME, SETTLE_TIME, TouchMouse};
+use cadcraft_ui_egui::touch::{DOUBLE_TIME, LONG_PRESS_TIME, SETTLE_TIME, TAP_TIME, TouchMouse};
 use cadcraft_ui_egui::viewcube::Layout;
 use cadcraft_ui_egui::{CadApp, Services};
 use egui::{Event, Modifiers, PointerButton, Pos2, TouchDeviceId, TouchId, TouchPhase, vec2};
@@ -598,25 +598,45 @@ fn a_mouse_click_whose_frame_changes_the_drawing_still_counts() {
 
 #[test]
 fn two_fingers_that_move_rest_and_lift_lose_none_of_their_motion() {
-    let mut t = Touches::new(true);
-    let at = t.screen_of(Vec2::new(50.0, 50.0));
-    t.tap(at);
-    let world = t.canvas_point(at);
-    let (a, b, by) = (at - vec2(50.0, 0.0), at + vec2(50.0, 0.0), vec2(8.0, 0.0));
-    t.frame(vec![touch(1, TouchPhase::Start, a), touch(2, TouchPhase::Start, b)]);
-    t.frame(vec![touch(1, TouchPhase::Move, a + by), touch(2, TouchPhase::Move, b + by)]);
-    // With no input, frames come only as long as they are asked for.
-    let mut frames = 0;
-    while t.h.state().touch.busy() {
-        t.frame(Vec::new());
-        frames += 1;
-        assert!(frames < 60, "resting fingers do not ask for frames for ever");
+    // With a frame when they are no tap any more, or none between the motion and the lift: of both
+    // at once, or of one while they may still be a tap and then of the other.
+    for lift in ["after a frame", "both late", "one late"] {
+        let mut t = Touches::new(true);
+        let at = t.screen_of(Vec2::new(50.0, 50.0));
+        t.tap(at);
+        let world = t.canvas_point(at);
+        let (a, b, by) = (at - vec2(50.0, 0.0), at + vec2(50.0, 0.0), vec2(8.0, 0.0));
+        t.frame(vec![touch(1, TouchPhase::Start, a), touch(2, TouchPhase::Start, b)]);
+        t.frame(vec![touch(1, TouchPhase::Move, a + by), touch(2, TouchPhase::Move, b + by)]);
+        let ends = [touch(1, TouchPhase::End, a + by), touch(2, TouchPhase::End, b + by)];
+        match lift {
+            "after a frame" => {
+                // With no input, frames come only as long as they are asked for.
+                let mut frames = 0;
+                while t.h.state().touch.busy() {
+                    t.frame(Vec::new());
+                    frames += 1;
+                    assert!(frames < 60, "resting fingers do not ask for frames for ever");
+                }
+                assert!((t.screen_of(world) - (at + by)).length() < 0.5, "before they lift");
+                t.frame(ends.to_vec());
+            }
+            "both late" => {
+                t.now += TAP_TIME;
+                t.frame(ends.to_vec());
+            }
+            _ => {
+                t.frame(ends[..1].to_vec());
+                assert!((t.screen_of(world) - at).length() < 0.5, "still a tap if the other lifts now");
+                t.now += TAP_TIME;
+                t.frame(ends[1..].to_vec());
+            }
+        }
+        t.wait(0.5);
+        let moved = t.screen_of(world);
+        assert!((moved - (at + by)).length() < 0.5, "{lift}: {at:?} to {moved:?}");
+        assert!(!t.menu_open() && t.running().is_none(), "{lift}: no right-click");
     }
-    t.now += 0.2;
-    t.frame(vec![touch(1, TouchPhase::End, a + by), touch(2, TouchPhase::End, b + by)]);
-    t.wait(0.5);
-    let moved = t.screen_of(world);
-    assert!((moved - (at + by)).length() < 0.5, "{at:?} to {moved:?}");
 }
 
 #[test]
@@ -672,20 +692,30 @@ fn a_long_press_whose_release_changes_the_drawing_opens_no_menu_in_the_next_one(
 
 #[test]
 fn a_pan_whose_frame_changes_the_drawing_leaves_the_next_one_where_it_is() {
-    let mut t = two_drawings();
-    t.frame(next_drawing());
-    let second = t.view();
-    t.frame(next_drawing());
-    assert_eq!(t.h.state().session.active, 0);
-    let (a, b) = (t.screen_of(Vec2::new(40.0, 50.0)), t.screen_of(Vec2::new(60.0, 50.0)));
-    t.frame(vec![touch(1, TouchPhase::Start, a), touch(2, TouchPhase::Start, b)]);
-    t.wait(SETTLE_TIME);
-    let by = vec2(60.0, 0.0);
-    let moves = vec![touch(1, TouchPhase::Move, a + by), touch(2, TouchPhase::Move, b + by)];
-    t.frame([next_drawing(), moves].concat());
-    assert_eq!(t.h.state().session.active, 1);
-    t.wait(0.2);
-    assert_eq!(t.view(), second);
+    // The fingers move in that frame, or lift in it with their motion still held back.
+    for lifts in [false, true] {
+        let mut t = two_drawings();
+        t.frame(next_drawing());
+        let second = t.view();
+        t.frame(next_drawing());
+        assert_eq!(t.h.state().session.active, 0);
+        let (a, b) = (t.screen_of(Vec2::new(40.0, 50.0)), t.screen_of(Vec2::new(60.0, 50.0)));
+        // With the crosshair on screen, two fingers may be a tap.
+        t.tap(a);
+        t.frame(vec![touch(1, TouchPhase::Start, a), touch(2, TouchPhase::Start, b)]);
+        let by = vec2(if lifts { 8.0 } else { 60.0 }, 0.0);
+        let both = |phase| vec![touch(1, phase, a + by), touch(2, phase, b + by)];
+        if lifts {
+            t.frame(both(TouchPhase::Move));
+            t.now += TAP_TIME;
+        } else {
+            t.wait(SETTLE_TIME);
+        }
+        t.frame([next_drawing(), both(if lifts { TouchPhase::End } else { TouchPhase::Move })].concat());
+        assert_eq!(t.h.state().session.active, 1);
+        t.wait(0.2);
+        assert_eq!(t.view(), second, "lifts: {lifts}");
+    }
 }
 
 #[test]
@@ -710,4 +740,50 @@ fn a_tap_beside_a_palette_opened_from_its_icon_picks_and_leaves_it_open() {
     t.web_tap(at);
     assert_eq!(t.h.state().session.selection().len(), 1);
     assert_eq!(palettes(&t), 1, "the palette stays open");
+}
+
+#[test]
+fn a_shift_drag_that_begins_in_the_frame_the_drawing_changes_zooms_the_new_one() {
+    let mut t = two_drawings();
+    let (a, b) = (t.screen_of(Vec2::new(30.0, 30.0)), t.screen_of(Vec2::new(60.0, 60.0)));
+    let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::SHIFT };
+    t.frame(vec![Event::PointerMoved(a)]);
+    t.frame([next_drawing(), vec![Event::ModifiersChanged(Modifiers::SHIFT), button(a, true)]].concat());
+    assert_eq!(t.h.state().session.active, 1);
+    let view = t.view();
+    for i in 1..=4 {
+        t.frame(vec![Event::PointerMoved(a + (b - a) * (i as f32 / 4.0))]);
+    }
+    t.frame(vec![button(b, false)]);
+    t.wait(0.2);
+    assert!(t.view().height < view.height, "zoomed to the window");
+}
+
+/// A finger on an arm opens the coordinate system menu with the crosshair far away, in a turned view
+/// too; between the arms it is the drawing's.
+#[test]
+fn a_finger_on_the_ucs_icon_opens_its_menu_with_no_hover_before_it() {
+    for twist in [0.0, 0.5, std::f64::consts::FRAC_PI_4] {
+        let mut t = Touches::new(true);
+        t.set_twist(twist);
+        t.h.run_steps(2);
+        let app = t.h.state();
+        let (rect, xf) = (app.canvas.rect.unwrap(), app.canvas.xf.unwrap());
+        let place = cadcraft_ui_egui::viewcube::IconPlace::of(app, rect, twist, |p| xf.to_screen(p));
+        t.web_tap(t.screen_of(Vec2::new(60.0, 60.0)));
+        let crosshair = t.crosshair();
+        for arm in [place.x, place.y] {
+            for along in [3.0, 30.0, 55.0] {
+                t.web_tap(place.origin + arm * along);
+                assert!(t.menu_open(), "twist {twist}, {along} along {arm:?}");
+                assert!(t.h.state().session.pending_window.is_none());
+                assert_eq!(t.crosshair(), crosshair);
+                t.web_tap(t.screen_of(Vec2::new(60.0, 60.0)));
+                assert!(!t.menu_open(), "a tap on the drawing closes it");
+            }
+        }
+        t.web_tap(place.origin + (place.x + place.y) * 30.0);
+        assert!(!t.menu_open());
+        assert!(t.h.state().session.pending_window.is_some(), "twist {twist}: between the arms the tap clicks at the crosshair");
+    }
 }

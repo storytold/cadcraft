@@ -114,6 +114,7 @@ mod toolsets_gear;
 mod toolsets_parametric;
 mod touch_canvas_input;
 mod touch_canvas_menus;
+mod touch_canvas_switch;
 mod trackpad_scroll;
 mod typed_open;
 mod typed_window_rubber_band;
