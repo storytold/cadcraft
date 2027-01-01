@@ -33,7 +33,7 @@ pub(super) fn spec() -> crate::CommandSpec {
 }
 
 /// The picture `p` carries, checked: base64 text of a PNG file that decodes.
-fn picture(p: &Value) -> Result<Raster> {
+pub(crate) fn picture(p: &Value) -> Result<Raster> {
     let text = str_param(p, "data").ok_or_else(|| bad(ID, "`data` is required: the PNG file as base64"))?;
     if u64::try_from(text.len()).unwrap_or(u64::MAX) > MAX_IMAGE_TEXT {
         return Err(bad(ID, format!("`data` is larger than {} MB", MAX_IMAGE_BYTES >> 20)));

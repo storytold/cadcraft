@@ -151,7 +151,9 @@ pub fn paste_formats(s: &Session, text: Option<&str>, picture: bool) -> Vec<Past
 
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
     if bool_or(p, "list", false) {
-        let formats = paste_formats(s, str_param(p, "text"), str_param(p, "data").is_some());
+        // A picture counts when PASTEIMAGE would take it.
+        let picture = str_param(p, "data").is_some() && super::image::picture(p).is_ok();
+        let formats = paste_formats(s, str_param(p, "text"), picture);
         return Ok(json!({ "formats": formats.iter().map(|f| f.id()).collect::<Vec<_>>() }));
     }
     let names = || PasteAs::ALL.map(PasteAs::id).join(", ");

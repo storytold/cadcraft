@@ -15,6 +15,8 @@ pub(crate) mod adjust;
 mod paste;
 mod world;
 
+pub(super) use paste::picture;
+
 use super::blocks::xref::load::Outcome;
 use super::file::base64_decode;
 use super::helpers::lwpoly;

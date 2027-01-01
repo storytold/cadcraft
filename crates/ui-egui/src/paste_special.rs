@@ -36,6 +36,9 @@ pub(crate) struct State {
     focus: bool,
     /// Cancel had the keyboard in the last frame: Enter is then its own.
     on_cancel: bool,
+    /// Opened in this very frame by the command that an Enter may just have submitted: that Enter is
+    /// not the window's. Cleared by the first frame the window is shown in.
+    fresh: bool,
 }
 
 /// Chosen from a menu, by its shortcut, or typed: the system clipboard is read first. JSON calls
@@ -47,6 +50,10 @@ pub(crate) fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result
     }
     if !crate::clipboard::defer(app, COMMAND, None) {
         open(app, String::new(), None, false);
+        // The Enter that submitted the command (typed, or to repeat it) is still in this frame's input.
+        if let Some(state) = &mut app.paste_special {
+            state.fresh = true;
+        }
     }
     Some(Ok(Value::Null))
 }
@@ -75,7 +82,7 @@ pub(crate) fn open(app: &mut CadApp, text: String, picture: Option<Result<egui::
         .collect();
     let chosen = rows.iter().position(|r| objects && r.kind == PasteAs::Objects).unwrap_or(0);
     let serial = app.session.clipboard_source.as_ref().map(|c| c.serial);
-    app.paste_special = Some(State { uid, text, picture, serial, rows, chosen, notes, focus: true, on_cancel: false });
+    app.paste_special = Some(State { uid, text, picture, serial, rows, chosen, notes, focus: true, on_cancel: false, fresh: false });
 }
 
 fn label(kind: PasteAs) -> &'static str {
@@ -130,14 +137,24 @@ pub(crate) fn prompt(app: &mut CadApp, ctx: &egui::Context) {
         return;
     }
     let mut action = None;
-    // Enter accepts from any row, so it must not press the row first.
-    let enter = !state.rows.is_empty() && !state.on_cancel && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+    // Enter accepts from any row, so it must not press the row first. Cancel has its own Enter.
+    let took = !state.rows.is_empty() && !state.on_cancel && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+    // The Enter that opened the window (on a build that cannot read the clipboard first) was for the command line.
+    let enter = took && !state.fresh;
+    state.fresh = false;
     crate::modal::instant(ctx, egui::Id::unique("cc_paste_special")).show(ctx, |ui| {
         ui.set_width(420.0);
         ui.label(RichText::new(crate::tl!("Paste Special")).strong());
         ui.add_space(4.0);
         if state.rows.is_empty() {
-            ui.label(crate::tl!("There is nothing on the clipboard to paste into the drawing."));
+            let none = if crate::clipboard::ON_DEMAND {
+                crate::tl!("There is nothing on the clipboard to paste into the drawing.")
+            } else {
+                // The page can't read the system clipboard: what is there is not known.
+                crate::tl!("Only objects copied in this window can be chosen here. Use Ctrl+V to paste text and pictures from the clipboard.")
+            };
+            let r = ui.label(none);
+            ui.ctx().accesskit_node_builder(r.id, |node| node.set_live(egui::accesskit::Live::Polite));
         } else {
             ui.label(crate::tl!("Paste the clipboard as:"));
             ui.add_space(4.0);
@@ -166,8 +183,10 @@ pub(crate) fn prompt(app: &mut CadApp, ctx: &egui::Context) {
                 action = Some(Action::Cancel);
             }
         });
+        // Where the keyboard is now: a Tab key in the same frame may have moved it to Cancel, which `on_cancel`
+        // (from the layout above) knows and the last frame did not.
         if enter {
-            action = Some(Action::Paste);
+            action = Some(if state.on_cancel { Action::Cancel } else { Action::Paste });
         }
         if crate::framework::escape_pressed(ui.ctx()) {
             action = Some(Action::Cancel);

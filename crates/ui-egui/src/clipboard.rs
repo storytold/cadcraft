@@ -488,7 +488,7 @@ const ANSWER_FRAMES: u64 = 2;
 
 /// Whether this build can ask the window for the system clipboard on demand. The web build gets
 /// a `Paste` only from the browser's own paste gesture, so it keeps pasting what the window holds.
-const ON_DEMAND: bool = cfg!(not(target_arch = "wasm32"));
+pub(crate) const ON_DEMAND: bool = cfg!(not(target_arch = "wasm32"));
 
 /// A paste command asked for outside the keyboard, held until the system clipboard has been read.
 struct Pending {

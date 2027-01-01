@@ -58,6 +58,7 @@ fn single_line_texts_go_down_from_the_point_and_an_empty_line_keeps_its_place() 
 
 #[test]
 fn the_formats_are_those_the_clipboard_has_the_usual_one_first() {
+    let data = base64_encode(&png());
     let mut s = Session::new();
     let list = |s: &mut Session, p: Value| {
         let mut p = p;
@@ -66,11 +67,16 @@ fn the_formats_are_those_the_clipboard_has_the_usual_one_first() {
         r["formats"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect::<Vec<_>>()
     };
     assert!(list(&mut s, json!({})).is_empty());
-    assert_eq!(list(&mut s, json!({ "text": "a\tb", "data": "x" })), ["table", "mtext", "text", "image"]);
+    assert_eq!(list(&mut s, json!({ "text": "a\tb", "data": data })), ["table", "mtext", "text", "image"]);
     assert_eq!(list(&mut s, json!({ "text": "a note" })), ["mtext", "text"]);
-    assert_eq!(list(&mut s, json!({ "text": "a note", "data": "x" }))[0], "mtext");
-    assert_eq!(list(&mut s, json!({ "text": "one\ntwo", "data": "x" }))[0], "image", "as Ctrl+V does");
+    assert_eq!(list(&mut s, json!({ "text": "a note", "data": data }))[0], "mtext");
+    assert_eq!(list(&mut s, json!({ "text": "one\ntwo", "data": data }))[0], "image", "as Ctrl+V does");
     assert!(list(&mut s, json!({ "text": " \r\n\t" })).is_empty());
+    // A picture that PASTEIMAGE would refuse is not listed.
+    for bad in ["", "x", "bm90IGEgcG5n"] {
+        assert_eq!(list(&mut s, json!({ "text": "a note", "data": bad })), ["mtext", "text"], "{bad:?}");
+    }
+    assert!(list(&mut s, json!({ "data": "" })).is_empty());
     assert_eq!(s.state().unwrap().undo.len(), 0, "asking leaves no undo step");
 
     let mut s = copied();

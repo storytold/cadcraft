@@ -138,6 +138,31 @@ fn enter_as_the_window_opens_does_not_run_what_is_typed_on_the_command_line() {
     h.run_steps(3);
     assert_ne!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("circle"));
     assert!(!h.state().session.log.iter().any(|l| l.contains("CIRCLE")), "{:?}", h.state().session.log);
+    // The window took the Enter: it is closed and the first choice asks for its point.
+    assert!(h.query_by_label("Paste Special").is_none());
+    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("pastespec"));
+    h.state_mut().session.input(Input::Point(Vec2::new(5.0, 5.0))).unwrap();
+    assert!(matches!(made(&h).as_slice(), [EntityKind::MText(_)]), "{:?}", made(&h));
+}
+
+/// Enter that comes with the Tab key that moves the keyboard from OK to Cancel is Cancel's.
+#[test]
+fn enter_in_the_batch_of_a_tab_key_belongs_to_where_the_keyboard_goes() {
+    let mut h = harness();
+    open(&mut h, Event::Paste("a\tb".into()));
+    // Three choices, then OK.
+    for _ in 0..3 {
+        h.key_press(Key::Tab);
+        h.run_steps(2);
+    }
+    assert!(h.get_by_label("OK").accesskit_node().is_focused());
+    h.input_mut().events.extend([press(Key::Tab), press(Key::Enter)]);
+    h.step();
+    h.run_steps(2);
+    assert!(h.query_by_label("Paste Special").is_none());
+    let running = h.state().session.running.as_ref().map(|r| r.id.clone());
+    assert!(running.is_none(), "{running:?}");
+    assert!(made(&h).is_empty());
 }
 
 /// Another window's objects can come with a picture of them.
