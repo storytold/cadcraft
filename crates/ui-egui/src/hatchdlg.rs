@@ -565,6 +565,8 @@ pub fn resume(app: &mut CadApp) {
             && let Ok(d) = app.session.doc()
             && let Some((from, h)) = p.handles.first().and_then(|h| Some((*h, hatch_at(d, *h)?)))
         {
+            // The picked hatch may have brought its pattern in while the dialog was open.
+            st.choices = cadcraft_engine::pattern_choices_in(d);
             inherit_from(&mut st, from, h);
         }
     } else if mode == PickMode::Hatch {

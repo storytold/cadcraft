@@ -245,6 +245,18 @@ fn inherit_properties_refuses_a_source_changed_since_the_pick() {
     assert_eq!(pattern(&app), "ANSI37");
 }
 
+/// A pattern that came into the drawing while the dialog was open can be inherited too.
+#[test]
+fn inherit_properties_takes_a_pattern_added_since_the_dialog_opened() {
+    let (mut app, _) = app_with_rect();
+    let target = hatch_in_rect(&mut app, 20.0, json!({ "pattern": "ANSI32" }));
+    app.session.set_selection(vec![target]);
+    open_edit(&mut app);
+    let source = hatch_in_rect(&mut app, 40.0, json!({ "pattern": "INHERITLATE", "patternText": "*INHERITLATE\n0,0,0,0,2\n" }));
+    inherit_and_ok(&mut app, source);
+    assert_eq!(hatch_at(app.session.doc().unwrap(), target).unwrap().pattern, "INHERITLATE");
+}
+
 #[test]
 fn a_cancelled_inherit_pick_brings_the_dialog_back_unchanged() {
     use egui_kittest::{Harness, kittest::Queryable};
