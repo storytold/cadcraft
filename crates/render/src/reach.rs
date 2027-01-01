@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use cadcraft_doc::{BlockBoundsCache, Drawing, Entity, EntityKind, Insert};
 
+use super::text_entity::text_ink_box;
 use super::{Bounds2, Cull, blocks, dim_draw, point};
 
 /// Measures where objects of `d` draw, keeping what it finds of each block definition. Use one
@@ -62,23 +63,31 @@ impl<'d> Reach<'d> {
                 if let Some(blk) = dm.block.as_ref().and_then(|n| d.block(n)) {
                     let parts = self.dimension_block(blk, depth)?;
                     let off = dm.insertion_point.xy();
-                    // DIMTFILL: a background around each text of the block, by the gap of the style. It
-                    // turns with the text, so a corner can be the gap's diagonal away.
-                    let gap = if style.text_fill == 0 { 0.0 } else { style.text_gap.abs() * style.effective_scale(d.header.f64("DIMSCALE", 1.0)) };
-                    return Some(own.union(&Bounds2 { min: parts.min + off, max: parts.max + off }.expand(gap * std::f64::consts::SQRT_2)));
+                    let b = own.union(&Bounds2 { min: parts.min + off, max: parts.max + off });
+                    if style.text_fill == 0 {
+                        return Some(b);
+                    }
+                    // DIMTFILL: a background around each text of the block, as wide as an MTEXT's column.
+                    let gap = style.text_gap.abs() * style.effective_scale(d.header.f64("DIMSCALE", 1.0));
+                    let corners = blk.entities.iter().filter_map(|be| dim_draw::block_text_box(d, be, gap)).flatten();
+                    return Some(b.union(&Bounds2::from_points(corners.map(|p| p + off).filter(|p| p.is_finite()))));
                 }
                 if style.linear_factor < 0.0
                     || [&style.dim_linetype, &style.ext_linetype1, &style.ext_linetype2].into_iter().any(|n| self.decorated_name(n))
                 {
                     return None;
                 }
-                Some(own.union(&dim_draw::drawn_past_box(d, e, &style)))
+                Some(own.union(&dim_draw::drawn_from_definition(d, dm, &style)))
             }
             EntityKind::Leader(_) | EntityKind::Tolerance(_) => (!annotative || depth == 0).then(|| Cull::drawn_box(d, e)).flatten(),
-            // The document gives a line of text the room of its widest letters.
-            EntityKind::Text(_) | EntityKind::Polyline3d(_) => Some(own(&mut self.boxes)),
+            EntityKind::Text(_) if annotative && depth == 0 => Cull::drawn_box(d, e),
+            EntityKind::Text(t) if e.common.matches_layout_orientation() => Some(line_of_text(d, &cadcraft_doc::Text { rotation: 0.0, ..t.clone() })),
+            EntityKind::Text(t) => Some(line_of_text(d, t)),
+            EntityKind::Polyline3d(_) => Some(own(&mut self.boxes)),
             // As shown while it is edited: a reference draws the value of a constant one instead.
-            EntityKind::AttDef(a) => (!a.constant).then(|| own(&mut self.boxes)),
+            EntityKind::AttDef(a) => {
+                (!a.constant && !annotative).then(|| line_of_text(d, &cadcraft_doc::Text { value: a.tag.clone(), ..a.text.clone() }))
+            }
             // A sized figure (PDMODE) reaches around the point, by the view's height.
             EntityKind::Point(_) => (!point::sized(d.header.i64("PDMODE", 0))).then(|| own(&mut self.boxes)),
             EntityKind::Insert(_) if annotative && depth == 0 => match d.anno_draw(e) {
@@ -108,17 +117,21 @@ impl<'d> Reach<'d> {
         }
         // Its attributes, the frame of its clip, and its block as the document measures it.
         let own = cadcraft_doc::entity_bounds_cached(d, e, depth, &mut self.boxes);
-        let Some(blk) = d.block(&ins.block) else { return Some(own) };
+        let blk = d.block(&ins.block)?;
         // The path that stands for a missing external reference has no box.
         if blocks::missing_xref_path(blk).is_some() {
             return None;
         }
         let inner = self.contents(blk, depth)?;
         let m = ins.transform(blk.base.xy());
-        if inner.is_empty() || cuts(ins, &m) {
+        if cuts(ins, &m) {
             return Some(own);
         }
-        let one = Bounds2::from_points(inner.corners().map(|c| m.apply(c)));
+        let block = if inner.is_empty() { inner } else { Bounds2::from_points(inner.corners().map(|c| m.apply(c))) };
+        let one = ins.attribs.iter().filter(|a| !a.invisible).fold(block, |b, a| b.union(&line_of_text(d, &a.text)));
+        if one.is_empty() {
+            return Some(own);
+        }
         // The four corner copies of an array hold the others.
         let (rows, cols) = ins.array_size();
         let (last_row, last_col) = (rows.saturating_sub(1), cols.saturating_sub(1));
@@ -142,8 +155,9 @@ impl<'d> Reach<'d> {
             let part = match &be.kind {
                 _ if self.hidden(be) => Bounds2::EMPTY,
                 EntityKind::MText(t) if t.contents.contains("\\p") || t.background.is_some() || t.columns.is_some() => Cull::drawn_text_box(d, be)?,
+                EntityKind::MText(_) => roomy(cadcraft_doc::entity_bounds_cached(d, be, depth + 1, &mut self.boxes)),
                 // Its points are the definition points, dots whatever PDMODE is.
-                EntityKind::MText(_) | EntityKind::Point(_) => cadcraft_doc::entity_bounds_cached(d, be, depth + 1, &mut self.boxes),
+                EntityKind::Point(_) => cadcraft_doc::entity_bounds_cached(d, be, depth + 1, &mut self.boxes),
                 _ => self.drawn(be, depth + 1)?,
             };
             Some(b.union(&part))
@@ -186,6 +200,24 @@ impl<'d> Reach<'d> {
         let by_layer = e.common.linetype.eq_ignore_ascii_case("bylayer") || matches!(e.kind, EntityKind::Insert(_) | EntityKind::Unknown(_));
         named(&e.common.linetype) || (by_layer && self.d.layer(&e.common.layer).is_some_and(|l| named(&l.linetype)))
     }
+}
+
+/// The document's box `b` of a text is for the widest letters of the built-in font. As much room again
+/// on every side is for those of any other.
+fn roomy(b: Bounds2) -> Bounds2 {
+    if b.is_empty() { b } else { b.expand(b.width().max(b.height())) }
+}
+
+/// The box of what a TEXT, or an attribute, draws. Its letters are measured only where the document's
+/// box says little of them: stretched between two points, oblique or vertical. To measure each of
+/// thousands of texts takes as long as to draw them.
+fn line_of_text(d: &Drawing, t: &cadcraft_doc::Text) -> Bounds2 {
+    use cadcraft_doc::HAlign;
+    let vertical = || d.text_style(&t.style).is_some_and(|s| s.vertical);
+    if t.oblique != 0.0 || matches!(t.halign, HAlign::Aligned | HAlign::Fit) || vertical() {
+        return text_ink_box(d, t);
+    }
+    roomy(cadcraft_doc::entity_bounds(d, &Entity::new(cadcraft_doc::Handle(0), EntityKind::Text(t.clone())), 0))
 }
 
 /// Whether the clip of `ins`, placed by `m`, leaves only what is inside its boundary, which the
