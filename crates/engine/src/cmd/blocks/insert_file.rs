@@ -55,14 +55,15 @@ impl FileRef {
 
 /// The file `t` names at the block name prompt: `name=path` (`name=` alone: the file `name`), or a
 /// path (it has a folder separator or a .dwg/.dxf extension) that isn't the name of a block.
-pub(super) fn file_ref(s: &Session, t: &str) -> Option<FileRef> {
+/// Only an `=` outside double quotes starts a redefinition.
+pub(super) fn file_ref(s: &Session, t: &str, allow_explicit: bool) -> Option<FileRef> {
     let t = t.trim();
     // A block of this drawing is that block, whatever its name looks like: a name read from a file
     // must not pass for `name=path` and make INSERT read another file (CWE-74).
     if s.doc().is_ok_and(|d| d.block(t).is_some()) {
         return None;
     }
-    if let Some((name, path)) = t.split_once('=') {
+    if allow_explicit && let Some((name, path)) = t.split_once('=') {
         let name = name.trim();
         let path = if path.trim().is_empty() { name } else { path.trim() };
         return (!name.is_empty()).then(|| FileRef { name: name.to_string(), path: path.to_string(), explicit: true });
@@ -475,12 +476,14 @@ mod tests {
         assert_eq!(stem("/parts/nut.v2.DWG"), "nut.v2");
         assert_eq!(stem("washer"), "washer");
         let s = Session::new();
-        let f = file_ref(&s, "M8=parts/bolt.dwg").unwrap();
+        let f = file_ref(&s, "M8=parts/bolt.dwg", true).unwrap();
         assert_eq!((f.name.as_str(), f.path.as_str(), f.explicit), ("M8", "parts/bolt.dwg", true));
-        let f = file_ref(&s, "bolt=").unwrap();
+        let f = file_ref(&s, "bolt=", true).unwrap();
         assert_eq!((f.name.as_str(), f.path.as_str()), ("bolt", "bolt"));
-        assert_eq!(file_ref(&s, "C:\\parts\\bolt.dxf").map(|f| f.name), Some("bolt".into()));
-        assert!(file_ref(&s, "BOLT").is_none());
+        assert_eq!(file_ref(&s, "C:\\parts\\bolt.dxf", true).map(|f| f.name), Some("bolt".into()));
+        assert!(file_ref(&s, "BOLT", true).is_none());
+        let f = file_ref(&s, "dir=foo/part one.dwg", false).unwrap();
+        assert_eq!((f.name.as_str(), f.path.as_str(), f.explicit), ("part one", "dir=foo/part one.dwg", false));
     }
 
     /// A block holding very many references still reaches every block it needs.

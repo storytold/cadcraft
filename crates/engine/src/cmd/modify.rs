@@ -21,6 +21,7 @@ mod explode;
 mod extrim;
 mod fillet;
 mod mirror_attribs;
+pub(super) use mirror_attribs::has_mirror_shift;
 mod mirror_text;
 mod offset;
 mod oops;

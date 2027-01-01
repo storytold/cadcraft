@@ -219,6 +219,7 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
             if let (Some(part), Some((region, inverted))) = (part, &clip) {
                 b.list.expanded = part.list.expanded;
                 b.list.truncated |= part.list.truncated;
+                b.list.left_out |= part.list.left_out;
                 b.list.undashed = b.list.undashed.saturating_add(part.list.undashed);
                 let limits = b.limits();
                 if !append_clipped_keep(&mut b.list, &part.list, &if *inverted { Clip::Outside(region) } else { Clip::Poly(region) }, limits) {
@@ -259,7 +260,7 @@ fn attribute_copies(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::
     // past it (the mitres of a wide stroke), when each copy is built and clipped later.
     let (rows, cols) = ins.array_size();
     let boxed = (rows > 1 || cols > 1) && !b.styles.is_some_and(|s| s.may_draw_past_box());
-    let near = ctx.cull.and_then(|c| c.win).filter(|_| boxed).map(|win| (win, attributes_box(b, ctx, e, ins, &defs, (rgb, own))));
+    let near = ctx.cull.and_then(|c| c.win).filter(|_| boxed).and_then(|win| Some((win, attributes_box(b, ctx, e, ins, &defs, (rgb, own))?)));
     for (row, col) in (0..rows).flat_map(|r| (0..cols).map(move |c| (r, c))) {
         if (row, col) != (0, 0) && (b.opts.cancelled() || !ins.attribs.iter().all(|_| b.expand())) {
             return;
@@ -279,6 +280,7 @@ fn attribute_copies(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::
         attributes(target, ctx, e, ins, &defs, (rgb, own));
         if let (Some(part), Some((region, inverted))) = (part, &attr_clip) {
             b.list.truncated |= part.list.truncated;
+            b.list.left_out |= part.list.left_out;
             let limits = b.limits();
             if !append_clipped_keep(&mut b.list, &part.list, &if *inverted { Clip::Outside(region) } else { Clip::Poly(region) }, limits) {
                 b.spend();
@@ -289,12 +291,13 @@ fn attribute_copies(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::
 
 /// The box of all that the attributes of reference `e` draw at its first copy, wherever the area
 /// being looked at is: a build leaves out the filled glyphs outside that area ([`Builder::shaped`]),
-/// and what is left of the first copy does not tell where the labels of the others lie.
-fn attributes_box(b: &Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert, defs: &AttribDefs, inks: (Ink, u8)) -> Bounds2 {
+/// and what is left of the first copy does not tell where the labels of the others lie. `None`
+/// where a budget ends in it: the box is then too small to skip any copy by.
+fn attributes_box(b: &Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert, defs: &AttribDefs, inks: (Ink, u8)) -> Option<Bounds2> {
     let opts = crate::Options { view: None, ..b.opts.clone() };
     let mut whole = Builder { opts: &opts, ..b.part() };
     attributes(&mut whole, ctx, e, ins, defs, inks);
-    Bounds2::from_points(whole.list.verts.iter().chain(&whole.list.tris).copied())
+    (!whole.list.left_out).then(|| Bounds2::from_points(whole.list.verts.iter().chain(&whole.list.tris).copied()))
 }
 
 /// The stand-in for a missing external reference: its stored path as a line of text at the

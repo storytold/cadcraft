@@ -38,8 +38,8 @@ pub(crate) use draw::{Look, draw_highlight, draw_list};
 use dyn_boxes::dynamic_input;
 pub(crate) use dyn_boxes::length_units;
 use grid::draw_grid;
-use grips::{click_grip, draw_selection_grips, grip_at, grip_menu, grip_options};
-pub(crate) use hover_details::path_len;
+use grips::{click_grip, draw_selection_grips, grip_at, grip_menu, grip_options, grip_to_measure};
+pub(crate) use hover_details::{REST_SLOP, path_len};
 use list::{AnnoOthers, OnlyList, PrimIndex, draw_anno_others, ensure_list, rebuilt_preview, weights};
 #[cfg(test)]
 use list::{preview_options, prims_of};
@@ -193,6 +193,8 @@ pub struct CanvasState {
     pub hot_grips: Vec<(Handle, usize)>,
     /// Grip dimensional input: the value fields of the grip being stretched.
     pub grip_dyn: crate::grip_dyn::GripDyn,
+    /// The lengths shown while the idle cursor rests on a grip.
+    pub(crate) grip_hover: crate::grip_dyn::GripHover,
     /// A GRIP edit was running last frame (its grips go cold when it ends).
     grip_editing: bool,
     /// The grip whose menu (Stretch, Add Vertex, Lengthen…) a right-click opened.
@@ -299,6 +301,11 @@ impl CanvasState {
     /// until the cursor has rested on the object and the card is worked out.
     pub fn hover_details(&self) -> Option<(&str, &[(String, String)])> {
         self.hover_details.as_ref().filter(|t| t.described).map(|t| (t.title.as_str(), t.rows.as_slice()))
+    }
+
+    /// The lengths shown beside the grip the cursor rests on: each as written, and its box.
+    pub fn grip_hover_lengths(&self) -> &[(String, Rect)] {
+        &self.grip_hover.shown
     }
 
     /// Open the selection cycling list over `items` at `at`, as a click over them does.
@@ -832,13 +839,22 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
             }
             let now = ui.input(|i| i.time);
             let world = app.canvas.xf.map(|xf| xf.to_world(hp));
-            hover_details::update(app, now, hp, world);
-            hover_details::draw(app, ui, painter, hp, now);
+            // On a grip with lengths that can show, they take the place of the details card.
+            let surface = AidSurface { model: t.canvas, paper: paper_for_aids };
+            let under = grip_to_measure(app, ui, &xf, hp);
+            if crate::grip_dyn::hover(app, ui, painter, surface, under) {
+                hover_details::clear(app);
+            } else {
+                hover_details::update(app, now, hp, world);
+                hover_details::draw(app, ui, painter, hp, now);
+            }
         } else {
             hover_details::clear(app);
+            app.canvas.grip_hover = Default::default();
         }
     } else {
         hover_details::clear(app);
+        app.canvas.grip_hover = Default::default();
     }
     if inside
         && app.session.settings.dynmode
