@@ -64,6 +64,7 @@ pub use cmd::blocks::WblockPicks;
 pub use cmd::blocks::attedit::{AttributeRow, attributes};
 pub use cmd::hatch::{HatchPicks, PatternChoice, PickMode, pattern_choices, pattern_choices_in, register_drawing_patterns};
 pub use cmd::{CommandInfo, CommandSpec, command_specs, find_command};
+pub use cmd::{ImageAdjust, ImageSettings, LayerWalk, WalkLayer};
 pub use prompt::{Accept, AttribAsk, AttribEntry, DisplayOnly, Drag, EditorKind, Input, Interactive, Picker, Prompt, Step, TextEditor};
 
 /// The most selected objects [`Session::selection_anno_others`] shows at their other scales (as
@@ -83,8 +84,11 @@ mod view;
 
 pub use doc_state::{DocState, Snapshot};
 pub use error::{EngineError, Result};
-pub use last_used::{LastUsed, LeaderOrder, LeaderType, MLeaderOptions};
+pub use last_used::{
+    LastUsed, LeaderOrder, LeaderType, MLeaderOptions, QLeaderAnnotation, QLeaderAttach, QLeaderReuse, QLeaderReused, QLeaderSettings,
+};
 pub use running::{PendingWindow, Running};
+pub use session::Checkpoint;
 pub use settings::Settings;
 pub use view::{ModelTile, ModelTiles, View};
 
@@ -94,6 +98,44 @@ pub fn build_version() -> &'static str {
     static VERSION: std::sync::LazyLock<String> =
         std::sync::LazyLock::new(|| format!("{} ({})", env!("CARGO_PKG_VERSION"), option_env!("CADCRAFT_BUILD_SHA").unwrap_or("dev")));
     &VERSION
+}
+
+/// Apply the user's dimension defaults to the current dimension style of a new drawing (values a
+/// style refuses are skipped).
+pub fn apply_dim_defaults(defaults: &serde_json::Map<String, serde_json::Value>, d: &mut Drawing) {
+    if defaults.is_empty() {
+        return;
+    }
+    let name = d.header.str("DIMSTYLE", "Standard");
+    if let Some(style) = d.dim_styles.iter_mut().find(|s| s.name.eq_ignore_ascii_case(&name)) {
+        let _ = style.apply_fields(defaults);
+        d.sync_dim_vars();
+    }
+}
+
+impl Session {
+    /// Keep `defaults` for new drawings; open drawings keep their styles.
+    pub fn set_dim_defaults(&mut self, defaults: serde_json::Map<String, serde_json::Value>) {
+        self.dim_defaults = defaults;
+    }
+
+    /// The profile's defaults at start-up: kept for new drawings and, when the open drawing is
+    /// the untouched first one (no file, nothing drawn or undoable), given to it too, since the
+    /// startup drawing is made before the profile is read.
+    pub fn restore_dim_defaults(&mut self, defaults: serde_json::Map<String, serde_json::Value>) {
+        self.set_dim_defaults(defaults);
+        if let [only] = self.docs.as_mut_slice()
+            && only.path.is_none()
+            && only.undo.is_empty()
+            && only.redo.is_empty()
+            && only.doc.model.is_empty()
+        {
+            let mut d = (*only.doc).clone();
+            apply_dim_defaults(&self.dim_defaults, &mut d);
+            only.doc = std::sync::Arc::new(d);
+            only.saved = only.doc.clone();
+        }
+    }
 }
 
 /// Who started the command running now ([`Session::start`]): a person at the command line or
@@ -123,6 +165,15 @@ pub struct Session {
     pub running: Option<Running>,
     /// How many commands were started, nested transparent ones left out.
     pub commands_started: u64,
+    /// How many commands a person started ([`Origin::Person`], transparent ones left out): a
+    /// routine that waits for an answer while one starts does not take Repeat back at its end.
+    person_starts: u64,
+    /// The command the latest of those starts ran: Repeat goes back to it when a routine that
+    /// waited meanwhile ends. With its number in `commands_started`.
+    person_last: Option<(String, u64)>,
+    /// The LISP command `last_command` names and the drawing that defines it: another drawing's
+    /// routine of that name is not what Repeat runs ([`Session::repeat_command`]).
+    repeat_lisp: Option<(String, u64)>,
     /// How many inputs the session was given ([`Session::input`]): answers to a running command or
     /// to a LISP routine waiting for one, and the Enter that repeats the last command.
     pub inputs: u64,
@@ -133,6 +184,11 @@ pub struct Session {
     /// The last command that ended by itself, not cancelled: its number in `commands_started`, and
     /// whether it took new handles (it added to the drawing, and nothing took that back).
     pub last_finished: Option<(u64, bool)>,
+    /// XATTACH takes a free name (`plan_1`) for a file whose own is another block's, instead of
+    /// refusing it: the file was picked in a dialog, so there is nobody to type another path.
+    pub xattach_free_name: bool,
+    /// The name of the xref XATTACH or -XREF Attach attached last.
+    pub attached_xref: Option<String>,
     /// A script is running ([`Session::script`]); a SCRIPT command inside it is refused.
     in_script: bool,
     /// The LISP evaluator is running ([`Session::lisp_drive`]): what a routine feeds the command
@@ -140,6 +196,10 @@ pub struct Session {
     /// program's input, so [`Session::start`] records [`Origin::Program`] for it. Saved and
     /// restored around each slice of a routine, so nesting keeps the outer answer.
     program_input: bool,
+    /// A LISP routine started the command running now, which may outlive the routine: the points
+    /// given to it without a Z stay on the UCS plane ([`Session::point_z`]). A transparent command
+    /// run inside it goes by it too.
+    lisp_command: bool,
     /// The command suspended while a transparent command (`'ZOOM`, `'PAN`…) prompts inside it;
     /// it resumes when that command ends. One level, as in AutoCAD.
     pub suspended: Option<Running>,
@@ -159,7 +219,12 @@ pub struct Session {
     echoed: u64,
     /// The message of the first input a running command refused ([`Session::take_refusal`]).
     refusal: Option<String>,
+    /// How many inputs a running command has refused, whoever gave them ([`Session::refuse`]).
+    refusals: u64,
     pub last_command: Option<String>,
+    /// The number in `commands_started` of the start that set `last_command`: a command that was refused is counted
+    /// there too, but Enter does not repeat it.
+    pub last_command_number: u64,
     /// Last TSV payload and optional text height passed to [`Session::start_paste_table`], so
     /// pressing Enter to repeat `pastetable` restarts interactive placement.
     pub(crate) last_paste_table: Option<(String, Option<f64>)>,
@@ -171,8 +236,9 @@ pub struct Session {
     /// (whatever sets `last_point` without a Z puts it back on z = 0). See [`Session::last_point3`].
     last_point_z: (Vec2, f64),
     /// The Z of the point being entered: the third number of a typed point
-    /// ([`prompt::parse_point3_with`]), 0 for a picked one. See [`Session::point_z`].
-    point_z: f64,
+    /// ([`prompt::parse_point3_with`]) or an object snap's, in world coordinates; `None` for a
+    /// point given without one (typed `x,y`, or picked). See [`Session::point_z`].
+    point_z: Option<f64>,
     /// How the point being entered was typed, `(vector, place)`: the numbers typed as a world
     /// vector ([`Session::parse_typed_displacement`]) and the point they name (what LASTPOINT
     /// gets). Set by the command line around the input; `None` for a picked point.
@@ -236,6 +302,10 @@ pub struct Session {
     /// SIngle typed at "Select objects": the next selection ends the prompt.
     pub select_single: bool,
     pub untitled_counter: u32,
+    /// Dimension style values the user keeps for new drawings (the Options dialog's Dimensions
+    /// tab, saved in the profile): DIM* variables or style field names, applied to the current
+    /// dimension style of every drawing [`Session::new_drawing`] makes. Empty: the built-in style.
+    pub dim_defaults: serde_json::Map<String, serde_json::Value>,
     /// The last dimension created (DIMCONTINUE / DIMBASELINE).
     pub last_dim: Option<Handle>,
     /// Options remembered between invocations of interactive commands.
@@ -254,11 +324,15 @@ pub struct Session {
     pub hatch_picks: Option<cmd::hatch::HatchPicks>,
     /// Exact SCALE XY source geometry, consumed by the post-command pass.
     pub(crate) hatch_scale_xy: Option<assoc::HatchScaleXY>,
+    /// Groups the group limit kept from being copied with their objects, counted over all the
+    /// copies a command makes and reported once: when [`Session::execute`] returns, or after the
+    /// input that made the copies.
+    pub(crate) groups_left_out: usize,
     /// What the last WBLOCKPICK kept (the Write Block dialog's picks).
     pub wblock_picks: Option<cmd::blocks::WblockPicks>,
     /// The window's menu bar and tool bar as the UI shows them (it reports them every frame).
     pub bars_shown: cmd::interface::InterfaceBars,
-    /// The bars MENUBAR or TOOLBAR asked to change, for the UI to apply.
+    /// The bars MENUBAR, TOOLBAR or RESTOREINTERFACE asked to change, for the UI to apply.
     pub bars_request: cmd::interface::BarsRequest,
     /// The host has no file system (the web): a plotted or exported file a typed call gets back
     /// as base64 is not printed in the command history.
@@ -297,11 +371,17 @@ impl Session {
             room_label_defaults: Default::default(),
             running: None,
             commands_started: 0,
+            person_starts: 0,
+            person_last: None,
+            repeat_lisp: None,
             inputs: 0,
             command_origin: Origin::Person,
             last_finished: None,
+            xattach_free_name: false,
+            attached_xref: None,
             in_script: false,
             program_input: false,
+            lisp_command: false,
             suspended: None,
             suspended_input: session::PendingInput::default(),
             cal_answer: None,
@@ -309,12 +389,14 @@ impl Session {
             log: Vec::new(),
             echoed: 0,
             refusal: None,
+            refusals: 0,
             last_command: None,
+            last_command_number: 0,
             last_paste_table: None,
             last_paste_image: None,
             last_point: Vec2::ZERO,
             last_point_z: (Vec2::ZERO, 0.0),
-            point_z: 0.0,
+            point_z: None,
             point_typed: None,
             feed_typed: None,
             last_point_vec: None,
@@ -340,6 +422,7 @@ impl Session {
             select_mode: None,
             select_single: false,
             untitled_counter: 0,
+            dim_defaults: serde_json::Map::new(),
             last_dim: None,
             last_used: LastUsed::default(),
             clipboard_source: None,
@@ -348,6 +431,7 @@ impl Session {
             lisp_last: None,
             hatch_picks: None,
             hatch_scale_xy: None,
+            groups_left_out: 0,
             wblock_picks: None,
             bars_shown: Default::default(),
             bars_request: Default::default(),
@@ -382,12 +466,17 @@ impl Session {
         st.revision += 1;
         Ok(Arc::make_mut(&mut st.doc))
     }
+    /// LWDISPLAY, which the drawing keeps in its header; the session's value with none open.
+    pub fn lwdisplay(&self) -> bool {
+        self.try_doc().map_or(self.settings.lwdisplay, |d| d.header.i64("LWDISPLAY", 0) != 0)
+    }
     /// Settings for the active drawing, without caching drawing variables in the profile.
     pub fn drafting_settings(&self) -> Settings {
         let mut settings = self.settings.clone();
         if let Ok(d) = self.doc() {
             settings.snapunit = d.header.snap_unit();
             settings.gridunit = d.header.grid_unit();
+            settings.lwdisplay = self.lwdisplay();
         }
         let a = self.input_ucs().rotation();
         settings.ucs_angle = if a.is_finite() { a } else { 0.0 };
@@ -396,6 +485,10 @@ impl Session {
     /// The space commands act on (model space while working inside a layout viewport).
     pub fn space(&self) -> Space {
         self.state().map(DocState::edit_space).unwrap_or_default()
+    }
+    /// The drawing to pick and select in ([`DocState::pick_doc`]).
+    pub fn pick_doc(&self) -> Result<Arc<Drawing>> {
+        Ok(self.state()?.pick_doc())
     }
     /// The layers frozen in the active MSPACE viewport ([`DocState::viewport_frozen`]): what a
     /// pick or a selection in [`Session::space`] leaves out. Empty with no drawing open.
@@ -418,11 +511,35 @@ impl Session {
     pub(crate) fn stored_selection(&self) -> Vec<Handle> {
         self.state().map(|s| s.selection.clone()).unwrap_or_default()
     }
+    /// Select `sel` in place of what was selected, and forget the windows that picked that
+    /// ([`DocState::selection_windows`]).
     pub fn set_selection(&mut self, sel: Vec<Handle>) {
         if let Ok(st) = self.state_mut() {
+            st.forget_windows();
+        }
+        self.select_keeping_windows(sel);
+    }
+
+    /// [`Session::set_selection`] for a pick that adds to the selection or removes from it: the
+    /// windows stay for the objects that were and still are selected.
+    pub(crate) fn select_keeping_windows(&mut self, sel: Vec<Handle>) {
+        if let Ok(st) = self.state_mut() {
+            // Switching layouts empties the selection without going through here.
+            st.prune_windows();
             let mut seen = std::collections::HashSet::new();
             st.selection = sel.into_iter().filter(|h| seen.insert(*h)).collect();
+            st.prune_windows();
         }
+    }
+
+    /// The selection windows that picked the current selection's objects (see
+    /// [`DocState::selection_windows`]), or `None` when the drawing changed since they were drawn.
+    pub fn selection_windows(&self) -> Option<Vec<(select::SelectArea, Vec<Handle>)>> {
+        let Ok(st) = self.state() else { return Some(Vec::new()) };
+        if st.selection_windows.is_empty() {
+            return Some(Vec::new());
+        }
+        st.windows_apply().then(|| st.selection_windows.clone())
     }
 
     /// Message on the command line history.
@@ -439,6 +556,7 @@ impl Session {
     /// Report an input the running command does not take; the command keeps asking.
     pub(crate) fn refuse(&mut self, msg: impl Into<String>) {
         let m = msg.into();
+        self.refusals = self.refusals.wrapping_add(1);
         // What a LISP routine feeds a command itself is not an input of the person or client.
         if !self.program_input {
             self.refusal.get_or_insert_with(|| m.clone());

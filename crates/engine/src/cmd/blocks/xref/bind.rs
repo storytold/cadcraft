@@ -3,18 +3,22 @@
 //!
 //! A dependent symbol `xref|name` becomes `xref$0$name` (the first free number; XBIND uses an
 //! equal definition it meets before that) when bound, or plain `name` with XREF Bind's Insert type
-//! (a host symbol of that name is then used instead). Names of nested xrefs (`xref|nested|name`)
-//! bind with every `|` written `$0$`.
+//! (a host symbol of that name is then used instead). Block reuse tries the exact name first,
+//! then the first case-insensitive match in name order. Unnamed blocks such as `*U1`, blocks
+//! named like an attached xref and blocks whose namesake would make a block insert itself get
+//! free names on collision. Unnamed block numbering skips names reserved by the same Insert bind.
+//! Names of nested xrefs (`xref|nested|name`) bind with every `|` written `$0$`.
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
+use cadcraft_doc::foreign::Foreign;
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, Handle, MAX_BLOCK_DEPTH, Named, NamedList, TextStyle, XrefStatus};
 use serde::Serialize;
 use serde_json::Value;
 
-use super::load::{Sym, has_prefix, rename_refs};
+use super::load::{Sym, dim_style_linetypes, has_prefix, rename_refs};
 use crate::cmd::{bad, blocks::roomtag};
 
 /// The xref a dependent name belongs to and the rest of the name (`xref|rest`).
@@ -59,6 +63,32 @@ fn first_free_bound_name(d: &Drawing, sym: Sym, key: &str, rest: &str, blocks: O
     (0..10_000).map(|n| format!("{key}${n}${rest}")).find(|c| !taken_with(d, sym, c, blocks))
 }
 
+/// Whether block name `name` is one a program gave (`*U1`, `*D2`…, also after a nested xref's
+/// name): a number of its file, so another file's block of that name is another block. A name a
+/// user gives can't have a `*`. A block whose name is blank in the file is one too: reading names it
+/// `$TD_AUDIT_GENERATED_(…)` after its handle.
+fn unnamed(name: &str) -> bool {
+    name.contains('*') || name.contains("$TD_AUDIT_GENERATED_(")
+}
+
+/// A free name like `name` (`*U1`) with another number. Both the local and xref-prefixed names
+/// must be free of existing blocks and planned destinations, compared with ASCII case folding.
+/// `next` keeps the next number to try for each kind of name.
+fn free_unnamed(name: &str, prefix: &str, blocks: &HashSet<String>, planned: &HashSet<String>, next: &mut HashMap<String, usize>) -> String {
+    let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    let number = next.entry(stem.to_ascii_uppercase()).or_insert(0);
+    loop {
+        *number += 1;
+        let free = format!("{stem}{number}");
+        if [free.clone(), format!("{prefix}{free}")].iter().all(|n| {
+            let upper = n.to_ascii_uppercase();
+            !blocks.contains(&upper) && !planned.contains(&upper)
+        }) {
+            return free;
+        }
+    }
+}
+
 /// Every table's symbol names, for one table at a time.
 fn names(d: &Drawing, sym: Sym) -> Vec<String> {
     match sym {
@@ -72,6 +102,26 @@ fn names(d: &Drawing, sym: Sym) -> Vec<String> {
     }
 }
 
+/// What the host's file keeps for dependent symbol `old` (xdata, extension dictionary, reactors)
+/// follows it to `new`. With `merge` the kept data of the host's own `new` stays and `old`'s goes;
+/// kept references to `old` name `new` either way.
+fn rename_kept(d: &mut Drawing, sym: Sym, old: &str, new: &str, merge: bool) {
+    let kind = match sym {
+        Sym::Layer => "LAYER",
+        Sym::Linetype => "LTYPE",
+        Sym::Style => "STYLE",
+        Sym::DimStyle => "DIMSTYLE",
+        // A block's contents come from the referenced file on every load, so the host's data for
+        // it doesn't describe them; multileader and table styles aren't table records.
+        Sym::Block | Sym::MLeaderStyle | Sym::TableStyle => return,
+    };
+    let key = (kind.to_string(), old.trim().to_ascii_uppercase());
+    if merge && d.foreign.records.contains_key(&key) {
+        Arc::make_mut(&mut d.foreign).records.remove(&key);
+    }
+    Foreign::rename_shared(&mut d.foreign, &[kind], old, new);
+}
+
 /// Rename symbol `old` of table `sym` to `new`, or drop it (`merge`: `new` already exists, Insert type).
 fn rename_symbol(d: &mut Drawing, sym: Sym, old: &str, new: &str, merge: bool) {
     macro_rules! table {
@@ -83,6 +133,7 @@ fn rename_symbol(d: &mut Drawing, sym: Sym, old: &str, new: &str, merge: bool) {
             }
         }};
     }
+    rename_kept(d, sym, old, new, merge);
     match sym {
         Sym::Layer => {
             table!(d.layers);
@@ -111,9 +162,192 @@ fn rename_symbol(d: &mut Drawing, sym: Sym, old: &str, new: &str, merge: bool) {
 
 const TABLES: [Sym; 7] = [Sym::Linetype, Sym::Style, Sym::Layer, Sym::DimStyle, Sym::MLeaderStyle, Sym::TableStyle, Sym::Block];
 
+/// The blocks of the xrefs `keys` that get a numbered name in an Insert bind. No block gives way to
+/// an attached xref's own block, whether this command binds that xref or not, nor to a definition
+/// that would make a block insert itself. The other blocks' Insert names are reserved too: a nested
+/// block may need `site$0$site`.
+fn insert_renames(d: &Drawing, keys: &[String]) -> crate::Result<HashMap<String, String>> {
+    let selected: HashSet<_> = keys.iter().map(|k| k.to_ascii_uppercase()).collect();
+    let roots: HashSet<_> = super::xrefs(d).map(|b| b.name.to_ascii_uppercase()).collect();
+    let mut taken = HashSet::new();
+    let mut clashes = Vec::new();
+    // In block name order, the first spelling in each xref keeps the flattened name.
+    // Other xrefs can still share it. Unnamed blocks have their own numbering in bind_one.
+    let mut seen = HashSet::new();
+    for old in d.blocks.keys() {
+        if let Some((key, rest)) = split(old)
+            && selected.contains(&key.to_ascii_uppercase())
+        {
+            let upper = bound_name(d, Sym::Block, key, rest, true, None).to_ascii_uppercase();
+            // Every spelling counts as seen, one that reads as unnamed too.
+            let first = seen.insert((key.to_ascii_uppercase(), upper.clone()));
+            if roots.contains(&upper) || (!first && !unnamed(rest)) {
+                clashes.push(old);
+            } else {
+                taken.insert(upper);
+            }
+        } else {
+            taken.insert(old.to_ascii_uppercase());
+        }
+    }
+    let mut renames = HashMap::new();
+    // Numbering a block that closed a loop keeps its objects, which can close another one. Each
+    // further round numbers blocks that gave way until then, so the rounds end.
+    loop {
+        for old in clashes {
+            let Some((key, rest)) = split(old) else { continue };
+            let name = bound_name(d, Sym::Block, key, rest, true, None);
+            let new = first_free_bound_name(d, Sym::Block, key, &name, Some(&taken))
+                .ok_or_else(|| bad("-xref", format!("no free local name for \"{old}\"")))?;
+            taken.insert(new.to_ascii_uppercase());
+            renames.insert(old.clone(), new);
+        }
+        clashes = looping_reuses(d, keys, &renames);
+        if clashes.is_empty() {
+            return Ok(renames);
+        }
+    }
+}
+
+/// The blocks of the xrefs `keys` that an Insert bind with `renames` would drop for another
+/// definition which leads back to a block referring to them: a block would then insert itself.
+fn looping_reuses<'a>(d: &'a Drawing, keys: &[String], renames: &HashMap<String, String>) -> Vec<&'a String> {
+    let blocks: Vec<(&String, &Arc<Block>)> = d.blocks.iter().collect();
+    // Blocks by their names as they are, and by the upper-cased ones: the first in name order.
+    let mut exact: HashMap<&str, usize> = HashMap::new();
+    let mut folded: HashMap<String, usize> = HashMap::new();
+    // Each xref's blocks, in name order.
+    let mut dependents: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, (name, _)) in blocks.iter().enumerate() {
+        exact.insert(name.as_str(), i);
+        folded.entry(name.to_ascii_uppercase()).or_insert(i);
+        if let Some((key, _)) = split(name) {
+            dependents.entry(key.to_ascii_uppercase()).or_default().push(i);
+        }
+    }
+    // The definition each block ends up with, taken in the order the xrefs bind.
+    let mut target: Vec<usize> = (0..blocks.len()).collect();
+    for key in keys {
+        for i in dependents.remove(&key.to_ascii_uppercase()).unwrap_or_default() {
+            let Some(&(old, _)) = blocks.get(i) else { continue };
+            let Some((key, rest)) = split(old).filter(|_| !renames.contains_key(old)) else { continue };
+            let name = bound_name(d, Sym::Block, key, rest, true, None);
+            let upper = name.to_ascii_uppercase();
+            match exact.get(name.as_str()).or_else(|| folded.get(&upper)) {
+                // An unnamed block gets a free number instead.
+                Some(&to) if !unnamed(rest) => {
+                    if let Some(t) = target.get_mut(i) {
+                        *t = to;
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    folded.insert(upper, i);
+                }
+            }
+        }
+    }
+    // What each remaining definition refers to, and the references that lead to another one.
+    let mut edges = vec![Vec::new(); blocks.len()];
+    let mut reuses = Vec::new();
+    for (i, (_, block)) in blocks.iter().enumerate().filter(|(i, _)| target.get(*i) == Some(i)) {
+        let drawn = block.entities.iter().filter_map(|e| crate::cmd::blocks::referenced_block(e));
+        let kept = block.array.iter().flat_map(|a| std::iter::once(&a.source).chain(a.replaced.iter().map(|r| &r.block))).cloned();
+        for name in drawn.chain(kept) {
+            let Some(&named) = exact.get(name.as_str()).or_else(|| folded.get(&name.to_ascii_uppercase())) else { continue };
+            let Some(&to) = target.get(named) else { continue };
+            if let Some(out) = edges.get_mut(i) {
+                out.push(to);
+            }
+            if to != named {
+                reuses.push((named, i, to));
+            }
+        }
+    }
+    let component = components(&edges);
+    reuses.retain(|&(_, from, to)| component.get(from) == component.get(to));
+    reuses.sort_unstable();
+    reuses.dedup_by_key(|r| r.0);
+    reuses.into_iter().filter_map(|(named, ..)| blocks.get(named).map(|(name, _)| *name)).collect()
+}
+
+/// A label for each node of the graph `edges`, the same for two nodes when each reaches the other
+/// (strongly connected components, without recursion: a file can nest blocks to any depth).
+fn components(edges: &[Vec<usize>]) -> Vec<Option<usize>> {
+    // The nodes in the order a depth-first walk finishes them.
+    let mut order = Vec::with_capacity(edges.len());
+    let mut seen = vec![false; edges.len()];
+    for root in 0..edges.len() {
+        let mut stack = vec![(root, false)];
+        while let Some((node, done)) = stack.pop() {
+            if done {
+                order.push(node);
+            } else if let Some(s) = seen.get_mut(node).filter(|s| !**s) {
+                *s = true;
+                stack.push((node, true));
+                stack.extend(edges.get(node).into_iter().flatten().map(|&to| (to, false)));
+            }
+        }
+    }
+    let mut back = vec![Vec::new(); edges.len()];
+    for (from, out) in edges.iter().enumerate() {
+        for &to in out {
+            if let Some(b) = back.get_mut(to) {
+                b.push(from);
+            }
+        }
+    }
+    // The last finished first, against the edges.
+    let mut component = vec![None; edges.len()];
+    for root in order.into_iter().rev() {
+        let mut todo = vec![root];
+        while let Some(node) = todo.pop() {
+            if let Some(c) = component.get_mut(node).filter(|c| c.is_none()) {
+                *c = Some(root);
+                todo.extend(back.get(node).into_iter().flatten());
+            }
+        }
+    }
+    component
+}
+
+/// A later xref can merge into a layer created by an earlier one in the same command.
+#[derive(Default)]
+struct ViewportNotes {
+    source_by_target: HashMap<String, String>,
+    differed: BTreeSet<String>,
+}
+
+pub(super) fn bind(d: &mut Drawing, keys: &[String], insert: bool) -> crate::Result<Vec<String>> {
+    let renames = insert.then(|| insert_renames(d, keys)).transpose()?;
+    let planned = renames.iter().flat_map(HashMap::values).map(|name| name.to_ascii_uppercase()).collect();
+    let mut notes = Vec::new();
+    let mut viewports = ViewportNotes::default();
+    for key in keys {
+        notes.extend(bind_one(d, key, renames.as_ref(), &planned, &mut viewports)?);
+    }
+    let mut own = Vec::new();
+    for target in viewports.differed {
+        if let Some(source) = viewports.source_by_target.get(&target.to_ascii_lowercase()) {
+            notes.push(format!("Layers bound into \"{target}\". Viewports keep the freeze and color of \"{source}\"."));
+        } else {
+            own.push(format!("\"{target}\""));
+        }
+    }
+    if !own.is_empty() {
+        notes.push(format!("Layers bound into an existing layer: {}. Viewports keep the freeze and color each such layer had, not those of the xref layer bound into it.", own.join(", ")));
+    }
+    Ok(notes)
+}
+
 /// XREF Bind: xref `key` (loaded) becomes a normal block, its dependent symbols the host's.
-/// Returns the messages to show.
-pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> crate::Result<Vec<String>> {
+fn bind_one(
+    d: &mut Drawing,
+    key: &str,
+    insert: Option<&HashMap<String, String>>,
+    planned: &HashSet<String>,
+    viewports: &mut ViewportNotes,
+) -> crate::Result<Vec<String>> {
     let b = d.block(key).ok_or_else(|| bad("-xref", format!("no xref \"{key}\"")))?;
     if b.xref_path.is_none() {
         return Err(bad("-xref", format!("\"{key}\" is not an xref")));
@@ -123,32 +357,46 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> crate::Result<Ve
     }
     let key = b.name.clone();
     let prefix = format!("{key}|");
-    if insert {
+    if let Some(renames) = insert {
         let destination = |name: &str| {
-            let rest = name.get(prefix.len()..).filter(|_| has_prefix(name, &prefix))?;
+            // Blocks getting a free name never give way to the host's.
+            let rest = name.get(prefix.len()..).filter(|rest| has_prefix(name, &prefix) && !unnamed(rest) && !renames.contains_key(name))?;
             d.block(&bound_name(d, Sym::Block, &key, rest, true, None))
         };
         // Check the root and the dependent blocks that will survive the merge.
         let copied = d.blocks.values().filter(|b| has_prefix(&b.name, &prefix) && destination(&b.name).is_none());
         for e in std::iter::once(b).chain(copied).flat_map(|b| b.entities.iter()) {
             if let EntityKind::Insert(ins) = &e.kind
-                && let (Some(saved), Some(current)) = (d.block(&ins.block), destination(&ins.block))
+                && let Some(saved) = d.block(&ins.block)
+                && let Some(current) = destination(&saved.name)
             {
                 roomtag::check_reused_definition(d, e, saved, current).map_err(|why| bad("-xref", why))?;
             }
         }
     }
+    // The bound names by the names as they are, and by the upper-cased ones: two blocks' names can
+    // differ only in case.
     let mut map: HashMap<(Sym, String), String> = HashMap::new();
+    let mut any_case: HashMap<(Sym, String), String> = HashMap::new();
     let mut bound_blocks = vec![key.clone()];
     let mut renamed_layers: HashMap<String, String> = HashMap::new();
     // Every bound layer, those merged into a layer of the host too.
     let mut bound_layers: HashMap<String, String> = HashMap::new();
     let mut merged_layers: HashSet<String> = HashSet::new();
+    let mut next_unnamed: HashMap<String, usize> = HashMap::new();
     for sym in TABLES {
         let mut blocks: Option<HashSet<String>> = (sym == Sym::Block).then(|| d.blocks.keys().map(|k| k.to_ascii_uppercase()).collect());
         for old in names(d, sym).into_iter().filter(|n| has_prefix(n, &prefix)) {
             let rest = old.get(prefix.len()..).unwrap_or_default();
-            let new = bound_name(d, sym, &key, rest, insert, blocks.as_ref());
+            let mut new = match (sym, insert) {
+                (Sym::Block, Some(renames)) => renames.get(&old).cloned().unwrap_or_else(|| bound_name(d, sym, &key, rest, true, None)),
+                _ => bound_name(d, sym, &key, rest, insert.is_some(), blocks.as_ref()),
+            };
+            if let Some(set) = blocks.as_ref().filter(|set| set.contains(&new.to_ascii_uppercase()))
+                && unnamed(rest)
+            {
+                new = free_unnamed(&new, &prefix, set, planned, &mut next_unnamed);
+            }
             // Insert type: a host symbol of the bound name is used instead of the xref's.
             let merged = taken_with(d, sym, &new, blocks.as_ref());
             rename_symbol(d, sym, &old, &new, !new.eq_ignore_ascii_case(&old) && merged);
@@ -164,23 +412,41 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> crate::Result<Ve
                 if merged {
                     merged_layers.insert(new.to_ascii_lowercase());
                 } else {
+                    viewports.source_by_target.insert(new.to_ascii_lowercase(), old.clone());
                     renamed_layers.insert(old.to_ascii_lowercase(), new.clone());
                 }
             }
-            map.insert((sym, old.to_ascii_uppercase()), new);
+            any_case.entry((sym, old.to_ascii_uppercase())).or_insert_with(|| new.clone());
+            map.insert((sym, old), new);
         }
     }
-    let get = |sym: Sym, n: &str| map.get(&(sym, n.to_ascii_uppercase())).cloned();
+    // As a reference finds its block: the exact name first.
+    let get = |sym: Sym, n: &str| map.get(&(sym, n.to_string())).or_else(|| any_case.get(&(sym, n.to_ascii_uppercase()))).cloned();
+    // The xref's layers that went into a layer the drawing already had, or into another of its own.
+    let merged: HashMap<String, String> =
+        bound_layers.iter().filter(|(old, _)| !renamed_layers.contains_key(*old)).map(|(old, new)| (old.clone(), new.clone())).collect();
+    viewports.differed.extend(crate::cmd::layer::bind_in_viewports(d, &renamed_layers, &merged));
     crate::cmd::layer::rename_in_states(d, &renamed_layers);
-    let mut notes = crate::cmd::hatch::rename_traced_layers(d, &bound_layers);
+    // An xref's layer merged into the host's is gone.
+    crate::cmd::layer::forget_in_copies(d, |l| {
+        let l = l.to_ascii_lowercase();
+        bound_layers.contains_key(&l) && !renamed_layers.contains_key(&l)
+    });
     for l in d.layers.iter_mut().chain(d.layer_states.iter_mut().flat_map(|st| st.layers.iter_mut())) {
         if let Some(n) = get(Sym::Linetype, &l.linetype) {
             l.linetype = n;
         }
     }
+    // The copies of the layers LAYERP and LAYUNISO keep name the linetypes too.
+    crate::cmd::layer::rename_linetypes_in_copies(d, |name| get(Sym::Linetype, name));
     for t in &mut d.dim_styles {
         if let Some(n) = get(Sym::Style, &t.text_style) {
             t.text_style = n;
+        }
+        for l in dim_style_linetypes(t) {
+            if let Some(n) = get(Sym::Linetype, l) {
+                *l = n;
+            }
         }
     }
     for t in &mut d.mleader_styles {
@@ -200,6 +466,15 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> crate::Result<Ve
                 store.push(e);
             }
             b.entities = store;
+            // An array can name a block none of its objects refers to: the source once every item is
+            // replaced, or the block of an item outside a smaller array. ARRAYEDIT brings them back.
+            if let Some(a) = &mut b.array {
+                for n in std::iter::once(&mut a.source).chain(a.replaced.iter_mut().map(|r| &mut r.block)) {
+                    if let Some(to) = get(Sym::Block, n) {
+                        *n = to;
+                    }
+                }
+            }
         }
     }
     if let Some(b) = d.blocks.get_mut(&key) {
@@ -209,8 +484,8 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> crate::Result<Ve
         b.xref_status = XrefStatus::NotLoaded;
     }
     roomtag::check_transferred_blocks(d, "-xref", &bound_blocks)?;
-    notes.extend(crate::cmd::hatch::recheck_traced(d, &merged_layers));
-    Ok(notes)
+    // After clearing `xref_path` so the bound block itself passes the attached-xref filter.
+    Ok(crate::cmd::hatch::reconcile_traced_layers(d, &bound_layers, &merged_layers, None))
 }
 
 /// XBIND table records can reuse an occupied numbered name only when `same` finds the existing
@@ -384,6 +659,11 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize, copied: &mut Ha
             if dep(&t.text_style) {
                 t.text_style = xbind_in(d, Sym::Style, &t.text_style, depth + 1, copied)?;
             }
+            for l in dim_style_linetypes(&mut t) {
+                if dep(l) && taken(d, Sym::Linetype, l) {
+                    *l = xbind_in(d, Sym::Linetype, l, depth + 1, copied)?;
+                }
+            }
             xbind_record(&mut d.dim_styles, key, &rest, t, |t, new| t.name = new, same_record)
         }
         Sym::Block => {
@@ -401,6 +681,11 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize, copied: &mut Ha
             }
             let mut map: HashMap<(Sym, String), String> = HashMap::new();
             for (s, n) in used.into_inner() {
+                // A file can lack the style its tables or multileaders name, or a linetype its objects
+                // name: they keep the name, as with XREF Bind.
+                if matches!(s, Sym::Linetype | Sym::MLeaderStyle | Sym::TableStyle) && !taken(d, s, &n) {
+                    continue;
+                }
                 let to = xbind_in(d, s, &n, depth + 1, copied)?;
                 map.insert((s, n.to_ascii_uppercase()), to);
             }
@@ -424,7 +709,23 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize, copied: &mut Ha
                 .collect();
             xbind_block(d, key, &rest, copy, objects)
         }
-        Sym::MLeaderStyle | Sym::TableStyle => return Err("only blocks, dimension styles, layers, linetypes and text styles can be bound".into()),
+        // Not bound by name, only with a block whose multileaders or tables use them.
+        Sym::MLeaderStyle => {
+            let Some(mut t) = d.mleader_styles.iter().find(|t| t.name.eq_ignore_ascii_case(name)).cloned() else {
+                return Err(format!("no multileader style \"{name}\""));
+            };
+            if dep(&t.text_style) {
+                t.text_style = xbind_in(d, Sym::Style, &t.text_style, depth + 1, copied)?;
+            }
+            let mut table = NamedList::from(std::mem::take(&mut d.mleader_styles));
+            let new = xbind_record(&mut table, key, &rest, t, |t, new| t.name = new, same_record);
+            d.mleader_styles = table.into();
+            new
+        }
+        Sym::TableStyle => {
+            let Some(t) = d.table_styles.by_name(name).cloned() else { return Err(format!("no table style \"{name}\"")) };
+            xbind_record(&mut d.table_styles, key, &rest, t, |t, new| t.name = new, same_record)
+        }
     }
     .ok_or_else(|| format!("no free local name for \"{name}\""))?;
     copied.insert(source, new.clone());

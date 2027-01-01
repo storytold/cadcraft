@@ -46,6 +46,36 @@ fn line_extrusion_roundtrips_with_world_endpoints() {
     assert_eq!(e.kind, EntityKind::Line(line));
 }
 
+/// An arc with normal 0,0,-1 runs clockwise seen from above, from its own start: DXF and DWG keep
+/// the normal, and with it which end is the start (#4695). Its height and the side its thickness is
+/// on stay the same.
+#[test]
+fn an_arc_facing_down_keeps_its_normal_and_its_start() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let groups = "10\n-30.0\n20\n20.0\n30\n-5.0\n40\n10.0\n210\n0.0\n220\n0.0\n230\n-1.0\n100\nAcDbArc\n50\n90.0\n51\n180.0\n";
+    let text = format!("0\nSECTION\n2\nENTITIES\n0\nARC\n5\n40\n100\nAcDbEntity\n8\n0\n100\nAcDbCircle\n39\n2.0\n{groups}0\nENDSEC\n0\nEOF\n");
+    let d = read_dxf(text.as_bytes()).expect("read");
+    let arc = |d: &Drawing| {
+        let e = d.model.iter().next().expect("the arc");
+        let EntityKind::Arc(a) = &e.kind else { panic!("not an arc: {:?}", e.kind) };
+        (a.clone(), e.common.extrusion, e.common.thickness)
+    };
+    let read = arc(&d);
+    assert!((read.0.center - Vec3::new(30.0, 20.0, 5.0)).len() < 1e-9, "{:?}", read.0);
+    let near = |(a, n, t): &(Arc, Vec3, f64), how: &str| {
+        let (b, normal, thickness) = &read;
+        assert!((a.center - b.center).len() < 1e-9 && (a.start - b.start).abs() < 1e-9 && (a.end - b.end).abs() < 1e-9, "{how}: {a:?}, was {b:?}");
+        assert_eq!((n, t), (normal, thickness), "{how}");
+    };
+    let dxf = write_dxf(&d);
+    // The writer pads the short group codes.
+    let written = dxf.lines().map(str::trim).collect::<Vec<_>>().join("\n");
+    assert!(written.contains(groups), "written as read:\n{dxf}");
+    near(&arc(&roundtrip(&d)), "through DXF");
+    let dwg = cadcraft_io::write(&d, "x.dwg").expect("dwg");
+    near(&arc(&cadcraft_io::read(&dwg, "x.dwg").expect("reopen dwg")), "through DWG");
+}
+
 #[test]
 fn line_extrusion_is_written_as_a_unit_vector_or_not_at_all() {
     // A normal that is not a direction (zero, NaN) is dropped and one that is not unit length is

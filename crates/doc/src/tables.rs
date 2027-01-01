@@ -508,7 +508,7 @@ impl DimStyle {
     /// Set fields from a JSON object of field or DIM* variable names (numbers, booleans as
     /// 0/1, colours as ACI numbers or names). Returns the names that were not recognised or
     /// had unusable values. When several spellings name one field, the last one wins and the
-    /// superseded ones are not validated.
+    /// superseded ones are not validated: they are returned with it when it is refused.
     pub fn apply_fields(&mut self, src: &serde_json::Map<String, serde_json::Value>) -> Vec<String> {
         use serde_json::Value;
         let mut rejected = Vec::new();
@@ -567,6 +567,13 @@ impl DimStyle {
                     }
                 }
             }
+        }
+        // The other spellings of a refused field were passed over unchecked, so none is usable.
+        let refused: std::collections::HashSet<&str> = rejected.iter().filter_map(|k| DimStyle::field_name(k)).collect();
+        if !refused.is_empty() {
+            let superseded =
+                |k: &&String| DimStyle::field_name(k).is_some_and(|f| refused.contains(f) && last_spelling.get(f).is_some_and(|l| l != k));
+            rejected.extend(src.keys().filter(superseded).cloned());
         }
         rejected
     }
@@ -846,9 +853,9 @@ pub struct PageSetup {
     pub scale: f64,
     pub plot_style_table: String,
     pub center: bool,
-    /// Plot origin offset `[x, y]` (DXF groups 46, 47) in millimetres: where the plot
-    /// area's lower-left corner sits from the printable area's lower-left corner when `center`
-    /// is off. Not the same as `image_origin` (groups 148, 149).
+    /// Plot origin offset `[x, y]` (DXF groups 46, 47) in millimetres. Layout measures from
+    /// the sheet corner regardless of `center`. Window and Extents measure from the printable
+    /// corner when `center` is off. Separate from `image_origin` (groups 148, 149).
     pub plot_offset: [f64; 2],
     pub lineweights: bool,
     /// Draw the layout on screen (and in its PNG/SVG exports) with its plot style table
@@ -986,6 +993,11 @@ pub fn plot_offset_from_tags(tags: &[craft_dxf::Tag], limit: f64) -> Option<[f64
 pub struct Layout {
     pub name: String,
     pub tab_order: u32,
+    /// Undo snapshots share this allocation. New sheets and copies have
+    /// their own, even when reusing a tab's name and order. Only pointer
+    /// identity distinguishes them, so layout equality still compares content.
+    #[serde(skip)]
+    pub tab_identity: Arc<()>,
     pub page: PageSetup,
     #[serde(skip)]
     pub entities: EntityStore,
@@ -1021,6 +1033,7 @@ impl Layout {
         Layout {
             name: name.into(),
             tab_order,
+            tab_identity: Arc::default(),
             page: PageSetup::default(),
             entities: EntityStore::new(),
             view: None,

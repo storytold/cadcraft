@@ -451,6 +451,7 @@ pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
         }
     });
     current_scale(&objs, d);
+    current_table_style(secs, &objs, d);
     if !objs.values().any(|(k, _)| k.ends_with("OBJECTCONTEXTDATA_CLASS")) {
         return;
     }
@@ -533,14 +534,35 @@ pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
 /// newer than CADCraft's own record when AutoCAD saved the file last (AutoCAD keeps that record as
 /// it was), and CADCraft writes the two alike. A name the scale list lacks is passed over.
 fn current_scale(objs: &HashMap<Handle, (String, &[Tag])>, d: &mut Drawing) {
-    let root = objs.iter().filter(|(_, (k, t))| k == "DICTIONARY" && own(t).iter().find(|t| t.code == 330).is_some_and(|o| o.str().trim() == "0"));
-    let Some((_, (_, root))) = root.min_by_key(|(h, _)| h.0) else { return };
-    let var = entry(root, "AcDbVariableDictionary").and_then(|v| objs.get(&v)).and_then(|(_, t)| entry(t, "CANNOSCALE")).and_then(|c| objs.get(&c));
-    let Some(name) = var.and_then(|(_, t)| own(t).iter().find(|t| t.code == 1).map(Tag::str)) else { return };
+    let Some(name) = drawing_variable(objs, "CANNOSCALE") else { return };
     let name = name.trim();
     if d.anno_scale(name).is_some_and(AnnoScale::is_valid) {
         d.header.set_str("CANNOSCALE", name);
     }
+}
+
+/// The current table style, which AutoCAD keeps beside `CANNOSCALE`. A DXF saved by an earlier
+/// CADCraft has `$CTABLESTYLE` in its header, which comes before it. In both places a name that is
+/// no table style's is passed over.
+fn current_table_style(secs: &[SectionRef<'_>], objs: &HashMap<Handle, (String, &[Tag])>, d: &mut Drawing) {
+    let in_header =
+        secs.iter().any(|s| s.name == "HEADER" && s.tags.iter().any(|t| t.code == 9 && t.str().trim().eq_ignore_ascii_case("$CTABLESTYLE")));
+    let current = d.header.str("CTABLESTYLE", "");
+    if in_header && d.table_styles.iter().any(|s| s.name.eq_ignore_ascii_case(current.trim())) {
+        return;
+    }
+    let Some(name) = drawing_variable(objs, "CTABLESTYLE") else { return };
+    if let Some(style) = d.table_styles.iter().find(|s| s.name.eq_ignore_ascii_case(name.trim())) {
+        d.header.set_str("CTABLESTYLE", &style.name);
+    }
+}
+
+/// The value (group 1) of `name` in the named object dictionary's `AcDbVariableDictionary`.
+fn drawing_variable(objs: &HashMap<Handle, (String, &[Tag])>, name: &str) -> Option<String> {
+    let root = objs.iter().filter(|(_, (k, t))| k == "DICTIONARY" && own(t).iter().find(|t| t.code == 330).is_some_and(|o| o.str().trim() == "0"));
+    let (_, (_, root)) = root.min_by_key(|(h, _)| h.0)?;
+    let var = entry(root, "AcDbVariableDictionary").and_then(|v| objs.get(&v)).and_then(|(_, t)| entry(t, name)).and_then(|c| objs.get(&c));
+    var.and_then(|(_, t)| own(t).iter().find(|t| t.code == 1).map(Tag::str))
 }
 
 /// Take an object written at annotation scale `f` back to paper size (the inverse of

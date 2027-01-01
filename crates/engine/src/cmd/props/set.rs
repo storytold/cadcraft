@@ -1,12 +1,12 @@
 //! `properties.set`: change properties of the selected objects, the way the Properties palette
 //! edits them. Keys that no selected object takes come back in `ignored`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use cadcraft_color::Color;
 use cadcraft_doc::{
-    AnnoScale, Arc, Attrib, Circle, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Hatch, Insert, Line, Lineweight, MText, Text,
-    Transparency, VAlign, Viewport,
+    AnnoScale, Arc, Attrib, Circle, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Hatch, Image, Insert, Leader, Line, Lineweight,
+    MText, Polyline3d, Text, Transparency, VAlign, Viewport,
 };
 use cadcraft_geom::{Vec2, Vec3};
 use serde_json::{Value, json};
@@ -96,7 +96,8 @@ impl DimVars {
             };
             given.insert(k.clone(), v);
         }
-        let rejected = DimStyle::default().apply_fields(&given);
+        // Looked up once per key: one variable may come in many spellings, all refused together.
+        let rejected: HashSet<String> = DimStyle::default().apply_fields(&given).into_iter().collect();
         let mut out = DimVars { fields: Vec::new(), keys: Vec::new() };
         for (k, v) in given {
             if rejected.contains(&k) {
@@ -153,14 +154,15 @@ impl Prepared {
                         EntityKind::Text(t) => (t, str_param(p, "text").unwrap_or(&t.value).to_string()),
                         _ => continue,
                     };
-                    // The text as this call leaves it: its contents, style, height, width factor
-                    // and rotation, where the call sets them too.
+                    // The text as this call leaves it: its contents, style, height, width factor,
+                    // obliquing angle and rotation, where the call sets them too.
                     let num = |k: &str| p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite());
                     let style = str_param(p, "style").and_then(|n| d.text_style(n)).map_or(t.style.as_str(), |s| s.name.as_str());
                     let height = num("height").filter(|x| *x > 0.0).unwrap_or(t.height);
                     let width_factor = num("widthFactor").filter(|x| *x > 0.0).unwrap_or(t.width_factor);
+                    let oblique = num("oblique").filter(|x| x.abs() <= 85.0).map_or(t.oblique, f64::to_radians);
                     let rotation = num("rotation").map_or(t.rotation, f64::to_radians);
-                    let w = crate::cmd::draw::styled_width(d.text_style(style), &value, height, width_factor);
+                    let w = crate::cmd::draw::styled_width(d.text_style(style), &value, height, width_factor, oblique);
                     let w = if w.is_finite() && w > 1e-9 { w } else { height.max(1e-9) };
                     out.ends.insert(*h, Vec2::polar(t.justify_point(), w, rotation));
                 }
@@ -219,11 +221,17 @@ fn shift(t: &mut Text, d: Vec2) {
 /// Set a per-dimension override, replacing the same variable under another spelling (a DIM*
 /// name read from a file).
 fn set_override(dm: &mut cadcraft_doc::Dimension, field: &'static str, v: Value) {
-    dm.overrides.retain(|k, _| DimStyle::field_name(k) != Some(field));
     if field == "textInside" {
         crate::cmd::annotate::forget_text_inside(dm);
     }
-    dm.overrides.insert(field.to_string(), v);
+    replace_override(&mut dm.overrides, field, v);
+}
+
+/// Set style field `field` in a dimension's or leader's own overrides `o`, in place of the same
+/// variable under any spelling.
+pub(super) fn replace_override(o: &mut serde_json::Map<String, Value>, field: &str, v: Value) {
+    o.retain(|k, _| DimStyle::field_name(k) != Some(field));
+    o.insert(field.to_string(), v);
 }
 
 /// A `properties.set` call, checked before any object changes: the values every object takes,
@@ -259,8 +267,8 @@ impl Call<'_> {
 
 /// The objects `properties.set` leaves alone, as CHPROP, MATCHPROP and MOVE do: those on locked
 /// layers and, while a reference is edited in place, those outside the working set. LAYMCH, LAYCUR
-/// and FIND's replacing leave the same objects alone, DIMOVERRIDE the same dimensions
-/// ([`LeftOut::split_dimensions`]).
+/// and FIND's replacing leave the same objects alone, DIMOVERRIDE the same dimensions and leaders
+/// ([`LeftOut::split_dimensions_and_leaders`]).
 #[derive(Default)]
 pub(in crate::cmd) struct LeftOut {
     locked: usize,
@@ -290,17 +298,29 @@ impl LeftOut {
         Ok((free, out))
     }
 
-    /// [`LeftOut::split`] for a command that changes dimensions only (DIMOVERRIDE): the dimensions
+    /// [`LeftOut::split`] for a command that changes dimensions only (DIMTEDIT): the dimensions
     /// of `hs` that can be edited, and how many could not. Whatever else `hs` names is passed over
     /// and not counted, so an empty answer means the command has nothing to change.
     pub(in crate::cmd) fn split_dimensions(s: &Session, hs: Vec<Handle>) -> Result<(Vec<Handle>, LeftOut)> {
+        Self::split_kind(s, hs, |k| matches!(k, EntityKind::Dimension(_)))
+    }
+
+    /// [`LeftOut::split_dimensions`] for a command that changes leaders too: they have a dimension
+    /// style and overrides of their own, as dimensions do.
+    pub(in crate::cmd) fn split_dimensions_and_leaders(s: &Session, hs: Vec<Handle>) -> Result<(Vec<Handle>, LeftOut)> {
+        Self::split_kind(s, hs, |k| matches!(k, EntityKind::Dimension(_) | EntityKind::Leader(_)))
+    }
+
+    /// [`LeftOut::split_dimensions`] for a command that changes images only (IMAGEADJUST).
+    pub(in crate::cmd) fn split_images(s: &Session, hs: Vec<Handle>) -> Result<(Vec<Handle>, LeftOut)> {
+        Self::split_kind(s, hs, |k| matches!(k, EntityKind::Image(_)))
+    }
+
+    fn split_kind(s: &Session, hs: Vec<Handle>, takes: impl Fn(&EntityKind) -> bool) -> Result<(Vec<Handle>, LeftOut)> {
         let d = s.doc()?;
         let working = working_set(d);
         let mut out = LeftOut::default();
-        let free = hs
-            .into_iter()
-            .filter(|h| d.entity(*h).is_some_and(|e| matches!(e.kind, EntityKind::Dimension(_)) && !out.leaves(d, working.as_ref(), *h, e)))
-            .collect();
+        let free = hs.into_iter().filter(|h| d.entity(*h).is_some_and(|e| takes(&e.kind) && !out.leaves(d, working.as_ref(), *h, e))).collect();
         Ok((free, out))
     }
 
@@ -550,6 +570,13 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // A failed call changes nothing (a command's error doesn't undo what it did), so the drawing
     // is taken for writing, and the layer made, only after every check.
+    if let Some(l) = str_param(p, "layer") {
+        let d = s.doc()?;
+        if let Some(other) = d.layers.colliding(l).filter(|_| d.layer(l).is_none()) {
+            return Err(bad("properties.set", format!("layer `{}` already exists", other.name)));
+        }
+    }
+    let before = s.state()?.doc.clone();
     let d = s.doc_mut()?;
     if let Some(l) = str_param(p, "layer") {
         d.ensure_layer(l);
@@ -585,10 +612,13 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                         took.insert("closed");
                     }
                 }
+                EntityKind::Polyline3d(pl) => polyline3d(pl, &c, took),
                 EntityKind::Insert(i) => insert(i, &c, took),
                 EntityKind::Dimension(dm) => dimension(dm, &c, h, took),
+                EntityKind::Leader(l) => leader(l, &c, took),
                 EntityKind::Hatch(ha) => hatch(ha, &c, took),
                 EntityKind::Viewport(v) => viewport(v, &c, took),
+                EntityKind::Image(i) => image(i, &c, took),
                 _ => {}
             }
             if let Some(changes) = &xd {
@@ -598,6 +628,11 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
         })?;
         changed += usize::from(!taken.is_empty());
         used.extend(taken);
+    }
+    if changed == 0 {
+        // No object took a key (nor `layer`, so none was made): the drawing is as it was, and stays
+        // the same one, or the call would leave an empty undo step and empty Redo (#4991).
+        s.state_mut()?.doc = before;
     }
     let ignored: Vec<&str> = p
         .as_object()
@@ -619,6 +654,24 @@ fn viewport(v: &mut Viewport, c: &Call<'_>, used: &mut Used<'_>) {
     if let Some(vh) = c.viewport_scale.and_then(|scale| view_height_at(v, scale)) {
         v.view_height = vh;
         used.insert("scale");
+    }
+}
+
+/// A 3D polyline's closing side, and the coordinates of its vertex number `vertex`, counted from 0
+/// as `vertexedit` counts them (#4005). A coordinate not given stays exactly as it is stored.
+fn polyline3d(pl: &mut Polyline3d, c: &Call<'_>, used: &mut Used<'_>) {
+    if let Some(closed) = c.p.get("closed").and_then(Value::as_bool) {
+        pl.closed = closed;
+        used.insert("closed");
+    }
+    let index = c.p.get("vertex").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok());
+    let Some(v) = index.and_then(|i| pl.points.get_mut(i)) else { return };
+    for (key, at) in [("vertexX", &mut v.x), ("vertexY", &mut v.y), ("vertexZ", &mut v.z)] {
+        if let Some(x) = c.num(key) {
+            *at = x;
+            used.insert(key);
+            used.insert("vertex");
+        }
     }
 }
 
@@ -1110,8 +1163,9 @@ fn dimension<'c>(dm: &mut Dimension, c: &'c Call<'_>, h: Handle, used: &mut Used
             if f == "textInside" {
                 crate::cmd::annotate::forget_text_inside(dm);
             }
+            // Taken only when it names a variable, or the call would be an empty undo step (#5502).
+            used.insert("clear");
         }
-        used.insert("clear");
     }
     for (f, v) in &c.dim_vars.fields {
         set_override(dm, f, v.clone());
@@ -1136,6 +1190,33 @@ fn dimension<'c>(dm: &mut Dimension, c: &'c Call<'_>, h: Handle, used: &mut Used
     }
 }
 
+/// A leader's arrowhead, on or off, and its size as an override of the leader's dimension style.
+fn leader<'c>(l: &mut Leader, c: &'c Call<'_>, used: &mut Used<'c>) {
+    if let Some(arrow) = c.p.get("arrow").and_then(Value::as_bool) {
+        l.arrow = arrow;
+        used.insert("arrow");
+    }
+    // Overrides: clear first, then set, as on a dimension.
+    if c.p.get("clearOverrides").and_then(Value::as_bool) == Some(true) {
+        l.overrides.clear();
+        used.insert("clearOverrides");
+    }
+    // Taken only when it names a variable: an empty or unknown list leaves the leader as it was,
+    // so the call makes no undo step and keeps Redo.
+    if let Some(names) = c.p.get("clear").and_then(Value::as_array) {
+        for f in names.iter().filter_map(Value::as_str).filter_map(DimStyle::field_name) {
+            l.overrides.retain(|k, _| DimStyle::field_name(k) != Some(f));
+            used.insert("clear");
+        }
+    }
+    for ((field, v), key) in c.dim_vars.fields.iter().zip(&c.dim_vars.keys) {
+        if *field == "arrowSize" {
+            replace_override(&mut l.overrides, field, v.clone());
+            used.insert(key);
+        }
+    }
+}
+
 /// A dimension's prefix and suffix edits, which go into the DIMPOST and DIMAPOST templates it
 /// draws with after the call's other edits (its style, cleared and new overrides).
 fn dimension_posts(dm: &mut Dimension, c: &Call<'_>, used: &mut Used<'_>) {
@@ -1148,6 +1229,16 @@ fn dimension_posts(dm: &mut Dimension, c: &Call<'_>, used: &mut Used<'_>) {
             let (pre0, suf0) = split_post(template);
             set_override(dm, field, json!(join_post(pre.unwrap_or(&pre0), suf.unwrap_or(&suf0))));
             used.extend(keys.into_iter().filter(|k| str_param(c.p, k).is_some()));
+        }
+    }
+}
+
+/// An image's brightness, contrast and fade, as IMAGEADJUST sets them.
+fn image(i: &mut Image, c: &Call<'_>, used: &mut Used<'_>) {
+    for (key, to) in [("brightness", &mut i.brightness), ("contrast", &mut i.contrast), ("fade", &mut i.fade)] {
+        if let Some(v) = c.p.get(key).and_then(crate::cmd::image::adjust::percent) {
+            *to = v;
+            used.insert(key);
         }
     }
 }

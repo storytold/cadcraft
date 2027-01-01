@@ -89,7 +89,7 @@
   line, prompts with clickable `[Keywords]`, AutoComplete, object snaps, polar tracking, ortho,
   direct distance entry, window and crossing selection, grips, and right-click-to-repeat behave
   the way decades of drafting habit expect.
-- **Open files.** DXF is read natively (R12 through 2018, with binary support from R13) and
+- **Open files.** DXF is read natively (R12 through 2018, ASCII and binary) and
   written as 2000 through 2018 (ASCII and binary). DWG files (R13 through 2018; R13 and R14
   untested, 2018 tested only on synthetic files) open through the open-source acadrust library
   and save as 2000 through 2018. New drawings default to
@@ -97,7 +97,7 @@
   (also Options ▸ Open and Save, `saveVersion`, default 2018) sets the version Save As and
   Export write, for opened drawings too; Save (QSAVE) of an opened file keeps its own version,
   subject to supported-version mapping and the DWG minimum. SAVEAS `version` overrides this choice and is remembered for later
-  saves. Export to SVG and PNG today.
+  saves. Export to SVG, PNG and JPEG today.
 - **Fast and native.** Pure Rust and egui, no Electron, no web view. One binary on macOS
   (Apple silicon and Intel), Windows, Linux and FreeBSD, plus a WebAssembly build for the browser.
 - **Built for agents.** Every menu item, tool and prompt is a command. Agents can type at the
@@ -120,11 +120,11 @@ numbers):
 | Layers & properties | Layers palette and Layer Properties Manager (on/off, freeze, lock, plot, colour, linetype), layer tools (isolate, freeze, off, lock, match, previous), Properties palette with per-object editing, linetypes, lineweights, colour index and true colour |
 | Annotation | All DIM* commands with full DIMSTYLE variables, overrides and every arrowhead, associative dimensions that follow geometry, MLEADER, TABLE, TrueType fonts (`.ttf`, `.otf`, `.ttc` collections), MTEXT formatting codes (fonts, heights, colours, stacked fractions), our own single-stroke drafting font |
 | Hatch & blocks | Pick-point hatch boundaries with islands, pattern, solid and gradient fills from our own pattern library, BLOCK/INSERT, attributes and nested blocks |
-| Files | DXF read (R12–2018, binary from R13) and write (2000–2018, ASCII and binary), including dimension styles, associativity, tables and constraints; DWG read (via the acadrust library; R13 and R14 untested, 2018 tested only on synthetic files) and write (2000–2018). New drawings save as 2018 (AC1032); opened drawings keep their supported version, except DWG defaults to at least 2004. In the app's Save dialog, File ▸ Default Save Format (also Options ▸ Open and Save, `saveVersion`, default 2018) sets the version Save As and Export write, for opened drawings too; Save (QSAVE) of an opened file keeps its own version, subject to supported-version mapping and the DWG minimum. SAVEAS `version` overrides this choice and is remembered for later saves. DXF uses R2000 structure with the chosen `$ACADVER`. PDF plotting, SVG and PNG export. Entities CADCraft doesn't model yet are not kept on save: see [file-format parity](docs/file-format-parity.md) for version selection and fidelity |
+| Files | DXF read (R12–2018, ASCII and binary) and write (2000–2018, ASCII and binary), including dimension styles, associativity, tables and constraints; DWG read (via the acadrust library; R13 and R14 untested, 2018 tested only on synthetic files) and write (2000–2018). New drawings save as 2018 (AC1032); opened drawings keep their supported version, except DWG defaults to at least 2004. In the app's Save dialog, File ▸ Default Save Format (also Options ▸ Open and Save, `saveVersion`, default 2018) sets the version Save As and Export write, for opened drawings too; Save (QSAVE) of an opened file keeps its own version, subject to supported-version mapping and the DWG minimum. SAVEAS `version` overrides this choice and is remembered for later saves. DXF uses R2000 structure with the chosen `$ACADVER`. PDF plotting, SVG, PNG and JPEG export. Entities CADCraft doesn't model yet are not kept on save: see [file-format parity](docs/file-format-parity.md) for version selection and fidelity |
 | Layouts & plotting | Paper-space layouts, viewports (scale, lock, per-viewport layer freeze), MSPACE/PSPACE through viewports, page setups, PLOT and EXPORTPDF |
 | Parametric | Geometric and dimensional constraints, AUTOCONSTRAIN, PARAMETERS with expressions, conflict detection; constraints re-solve after every edit |
 | Grips | Hot grips with Space to cycle Stretch, Move, Rotate, Scale and Mirror |
-| Interface languages | English, Ukrainian (Українська), Brazilian Portuguese (Português (Brasil)), German (Deutsch), Spanish (Español), Czech (Čeština), Russian (Русский), French (Français), Simplified Chinese (简体中文, with an installed CJK font), Italian (Italiano), Korean (한국어, with an installed Hangul font), Swedish (Svenska), Arabic (العربية, with an installed Arabic font), Hungarian (Magyar), Turkish (Türkçe), Greek (Ελληνικά), Bosnian (Bosanski), Georgian (ქართული), Tamil (தமிழ், with an installed Tamil font), Dutch (Nederlands) and European Portuguese (Português (Portugal)) (catalogs in `storytold/craft-i18n`; fall back to English until embedded), Finnish (Suomi), Bangla (বাংলা, with an installed Bangla font; the web build cannot use installed fonts and shows English unless it embeds one), live switching and a remembered Auto/system-language choice; [details](docs/localization.md) |
+| Interface languages | English, Ukrainian (Українська), Brazilian Portuguese (Português (Brasil)), German (Deutsch), Spanish (Español), Czech (Čeština), Russian (Русский), French (Français), Simplified Chinese (简体中文, with an installed CJK font), Traditional Chinese (繁體中文, with an installed CJK font), Italian (Italiano), Korean (한국어, with an installed Hangul font), Swedish (Svenska), Arabic (العربية, with an installed Arabic font), Hungarian (Magyar), Turkish (Türkçe), Greek (Ελληνικά), Bosnian (Bosanski), Georgian (ქართული), Tamil (தமிழ், with an installed Tamil font), Dutch (Nederlands) and European Portuguese (Português (Portugal)) (catalogs in `storytold/craft-i18n`; fall back to English until embedded), Finnish (Suomi), Bangla (বাংলা, with an installed Bangla font; the web build cannot use installed fonts and shows English unless it embeds one), live switching and a remembered Auto/system-language choice; [details](docs/localization.md) |
 | Automation | MCP server, JSON control channel, `cadcraft-cli` (info, convert, run, commands, mcp) |
 
 ## Quick start
@@ -165,7 +165,7 @@ run) an environment variable, steer this:
 
 | Variable | Environment | Meaning |
 |---|---|---|
-| `FONTALT` | `CADCRAFT_FONTALT` | Font used instead of a text style font that can't be found (an SHX file, a missing TTF), by file or family name, e.g. `Noto Sans CJK TC`. Empty (default) = our stroke font. |
+| `FONTALT` | `CADCRAFT_FONTALT` | Font used instead of a text style font that can't be found (an SHX file, a missing TTF), by file or family name, e.g. `Noto Sans CJK TC`, or the full path of an installed font file. Empty (default) = our stroke font. |
 | `FONTFALLBACK` | `CADCRAFT_FONTFALLBACK` | Fonts tried first for characters a text's font lacks, comma-separated, e.g. `Noto Sans CJK TC, msjh.ttc`. |
 
 `.` clears either one.
@@ -260,7 +260,7 @@ cadcraft-cli run --metric --cmd 'layout.set {"name":"Layout1"}' \
   --cmd 'mview {"p1":[20,20],"p2":[200,150]}' --cmd 'viewport.set {"handle":"{last}","scale":1}'
 ```
 
-How image exports (PNG 2400×1600, SVG, PDF) are framed: `convert` fits the model-space extents.
+How image exports (PNG or JPEG 2400×1600, SVG, PDF) are framed: `convert` fits the model-space extents.
 `run --export` shows the current view when the script or commands changed it (`zoom`, `pan`,
 `view.set`, …) and otherwise fits the extents too. `--window x0,y0,x1,y1` shows exactly that
 rectangle, centred and scaled without distortion; `--view extents` or `--view current` forces
@@ -290,7 +290,7 @@ dxf   │  (standalone)         DXF tag reader/writer
 color ┤                       colour index, true colour
 doc   ┤                       drawing database, copy-on-write entity store (cheap undo)
 fonts ┤ render               stroke font + TEXT/MTEXT layout │ display lists, linetypes, hatches, dims, CPU raster
-io    ┤                       DXF mapping, SVG/PNG export
+io    ┤                       DXF mapping, SVG/PNG/JPEG export
 engine┤                       sessions, commands, command line + prompts, snaps, selection, undo
 ui-egui · mcp                 the swappable egui front end · MCP server
 apps: cadcraft · cadcraft-cli · cadcraft-web
@@ -350,6 +350,12 @@ See [ROADMAP.md](ROADMAP.md) for the stage, measured parity and the estimate of 
 brew install --cask cadcraft    # the app
 brew install cadcraft-cli       # the command-line tool
 ```
+
+The desktop app checks for a newer release at startup and from **Help ▸ Check for Updates…**. A
+custom build that carries unreleased changes can be started with `CADCRAFT_DISABLE_UPDATES=1` (or
+`on`, `true`, `yes`): neither check runs, so the app does not replace itself with a release, and
+Check for Updates says that updates are turned off for this build. Unset, or with any other value,
+updates work as usual.
 
 ### Windows
 

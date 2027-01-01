@@ -10,7 +10,7 @@ use std::any::Any;
 use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use cadcraft_doc::EntityKind;
+use cadcraft_doc::{Drawing, EntityKind};
 use cadcraft_geom::Vec2;
 
 use crate::cmd::Factory;
@@ -58,6 +58,36 @@ impl Interactive for Guarded {
         self.broken.get().is_none() && catch_unwind(AssertUnwindSafe(|| self.inner.picks_raw_vertex())).unwrap_or(false)
     }
 
+    fn exclusive_undo_batch(&self) -> bool {
+        if self.broken.get().is_some() {
+            return true;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.exclusive_undo_batch())).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in undo batch"));
+            true
+        })
+    }
+
+    fn holds_point(&self) -> bool {
+        self.broken.get().is_some() || catch_unwind(AssertUnwindSafe(|| self.inner.holds_point())).unwrap_or(true)
+    }
+
+    fn holds_object(&self) -> bool {
+        self.broken.get().is_none() && catch_unwind(AssertUnwindSafe(|| self.inner.holds_object())).unwrap_or(false)
+    }
+
+    fn group_named(&mut self, old: &str, new: Option<&str>) {
+        if self.broken.get().is_none() && catch_unwind(AssertUnwindSafe(|| self.inner.group_named(old, new))).is_err() {
+            self.broken.set(Some("panic in group name"));
+        }
+    }
+
+    fn parameter_named(&mut self, was: &Drawing, old: &str, new: &str) {
+        if self.broken.get().is_none() && catch_unwind(AssertUnwindSafe(|| self.inner.parameter_named(was, old, new))).is_err() {
+            self.broken.set(Some("panic in parameter name"));
+        }
+    }
+
     fn name(&self) -> &'static str {
         self.inner.name()
     }
@@ -75,7 +105,13 @@ impl Interactive for Guarded {
         if let Some(m) = self.broken.get() {
             return Err(EngineError::Internal(self.inner.name().to_ascii_lowercase(), m.into()));
         }
-        catch_unwind(AssertUnwindSafe(|| self.inner.input(s, i))).unwrap_or_else(|p| Err(self.internal(&*p)))
+        catch_unwind(AssertUnwindSafe(|| {
+            self.inner.before_input(s);
+            let step = self.inner.input(s, i);
+            self.inner.after_input(s);
+            step
+        }))
+        .unwrap_or_else(|p| Err(self.internal(&*p)))
     }
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
         catch_unwind(AssertUnwindSafe(|| self.inner.begin(s))).unwrap_or_else(|p| Err(self.internal(&*p)))
@@ -181,6 +217,34 @@ impl Interactive for Guarded {
             None
         })
     }
+    fn shown_doc(&self, s: &Session) -> Option<std::sync::Arc<cadcraft_doc::Drawing>> {
+        if self.broken.get().is_some() {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.shown_doc(s))).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in preview"));
+            None
+        })
+    }
+    fn layer_walk(&self, s: &Session) -> Option<crate::LayerWalk> {
+        if self.broken.get().is_some() {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.layer_walk(s))).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in prompt"));
+            None
+        })
+    }
+    fn set_layer_walk(&mut self, s: &mut Session, chosen: Option<std::collections::HashSet<String>>, held: std::collections::HashSet<String>) {
+        if self.broken.get().is_none() && catch_unwind(AssertUnwindSafe(|| self.inner.set_layer_walk(s, chosen, held))).is_err() {
+            self.broken.set(Some("panic in prompt"));
+        }
+    }
+    fn doc_edited(&mut self, s: &mut Session) {
+        if self.broken.get().is_none() && catch_unwind(AssertUnwindSafe(|| self.inner.doc_edited(s))).is_err() {
+            self.broken.set(Some("panic in prompt"));
+        }
+    }
     fn attribute_entry(&self) -> Option<crate::prompt::AttribEntry> {
         if self.broken.get().is_some() {
             return None;
@@ -189,6 +253,32 @@ impl Interactive for Guarded {
             self.broken.set(Some("panic in prompt"));
             None
         })
+    }
+    fn settings_dialog(&self) -> Option<&'static str> {
+        if self.broken.get().is_some() {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.settings_dialog())).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in prompt"));
+            None
+        })
+    }
+    fn image_adjust(&self) -> Option<crate::ImageAdjust> {
+        if self.broken.get().is_some() {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.image_adjust())).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in prompt"));
+            None
+        })
+    }
+    fn set_image_adjust(&mut self, set: crate::ImageSettings) {
+        if self.broken.get().is_some() {
+            return;
+        }
+        if catch_unwind(AssertUnwindSafe(|| self.inner.set_image_adjust(set))).is_err() {
+            self.broken.set(Some("panic in prompt"));
+        }
     }
     fn array_live(&self) -> Option<crate::ArrayLive> {
         if self.broken.get().is_some() {
@@ -239,6 +329,15 @@ impl Interactive for Guarded {
         catch_unwind(AssertUnwindSafe(|| self.inner.array_pick_center())).unwrap_or_else(|_| {
             self.broken.set(Some("panic in prompt"));
             false
+        })
+    }
+    fn viewport_edit_target(&self) -> Option<cadcraft_doc::Handle> {
+        if self.broken.get().is_some() {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.viewport_edit_target())).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in prompt"));
+            None
         })
     }
 }
@@ -336,7 +435,17 @@ pub(crate) mod tests {
         let st = s.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
         let started = before.clone();
-        s.running = Some(Running { id: "panictest".into(), machine, before, started, selection_before, doc_uid: st.uid });
+        s.running = Some(Running {
+            id: "panictest".into(),
+            machine,
+            before,
+            started,
+            selection_before,
+            doc_uid: st.uid,
+            drawing: st.shown_drawing_id,
+            points_in: None,
+            mods_in: None,
+        });
         s.feed(None)
     }
 

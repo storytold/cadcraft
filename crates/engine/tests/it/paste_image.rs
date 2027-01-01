@@ -76,6 +76,43 @@ fn the_picture_is_in_the_saved_drawing_and_reads_back_with_the_same_pixels() {
 }
 
 #[test]
+fn recover_loads_pictures_and_xrefs_without_marking_repairs_or_copies_as_saved() {
+    use cadcraft_engine::doc::{Common, Drawing, Line, Space};
+    use cadcraft_engine::geom::Vec3;
+
+    hooks();
+    let dir = TempDir::new("recover-references");
+    dir.file("map.png", png());
+    let mut source = Drawing::new_metric();
+    let line = |a, b| EntityKind::Line(Line { a, b });
+    source.add(&Space::Model, Common::default(), line(Vec3::ZERO, Vec3::new(10.0, 5.0, 0.0))).unwrap();
+    dir.file("site.dxf", cadcraft_io::write(&source, "site.dxf").unwrap());
+    let host = dir.file("host.dxf", cadcraft_io::write(&Drawing::new_metric(), "host.dxf").unwrap());
+    let mut author = Session::new();
+    author.execute("open", &json!({ "path": host })).unwrap();
+    author.execute("imageattach", &json!({ "path": "map.png" })).unwrap();
+    author.execute("pasteimage", &json!({ "data": base64_encode(&png()), "at": [0, 20], "width": 10 })).unwrap();
+    author.execute("xattach", &json!({ "path": "site.dxf", "name": "SITE" })).unwrap();
+    author.execute("qsave", &json!({})).unwrap();
+
+    let mut damaged = cadcraft_io::read(&std::fs::read(&host).unwrap(), &host).unwrap();
+    damaged.add(&Space::Model, Common::default(), line(Vec3::ZERO, Vec3::ZERO)).unwrap();
+    let damaged = dir.file("damaged.dxf", cadcraft_io::write(&damaged, "damaged.dxf").unwrap());
+    for (path, copy, repaired) in [(&host, false, false), (&host, true, false), (&damaged, false, true)] {
+        let mut recovered = Session::new();
+        let result = recovered.execute("recover", &json!({ "path": path, "copy": copy })).unwrap();
+        assert_eq!(result["fixed"].as_u64().unwrap() > 0, repaired, "{result}");
+        let d = recovered.doc().unwrap();
+        assert!(d.rasters.get_ole(key(&recovered)).is_some(), "the embedded picture is loaded");
+        assert!(d.rasters.get("map.png").is_some(), "the external image is loaded relative to the source");
+        assert_eq!(d.block("SITE").unwrap().entities.len(), 1, "the xref is loaded");
+        let st = recovered.state().unwrap();
+        assert_eq!(st.is_dirty(), repaired || copy, "only repairs and unsaved copies need saving");
+        assert_eq!(st.path.as_ref(), (!copy).then_some(path), "a recovered copy has no save path");
+    }
+}
+
+#[test]
 fn a_big_picture_under_the_bitmap_limit_is_stored_whole() {
     hooks();
     let mut s = Session::new();

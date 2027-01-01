@@ -1,7 +1,7 @@
 //! Plotter configurations: PLOTTERMANAGER / -PLOTTERMANAGER, and the device and paper a page
 //! setup or a plot uses.
 //!
-//! The built-in devices (`CADCraft PDF`, `CADCraft PNG`, `CADCraft SVG`) come first. They offer
+//! The built-in devices (`CADCraft PDF`, `CADCraft PNG`, `CADCraft JPEG`, `CADCraft SVG`) come first. They offer
 //! the standard ISO and ANSI/ARCH paper sizes with 5 mm (ISO) or quarter-inch (inch sizes)
 //! margins. User devices are `*.plotter.json` files ([`cadcraft_doc::PlotterConfig`],
 //! `docs/plotters.md`) in a folder the host provides through [`set_plotter_store`]. Without
@@ -304,9 +304,10 @@ pub(crate) fn print_pdf(cmd: &str, printer: &str, paper: &str, copies: u64, titl
 const MAX_DEVICES: usize = 1000;
 
 /// The built-in devices: name, output, description.
-const BUILTIN: [(&str, PlotOutput, &str); 3] = [
+const BUILTIN: [(&str, PlotOutput, &str); 4] = [
     ("CADCraft PDF", PlotOutput::Pdf, "Vector PDF"),
     ("CADCraft PNG", PlotOutput::Png, "Raster PNG image"),
+    ("CADCraft JPEG", PlotOutput::Jpg, "Raster JPEG image"),
     ("CADCraft SVG", PlotOutput::Svg, "Vector SVG image"),
 ];
 
@@ -521,24 +522,29 @@ fn page_device_by(cmd: &str, p: &Value, page: &mut PageSetup, lookup: fn(&str) -
     Ok(false)
 }
 
-/// The output a path's extension (any case) asks for: png, svg or pdf; other extensions ask for none.
+/// The output a path's extension (any case) asks for: png, jpg, svg or pdf; other extensions ask for none.
 fn path_output(path: &str) -> Option<PlotOutput> {
     PlotOutput::parse(&std::path::Path::new(path).extension()?.to_string_lossy())
 }
 
-/// Why `dev` cannot write the file `path`: the path's extension asks for another format than the
-/// device writes. `None` for a path the device can write (its own format, or an extension that
-/// names none).
-pub(crate) fn path_refusal(dev: &PlotterConfig, path: &str) -> Option<String> {
+/// A plot must not replace a drawing, even when the device or command fixes the format.
+/// A name with no extension is still allowed when the format is known.
+pub(crate) fn path_refusal(dev: Option<&PlotterConfig>, path: &str) -> Option<String> {
+    let file = std::path::Path::new(path.trim_end_matches([' ', '.']));
+    if file.extension().is_some() && cadcraft_doc::Format::from_path(file).is_some_and(cadcraft_doc::Format::is_drawing) {
+        return Some(format!("cannot plot to the drawing file `{path}`"));
+    }
+    let dev = dev?;
     let want = path_output(path)?;
     (dev.output != want).then(|| format!("plotter `{}` writes {}, but the path asks for {}", dev.name, dev.output.as_str(), want.as_str()))
 }
 
 /// The options PLOT / EXPORTPDF hand the plotter with `device` and the device's papers
 /// resolved: `device` (else the layout's page setup device) picks the output (`output`: pdf,
-/// png or svg; EXPORTPDF always writes PDF) and `resolution`; a paper of the device becomes
-/// `width`/`height`/`margins` (mm) and, when not given, the device's orientation. Plots
-/// without a device are unchanged.
+/// png, jpg or svg; EXPORTPDF always writes PDF) and `resolution`; a paper of the device becomes
+/// `width`/`height`/`margins` (mm) and, when not given, the device's orientation. Without a
+/// device the call's options pass through, except `output`: PLOT's path extension names it, and
+/// EXPORTPDF's is always pdf.
 pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
     let given = str_param(p, "device").map(str::trim);
     // The sheet plotted: `layout`, else the one sheet `layouts` names, else the current tab.
@@ -566,6 +572,10 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
     // The path's extension names the format, like EXPORT, unless a device is given; a given
     // device that writes another format is refused. EXPORTPDF always writes PDF.
     let by_path = if cmd == "exportpdf" { None } else { str_param(p, "path").and_then(path_output) };
+    let chosen = dev.as_ref().filter(|_| cmd == "plot" && given.is_some_and(|n| !n.is_empty()));
+    if let Some(why) = str_param(p, "path").and_then(|path| path_refusal(chosen, path)) {
+        return Err(bad(cmd, why));
+    }
     // A path whose extension names no format (or has none) would hold a PDF under that name:
     // refuse it, as EXPORT does, unless `output` or a device says what to write.
     if cmd == "plot"
@@ -576,13 +586,8 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
     {
         return Err(bad(
             cmd,
-            format!("can't tell the format of `{path}`: give a path ending in .png, .svg or .pdf, or set `output` to png, svg or pdf"),
+            format!("can't tell the format of `{path}`: give a path ending in .png, .jpg, .svg or .pdf, or set `output` to png, jpg, svg or pdf"),
         ));
-    }
-    if let (Some(_), Some(dev), true) = (by_path, &dev, given.is_some_and(|n| !n.is_empty()))
-        && let Some(why) = str_param(p, "path").and_then(|path| path_refusal(dev, path))
-    {
-        return Err(bad(cmd, why));
     }
     // An `output` that says another format than the path's extension is refused too, as a device
     // that does is: either way the file would not hold what its name says.
@@ -592,7 +597,9 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
         return Err(bad(cmd, format!("`output` is {}, but the path asks for {}", asked.as_str(), want.as_str())));
     }
     let (Some(dev), Some(o)) = (dev, out.as_object_mut()) else {
-        if let (Some(want), Some(o)) = (by_path, out.as_object_mut()) {
+        // EXPORTPDF writes PDF whatever `output` the call carries, with or without a device.
+        let output = if cmd == "exportpdf" { Some(PlotOutput::Pdf) } else { by_path };
+        if let (Some(want), Some(o)) = (output, out.as_object_mut()) {
             o.insert("output".into(), json!(want.as_str()));
         }
         return Ok(out);
@@ -641,6 +648,10 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
     }
     if let Some(pp) = paper {
         o.remove("paper");
+        // A layout's offset turns with the named media. Device dimensions alone are always portrait.
+        if layout.is_some() {
+            o.insert("devicePaper".into(), json!(pp.name));
+        }
         o.insert("width".into(), json!(pp.width));
         o.insert("height".into(), json!(pp.height));
         // The paper's margins belong to its stored portrait sheet; the plot draws on the sheet in
@@ -785,7 +796,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("plottermanager", "Plotter Manager...", run_plottermanager)
             .menu(&["File", "Plotter Manager..."])
             .params(
-                "{action?: list (default)|get|new|set|delete|load|save, name?: device, from?: device to copy (new), output?: pdf|png|svg, description?, resolution?: dpi, orientation?: portrait|landscape, defaultPaper?, paper?: {name, width, height (mm), margins?: [l,b,r,t] mm} (set: add or replace), removePaper?: name (set), text? (load), path? (save: native only; without it returns `text`)} (typed: option prompts)",
+                "{action?: list (default)|get|new|set|delete|load|save, name?: device, from?: device to copy (new), output?: pdf|png|jpg|svg, description?, resolution?: dpi, orientation?: portrait|landscape, defaultPaper?, paper?: {name, width, height (mm), margins?: [l,b,r,t] mm} (set: add or replace), removePaper?: name (set), text? (load), path? (save: native only; without it returns `text`)} (typed: option prompts)",
             )
             .enabled(always)
             .noundo()
@@ -843,7 +854,7 @@ fn edit_device(cmd: &str, c: &mut PlotterConfig, p: &Value) -> Result<()> {
         c.description = d.chars().take(1000).collect();
     }
     if let Some(o) = p.get("output") {
-        c.output = o.as_str().and_then(PlotOutput::parse).ok_or_else(|| bad(cmd, "`output` must be pdf, png or svg"))?;
+        c.output = o.as_str().and_then(PlotOutput::parse).ok_or_else(|| bad(cmd, "`output` must be pdf, png, jpg or svg"))?;
     }
     if let Some(r) = p.get("resolution") {
         let r = r.as_u64().filter(|r| (50..=2400).contains(r)).ok_or_else(|| bad(cmd, "`resolution` must be 50-2400 dpi"))?;
@@ -948,7 +959,7 @@ fn run_plottermanager(_s: &mut Session, p: &Value) -> Result<Value> {
                 None => {
                     // A copy of the built-in device for the output: the standard papers.
                     let output = match p.get("output") {
-                        Some(o) => o.as_str().and_then(PlotOutput::parse).ok_or_else(|| bad(cmd, "`output` must be pdf, png or svg"))?,
+                        Some(o) => o.as_str().and_then(PlotOutput::parse).ok_or_else(|| bad(cmd, "`output` must be pdf, png, jpg or svg"))?,
                         None => PlotOutput::Pdf,
                     };
                     let (b, o, _) = BUILTIN.iter().find(|(_, o, _)| *o == output).copied().unwrap_or(("CADCraft PDF", PlotOutput::Pdf, ""));
@@ -1075,7 +1086,7 @@ impl Interactive for PlotterManagerM {
         match &self.stage {
             Stage::Option => Prompt::new("Enter a plotter option", KW).kw(OPTIONS).default("?"),
             Stage::NewName => Prompt::new("Enter a name for the new plotter", Accept::TEXT),
-            Stage::NewOutput(_) => Prompt::new("Enter the output", KW).kw(&["Pdf", "PNg", "Svg"]).default("Pdf"),
+            Stage::NewOutput(_) => Prompt::new("Enter the output", KW).kw(&["Pdf", "PNg", "Jpg", "Svg"]).default("Pdf"),
             Stage::Delete => Prompt::new("Enter the plotter to delete", Accept::TEXT),
             Stage::PaperDevice => Prompt::new("Enter the plotter to add a paper size to", Accept::TEXT),
             Stage::PaperName(_) => Prompt::new("Enter the paper name", Accept::TEXT),

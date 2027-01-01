@@ -101,3 +101,123 @@ fn each_row_button_names_its_layer() {
         }
     }
 }
+
+#[test]
+fn escape_closes_layer_name_and_description_inline_editors_with_nothing_typed() {
+    let mut app = CadApp::new(Session::default(), Services::default());
+    app.ui.in_window_menu = false;
+    app.ui.start_tab = false;
+    app.ui.dialog = Some("layers".into());
+    let mut h = Harness::builder()
+        .with_context_setup(cadcraft_ui_egui::framework::install_headless)
+        .with_size(SCREEN)
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(5);
+    // 1. New Layer opens the inline Name editor with focus and nothing typed.
+    h.get_by_role_and_label(Role::Button, "New Layer").click();
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(Role::TextInput, "Name").is_focused(), "inline rename editor has focus");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::TextInput, "Name").is_none(), "Escape closes untouched layer rename box");
+    // 2. Double-clicking the description cell opens the inline Description editor with nothing typed.
+    let desc = h.get_all_by_role_and_label(Role::Button, "Description").next().unwrap().rect().center();
+    h.event(egui::Event::PointerMoved(desc));
+    h.run_steps(2);
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: desc, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            h.run_steps(1);
+        }
+    }
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::TextInput, "Description").is_focused(), "inline description editor has focus");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::TextInput, "Description").is_none(), "Escape closes untouched layer description box");
+}
+
+#[test]
+fn closed_properties_layer_list_steps_with_down_arrow_more_than_once() {
+    use egui_kittest::kittest::by;
+
+    let mut app = CadApp::new(Session::default(), Services::default());
+    app.run("layer.new", json!({ "name": "Alpha" })).unwrap();
+    app.run("layer.new", json!({ "name": "Beta" })).unwrap();
+    let line = app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let handle = cadcraft_engine::doc::Handle::parse_hex(line["handles"][0].as_str().unwrap()).unwrap();
+    app.run("select", json!({ "handles": [line["handles"][0].clone()] })).unwrap();
+
+    let mut h = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(SCREEN).build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(&ui.ctx().clone());
+            app.ui(ui);
+        },
+        app,
+    );
+    steps(&mut h, 5);
+
+    let layer_of = |h: &Harness<'_, CadApp>| h.state().session.doc().unwrap().entity(handle).unwrap().common.layer.clone();
+    assert_eq!(layer_of(&h), "0");
+
+    h.get(by().role(Role::ComboBox).label("Layer").value("0")).focus();
+    steps(&mut h, 2);
+    assert!(h.get(by().role(Role::ComboBox).label("Layer").value("0")).is_focused(), "Properties Layer list takes focus");
+
+    tap(&mut h, Key::ArrowDown);
+    assert_eq!(layer_of(&h), "Alpha", "first Down arrow steps closed Layer list to Alpha");
+    assert!(h.get(by().role(Role::ComboBox).label("Layer").value("Alpha")).is_focused(), "focus stays on closed Layer list after first Down");
+
+    tap(&mut h, Key::ArrowDown);
+    assert_eq!(layer_of(&h), "Beta", "second Down arrow steps closed Layer list to Beta");
+    assert!(h.get(by().role(Role::ComboBox).label("Layer").value("Beta")).is_focused(), "focus stays on closed Layer list after second Down");
+}
+
+#[test]
+fn escape_leaves_closed_properties_layer_list_and_returns_typing_to_command_line() {
+    use egui_kittest::kittest::by;
+
+    let mut app = CadApp::new(Session::default(), Services::default());
+    app.run("layer.new", json!({ "name": "Alpha" })).unwrap();
+    app.run("layer.new", json!({ "name": "Linework" })).unwrap();
+    let line = app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let handle = cadcraft_engine::doc::Handle::parse_hex(line["handles"][0].as_str().unwrap()).unwrap();
+    app.run("select", json!({ "handles": [line["handles"][0].clone()] })).unwrap();
+
+    let mut h = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(SCREEN).build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(&ui.ctx().clone());
+            app.ui(ui);
+        },
+        app,
+    );
+    steps(&mut h, 5);
+
+    let layer_of = |h: &Harness<'_, CadApp>| h.state().session.doc().unwrap().entity(handle).unwrap().common.layer.clone();
+    h.get(by().role(Role::ComboBox).label("Layer").value("0")).focus();
+    steps(&mut h, 2);
+
+    tap(&mut h, Key::ArrowDown);
+    assert_eq!(layer_of(&h), "Alpha", "Down steps closed Layer list");
+    assert!(h.get(by().role(Role::ComboBox).label("Layer").value("Alpha")).is_focused(), "focus stays on closed Layer list across Down");
+
+    tap(&mut h, Key::Escape);
+    steps(&mut h, 2);
+    assert!(!h.get(by().role(Role::ComboBox).label("Layer").value("Alpha")).is_focused(), "Escape leaves the closed Layer list");
+
+    h.input_mut().events.push(egui::Event::Text("L".into()));
+    steps(&mut h, 2);
+    assert_eq!(h.state().cmd.buffer, "L", "typing after Escape reaches the command line");
+    assert_eq!(layer_of(&h), "Alpha", "typing L does not move the object to layer Linework");
+
+    tap(&mut h, Key::Enter);
+    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("line"), "Enter starts LINE");
+    assert_eq!(layer_of(&h), "Alpha", "Enter does not change the object's layer");
+}
