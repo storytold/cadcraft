@@ -42,12 +42,14 @@ mod common;
 mod curves;
 mod dim;
 mod fill;
+mod hyperlink;
 mod layout;
 mod proxy;
 mod text;
 mod wipeout;
 mod xdata;
 
+pub use hyperlink::{HYPERLINK_APP, Hyperlink, check_hyperlink_text, hyperlink_in, set_hyperlink_in};
 pub use xdata::{
     MAX_XDATA_APP_NAME, MAX_XDATA_CHUNK, MAX_XDATA_GROUPS, MAX_XDATA_STRING, RESERVED_XDATA_APPS, XdataError, check_xdata_app_name,
     check_xdata_groups, is_model_xdata, is_model_xdata_app, is_reserved_xdata_app, is_xdata_group, set_xdata_app, xdata_apps, xdata_of,
@@ -516,6 +518,58 @@ impl EntityKind {
         }
     }
 
+    /// Undo [`EntityKind::transform`] by `m`; false, with nothing changed, when `m` has no inverse.
+    ///
+    /// The transform by the inverse does, except for text under a mirroring `m`. Where `m` scales
+    /// unevenly, text keeps reading forward, so it takes only the stretch of `m`, and the stretch of
+    /// the inverse is along other axes than the inverse of that stretch. Where it scales evenly, the
+    /// text of a block reference turns by the angle of `m` and again by the angle of the inverse,
+    /// and a reflection's two angles don't cancel, so that turn is taken back.
+    pub fn transform_back(&mut self, m: &Mat3) -> bool {
+        let Some(inv) = m.inverse() else { return false };
+        let reflects_evenly = m.is_mirroring() && m.similarity_scale().is_some();
+        let shapes: Vec<Option<Text>> = if m.is_mirroring() && m.similarity_scale().is_none() {
+            let back = |t: &Text, mirror| {
+                let mut t = t.clone();
+                text_stretch(m, mirror).inverse().is_some_and(|linear| stretch_text(&mut t, &linear)).then_some(t)
+            };
+            match self {
+                EntityKind::Text(t) => vec![back(t, true)],
+                EntityKind::AttDef(a) => vec![back(&a.text, true)],
+                EntityKind::Insert(i) => i.attribs.iter().map(|a| back(&a.text, false)).collect(),
+                EntityKind::MLeader(ml) => ml.block.iter().flat_map(|b| &b.attribs).map(|a| back(&a.text, false)).collect(),
+                _ => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
+        self.transform(&inv);
+        let texts: Vec<&mut Text> = match self {
+            EntityKind::Text(t) => vec![t],
+            EntityKind::AttDef(a) => vec![&mut a.text],
+            EntityKind::Insert(i) => i.attribs.iter_mut().map(|a| &mut a.text).collect(),
+            EntityKind::MLeader(ml) => ml.block.iter_mut().flat_map(|b| &mut b.attribs).map(|a| &mut a.text).collect(),
+            _ => Vec::new(),
+        };
+        for (t, shape) in texts.into_iter().zip(shapes) {
+            if let Some(shape) = shape {
+                (t.height, t.width_factor, t.oblique, t.rotation) = (shape.height, shape.width_factor, shape.oblique, shape.rotation);
+            }
+        }
+        if reflects_evenly {
+            let turn = -(m.rotation() + inv.rotation());
+            let attribs: Vec<&mut Attrib> = match self {
+                EntityKind::Insert(i) => i.attribs.iter_mut().collect(),
+                EntityKind::MLeader(ml) => ml.block.iter_mut().flat_map(|b| &mut b.attribs).collect(),
+                _ => Vec::new(),
+            };
+            for a in attribs {
+                a.text.rotation = cadcraft_geom::norm_angle(a.text.rotation + turn);
+            }
+        }
+        true
+    }
+
     /// Whether [`EntityKind::transform`] moves this object. A proxy or other object kept only as
     /// its file tags (`Unknown`) is left as it is, except an OLE frame.
     pub fn transforms(&self) -> bool {
@@ -746,8 +800,57 @@ fn transform_text(t: &mut Text, m: &Mat3, s: f64, rot: f64, mirror: bool) {
         a.x = q.x;
         a.y = q.y;
     }
-    t.height *= s;
+    if m.similarity_scale().is_none() && stretch_text(t, &text_stretch(m, mirror)) {
+        return;
+    }
+    // A missing height still comes from the style after scaling.
+    if t.height > 1e-9 {
+        t.height *= s;
+    }
     t.rotation = readable_rotation(t.rotation, rot, mirror);
+}
+
+/// What `m` does to the shape of text. The mirroring part of it is left out, as [`transform_text`]
+/// does for even scales: all of it with `mirror`, else the part that leaves the drawing's X axis
+/// where it lands.
+fn text_stretch(m: &Mat3, mirror: bool) -> Mat3 {
+    if !m.is_mirroring() {
+        *m
+    } else if mirror {
+        // The symmetric factor of the polar decomposition: the stretch without the reflection.
+        let det = m.det().abs();
+        let (xx, xy, yy) = (m.a * m.a + m.b * m.b, m.a * m.c + m.b * m.d, m.c * m.c + m.d * m.d);
+        let k = (xx + yy + 2.0 * det).sqrt();
+        Mat3 { a: (xx + det) / k, b: xy / k, c: xy / k, d: (yy + det) / k, e: 0.0, f: 0.0 }
+    } else {
+        Mat3 { c: -m.c, d: -m.d, ..*m }
+    }
+}
+
+/// Stretch the shape of text by `linear`, which scales its axes unevenly and doesn't mirror: the
+/// height is scaled across the baseline, the width factor along it, and the slant is what the text
+/// takes when it is stretched at an angle, so it is drawn as a block reference stretching it draws
+/// it. False, with the text unchanged, when the stretch flattens it.
+fn stretch_text(t: &mut Text, linear: &Mat3) -> bool {
+    let along = linear.apply_vec(Vec2::from_angle(t.rotation));
+    let up = linear.apply_vec(Vec2::from_angle(t.rotation + std::f64::consts::FRAC_PI_2));
+    let width = along.len();
+    let height = linear.det() / width;
+    // Backwards or upside-down text alone leans the other way in the drawing.
+    let lean = if t.backwards == t.upside_down { 1.0 } else { -1.0 };
+    let slant = (lean * up.dot(along) / width + width * t.oblique.tan()) / height;
+    // A text its file stored without a height (the DXF reader keeps 1e-9) takes its style's when it
+    // is drawn: a multiple of that 1e-9 would be drawn, too small to see. Its width is still right.
+    let taller = if t.height > 1e-9 { height } else { 1.0 };
+    let width_factor = t.width_factor * width / taller;
+    if !(height > 0.0 && width_factor.is_finite() && slant.is_finite()) {
+        return false;
+    }
+    t.height *= taller;
+    t.width_factor = width_factor;
+    t.oblique = slant.atan();
+    t.rotation = cadcraft_geom::norm_angle(along.angle());
+    true
 }
 
 /// The rotation of text after a transform that turns by `rot`. A mirroring transform leaves it as

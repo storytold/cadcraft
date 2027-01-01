@@ -22,44 +22,32 @@ pub(super) fn draw_selection_grips(app: &mut CadApp, painter: &egui::Painter, xf
     }
     let Ok(st) = app.session.state() else { return };
     let gs = app.session.settings.gripsize as f32;
-    let gdm = app.session.settings.groupdisplaymode;
-    let mut grouped_members = std::collections::HashSet::new();
-    if gdm > 0 && app.session.settings.pickstyle & 1 != 0 {
-        for g in &st.doc.groups {
-            if g.selectable && !g.members.is_empty() && g.members.iter().all(|h| sel.contains(h)) {
-                let mut b = cadcraft_geom::Bounds2::EMPTY;
-                for h in &g.members {
-                    if let Some(e) = st.doc.entity(*h) {
-                        grouped_members.insert(*h);
-                        let eb = cadcraft_engine::doc::entity_bounds(&st.doc, e, 0);
-                        b = b.union(&eb);
-                    }
-                }
-                if !b.is_empty() {
-                    let min_sp = xf.to_screen(b.min);
-                    let max_sp = xf.to_screen(b.max);
-                    let box_rect = Rect::from_two_pos(min_sp, max_sp).expand(4.0);
-                    if rect.intersects(box_rect) {
-                        painter.rect_stroke(
-                            box_rect,
-                            0.0,
-                            Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x80, 0x90, 0xb0, 0xb0)),
-                            egui::StrokeKind::Middle,
-                        );
-                        let center_sp = xf.to_screen(b.center());
-                        if rect.contains(center_sp) {
-                            let cr = Rect::from_center_size(center_sp, egui::vec2(gs * 2.0, gs * 2.0));
-                            let warm = hover_pos.is_some_and(|hp| cr.expand(2.0).contains(hp));
-                            painter.rect_filled(cr, 0.0, if warm { Color32::from_rgb(0xff, 0x7f, 0x9f) } else { t.grip });
-                            painter.rect_stroke(cr, 0.0, Stroke::new(1.0, Color32::from_rgb(0x10, 0x30, 0x80)), egui::StrokeKind::Middle);
-                        }
-                    }
+    for g in boxed_groups(app, &st.doc, &sel) {
+        let b = group_bounds(&st.doc, g);
+        if !b.is_empty() {
+            let min_sp = xf.to_screen(b.min);
+            let max_sp = xf.to_screen(b.max);
+            let box_rect = Rect::from_two_pos(min_sp, max_sp).expand(4.0);
+            if rect.intersects(box_rect) {
+                painter.rect_stroke(
+                    box_rect,
+                    0.0,
+                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x80, 0x90, 0xb0, 0xb0)),
+                    egui::StrokeKind::Middle,
+                );
+                let center_sp = xf.to_screen(b.center());
+                if rect.contains(center_sp) {
+                    let cr = Rect::from_center_size(center_sp, egui::vec2(gs * 2.0, gs * 2.0));
+                    let warm = hover_pos.is_some_and(|hp| cr.expand(2.0).contains(hp));
+                    painter.rect_filled(cr, 0.0, if warm { Color32::from_rgb(0xff, 0x7f, 0x9f) } else { t.grip });
+                    painter.rect_stroke(cr, 0.0, Stroke::new(1.0, Color32::from_rgb(0x10, 0x30, 0x80)), egui::StrokeKind::Middle);
                 }
             }
         }
     }
+    let hidden = hidden_members(app, &st.doc, &sel);
     for h in sel.iter().take(200) {
-        if gdm == 1 && grouped_members.contains(h) {
+        if hidden.contains(h) {
             continue;
         }
         if let Some(e) = st.doc.entity(*h)
@@ -91,6 +79,35 @@ pub(super) fn draw_selection_grips(app: &mut CadApp, painter: &egui::Painter, xf
     }
     crate::dyngrips::draw(app, painter, xf, rect, hover_pos);
     crate::clipgrips::draw(app, painter, xf, rect, hover_pos);
+}
+
+/// The groups shown with a box and one grip of their own: the selectable groups selected whole,
+/// while PICKSTYLE selects groups and GROUPDISPLAYMODE is not 0.
+fn boxed_groups<'a>(app: &CadApp, doc: &'a cadcraft_doc::Drawing, sel: &[Handle]) -> Vec<&'a cadcraft_doc::Group> {
+    if app.session.settings.groupdisplaymode == 0 || app.session.settings.pickstyle & 1 == 0 {
+        return Vec::new();
+    }
+    doc.groups.iter().filter(|g| g.selectable && !g.members.is_empty() && g.members.iter().all(|h| sel.contains(h))).collect()
+}
+
+/// The bounds of a group's members, whose centre carries the group's grip.
+fn group_bounds(doc: &cadcraft_doc::Drawing, g: &cadcraft_doc::Group) -> cadcraft_geom::Bounds2 {
+    let mut b = cadcraft_geom::Bounds2::EMPTY;
+    for h in &g.members {
+        if let Some(e) = doc.entity(*h) {
+            b = b.union(&cadcraft_engine::doc::entity_bounds(doc, e, 0));
+        }
+    }
+    b
+}
+
+/// The objects whose own grips are not shown: GROUPDISPLAYMODE 1 leaves a boxed group only its
+/// one grip.
+fn hidden_members(app: &CadApp, doc: &cadcraft_doc::Drawing, sel: &[Handle]) -> std::collections::HashSet<Handle> {
+    if app.session.settings.groupdisplaymode != 1 {
+        return Default::default();
+    }
+    boxed_groups(app, doc, sel).into_iter().flat_map(|g| g.members.iter().copied()).collect()
 }
 
 /// A click on grip `g` (idle): Shift+click makes it hot or cold again; a plain click starts
@@ -193,8 +210,72 @@ pub(super) fn grip_rect(kind: &cadcraft_doc::EntityKind, count: usize, index: us
     Rect::from_center_size(center, vec2(size * 2.0, if midpoint { size } else { size * 2.0 }))
 }
 
-/// The grip of a selected object under the cursor, if any: (object, grip index).
+/// The grip to show lengths for: the one shown under the cursor at `at` while no button is held,
+/// no selection window, menu or popup is open and Layout Mode is off. None on one of several hot
+/// grips: stretching them together shows no lengths either. None under a dynamic block grip,
+/// which a click there drags instead.
+pub(super) fn grip_to_measure(app: &mut CadApp, ui: &egui::Ui, xf: &Xf, at: Pos2) -> Option<(Handle, usize)> {
+    if ui.input(|i| i.pointer.any_down())
+        || app.session.pending_window.is_some()
+        || app.canvas.layout.active(&app.session)
+        || app.canvas.cycle.is_some()
+        || app.canvas.dyn_menu.is_some()
+        || crate::framework::overlay_open(app, ui.ctx())
+    {
+        return None;
+    }
+    let st = app.session.state().ok()?;
+    let selected = app.session.selection();
+    // As `click_grip` prunes them: a hot grip left by an object no longer selected or shown
+    // would not be stretched.
+    let hot: Vec<_> = app.canvas.hot_grips.iter().filter(|(h, _)| selected.contains(h) && st.doc.entity(*h).is_some_and(|e| st.shows(e))).collect();
+    let grip = visible_grip_at(app, xf, Some(at)).filter(|g| !(hot.len() > 1 && hot.contains(&g)))?;
+    crate::dyngrips::at(app, xf, Some(at)).is_none().then_some(grip)
+}
+
+/// The grip a click at `hover` takes, if any: (object, grip index). A grip drawn there comes
+/// first. Failing one, the group grip drawn at the centre of a boxed group (GROUPDISPLAYMODE 1)
+/// takes the grip of a member at that point, which stretches with it, as a member's centre grip
+/// lying there does.
 pub(super) fn grip_at(app: &CadApp, xf: &Xf, hover: Option<Pos2>) -> Option<(Handle, usize)> {
+    visible_grip_at(app, xf, hover).or_else(|| group_center_grip_at(app, xf, hover?))
+}
+
+/// The grip at a group's centre: a grip of one of its members, hidden by GROUPDISPLAYMODE 1,
+/// lying at the group grip under `hp`.
+fn group_center_grip_at(app: &CadApp, xf: &Xf, hp: Pos2) -> Option<(Handle, usize)> {
+    let st = app.session.state().ok()?;
+    let sel = app.session.selection();
+    if app.session.settings.groupdisplaymode != 1 || !app.session.shows_grips(sel.len()) {
+        return None;
+    }
+    let gs = app.session.settings.gripsize as f32;
+    for g in boxed_groups(app, &st.doc, &sel) {
+        let b = group_bounds(&st.doc, g);
+        if b.is_empty() {
+            continue;
+        }
+        let cr = Rect::from_center_size(xf.to_screen(b.center()), vec2(gs * 2.0, gs * 2.0));
+        if !cr.expand(3.0).contains(hp) {
+            continue;
+        }
+        for h in &g.members {
+            let Some(e) = st.doc.entity(*h) else { continue };
+            if !st.shows(e) || st.doc.layer(&e.common.layer).is_some_and(|l| l.locked) {
+                continue;
+            }
+            if let Some(i) = cadcraft_engine::grips::shown_grips(&st.doc, e, st.anno_view()).into_iter().position(|p| cr.contains(xf.to_screen(p))) {
+                return Some((*h, i));
+            }
+        }
+    }
+    None
+}
+
+/// The grip of a selected object under the cursor, if any: (object, grip index). Passes over
+/// the members of a boxed group whose own grips are not shown (GROUPDISPLAYMODE 1), as the
+/// drawing of the grips does, so a resting cursor finds only a grip that is drawn.
+fn visible_grip_at(app: &CadApp, xf: &Xf, hover: Option<Pos2>) -> Option<(Handle, usize)> {
     let hp = hover?;
     let st = app.session.state().ok()?;
     let gs = app.session.settings.gripsize as f32;
@@ -202,9 +283,10 @@ pub(super) fn grip_at(app: &CadApp, xf: &Xf, hover: Option<Pos2>) -> Option<(Han
     if !app.session.shows_grips(sel.len()) {
         return None;
     }
+    let hidden = hidden_members(app, &st.doc, &sel);
     for h in sel.iter().take(200) {
         let e = st.doc.entity(*h)?;
-        if !st.shows(e) || st.doc.layer(&e.common.layer).is_some_and(|l| l.locked) {
+        if hidden.contains(h) || !st.shows(e) || st.doc.layer(&e.common.layer).is_some_and(|l| l.locked) {
             continue;
         }
         let grips = cadcraft_engine::grips::shown_grips(&st.doc, e, st.anno_view());
