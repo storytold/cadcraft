@@ -6,8 +6,8 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use cadcraft_doc::foreign::{Foreign, ForeignKey};
-use cadcraft_doc::{Attrib, DimStyle, Drawing, Entity, EntityKind, NamedList, RawTag, TableStyle};
+use cadcraft_doc::foreign::ForeignKey;
+use cadcraft_doc::{Attrib, DimStyle, Drawing, Entity, EntityKind, NamedList, RawTag, TableStyle, Text, TextStyle};
 use serde_json::{Map, Value};
 
 use super::bind::{TABLES, names};
@@ -31,7 +31,7 @@ const HEADER_VARS: [&str; 12] = [
 ];
 
 /// The kinds of kept data that go by a dependent symbol's name.
-const KEPT: [&str; 7] = ["LAYER", "LTYPE", "STYLE", "DIMSTYLE", "BLOCK_RECORD", "BLOCK", "ENDBLK"];
+const KEPT: [&str; 8] = ["LAYER", "LTYPE", "STYLE", "DIMSTYLE", "BLOCK_RECORD", "BLOCK", "ENDBLK", "NOD/ACAD_MLEADERSTYLE"];
 
 /// Where the names that start with an xref's prefix go.
 struct Moved<'a> {
@@ -225,13 +225,32 @@ fn repoint_kept_table(old: &Entity, new: &mut Entity, old_styles: &NamedList<Tab
             repoint(&mut new, moved).then_some((i, new))
         })
         .collect();
-    if kept.layer == new.common.layer && kept.model.style == after.style && style == kept.style && display.is_empty() {
+    // A cell's text-style override is stored by name, independently of its display entity.
+    // Codes within application-defined groups have the application's meaning.
+    let mut in_app = false;
+    let cell_renames: Vec<_> = kept
+        .groups
+        .iter()
+        .enumerate()
+        .filter_map(|(i, g)| match g.code {
+            102 => {
+                in_app = g.value.trim_start().starts_with('{');
+                None
+            }
+            7 if !in_app => Some((i, moved.name(&g.value)?)),
+            _ => None,
+        })
+        .collect();
+    if kept.layer == new.common.layer && kept.model.style == after.style && style == kept.style && display.is_empty() && cell_renames.is_empty() {
         return false;
     }
     let snapshot = Arc::make_mut(snapshot);
     snapshot.layer.clone_from(&new.common.layer);
     snapshot.model.style.clone_from(&after.style);
     snapshot.style = style;
+    for (i, name) in cell_renames {
+        snapshot.groups[i].value = name;
+    }
     for (i, e) in display {
         snapshot.block[i] = e;
     }
@@ -295,14 +314,26 @@ fn repoint(e: &mut Entity, moved: &Moved) -> bool {
 }
 
 /// The host's kept record data follows the renamed symbols. Xdata on any kept record may also
-/// name a layer that moved.
+/// name a layer that moved. Fitting records keep the measurements and style properties as read.
 fn kept(d: &mut Drawing, moved: &Moved) {
     let role = |(kind, name): &ForeignKey| {
         let new = moved.name(name).filter(|_| KEPT.contains(&kind.as_str()))?;
         Some((kind.clone(), new.to_ascii_uppercase()))
     };
-    let foreign: &Foreign = &d.foreign;
     let xdata_moves = |t: &RawTag| t.code == 1003 && has_prefix(&t.value, &moved.prefix);
+    let fits_move = |(text, style): &(Text, Arc<TextStyle>)| has_prefix(&text.style, &moved.prefix) || has_prefix(&style.name, &moved.prefix);
+    if d.foreign.text_fits.values().flatten().any(fits_move) {
+        let mut styles = HashMap::new();
+        for (text, style) in Arc::make_mut(&mut d.foreign).text_fits.values_mut().flatten() {
+            moved.set(&mut text.style);
+            if let Some(name) = moved.name(&style.name) {
+                // The same captured style can be shared by many texts. Key by the snapshot,
+                // since pasted text can carry a different style under the same name.
+                *style = styles.entry(Arc::as_ptr(style)).or_insert_with(|| Arc::new(TextStyle { name, ..(**style).clone() })).clone();
+            }
+        }
+    }
+    let foreign = &d.foreign;
     if !foreign.records.keys().chain(foreign.targets.values()).any(|k| role(k).is_some())
         && !foreign.records.values().flat_map(|x| &x.xdata).any(xdata_moves)
     {

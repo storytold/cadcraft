@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use cadcraft_doc::foreign::Foreign;
+use cadcraft_doc::foreign::{Foreign, carry_renamed_kept_groups};
 use cadcraft_doc::{ArrayParams, Drawing, Entity, EntityKind, EntityStore, Handle};
 use serde_json::json;
 
@@ -183,6 +183,9 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
                 }
             }
         }
+    }
+    if is_xref {
+        carry_renamed_kept_groups(d, &before);
     }
     crate::blockedit::renamed(d, key, &to);
     // The block being edited in place: REFCLOSE saves it under its new name.

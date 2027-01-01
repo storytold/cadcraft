@@ -97,8 +97,9 @@ pub(super) struct Ctx {
 }
 
 impl Ctx {
-    /// What another program's file held for the table `t` of entity `e`, while it is unchanged since
-    /// it was read and its cells are in the form this file writes them in (#4178).
+    /// What another program's file held for the table `t` of entity `e`, while it still matches
+    /// its snapshot and its cells are in the form this file writes them in (#4178). The snapshot
+    /// follows renamed xref symbols.
     pub(super) fn kept_table<'a>(&self, d: &Drawing, e: &Entity, t: &'a cadcraft_doc::Table) -> Option<&'a cadcraft_doc::KeptTable> {
         let uses_known = |k: &cadcraft_doc::KeptTable| {
             k.block.iter().all(|e| {
@@ -165,10 +166,10 @@ impl Ctx {
         crate::dxf_mleader::entity_tags(d, m, &refs)
     }
     /// The groups the file gave multileader `e` after its `AcDbMLeader` marker, while it is as it
-    /// was read (#4182), each handle pointed at the record that now has the role it named (the
-    /// style, text style, linetype or block). None when the multileader was edited, is annotative,
-    /// was read from a newer version than this file's, or names something this file has no
-    /// record for: it is then written from the model.
+    /// was read or has only followed a symbol rename (#4182). Each handle points at the record
+    /// that now has the role it named (the style, text style, linetype or block). The writer uses
+    /// the model for edited or annotative multileaders, groups read from a newer file version,
+    /// and references with no record in the file being written.
     pub(super) fn mleader_kept(&self, d: &Drawing, e: &Entity, m: &MLeader) -> Option<Vec<Tag>> {
         if self.anno.objs.contains_key(&e.handle) || cadcraft_doc::is_annotative(e) {
             return None;
