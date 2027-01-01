@@ -316,9 +316,16 @@ impl EncloseM {
 
     /// Whether the frames can be drawn with the gap `offset`, whatever is answered after it.
     fn fits(&self, offset: f64) -> bool {
-        [FrameShape::Circle, FrameShape::Slot, FrameShape::Rectangle]
-            .into_iter()
-            .all(|shape| frames(&self.boxes, &FrameOptions { offset, shape, constant: true, same: SameSize::Both }).iter().all(drawable))
+        // One size for all reaches the farthest. A slot goes farther still with only the width
+        // shared: its ends are then as low as its own text.
+        [
+            (FrameShape::Circle, SameSize::Both),
+            (FrameShape::Slot, SameSize::Both),
+            (FrameShape::Slot, SameSize::Width),
+            (FrameShape::Rectangle, SameSize::Both),
+        ]
+        .into_iter()
+        .all(|(shape, same)| frames(&self.boxes, &FrameOptions { offset, shape, constant: true, same }).iter().all(drawable))
     }
 
     /// The answer `i` to the question asked now.

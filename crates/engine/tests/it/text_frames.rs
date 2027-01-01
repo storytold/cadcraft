@@ -330,3 +330,32 @@ fn a_column_of_letters_is_framed_from_top_to_bottom() {
         }
     }
 }
+
+#[test]
+fn a_gap_that_is_taken_can_be_drawn_with_every_answer_after_it() {
+    let mut s = session();
+    let (small, large) = (text(&mut s, [0.0, 0.0], 2.0, 0.0, "A"), text(&mut s, [0.0, 0.0], 2.0, 0.0, "A"));
+    for (h, x, height) in [(small, 8e307, 2.0), (large, 0.0, 1e307)] {
+        change(&mut s, h, |e| {
+            let EntityKind::Text(t) = &mut e.kind else { panic!() };
+            (t.insert.x, t.height) = (x, height);
+        });
+    }
+    let (mut taken, mut refused) = (0, 0);
+    for tenths in 80..110 {
+        s.set_selection(vec![small, large]);
+        s.script("TCIRCLE\n").unwrap();
+        s.cmdline(&format!("{}", f64::from(tenths) / 10.0)).unwrap();
+        if s.take_refusal().is_some() {
+            refused += 1;
+            s.cancel();
+            continue;
+        }
+        taken += 1;
+        for answer in ["S", "C", "W"] {
+            s.cmdline(answer).unwrap();
+        }
+        assert!(s.active_command_id().is_none(), "the gap {tenths}/10 was taken but not drawn");
+    }
+    assert!(taken > 0 && refused > 0, "{taken} {refused}");
+}
