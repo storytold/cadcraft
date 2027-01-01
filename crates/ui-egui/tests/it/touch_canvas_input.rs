@@ -361,12 +361,7 @@ fn a_pinch_zooms_about_the_fingers_wherever_the_crosshair_is() {
     t.tap(at);
     // The crosshair over the ViewCube, a control above the drawing.
     let cube = Layout::new(t.h.state().canvas.rect.unwrap()).center;
-    let by = cube - t.crosshair();
-    t.frame(vec![touch(1, TouchPhase::Start, at)]);
-    t.wait(SETTLE_TIME);
-    t.frame(vec![touch(1, TouchPhase::Move, at + by)]);
-    t.frame(vec![touch(1, TouchPhase::End, at + by)]);
-    t.wait(0.5);
+    t.aim(cube);
     assert!(t.crosshair().distance(cube) < 1.0);
     let pinch = |t: &mut Touches, off: egui::Vec2| {
         let half = |d: f32| (at + off - vec2(d, 0.0), at + off + vec2(d, 0.0));
@@ -592,10 +587,10 @@ fn enter_viewport(app: &mut CadApp) {
     app.run("mspace", json!({})).unwrap();
 }
 
-/// A drawing that [`open_another`] or [`enter_viewport`] can take off the screen, with the crosshair on it.
-fn about_to(change: fn(&mut CadApp)) -> (Touches, Pos2) {
+/// A drawing, or a layout with a viewport, with the crosshair on it; and a place to touch.
+fn with_crosshair(layout: bool) -> (Touches, Pos2) {
     let mut t = Touches::new(true);
-    if change as usize == enter_viewport as usize {
+    if layout {
         t.h.state_mut().run("layout.set", json!({"name": "Layout1"})).unwrap();
         t.h.state_mut().run("mview", json!({"p1": [0, 0], "p2": [10, 7]})).unwrap();
         t.h.run_steps(3);
@@ -609,10 +604,10 @@ fn about_to(change: fn(&mut CadApp)) -> (Touches, Pos2) {
 /// of its press or its release.
 #[test]
 fn a_touch_begun_on_one_drawing_does_nothing_in_the_next() {
-    for change in [open_another as fn(&mut CadApp), enter_viewport] {
+    for (layout, change) in [(false, open_another as fn(&mut CadApp)), (true, enter_viewport)] {
         for lift in [1, 50] {
             let run = |changed_in: Option<usize>| {
-                let (mut t, at) = about_to(change);
+                let (mut t, at) = with_crosshair(layout);
                 let mut buttons = Vec::new();
                 for i in 0..60 {
                     t.command = (changed_in == Some(i)).then_some(change);
@@ -644,7 +639,7 @@ fn a_touch_begun_on_one_drawing_does_nothing_in_the_next() {
 fn a_mouse_button_acts_only_on_the_drawing_it_went_down_on() {
     for button in [PointerButton::Primary, PointerButton::Secondary] {
         for changed_in in [0, 5, 20] {
-            let (mut t, at) = about_to(open_another);
+            let (mut t, at) = with_crosshair(false);
             t.frame(vec![Event::PointerMoved(at)]);
             t.wait(0.1);
             for i in 0..=20 {

@@ -1734,8 +1734,8 @@ impl CadApp {
     }
 
     /// Turn touches that start on the drawing canvas into virtual-mouse pointer events
-    /// ([`touch`]). Touches on anything else, the whole Start page included, pen touches and mouse
-    /// input pass through.
+    /// ([`touch`]). Touches on anything else, the whole Start page included, and pens act where they
+    /// are; mouse input passes through.
     ///
     /// Input of a hidden window stays as it is: eframe runs no `ui` pass with it, and brings it here
     /// again with the next frame's.

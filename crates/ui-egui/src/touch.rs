@@ -28,13 +28,14 @@
 //! events the browser emulates after the touch. [`NativeGate`] decides which browser events reach
 //! the backend at all: the browser's pointer events for touches, a stylus's touch events (a stylus
 //! points where it is, through its own pointer events), and emulated mouse events right after a
-//! touch, do not. [`TouchMouse::filter`] then drops the synthesized pointer events of canvas touch
-//! sequences and appends its own pointer events at the crosshair instead; every other pointer event
+//! touch, do not. [`TouchMouse::filter`] then drops the synthesized pointer events of touches and
+//! makes its own; every other pointer event
 //! is a real mouse's or pen's.
 //!
 //! The native backend ([`TouchMouse::native`]) makes pointer events of touches too, in ways that
-//! differ by system, so pointer events that come with a touch event or while a touch is down are
-//! dropped there. All others are a real mouse's, and the crosshair follows it over the canvas.
+//! differ by system, so moves and left-button events that come with a touch event or while a touch
+//! is down are dropped there. All others are a real mouse's, and the crosshair follows it over the
+//! canvas.
 //!
 //! For a touch that points where it is (off the canvas, or a pen's: [`TouchMouse::classify`]) the
 //! virtual mouse makes the pointer events itself: [`TouchMouse::point`].
@@ -390,15 +391,14 @@ impl TouchMouse {
         self.mode == Mode::Canvas && self.seq.is_some_and(|s| s.class == Class::Gesture)
     }
 
-    /// Whether the fingers of [`Self::gesturing`] move the view: not while they may still be a
-    /// two-finger tap.
-    pub fn navigating(&self) -> bool {
-        self.gesturing() && self.seq.is_some_and(|s| !s.may_tap(self.now))
+    /// Whether the fingers of [`Self::gesturing`] may still be a two-finger tap.
+    fn undecided(&self) -> bool {
+        self.gesturing() && self.seq.is_some_and(|s| s.may_tap(self.now))
     }
 
     /// What the fingers of a gesture did since the last call; nothing yet while they may be a tap.
     pub fn take_motion(&mut self) -> Option<Motion> {
-        if self.gesturing() && !self.navigating() { None } else { self.motion.take() }
+        if self.undecided() { None } else { self.motion.take() }
     }
 
     /// Whether any finger is down, on the canvas or off it.
@@ -418,11 +418,10 @@ impl TouchMouse {
 
     /// Whether frames must keep coming without input (a click waiting out the double-tap
     /// window, a touch that may become a hold or a long press, two fingers whose motion waits until
-    /// they are no tap ([`Self::navigating`]), or queued pointer events).
+    /// they are no tap, or queued pointer events).
     pub fn busy(&self) -> bool {
         let holding = |s: Seq| s.class == Class::Open && (s.double || (!s.silent && s.moved <= SLOP));
-        let waiting = self.gesturing() && !self.navigating();
-        waiting || self.pending.is_some() || self.right_until.is_some() || !self.out.is_empty() || self.seq.is_some_and(holding)
+        self.undecided() || self.pending.is_some() || self.right_until.is_some() || !self.out.is_empty() || self.seq.is_some_and(holding)
     }
 
     /// Put the pointer back on the crosshair after a touch on a foreground control, so the
@@ -445,7 +444,7 @@ impl TouchMouse {
     /// space than `shown`: a command of the same frame changed what is on screen after
     /// [`Self::filter`] ran.
     pub fn clicked_on_another(&self, shown: Option<&OnScreen>) -> bool {
-        self.clicked && self.drawing.as_ref() != shown
+        self.clicked && !self.is_on(shown)
     }
 
     /// Whether the touches in progress are on `shown`, which a command may have changed since
@@ -591,14 +590,17 @@ impl TouchMouse {
             self.abandon(events);
         }
         self.switched = false;
-        let touched = (!self.fingers.is_empty() && !self.lost) || input.iter().any(|e| matches!(e, Event::Touch { .. }));
+        let brings = |phases: fn(TouchPhase) -> bool| input.iter().any(|e| matches!(e, Event::Touch { phase, .. } if phases(*phase)));
+        let touched = (!self.fingers.is_empty() && !self.lost) || brings(|p| p != TouchPhase::Move);
+        // A hovering pen's events only move the pointer: a button is a mouse's.
+        let hovered = brings(|_| true);
         // Web backend: pointer events that a touch event right after them may have made.
         let mut held: Vec<Event> = Vec::new();
         for e in input {
             if is_synthesized_pointer(&e) {
                 if !self.native {
                     held.push(e);
-                } else if !touched {
+                } else if !(touched || hovered && matches!(e, Event::PointerMoved(_))) {
                     self.mouse(events, e, target);
                 }
                 continue;
@@ -1520,8 +1522,6 @@ mod tests {
             frames.push(ev);
         }
         assert_eq!(presses(&frames.concat()), vec![(true, CENTRE), (false, CENTRE), (true, at), (false, at)]);
-        let click = frames.iter().flatten().position(|e| matches!(e, Event::PointerButton { pressed: false, .. }));
-        assert!(click.is_some());
         assert!(!r.m.busy());
     }
 
@@ -1633,19 +1633,19 @@ mod tests {
     }
 
     #[test]
-    fn a_native_mouse_passes_at_any_time_and_the_crosshair_starts_from_it() {
+    fn a_native_mouse_passes_between_touches_and_the_crosshair_starts_from_it() {
         let mut m = TouchMouse::native();
         let at = Pos2::new(100.0, 100.0);
         native_tap(&mut m, 1.0, at);
         let mouse = Pos2::new(250.0, 250.0);
         let real = vec![Event::PointerMoved(mouse), button(mouse, true), button(mouse, false)];
         native_frame(&mut m, 2.0, native(TouchPhase::Start, at));
-        native_frame(&mut m, 2.05, [native(TouchPhase::End, at)].concat());
+        native_frame(&mut m, 2.05, native(TouchPhase::End, at));
         let mut ev = native_frame(&mut m, 2.06, real.clone());
         for i in 0..40 {
             ev.extend(native_frame(&mut m, 2.1 + 0.016 * f64::from(i), Vec::new()));
         }
-        // The waiting tap, then the mouse's own: no quiet time, as the order tells them apart.
+        // The waiting tap, then the mouse's own.
         assert_eq!(presses(&ev), vec![(true, CENTRE), (false, CENTRE), (true, mouse), (false, mouse)]);
         assert_eq!(ev.last(), real.last());
         assert_eq!(native_frame(&mut m, 3.0, vec![Event::PointerMoved(mouse)]), vec![Event::PointerMoved(mouse)]);
@@ -1997,10 +1997,10 @@ mod tests {
         r.t += 0.05;
         r.mv(1, 308.0, 300.0);
         r.mv(2, 408.0, 300.0);
-        assert!(r.m.gesturing() && !r.m.navigating(), "still a tap if they lift now");
+        assert!(r.m.undecided(), "still a tap if they lift now");
         assert!(r.m.busy(), "a frame comes when they are no tap any more, also if they rest");
         r.mv(2, 415.0, 300.0);
-        assert!(r.m.navigating(), "moved too far");
+        assert!(r.m.gesturing() && !r.m.undecided(), "moved too far");
         r.up(1, 308.0, 300.0);
         r.up(2, 415.0, 300.0);
         r.wait(0.5);
@@ -2008,7 +2008,7 @@ mod tests {
         r.down(1, 300.0, 300.0);
         r.down(2, 400.0, 300.0);
         r.wait(TAP_TIME);
-        assert!(r.m.navigating(), "down too long");
+        assert!(r.m.gesturing() && !r.m.undecided(), "down too long");
         assert!(!r.m.busy());
     }
 

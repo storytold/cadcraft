@@ -9,13 +9,7 @@
 ///
 /// winit's touch events don't say which device they are from, and eframe hands them to the app once a
 /// frame, so the app asks here then. winit reports the [`WM_POINTERUPDATE`] of a hovering pen as moves.
-/// A pen that Windows answers for while it hovers is remembered until it lifts
-/// ([`cadcraft_ui_egui::touch::TouchMouse::classify`]).
-///
-/// The limit of this: a touch with no answer at its start, and not known as a pen's by then, counts as
-/// a finger's and acts at the crosshair. That would be so for a pen that came into range, tapped and
-/// left between two frames. Whether pens do that is not known: Microsoft's pages promise neither a
-/// `WM_POINTERUPDATE` before the touch nor any timing, and it has not been tried with a pen.
+/// [`cadcraft_ui_egui::touch::TouchMouse::classify`] says what becomes of a touch with no answer.
 ///
 /// [`GetPointerDevice`]: https://learn.microsoft.com/uwp/api/windows.devices.input.pointerdevice.getpointerdevice
 /// [`WM_POINTERUPDATE`]: https://learn.microsoft.com/windows/win32/inputmsg/wm-pointerupdate
