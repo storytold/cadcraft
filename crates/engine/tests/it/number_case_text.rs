@@ -228,6 +228,8 @@ fn tcase_changes_every_text_a_drawing_shows() {
             d.block = Some("*D1".into());
         }
     });
+    // The block stands for the picture a file gave the dimension.
+    std::sync::Arc::make_mut(s.doc_mut().unwrap().blocks.get_mut("*D1").unwrap()).generated = false;
     let ld = handle(&s.execute("mleader", &json!({"points": [[0, 0], [5, 5]], "text": "note"})).unwrap());
     let r = s.execute("tcase", &json!({"handles": [t, m, at, dim, ld], "case": "upper"})).unwrap();
     assert_eq!(r["changed"], 5, "{r}");

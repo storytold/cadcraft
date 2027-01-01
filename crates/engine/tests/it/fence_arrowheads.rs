@@ -62,7 +62,7 @@ fn a_fence_along_a_side_of_a_filled_arrowhead_selects_its_object() {
             _ => None,
         })
         .unwrap();
-    assert!(dim.block.is_none(), "drawn from its definition");
+    assert!(d.dimension_picture(&dim).is_none(), "drawn from its definition");
     let fills = render::dimension_in(d, &dim).fills;
     assert!(!fills.is_empty(), "filled arrowheads");
     for tri in &fills {
