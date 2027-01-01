@@ -246,7 +246,7 @@ impl Session {
     fn parse_modifier(&self, prompt: &Prompt, t: &str) -> Option<Frame> {
         // The command's keywords come first (`cen` is ZOOM's or ARC's Center, `ext` ZOOM's
         // Extents); the `_` and `'` forms (`_cen`) always name the modifier.
-        if prompt.match_keyword(t).is_some() {
+        if prompt.match_keyword(t).is_some() && !(prompt.tt_tracks && t.trim().eq_ignore_ascii_case("tt")) {
             return None;
         }
         let b = bare(t);

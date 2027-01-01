@@ -154,6 +154,11 @@ pub struct Prompt {
     /// ([`crate::Session::parse_typed_displacement`]); a picked one is the world point it is.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub displacement: bool,
+    /// The bare word `tt` is temporary tracking although it also abbreviates one of the keywords
+    /// (ARC's `Ttr`, which `t` and `ttr` still reach): scripts written before the keyword
+    /// existed keep working.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub tt_tracks: bool,
 }
 
 /// Parse `@distance<angle` (relative polar), returning `(distance, angle in radians)`. The
@@ -246,6 +251,11 @@ impl Prompt {
     /// The point is a displacement vector (the `displacement` field).
     pub fn displacement(mut self) -> Self {
         self.displacement = true;
+        self
+    }
+    /// Bare `tt` stays temporary tracking (the `tt_tracks` field).
+    pub fn tt_tracks(mut self) -> Self {
+        self.tt_tracks = true;
         self
     }
     pub fn kw(mut self, k: &[&str]) -> Self {
