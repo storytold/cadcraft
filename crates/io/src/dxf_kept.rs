@@ -132,7 +132,7 @@ mod tests {
 
     /// The groups of the multileader's record in the text the DWG bridge converts, as lines.
     fn bridge_attachment(d: &Drawing) -> Vec<String> {
-        let (text, _) = crate::dxf_write::dwg_bridge(d, craft_dxf::Version::R2018);
+        let (text, _) = crate::dxf_write::dwg_bridge(d, craft_dxf::Version::R2018).unwrap();
         let lines: Vec<&str> = text.lines().map(str::trim).collect();
         let start = (1..lines.len()).find(|&i| lines[i] == "MULTILEADER" && lines[i - 1] == "0").unwrap();
         let end = start + lines[start..].iter().position(|l| *l == "ENDSEC").unwrap();

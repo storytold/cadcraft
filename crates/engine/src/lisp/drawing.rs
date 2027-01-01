@@ -138,9 +138,11 @@ pub fn command(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
             Value::PickSet(p) => feed(ctx.s, Input::Pick(items(p))),
             Value::Cons(_) => {
                 if let Some(p) = arg.as_point() {
-                    // A routine's points are in the current UCS, as typed ones are.
-                    let w = ctx.s.input_ucs().to_wcs(Vec2::new(p[0], p[1]));
-                    feed(ctx.s, Input::Point(w));
+                    if ctx.s.running.is_some()
+                        && let Err(e) = ctx.s.input_lisp_point(p)
+                    {
+                        ctx.s.echo(e.to_string());
+                    }
                 } else if let Value::Ename(h) = arg.car() {
                     // An `entsel` result: (ename point).
                     // The pick point is what `entsel` gave: a UCS point, like the ones above.
@@ -1055,6 +1057,15 @@ fn asks_unsettable(tags: &[Tag]) -> bool {
     tags.iter().any(|t| matches!(t.code, 284 | 347 | 390 | 430))
 }
 
+/// Whether a common group (linetype, layer, linetype scale, visibility, colour, plot style,
+/// lineweight, transparency) stands after an embedded object's marker (101), as in a multiline
+/// attribute's list with a layer appended (#5499). The reader stops at the marker, as the
+/// embedded object's groups follow it, so such a group is never applied: `entmod` refuses the
+/// list rather than answer success and leave the property as it was.
+fn common_group_after_embedded_object(tags: &[Tag]) -> bool {
+    tags.iter().skip_while(|t| t.code != 101).any(|t| matches!(t.code, 6 | 8 | 48 | 60 | 62 | 370 | 380 | 420 | 440))
+}
+
 pub fn entmake(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     arity(&a, 0, 1)?;
     let Some(list) = a.first().filter(|v| !v.is_nil()) else { return Ok(Flow::Value(Value::Nil)) };
@@ -1445,7 +1456,7 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     // The list is read once: its groups are checked for what a list cannot set, then made into
     // the entity.
     let Ok((listed_kind, listed_tags)) = list_to_groups(list) else { return Ok(Flow::Value(Value::Nil)) };
-    if asks_unsettable(&listed_tags) {
+    if asks_unsettable(&listed_tags) || common_group_after_embedded_object(&listed_tags) {
         return Ok(Flow::Value(Value::Nil));
     }
     let (kind_name, mut common, mut kind, xdata) = match entity_from_groups_of(ctx, list, listed_kind, listed_tags.clone()) {
@@ -1897,6 +1908,7 @@ enum Filter {
         value: Value,
         op: String,
     },
+    Xdata(Vec<String>),
     And(Vec<Filter>),
     Or(Vec<Filter>),
     Xor(Vec<Filter>),
@@ -1921,6 +1933,23 @@ fn parse_filter_item(items: &[Value], i: &mut usize, depth: usize) -> Result<Fil
     *i += 1;
     let code = item.car().as_number().map(|c| c as i32).ok_or_else(|| LispError::bad_arg("ssget filter", item))?;
     let value = item.cdr();
+    // AutoLISP Developer's Guide, “About Filtering for Extended Data”: each
+    // application pattern in a -3 group must match on the same entity.
+    if code == -3 {
+        let mut patterns = Vec::new();
+        if value.is_nil() || !value.is_list() {
+            return Err(LispError::bad_arg("ssget filter", item));
+        }
+        for apps in value.iter() {
+            if apps.is_nil() || !apps.is_list() {
+                return Err(LispError::bad_arg("ssget filter", item));
+            }
+            for app in apps.iter() {
+                patterns.push(string(&app)?.to_ascii_uppercase());
+            }
+        }
+        return Ok(Filter::Xdata(patterns));
+    }
     if code != -4 {
         return Ok(Filter::Group { code, value, op: "=".into() });
     }
@@ -1978,15 +2007,19 @@ fn matches_filter(d: &cadcraft_doc::Drawing, e: &Entity, f: &Filter) -> bool {
     groups.retain(|g| g.car().as_number() != Some(67.0));
     groups.push(Value::cons(Value::Int(67), Value::Int(paper)));
     groups.push(Value::cons(Value::Int(410), Value::str(&tab)));
-    eval_filter(&groups, f)
+    eval_filter(&groups, &e.common.xdata, f)
 }
 
-fn eval_filter(groups: &[Value], f: &Filter) -> bool {
+fn eval_filter(groups: &[Value], xdata: &[RawTag], f: &Filter) -> bool {
     match f {
-        Filter::And(v) => v.iter().all(|x| eval_filter(groups, x)),
-        Filter::Or(v) => v.iter().any(|x| eval_filter(groups, x)),
-        Filter::Xor(v) => v.iter().filter(|x| eval_filter(groups, x)).count() == 1,
-        Filter::Not(x) => !eval_filter(groups, x),
+        Filter::Xdata(patterns) => {
+            let apps = cadcraft_doc::xdata_apps(xdata);
+            patterns.iter().all(|p| apps.iter().any(|(name, _)| super::builtins::wild_match(&name.to_ascii_uppercase(), p)))
+        }
+        Filter::And(v) => v.iter().all(|x| eval_filter(groups, xdata, x)),
+        Filter::Or(v) => v.iter().any(|x| eval_filter(groups, xdata, x)),
+        Filter::Xor(v) => v.iter().filter(|x| eval_filter(groups, xdata, x)).count() == 1,
+        Filter::Not(x) => !eval_filter(groups, xdata, x),
         Filter::Group { code, value, op } => {
             let found: Vec<Value> = groups.iter().filter(|g| g.car().as_number() == Some(f64::from(*code))).map(Value::cdr).collect();
             if found.is_empty() {

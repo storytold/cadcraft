@@ -623,19 +623,22 @@ fn grip_stretch_keeps_a_coincident_locked_image_passive_unless_copying() {
             .add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(4.0, 0.0, 0.0) }))
             .unwrap();
         let handles = [line.hex(), image.hex()];
+        // Along the picture's diagonal, where its corner can follow: a corner grip keeps the proportion.
+        let [corner, _, opposite, _] = placement.corners();
+        let to = corner + (corner - opposite) * 0.5;
         let params = if mode == "single" {
-            json!({ "handle": line.hex(), "handles": handles, "index": 0, "to": [0, 2] })
+            json!({ "handle": line.hex(), "handles": handles, "index": 0, "to": [to.x, to.y] })
         } else {
-            json!({ "grips": [[line.hex(), 0]], "handles": handles, "delta": [0, 2], "copy": mode == "copy" })
+            json!({ "grips": [[line.hex(), 0]], "handles": handles, "delta": [to.x, to.y], "copy": mode == "copy" })
         };
         let result = s.execute("grip.stretch", &params).unwrap();
         assert_eq!(image_of(&s, image), placement);
         if mode == "copy" {
             assert_eq!(result["handles"].as_array().unwrap().len(), 2, "copy includes the coincident image");
-            assert!(s.doc().unwrap().model.iter().any(|e| matches!(&e.kind, EntityKind::Image(i) if i.insert.y == 2.0)));
+            assert!(s.doc().unwrap().model.iter().any(|e| matches!(&e.kind, EntityKind::Image(i) if i.insert.xy().near(to, 1e-9))));
         } else {
             assert_eq!(result["handles"], json!([line.hex()]));
-            assert!(matches!(&s.doc().unwrap().entity(line).unwrap().kind, EntityKind::Line(l) if l.a.y == 2.0));
+            assert!(matches!(&s.doc().unwrap().entity(line).unwrap().kind, EntityKind::Line(l) if l.a.xy().near(to, 1e-9)));
         }
     }
 }

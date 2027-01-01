@@ -883,16 +883,17 @@ impl Interactive for PlotM {
             Ask::Detailed => yes_no_q("Use the detailed configuration?", false),
             Ask::Layout => {
                 let p =
-                    Prompt::new(if self.form == Form::Plot { "Enter layout to plot or [?]" } else { "Enter layout to set up or [?]" }, Accept::TEXT);
+                    Prompt::new(if self.form == Form::Plot { "Enter layout to plot or [?]" } else { "Enter layout to set up or [?]" }, Accept::TEXT)
+                        .quoted_name();
                 match self.tab(s) {
                     Some(t) => p.default(t),
                     None => p,
                 }
             }
             Ask::SetupName => Prompt::new("Enter page setup to plot with", Accept::TEXT).default(""),
-            Ask::Device => Prompt::new("Enter output device or [?]", Accept::TEXT).default(self.device_name(s)),
+            Ask::Device => Prompt::new("Enter output device or [?]", Accept::TEXT).quoted_name().default(self.device_name(s)),
             Ask::Paper => {
-                let p = Prompt::new("Enter paper size or [?]", Accept::TEXT);
+                let p = Prompt::new("Enter paper size or [?]", Accept::TEXT).quoted_name();
                 match self.paper_name(s) {
                     Some(n) => p.default(n),
                     None => p,
@@ -923,7 +924,7 @@ impl Interactive for PlotM {
             Ask::Area => Prompt::new("Which plot area?", KW).kw(&["Display", "Extents", "Limits", "View", "Window"]).default("Display"),
             Ask::WindowFirst => Prompt::new("Specify lower left corner of window", Accept::POINT).default("0,0"),
             Ask::WindowSecond(_) => Prompt::new("Specify upper right corner of window", Accept::POINT).default("0,0"),
-            Ask::View => Prompt::new("Enter view name", Accept::TEXT),
+            Ask::View => Prompt::new("Enter view name", Accept::TEXT).quoted_name(),
             Ask::Scale => {
                 let default = match self.scale(s) {
                     Scale::Fit => "Fit".to_string(),
@@ -943,7 +944,7 @@ impl Interactive for PlotM {
             Ask::Styles => yes_no_q("Plot with plot styles?", true),
             Ask::Table => {
                 let stored = self.a.table.clone().or_else(|| self.page(s).map(|p| p.plot_style_table)).unwrap_or_default();
-                Prompt::new("Enter plot style table or [?] (. for none)", Accept::TEXT).default(stored)
+                Prompt::new("Enter plot style table or [?] (. for none)", Accept::TEXT).quoted_name().default(stored)
             }
             Ask::Lineweights => yes_no_q("Plot with lineweights?", self.lineweights(s)),
             Ask::ScaleLineweights => yes_no_q("Scale the lineweights with the plot scale?", self.scale_lineweights(s)),
@@ -952,7 +953,7 @@ impl Interactive for PlotM {
                 .default("Asdisplayed"),
             Ask::PaperSpaceFirst => yes_no_q("Plot paper space first?", false),
             Ask::HidePaperSpace => yes_no_q("Hide paper space objects?", false),
-            Ask::File => Prompt::new("Enter output file name", Accept::TEXT).default(self.default_path(s)),
+            Ask::File => Prompt::new("Enter output file name", Accept::TEXT).quoted_name().default(self.default_path(s)),
             Ask::Save => yes_no_q("Save these changes to the page setup?", false),
             Ask::Proceed => yes_no_q("Go ahead with the plot?", true),
         }
@@ -1171,7 +1172,7 @@ impl Interactive for PlotM {
                 let path = if std::path::Path::new(&path).extension().is_some() { path } else { format!("{path}.{}", self.extension(s)) };
                 // A type the device does not write is refused by `plot`: told here, so only this
                 // question is answered again.
-                if let Some(why) = self.device(s).and_then(|d| path_refusal(&d, &path)) {
+                if let Some(why) = path_refusal(self.device(s).as_ref(), &path) {
                     return Err(refuse(why));
                 }
                 self.a.path = Some(path);

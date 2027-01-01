@@ -153,7 +153,7 @@ fn mview_object(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Viewports among `hs` in `space`; a clip boundary stands for its viewport.
-fn viewports_in(d: &Drawing, space: &Space, hs: &[Handle]) -> Vec<Handle> {
+pub(super) fn viewports_in(d: &Drawing, space: &Space, hs: &[Handle]) -> Vec<Handle> {
     let mut out = Vec::new();
     for h in hs {
         let vp = match d.space(space).and_then(|st| st.get(*h)).map(|e| &e.kind) {
@@ -664,7 +664,9 @@ impl Interactive for MviewM {
             Stage::Object => Prompt::new("Select object to clip viewport", Accept::POINT),
             Stage::Lock => Prompt::new("Lock the view of viewports?", curves::KW).kw(&["ON", "OFF"]),
             Stage::New(n) => n.prompt(s),
-            Stage::RestoreName => Prompt::new("Enter viewport configuration name", Accept::TEXT).kw(&["?"]).default(VportConfig::ACTIVE),
+            Stage::RestoreName => {
+                Prompt::new("Enter viewport configuration name", Accept::TEXT).quoted_name().kw(&["?"]).default(VportConfig::ACTIVE)
+            }
             Stage::RestoreCorner(_) => Prompt::new("Specify first corner", Accept::POINT).kw(&["Fit"]).default("Fit"),
             Stage::RestoreOpposite(_, a) => Prompt::new("Specify opposite corner", Accept::POINT).corner(*a),
             Stage::Select { .. } => Prompt::new("Select viewports", Accept::POINT),

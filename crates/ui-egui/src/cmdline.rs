@@ -525,12 +525,13 @@ pub(crate) const MAX_PASTED_BUFFER_BYTES: usize = 64 * 1024;
 /// While the MTEXT editor is open every key is the editor's: a line entered here would replace the
 /// whole text.
 pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
-    // A dialog the running command waits on (QLEADER's Leader Settings) is modal: Enter and Escape
-    // are its OK and Cancel, not the command's Enter and cancel.
+    // Enter and Escape belong to the layer delete alert or the dialog the running command waits on
+    // (QLEADER's Leader Settings) while either is open.
     if crate::framework::widget_has_keyboard(ctx)
         || crate::keys::recording(ctx)
         || crate::mtext_editor::editing(app).is_some()
         || app.session.settings_dialog().is_some()
+        || crate::layers::delete_alert_open(app)
     {
         app.cmd.preedit.clear();
         app.cmd.ime_on = false;
@@ -746,8 +747,8 @@ pub fn escape(app: &mut CadApp) {
 }
 
 /// The app's dialogs that close (or cancel what they show) on Esc, each through
-/// `framework::escape_pressed`. The others (Find, Layers, ...) leave Esc to the drawing.
-const DIALOGS_TAKING_ESC: [&str; 6] = ["hatch", "wblock", "preview", "pdfimport", "exportsvg", "stylesmanager"];
+/// `dialogs::tool` / `framework::escape_pressed`. The others (Find, Layers, ...) leave Esc to the drawing.
+const DIALOGS_TAKING_ESC: [&str; 7] = ["hatch", "wblock", "preview", "pdfimport", "exportsvg", "stylesmanager", "rename"];
 
 /// Whether something other than the command line reads an Esc as things are now: a modal, menu
 /// or popup, a widget other than the drawing that has the keyboard, the shortcut editor while it
@@ -1237,7 +1238,7 @@ fn history(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, bar: Rect) {
     if resp.clicked() && resp.interact_pointer_pos().is_some_and(on_toggle) {
         let _ = app.run("ui.toggle.history", serde_json::json!({}));
     }
-    crate::shortcut_menus::attach(app, &resp, crate::shortcut_menus::command_line_entries);
+    crate::shortcut_menus::attach(app, ui, &resp, crate::shortcut_menus::command_line_entries);
     if let Some(r) = zones(app, canvas, bar).window {
         history_window(app, ui, r);
     }

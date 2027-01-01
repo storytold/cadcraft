@@ -52,6 +52,17 @@ pub(super) fn add_dim(s: &mut Session, k: EntityKind) -> Result<Handle> {
     add_dim_with_auto_assoc(s, k, true)
 }
 
+/// Add a linear or aligned dimension of the selected object `h`, attached to that object only,
+/// never to another one that shares a definition point (#1775).
+pub(super) fn add_dim_on(s: &mut Session, mut k: EntityKind, h: Handle) -> Result<Handle> {
+    if let EntityKind::Dimension(dm) = &mut k
+        && assoc_enabled(s)
+    {
+        dm.assoc = crate::assoc::assoc_on(s.doc()?, h, &[("p13", dm.p13.xy()), ("p14", dm.p14.xy())]);
+    }
+    add_dim_with_auto_assoc(s, k, false)
+}
+
 fn add_dim_with_auto_assoc(s: &mut Session, k: EntityKind, auto_assoc: bool) -> Result<Handle> {
     let mut k = k;
     if auto_assoc

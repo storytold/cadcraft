@@ -585,6 +585,10 @@ pub(super) fn page_setup(t: &T, tags: &[Tag]) -> PageSetup {
     // Plot rotation 1 or 3 turns the media a quarter turn; media defined wider than tall is
     // already landscape.
     let rotated = matches!(t.i(73), Some(1 | 3));
+    // The file has the margins on the unturned media, the page on the sheet as it lies.
+    if let Some(turns @ 1..=3) = t.i(73) {
+        p.margins_mm.rotate_right(turns as usize);
+    }
     if w > 0.0 && h > 0.0 {
         p.landscape = rotated != (w > h);
         // Kept to be written back, so only a rotation the DXF Reference defines (0-3): any other
