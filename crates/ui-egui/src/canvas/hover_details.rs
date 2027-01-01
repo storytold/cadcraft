@@ -11,8 +11,8 @@ use cadcraft_geom::Vec2;
 const DELAY: f64 = 0.4;
 /// How far (screen points) the cursor may drift and still count as resting.
 pub(crate) const REST_SLOP: f32 = 3.0;
-/// The most a hatch's area may take to work out (its loops × their vertices, about 4,000 square
-/// islands) before its card leaves the area out: the card is worked out in a frame of the canvas.
+/// The most a hatch's area may take to work out (vertices visited, about 4,000 square islands)
+/// before its card leaves the area out: the card is worked out in a frame of the canvas.
 const MAX_HATCH_WORK: usize = 100_000_000;
 
 /// The details card for one hovered object.

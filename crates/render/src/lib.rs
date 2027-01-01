@@ -76,9 +76,9 @@ pub use dim::{
 };
 pub use fill::{FlatFill, flat_fill, triangulate_evenodd};
 pub use hatch::{
-    fill_loop_indices as hatch_fill_loop_indices, fill_loops as hatch_fill_loops, nesting_depths as hatch_nesting_depths, pattern_swatch,
-    styled_loops as hatch_styled_loops, styled_loops_preserving_arcs as hatch_styled_loops_preserving_arcs,
-    styled_loops_with_budget as hatch_styled_loops_with_budget,
+    fill_loop_indices as hatch_fill_loop_indices, fill_loops as hatch_fill_loops, nesting_depths as hatch_nesting_depths,
+    nesting_work_within as hatch_nesting_work_within, pattern_swatch, styled_loops as hatch_styled_loops,
+    styled_loops_preserving_arcs as hatch_styled_loops_preserving_arcs, styled_loops_with_budget as hatch_styled_loops_with_budget,
 };
 pub use paper::{PAPER_SIZES, PaperSize, Sheet, paper_size, sheet};
 pub use tolerance::{gdt_points, tolerance_in};
