@@ -2985,6 +2985,141 @@ fn layer_zero_in_a_block_on_a_locked_layer_fades() {
     assert_eq!(faded(&build(&d, &Space::Model, &on_screen(Options::default()))), vec![50]);
     assert_eq!(faded(&build(&d, &Space::Model, &Options::default())), vec![0]);
 }
+fn handle_prims(l: &DisplayList, h: cadcraft_doc::Handle) -> Vec<Vec<Vec2>> {
+    l.prims.iter().filter(|p| p.handle == h).map(|p| l.verts[p.start as usize..(p.start + p.len) as usize].to_vec()).collect()
+}
+
+fn add_line(d: &mut Drawing, space: &Space, a: (f64, f64), b: (f64, f64)) -> cadcraft_doc::Handle {
+    d.add(space, Common::default(), EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(a.0, a.1, 0.0), b: Vec3::new(b.0, b.1, 0.0) })).unwrap()
+}
+
+fn kinded_prims(l: &DisplayList, h: cadcraft_doc::Handle) -> Vec<(Kind, Vec<Vec2>)> {
+    l.prims.iter().filter(|p| p.handle == h).map(|p| (p.kind, l.verts[p.start as usize..(p.start + p.len) as usize].to_vec())).collect()
+}
+
+#[test]
+fn window_plot_builds_only_what_reaches_the_window() {
+    let mut d = Drawing::new_imperial();
+    let m = Space::Model;
+    let inside = add_line(&mut d, &m, (1.0, 1.0), (9.0, 2.0));
+    let far = add_line(&mut d, &m, (1000.0, 1000.0), (1010.0, 1003.0));
+    let straddling = add_line(&mut d, &m, (5.0, 5.0), (50.0, 7.0));
+    let xline = d
+        .add(&m, Common::default(), EntityKind::XLine(cadcraft_doc::RayLine { base: Vec3::new(500.0, 500.0, 0.0), dir: Vec3::new(1.0, 0.0, 0.0) }))
+        .unwrap();
+    let window = Bounds2::new(Vec2::new(0.0, 0.0), Vec2::new(10.0, 10.0));
+    let all = build_plot(&d, &m, &Options::default());
+    let windowed = build_plot(&d, &m, &Options { view: Some(window), ..Default::default() });
+    assert!(!handle_prims(&all, far).is_empty());
+    assert!(handle_prims(&windowed, far).is_empty(), "far line left out");
+    assert_eq!(handle_prims(&windowed, inside), handle_prims(&all, inside));
+    assert_eq!(handle_prims(&windowed, straddling), handle_prims(&all, straddling));
+    assert!(!handle_prims(&windowed, straddling).is_empty());
+    assert_eq!(handle_prims(&windowed, xline).is_empty(), handle_prims(&all, xline).is_empty(), "unbounded object kept");
+}
+
+#[test]
+fn window_cull_is_only_for_model_space_plots() {
+    let mut d = sample();
+    let far = add_line(&mut d, &Space::Model, (1000.0, 1000.0), (1010.0, 1003.0));
+    let window = Bounds2::new(Vec2::new(0.0, 0.0), Vec2::new(10.0, 10.0));
+    // A screen build with a view still builds every object.
+    assert!(!handle_prims(&build(&d, &Space::Model, &Options { view: Some(window), ..Default::default() }), far).is_empty());
+    // A layout plot ignores the view for culling.
+    let paper = Space::Paper("Layout1".into());
+    d.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::new(5.0, 4.0), 4.0, 4.0, Vec2::new(5.0, 5.0), 8.0, 2))).unwrap();
+    let paper_far = add_line(&mut d, &paper, (300.0, 300.0), (310.0, 300.0));
+    let l = build_plot(&d, &paper, &Options { view: Some(window), ..Default::default() });
+    assert!(!handle_prims(&l, paper_far).is_empty());
+}
+
+#[test]
+fn window_plot_builds_only_the_block_contents_that_reach_the_window() {
+    let line = |h: u64, a: (f64, f64), b: (f64, f64)| {
+        block_entity(h, Common::default(), EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(a.0, a.1, 0.0), b: Vec3::new(b.0, b.1, 0.0) }))
+    };
+    let at = |block: &str, x: f64, y: f64| match insert_of(block) {
+        EntityKind::Insert(ins) => EntityKind::Insert(cadcraft_doc::Insert { insert: Vec3::new(x, y, 0.0), ..ins }),
+        k => k,
+    };
+    let mut d = Drawing::new_imperial();
+    let mut inner = cadcraft_doc::Block::new("INNER");
+    inner.entities.push(line(1, (1.0, 1.0), (2.0, 2.0)));
+    inner.entities.push(line(2, (500.0, 500.0), (510.0, 500.0)));
+    d.blocks.insert("INNER".into(), std::sync::Arc::new(inner));
+    let mut outer = cadcraft_doc::Block::new("OUTER");
+    outer.entities.push(line(3, (3.0, 3.0), (4.0, 4.0)));
+    outer.entities.push(line(4, (800.0, 0.0), (810.0, 0.0)));
+    outer.entities.push(block_entity(5, Common::default(), at("INNER", 0.0, 0.0)));
+    outer.entities.push(block_entity(6, Common::default(), at("INNER", 2000.0, 2000.0)));
+    outer.entities.push(block_entity(
+        7,
+        Common::default(),
+        EntityKind::XLine(cadcraft_doc::RayLine { base: Vec3::new(900.0, 900.0, 0.0), dir: Vec3::new(0.0, 1.0, 0.0) }),
+    ));
+    d.blocks.insert("OUTER".into(), std::sync::Arc::new(outer));
+    let m = Space::Model;
+    let reference = match at("OUTER", 0.5, 0.5) {
+        EntityKind::Insert(ins) => EntityKind::Insert(cadcraft_doc::Insert { rotation: 0.2, ..ins }),
+        k => k,
+    };
+    let h = d.add(&m, Common::default(), reference).unwrap();
+    let window = Bounds2::new(Vec2::new(0.0, 0.0), Vec2::new(10.0, 10.0));
+    let all = kinded_prims(&build_plot(&d, &m, &Options::default()), h);
+    let windowed = kinded_prims(&build_plot(&d, &m, &Options { view: Some(window), ..Default::default() }), h);
+    // Everything that reaches the window, the infinite line included, and nothing else.
+    let reaching: Vec<_> = all
+        .iter()
+        .filter(|(k, pts)| matches!(k, Kind::Infinite { .. }) || Bounds2::from_points(pts.iter().copied()).intersects(&window))
+        .cloned()
+        .collect();
+    assert_eq!(reaching.len(), 3, "two near lines and the infinite line");
+    assert_eq!(all.len(), 7);
+    assert_eq!(windowed, reaching);
+}
+
+/// Of an arrayed reference, a window plot leaves out the attributes of the copies they miss the
+/// window in, unless the plot style may draw them past their strokes.
+#[test]
+fn window_plot_builds_the_attributes_of_the_array_copies_that_reach_the_window() {
+    let mitred = cadcraft_doc::PlotStyleTable::color_dependent("mitre.ctb", "", |_| {
+        Some(cadcraft_doc::PlotStyle { join: cadcraft_doc::JoinStyle::Miter, lineweight: Some(200), ..Default::default() })
+    });
+    let mut d = Drawing::new_imperial();
+    d.blocks.insert("CELL".into(), std::sync::Arc::new(cadcraft_doc::Block::new("CELL")));
+    let EntityKind::Insert(ins) = insert_of("CELL") else { panic!("an insert") };
+    let array = cadcraft_doc::Insert { attribs: vec![attrib("A")], cols: 3, col_spacing: 100.0, ..ins };
+    let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(array)).unwrap();
+    // Around the label of the middle copy only.
+    let window = Bounds2::new(Vec2::new(95.0, -5.0), Vec2::new(115.0, 15.0));
+    let plain = Options { lineweights: true, ..Default::default() };
+    let styled = Options { plot_style_table: Some(std::sync::Arc::new(mitred)), ..plain.clone() };
+    for (opts, copies) in [(plain, 1), (styled, 3)] {
+        let all = handle_prims(&build_plot(&d, &Space::Model, &opts), h);
+        let windowed = handle_prims(&build_plot(&d, &Space::Model, &Options { view: Some(window), ..opts }), h);
+        assert!(!windowed.is_empty() && windowed.iter().flatten().any(|p| window.contains(*p)));
+        assert_eq!(windowed.len() * 3, all.len() * copies);
+    }
+}
+
+/// A plot style's square ends reach past the line's box, so such a line beside the window is built
+/// ([`draws_past_box`]); the same line without the style is not.
+#[test]
+fn window_plot_keeps_a_line_whose_plot_style_shapes_its_ends() {
+    let style = cadcraft_doc::PlotStyleTable::color_dependent("ends.ctb", "", |i| {
+        (i == 1).then(|| cadcraft_doc::PlotStyle { end: cadcraft_doc::EndStyle::Square, lineweight: Some(200), ..Default::default() })
+    });
+    let window = Bounds2::new(Vec2::new(0.0, 0.0), Vec2::new(10.0, 10.0));
+    let opts = Options { view: Some(window), lineweights: true, plot_style_table: Some(std::sync::Arc::new(style)), ..Default::default() };
+    for (color, kept) in [(1, true), (2, false)] {
+        let mut d = Drawing::new_imperial();
+        let common = Common { color: Color::Index(color), ..Default::default() };
+        let line = cadcraft_doc::Line { a: Vec3::new(-9.0, 5.0, 0.0), b: Vec3::new(-0.5, 5.0, 0.0) };
+        let h = d.add(&Space::Model, common, EntityKind::Line(line)).unwrap();
+        assert_eq!(!handle_prims(&build_plot(&d, &Space::Model, &opts), h).is_empty(), kept, "colour {color}");
+    }
+}
+
 #[test]
 fn byblock_child_on_an_unlocked_layer_does_not_inherit_the_fade() {
     use cadcraft_doc::Transparency::{ByBlock, ByLayer, Percent};
@@ -3021,6 +3156,31 @@ fn byblock_attribute_on_an_unlocked_layer_does_not_inherit_the_fade() {
         let (line, text) = l.prims.split_first().unwrap();
         assert_eq!(line.transparency, 50, "the layer-0 line takes the locked reference layer's fade");
         assert!(!text.is_empty() && text.iter().all(|p| p.transparency == want), "{:?}", faded(&l));
+    }
+}
+
+/// A segment of a wide polyline whose width is negative or no number is drawn as a thin line, and not
+/// as a band past the extents, with a dashed linetype too (#3515).
+#[test]
+fn a_negative_polyline_width_draws_no_band_past_the_extents() {
+    for width in [-2.0, f64::NEG_INFINITY, f64::NAN] {
+        for linetype in ["Continuous", "DASHED"] {
+            let mut d = Drawing::new_imperial();
+            d.linetypes.extend(cadcraft_doc::library::standard_linetypes().into_iter().filter(|l| l.name == "DASHED"));
+            let at = |x: f64, y: f64, w: f64| PolyVertex { start_width: w, end_width: w, ..PolyVertex::new(Vec2::new(x, y)) };
+            let vertices = vec![at(0.0, 0.0, 2.0), at(10.0, 0.0, width), at(10.0, 10.0, 0.0)];
+            let p = cadcraft_doc::LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 0.0, plinegen: false };
+            let common = Common { linetype: linetype.into(), ..Common::default() };
+            d.add(&Space::Model, common, EntityKind::LwPolyline(p)).unwrap();
+            let extents = d.extents(&Space::Model);
+            let l = build(&d, &Space::Model, &Options::default());
+            let points: Vec<Vec2> = l.prims.iter().flat_map(|p| l.points(p).iter().copied()).collect();
+            let case = format!("width {width}, {linetype}");
+            assert!(points.iter().any(|p| p.y > 5.0), "{case}: the thin segment is drawn");
+            for p in points {
+                assert!(p.x <= extents.max.x + 1e-9 && p.y <= extents.max.y + 1e-9 && p.y >= extents.min.y - 1e-9, "{case}: {p:?} past {extents:?}");
+            }
+        }
     }
 }
 
@@ -3449,6 +3609,39 @@ fn proxy_graphics_draw_like_block_contents() {
     assert!((b.min.x, b.max.x, b.max.y) == (0.0, 20.0, 5.0), "{b:?}");
     d.layer_mut("Notes").unwrap().frozen = true;
     assert!(build(&d, &Space::Model, &Options::default()).prims.is_empty());
+}
+
+/// A text of proxy graphics that a matrix of the picture leans past the shapers' limit (a wide frame turned
+/// by a quarter turn) is drawn with all its lean, the top of a stem displaced from its foot by the height along
+/// the lean; the same text outside proxy graphics keeps the limit.
+#[test]
+fn proxy_text_keeps_a_lean_past_the_shear_limit() {
+    let (height, rotation, shear) = (0.5, 0.7_f64, 49.995_f64);
+    let text = EntityKind::Text(cadcraft_doc::Text {
+        insert: Vec3::new(0.4, 0.1, 0.0),
+        align_pt: None,
+        height,
+        value: "L".into(),
+        rotation,
+        width_factor: 1.0,
+        oblique: shear.atan(),
+        style: "Standard".into(),
+        halign: Default::default(),
+        valign: Default::default(),
+        backwards: false,
+        upside_down: false,
+    });
+    // The stem's top is `height` above its foot in the text's frame, `height * shear` along the baseline more.
+    let stem = Vec2::new(height * shear, height).rotate(rotation);
+    let has_stem = |l: &DisplayList| l.verts.iter().any(|p| l.verts.iter().any(|q| (*q - *p - stem).len() < 1e-9));
+    let mut d = Drawing::new_imperial();
+    let graphics = vec![block_entity(7, Common::default(), text.clone())];
+    let proxy = EntityKind::Unknown(cadcraft_doc::Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics });
+    d.add(&Space::Model, Common::default(), proxy).unwrap();
+    assert!(has_stem(&build(&d, &Space::Model, &Options::default())), "the proxy's text is leaned all the way");
+    let mut plain = Drawing::new_imperial();
+    plain.add(&Space::Model, Common::default(), text).unwrap();
+    assert!(!has_stem(&build(&plain, &Space::Model, &Options::default())), "ordinary text leans no further than the limit");
 }
 
 /// On a locked layer, a proxy's graphics fade like a block's contents: layer 0 in the picture takes
@@ -4044,7 +4237,8 @@ fn block_copies_stop_at_the_point_budget_and_say_so() {
         crate::MAX_DISPLAY_PRIMS,
         crate::MAX_DASH_ELEMENTS,
     );
-    assert!(l.truncated);
+    assert!(l.truncated && l.left_out, "the point budget leaves objects out");
+    assert!(!full.left_out);
     assert!(points(&l) > 0 && points(&l) <= 10_000, "{}", points(&l));
     assert!(l.prims.iter().all(|p| p.start as usize + p.len as usize <= l.verts.len()));
 }
@@ -4065,8 +4259,94 @@ fn objects_built_on_all_cores_stop_at_the_point_budget_and_say_so() {
         crate::MAX_DISPLAY_PRIMS,
         crate::MAX_DASH_ELEMENTS,
     );
-    assert!(l.truncated);
+    assert!(l.truncated && l.left_out);
     assert!(points(&l) > 0 && points(&l) <= 10_000, "{}", points(&l));
+}
+
+/// The point budget at its boundary, computed from the input: `n` lines of two points each fit a
+/// budget of `2 n` points, and one more line does not (#4110).
+#[test]
+fn the_point_budget_leaves_objects_out_exactly_past_its_limit() {
+    let lines = |n: usize| {
+        let mut d = Drawing::new_imperial();
+        for i in 0..n {
+            let y = i as f64;
+            d.add(&Space::Model, Common::default(), EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(1.0, y, 0.0) }))
+                .unwrap();
+        }
+        d
+    };
+    let within = |d: &Drawing, max_points: usize| {
+        crate::pipeline::build_space_within(d, &Space::Model, &Options::default(), false, max_points, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS)
+    };
+    for n in [1usize, 7, 40] {
+        let fits = within(&lines(n), 2 * n);
+        assert!(!fits.left_out && !fits.truncated && fits.prims.len() == n, "{n} lines in {} points", 2 * n);
+        let short = within(&lines(n + 1), 2 * n);
+        assert!(short.left_out && short.truncated && short.prims.len() == n, "{} lines in {} points: {} drawn", n + 1, 2 * n, short.prims.len());
+    }
+}
+
+/// The block-expansion budget at its boundary: an empty block's copies are each charged one visit,
+/// so [`MAX_BLOCK_EXPANSION`] copies fit and one more leaves contents out (#4110).
+#[test]
+fn the_block_budget_leaves_contents_out_exactly_past_its_limit() {
+    let copies = |extra: usize| {
+        let mut d = Drawing::new_imperial();
+        d.blocks.insert("B".into(), std::sync::Arc::new(cadcraft_doc::Block::new("B")));
+        let EntityKind::Insert(mut ins) = insert_of("B") else { panic!("an insert") };
+        // 10,000 columns is the most one reference charges for a row.
+        (ins.cols, ins.rows) = (10_000, u32::try_from(MAX_BLOCK_EXPANSION / 10_000).unwrap());
+        d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+        for _ in 0..extra {
+            let EntityKind::Insert(single) = insert_of("B") else { panic!("an insert") };
+            d.add(&Space::Model, Common::default(), EntityKind::Insert(single)).unwrap();
+        }
+        build(&d, &Space::Model, &Options::default())
+    };
+    let at = copies(0);
+    assert!(at.expanded == MAX_BLOCK_EXPANSION && !at.truncated && !at.left_out, "{} visits", at.expanded);
+    let past = copies(1);
+    assert!(past.truncated && past.left_out, "one visit past the budget");
+}
+
+/// A viewport that comes after a block budget used up exactly has nothing left to show its model
+/// with: the list says so, and not for a viewport that shows nothing (#4110). The existing test
+/// in the io crate has the same for a follow-up viewport whose window is empty.
+#[test]
+fn a_viewport_after_the_block_budget_leaves_its_model_out_and_says_so() {
+    let layout = |model: bool, on: bool| {
+        let mut d = if model { sample() } else { Drawing::new_imperial() };
+        d.blocks.insert("B".into(), std::sync::Arc::new(cadcraft_doc::Block::new("B")));
+        let paper = Space::Paper("Layout1".into());
+        let EntityKind::Insert(mut ins) = insert_of("B") else { panic!("an insert") };
+        (ins.cols, ins.rows) = (10_000, u32::try_from(MAX_BLOCK_EXPANSION / 10_000).unwrap());
+        d.add(&paper, Common::default(), EntityKind::Insert(ins)).unwrap();
+        let mut v = vp(Vec2::new(5.0, 5.0), 20.0, 20.0, Vec2::new(5.0, 5.0), 20.0, 2);
+        v.on = on;
+        d.add(&paper, Common::default(), EntityKind::Viewport(v)).unwrap();
+        build(&d, &paper, &Options::default())
+    };
+    let shown = layout(true, true);
+    assert!(shown.expanded == MAX_BLOCK_EXPANSION, "{} visits", shown.expanded);
+    assert!(shown.truncated && shown.left_out, "the model seen through the viewport is left out");
+    let empty = layout(false, true);
+    assert!(!empty.truncated && !empty.left_out, "a viewport over an empty model leaves nothing out");
+    // Its window misses the model: the line is at the origin, the viewport 1000 units away.
+    let far = {
+        let mut d = sample();
+        d.blocks.insert("B".into(), std::sync::Arc::new(cadcraft_doc::Block::new("B")));
+        let paper = Space::Paper("Layout1".into());
+        let EntityKind::Insert(mut ins) = insert_of("B") else { panic!("an insert") };
+        (ins.cols, ins.rows) = (10_000, u32::try_from(MAX_BLOCK_EXPANSION / 10_000).unwrap());
+        d.add(&paper, Common::default(), EntityKind::Insert(ins)).unwrap();
+        let v = vp(Vec2::new(5.0, 5.0), 20.0, 20.0, Vec2::new(1000.0, 1000.0), 20.0, 2);
+        d.add(&paper, Common::default(), EntityKind::Viewport(v)).unwrap();
+        build(&d, &paper, &Options::default())
+    };
+    assert!(far.expanded == MAX_BLOCK_EXPANSION && !far.truncated && !far.left_out, "a viewport whose window has no objects");
+    let off = layout(true, false);
+    assert!(!off.truncated && !off.left_out, "a viewport that is off leaves nothing out");
 }
 
 fn point_at(x: f64) -> EntityKind {
@@ -4562,6 +4842,7 @@ fn dashed_runs_past_the_build_dash_budget_are_drawn_continuous_and_counted() {
     let l = crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), true, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS, 40_000);
     let dashed = 40 - l.undashed;
     assert!(l.truncated && l.undashed > 0 && dashed > 0, "{}", l.undashed);
+    assert!(!l.left_out, "dashes drawn continuous leave no object out");
     assert!(dashed * 2004 <= 40_000, "{dashed} lines dashed");
     // The first lines keep their dashes; from the first that does not fit, each is one stroke.
     let got = prims_per_entity(&l);
@@ -4600,6 +4881,92 @@ fn runs_seen_through_a_viewport_are_counted_and_spend_the_layout_dash_budget() {
     assert!(l.truncated && l.undashed == 1, "{}", l.undashed);
     let l = crate::pipeline::build_space_within(&d, &paper, &Options::default(), true, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS, 100);
     assert_eq!(l.undashed, 2);
+}
+
+/// An array seen through a window measures its first copy's attributes to skip the copies out of
+/// view. A budget that ends in that measurement leaves no box to skip by, so the copies are tried
+/// and the list says something is left out (#4110).
+#[test]
+fn attributes_cut_off_while_an_array_measures_them_are_left_out() {
+    let mut d = Drawing::new_imperial();
+    d.blocks.insert("K".into(), std::sync::Arc::new(cadcraft_doc::Block::new("K")));
+    let EntityKind::Insert(mut ins) = insert_of("K") else { panic!("an insert") };
+    (ins.rows, ins.cols, ins.row_spacing, ins.col_spacing) = (2, 2, 5.0, 5.0);
+    ins.attribs = vec![attrib("V")];
+    d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+    let view = vp(Vec2::new(5.0, 5.0), 20.0, 20.0, Vec2::new(5.0, 5.0), 20.0, 2);
+    let area = Bounds2::from_points([Vec2::new(-5.0, -5.0), Vec2::new(15.0, 15.0)]);
+    let marked = |max_points: usize| {
+        let opts = Options::default();
+        let (points, prims, dashes) =
+            (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+        let loops = std::sync::OnceLock::new();
+        let mut b = Builder {
+            list: DisplayList::default(),
+            opts: &opts,
+            plotting: false,
+            straight: false,
+            styles: None,
+            named: None,
+            shared_budget: None,
+            transparency: 0,
+            own_transparency: 0,
+            points: &points,
+            thinned: &std::sync::atomic::AtomicUsize::new(0),
+            max_points,
+            prims: &prims,
+            max_prims: MAX_DISPLAY_PRIMS,
+            dashes: &dashes,
+            max_dashes: MAX_DASH_ELEMENTS,
+            loops: &loops,
+            fade: None,
+            ole_keys: Default::default(),
+        };
+        crate::viewports::contents(&mut b, &d, (cadcraft_doc::Handle(1), &view), area, &crate::Clip::Rect(area), 1.0);
+        b.list.left_out
+    };
+    assert!(!marked(MAX_DISPLAY_POINTS), "nothing is left out within the budget");
+    assert!(marked(0), "the attributes are left out");
+}
+
+/// A cancelled build does not go on reading the model behind a spent block budget: its list is
+/// discarded, so it is left unmarked (#4110).
+#[test]
+fn a_cancelled_build_stops_the_scan_behind_a_spent_block_budget() {
+    let d = sample();
+    let view = vp(Vec2::new(5.0, 5.0), 20.0, 20.0, Vec2::new(5.0, 5.0), 20.0, 2);
+    let area = Bounds2::from_points([Vec2::new(-5.0, -5.0), Vec2::new(15.0, 15.0)]);
+    let marked = |cancelled: bool| {
+        let opts = Options { cancel: Some(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(cancelled))), ..Default::default() };
+        let (points, prims, dashes) =
+            (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+        let loops = std::sync::OnceLock::new();
+        let mut b = Builder {
+            list: DisplayList { expanded: MAX_BLOCK_EXPANSION, ..DisplayList::default() },
+            opts: &opts,
+            plotting: false,
+            straight: false,
+            styles: None,
+            named: None,
+            shared_budget: None,
+            transparency: 0,
+            own_transparency: 0,
+            points: &points,
+            thinned: &std::sync::atomic::AtomicUsize::new(0),
+            max_points: MAX_DISPLAY_POINTS,
+            prims: &prims,
+            max_prims: MAX_DISPLAY_PRIMS,
+            dashes: &dashes,
+            max_dashes: MAX_DASH_ELEMENTS,
+            loops: &loops,
+            fade: None,
+            ole_keys: Default::default(),
+        };
+        crate::viewports::contents(&mut b, &d, (cadcraft_doc::Handle(1), &view), area, &crate::Clip::Rect(area), 1.0);
+        b.list.left_out
+    };
+    assert!(marked(false), "the model behind the viewport is left out");
+    assert!(!marked(true), "a cancelled build stops the scan");
 }
 
 /// Viewports after a spent layout build draw nothing, and the list says what they leave out: also
@@ -4646,6 +5013,181 @@ fn viewports_after_a_spent_layout_build_say_what_they_leave_out() {
     // The dashed line past the dash budget: drawn continuous, and both viewports drawn.
     let l = build(&both, MAX_DISPLAY_POINTS, 100);
     assert!(l.truncated && l.undashed == 1 && shown(&l) == 2, "{} {}", l.undashed, shown(&l));
+    // The same with the line drawn continuous (2 points), the clip outline (5) and the first
+    // viewport's point filling the list exactly: the list is truncated by the dash budget alone,
+    // which leaves nothing out, so the clipped viewport's point is still said to be left out.
+    let exact = points(&build(&first, MAX_DISPLAY_POINTS, 100));
+    let l = build(&first, exact, 100);
+    assert!(l.truncated && l.undashed == 1 && !l.left_out && shown(&l) == 1, "{} {}", l.undashed, shown(&l));
+    let l = build(&both, exact, 100);
+    assert!(l.truncated && l.left_out && shown(&l) == 1, "{} {}", l.left_out, shown(&l));
+}
+
+/// A layout draws the first [`MAX_VIEWPORTS`](crate::MAX_VIEWPORTS) viewports only, and says so
+/// when a later one would have drawn something (#4110).
+#[test]
+fn a_viewport_past_the_layout_limit_is_reported_as_left_out() {
+    let paper = Space::Paper("Layout1".into());
+    // `count` viewports on the layout; the last one is as asked: 1 hidden, 2 turned off, 3 turned
+    // off and clipped (its clip boundary is a paper object of its own, so it has no border).
+    let build_with = |count: usize, last: u8| {
+        let mut d = Drawing::new_imperial();
+        d.add(&Space::Model, Common::default(), point_at(5.0)).unwrap();
+        let vertices = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)].map(|(x, y)| PolyVertex::new(Vec2::new(x, y))).to_vec();
+        let outline = cadcraft_doc::LwPolyline { vertices, closed: true, const_width: 0.0, elevation: 0.0, plinegen: false };
+        let outline = d.add(&paper, Common::default(), EntityKind::LwPolyline(outline)).unwrap();
+        for i in 0..count {
+            let odd = if i + 1 == count { last } else { 0 };
+            let mut view = vp(Vec2::new(5.0, 5.0), 10.0, 10.0, Vec2::new(5.0, 5.0), 10.0, 2);
+            view.on = odd < 2;
+            view.clip = (odd == 3).then_some(outline);
+            d.add(&paper, Common { visible: odd != 1, ..Default::default() }, EntityKind::Viewport(view)).unwrap();
+        }
+        build_plot(&d, &paper, &Options::default())
+    };
+    let at = build_with(crate::MAX_VIEWPORTS, 0);
+    assert!(!at.truncated && !at.left_out, "every viewport is drawn");
+    let past = crate::MAX_VIEWPORTS + 1;
+    for (last, lost, what) in [(0, true, "a viewport"), (1, false, "a hidden one"), (2, true, "its border"), (3, false, "nothing of its own")] {
+        let l = build_with(past, last);
+        assert_eq!((l.truncated, l.left_out), (lost, lost), "{what}");
+    }
+}
+
+/// What a spent build leaves out is what would have been drawn: a model object that is hidden, on
+/// a frozen layer or on a layer the viewport freezes is not (#4110). Checked after the block
+/// budget is used up exactly, and after the point budget is.
+#[test]
+fn objects_that_are_not_drawn_anyway_are_not_left_out_by_a_spent_build() {
+    let paper = Space::Paper("Layout1".into());
+    // The model point is drawn (0), hidden (1), on a frozen layer (2), on a layer the viewport freezes (3) or hidden by HIDEOBJECTS (4).
+    let layout = |variant: u8| {
+        let mut d = Drawing::new_imperial();
+        d.blocks.insert("B".into(), std::sync::Arc::new(cadcraft_doc::Block::new("B")));
+        d.layers.push(cadcraft_doc::Layer { name: "Model".into(), ..Default::default() });
+        let mut common = Common { layer: "Model".into(), ..Default::default() };
+        match variant {
+            1 => common.visible = false,
+            2 => d.layer_mut("Model").unwrap().frozen = true,
+            _ => {}
+        }
+        let point = d.add(&Space::Model, common, point_at(5.0)).unwrap();
+        if variant == 4 {
+            d.hidden_objects.insert(point);
+        }
+        let EntityKind::Insert(mut ins) = insert_of("B") else { panic!("an insert") };
+        (ins.cols, ins.rows) = (10_000, u32::try_from(MAX_BLOCK_EXPANSION / 10_000).unwrap());
+        d.add(&paper, Common::default(), EntityKind::Insert(ins)).unwrap();
+        let mut v = vp(Vec2::new(5.0, 5.0), 20.0, 20.0, Vec2::new(5.0, 5.0), 20.0, 2);
+        if variant == 3 {
+            v.frozen_layers = vec!["Model".into()];
+        }
+        d.add(&paper, Common::default(), EntityKind::Viewport(v)).unwrap();
+        d
+    };
+    for variant in 0..5u8 {
+        let l = build(&layout(variant), &paper, &Options::default());
+        assert!(l.expanded == MAX_BLOCK_EXPANSION, "variant {variant}: {} visits", l.expanded);
+        assert_eq!(l.left_out, variant == 0, "block budget, variant {variant}");
+    }
+    // The point budget used up exactly by one line: a second object that is hidden is not left out.
+    let model = |visible: bool| {
+        let mut d = Drawing::new_imperial();
+        for (y, visible) in [(0.0, true), (1.0, visible)] {
+            let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(1.0, y, 0.0) });
+            d.add(&Space::Model, Common { visible, ..Default::default() }, line).unwrap();
+        }
+        crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, 2, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS)
+    };
+    let (shown, hidden) = (model(true), model(false));
+    assert!(shown.truncated && shown.left_out, "the second line is left out");
+    assert!(!hidden.left_out, "a hidden second line is not");
+}
+
+/// Nor is one that the draw path skips whatever its layer: an annotative object hidden at the view's
+/// scale (ANNOALLVISIBLE off), a record without proxy graphics or text while text is off (#4110).
+/// Checked through a viewport after the block budget and in model space after the point budget.
+#[test]
+fn objects_skipped_whatever_their_layer_are_not_left_out_by_a_spent_build() {
+    let paper = Space::Paper("Layout1".into());
+    let text = |scale: Option<f64>| {
+        let t = cadcraft_doc::Text {
+            insert: Vec3::new(5.0, 5.0, 0.0),
+            align_pt: None,
+            height: 1.0,
+            value: "CAD".into(),
+            rotation: 0.0,
+            width_factor: 1.0,
+            oblique: 0.0,
+            style: "Standard".into(),
+            halign: Default::default(),
+            valign: Default::default(),
+            backwards: false,
+            upside_down: false,
+        };
+        let mut common = Common::default();
+        common.anno_scales.extend(scale.map(|units| cadcraft_doc::AnnoScale::new("S", 1.0, units)));
+        (common, EntityKind::Text(t))
+    };
+    let record = || {
+        let unknown = cadcraft_doc::Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics: Vec::new() };
+        (Common::default(), EntityKind::Unknown(unknown))
+    };
+    // Whether the model object is said to be left out, through a 1:1 viewport and in model space.
+    let left_out = |(common, kind): (Common, EntityKind), all_visible: bool, text_on: bool| {
+        let opts = Options { text: text_on, ..Default::default() };
+        let mut d = Drawing::new_imperial();
+        d.header.set_i64("ANNOALLVISIBLE", i64::from(all_visible));
+        d.blocks.insert("B".into(), std::sync::Arc::new(cadcraft_doc::Block::new("B")));
+        let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) });
+        d.add(&Space::Model, Common::default(), line).unwrap();
+        d.add(&Space::Model, common, kind).unwrap();
+        let EntityKind::Insert(mut ins) = insert_of("B") else { panic!("an insert") };
+        (ins.cols, ins.rows) = (10_000, u32::try_from(MAX_BLOCK_EXPANSION / 10_000).unwrap());
+        d.add(&paper, Common::default(), EntityKind::Insert(ins)).unwrap();
+        // The window shows the object and not the line, which is left out either way.
+        d.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::new(5.0, 5.0), 4.0, 4.0, Vec2::new(5.0, 5.0), 4.0, 2))).unwrap();
+        let through = build(&d, &paper, &opts);
+        assert!(through.expanded == MAX_BLOCK_EXPANSION, "{} visits", through.expanded);
+        let model = crate::pipeline::build_space_within(&d, &Space::Model, &opts, false, 2, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS);
+        (through.left_out, model.left_out)
+    };
+    assert_eq!(left_out(text(None), false, true), (true, true), "plain text");
+    assert_eq!(left_out(text(Some(1.0)), false, true), (true, true), "annotative text at the view's scale");
+    assert_eq!(left_out(text(Some(2.0)), true, true), (true, true), "shown at its own scale by ANNOALLVISIBLE");
+    assert_eq!(left_out(text(Some(2.0)), false, true), (false, false), "hidden at the view's scale");
+    assert_eq!(left_out(record(), false, true), (false, false), "nothing to draw");
+    assert_eq!(left_out(text(None), false, false), (false, false), "text off");
+}
+
+/// A block reference on a layer that is off still shows what its block has on other layers, so a
+/// spent build that skips it left something out (#4110). One on a frozen layer shows nothing.
+#[test]
+fn a_skipped_reference_on_an_off_layer_counts_as_left_out() {
+    let built = |frozen: bool| {
+        // The first line is past the dash budget: drawn continuous, it fills the list exactly and
+        // marks it, so the reference after it is skipped without being visited.
+        let mut d = dashed_lines(&[]);
+        for name in ["Off", "Tags"] {
+            d.layers.push(cadcraft_doc::Layer { name: name.into(), ..Default::default() });
+        }
+        let off = d.layer_mut("Off").unwrap();
+        (off.on, off.frozen) = (false, frozen);
+        let line = |y: f64| EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(1.0, y, 0.0) });
+        let mut block = cadcraft_doc::Block::new("B");
+        let mut tagged = cadcraft_doc::Entity::new(cadcraft_doc::Handle(1), line(1.0));
+        tagged.common.layer = "Tags".into();
+        block.entities.push(tagged);
+        d.blocks.insert("B".into(), std::sync::Arc::new(block));
+        let long = EntityKind::Line(cadcraft_doc::Line { a: Vec3::ZERO, b: Vec3::new(750.0, 0.0, 0.0) });
+        d.add(&Space::Model, Common { linetype: "DASHED".into(), ..Default::default() }, long).unwrap();
+        d.add(&Space::Model, Common { layer: "Off".into(), ..Default::default() }, insert_of("B")).unwrap();
+        crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, 2, MAX_DISPLAY_PRIMS, 100)
+    };
+    let (off, frozen) = (built(false), built(true));
+    assert_eq!((off.undashed, frozen.undashed), (1, 1));
+    assert!(off.truncated && off.left_out, "its line on the layer that is on is not drawn");
+    assert!(!frozen.left_out, "a frozen reference shows nothing");
 }
 
 /// A block reference cut by an XCLIP boundary is drawn apart and then joined: a run in it drawn

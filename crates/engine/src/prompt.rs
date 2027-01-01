@@ -138,6 +138,13 @@ pub struct Prompt {
     /// followed by text other than a comma is not read so: it is taken as typed.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub quoted_names: bool,
+    /// Asks for one name or file name, which a script or a typed line may give in double quotes so
+    /// that it can hold spaces: the quote opens the input, or follows `*` or `name=`, and the next
+    /// quote closes it at the end or before a space. Further answers can follow a closed quote on
+    /// the same line, including when the prompt is already open. Quotes elsewhere are part of the
+    /// name. A LISP routine's strings are taken as they are.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub quoted_name: bool,
     /// The point asked for is a displacement: a vector along the current UCS's axes, not a place
     /// (the Displacement option of MOVE, COPY and STRETCH). A typed point is read as that vector
     /// ([`crate::Session::parse_typed_displacement`]); a picked one is the world point it is.
@@ -215,6 +222,11 @@ impl Prompt {
     /// Asks for names that may be typed in double quotes (the `quoted_names` field).
     pub fn quoted_names(mut self) -> Self {
         self.quoted_names = true;
+        self
+    }
+    /// Asks for one name or file name that may be typed in double quotes (the `quoted_name` field).
+    pub fn quoted_name(mut self) -> Self {
+        self.quoted_name = true;
         self
     }
     /// Takes a block's name besides its keywords (the `takes_block` field).

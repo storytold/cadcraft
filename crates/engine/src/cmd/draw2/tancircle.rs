@@ -2,6 +2,7 @@ use super::{
     Accept, Circle, Handle, Input, Interactive, Prompt, Result, Session, Step, TanObj, Value, Vec2, added, bad, circle, curves, f64_req, number,
     other, point_param, point_req, raised,
 };
+use crate::cmd::inquiry::fmt_d;
 
 pub(super) fn run_circle_variant(s: &mut Session, p: &Value) -> Result<Value> {
     let c = if let (Some(c), Some(d)) = (point_param(p, "center"), p.get("diameter").and_then(Value::as_f64)) {
@@ -81,7 +82,7 @@ impl Interactive for TanCircleM {
                 _ => {
                     let r = s.try_doc().map(|d| d.header.f64("CIRCLERAD", 0.0)).unwrap_or(0.0);
                     let p = Prompt::new("Specify radius of circle", Accept::POINT_OR_NUMBER).base_opt(self.picks.last().map(|x| x.1)).distance();
-                    if r > 0.0 { p.default(format!("{r:.4}")) } else { p }
+                    if r > 0.0 { p.default(fmt_d(s, r)) } else { p }
                 }
             }
         } else {
