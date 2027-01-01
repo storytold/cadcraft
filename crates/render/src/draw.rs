@@ -526,6 +526,9 @@ fn draw_mleader(b: &mut Builder, ctx: &Ctx, e: &Entity, m: &cadcraft_doc::MLeade
         b.polyline(ctx, rgb, lw, &[land, land + Vec2::new(m.dogleg * dir, 0.0)]);
         if b.opts.text {
             mtext(b, ctx, &e.common.layer, t, rgb, lw);
+        }
+        // A selection along a fence leaves the glyphs out but takes the underlines.
+        if b.opts.text || b.straight {
             for line in mleader_underlines(ctx.d, m) {
                 b.polyline(ctx, rgb, lw, &line);
             }

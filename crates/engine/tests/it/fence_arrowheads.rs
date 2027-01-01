@@ -1,7 +1,7 @@
 //! A fence along a side of a filled arrowhead takes the dimension or multileader that draws it
 //! (#4095, case 5).
 
-use cadcraft_engine::doc::{EntityKind, Handle, Space};
+use cadcraft_engine::doc::{EntityKind, Handle, MLeaderUnderline, Space};
 use cadcraft_engine::geom::Vec2;
 use cadcraft_engine::{Session, render, select};
 use serde_json::json;
@@ -70,5 +70,44 @@ fn a_fence_along_a_side_of_a_filled_arrowhead_selects_its_object() {
             assert!(fenced(&s, along[0], along[1]), "dimension: along {along:?}");
             assert!(!fenced(&s, beside[0], beside[1]), "dimension: beside {beside:?}");
         }
+    }
+}
+
+/// A fence that only runs along a multileader's underline takes the multileader (#1321).
+#[test]
+fn a_fence_along_a_multileader_underline_selects_it() {
+    let mut s = Session::new();
+    let r = s.execute("mleader", &json!({ "points": [[0, 0], [10, 0], [10, 10]], "text": "MMMMMM\\PMMMMMM" })).unwrap();
+    let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    let set = |s: &mut Session, underline| {
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                if let EntityKind::MLeader(m) = &mut e.kind {
+                    m.underline = underline;
+                }
+            })
+            .unwrap();
+    };
+    set(&mut s, Some(MLeaderUnderline::AllLines));
+    let d = s.doc().unwrap();
+    let m = d
+        .model
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::MLeader(m) => Some(m.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let lines = render::mleader_underlines(d, &m);
+    assert_eq!(lines.len(), 2);
+    // The middle of each underline, clear of the text box's sides and of the dogleg.
+    let fences: Vec<_> = lines.iter().map(|[a, b]| [*a + (*b - *a) * 0.4, *a + (*b - *a) * 0.6]).collect();
+    for [a, b] in &fences {
+        assert!(fenced(&s, *a, *b), "along the underline {a:?} {b:?}");
+    }
+    set(&mut s, None);
+    for [a, b] in &fences {
+        assert!(!fenced(&s, *a, *b), "no underline there {a:?} {b:?}");
     }
 }
