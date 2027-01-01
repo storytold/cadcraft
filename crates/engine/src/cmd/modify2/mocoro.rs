@@ -18,7 +18,7 @@ use crate::cmd::curves::KW;
 use crate::cmd::helpers::line;
 use crate::cmd::machines::{SelOutcome, SelectPhase, number};
 use crate::cmd::modify::{
-    extents_size, refuse_ole_frames, scale_drag_factor, scale_point_unit, scale_preview_factor, selection_extents, transform_entities,
+    extents_size, refuse_unturnable, scale_drag_factor, scale_point_unit, scale_preview_factor, selection_extents, transform_entities,
 };
 use crate::cmd::{bad, point_req, point_value, targets};
 use crate::prompt::Drag;
@@ -120,8 +120,8 @@ pub(super) fn run_mocoro(s: &mut Session, p: &Value) -> Result<Value> {
     // earlier move or copy changes the drawing (a refused command is not rolled back).
     for op in &ops {
         match *op {
-            Op::Rotate(a) => refuse_ole_frames(s, &objs, &Mat3::rotate_about(base, a), false)?,
-            Op::Scale(f) => refuse_ole_frames(s, &objs, &Mat3::scale_about(base, f), false)?,
+            Op::Rotate(a) => refuse_unturnable(s, &objs, &Mat3::rotate_about(base, a), false)?,
+            Op::Scale(f) => refuse_unturnable(s, &objs, &Mat3::scale_about(base, f), false)?,
             _ => {}
         }
     }

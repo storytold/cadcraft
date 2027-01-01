@@ -211,8 +211,15 @@ pub(crate) fn array_objects(d: &Drawing, e: &Entity) -> Option<Vec<Entity>> {
     let blk = d.block(&ins.block)?;
     // An array reference out of plan leaves every height alone, so its items' own Z isn't added.
     let in_plan = crate::snap::plan_z(&e.common, ins, (0.0, 1.0)).is_some();
+    // An item that would turn or mirror a table stays a reference: the table has no direction.
+    // Searched once, not for each item: the items' blocks all have the source's name, but for its case.
+    let has_table =
+        d.blocks.values().any(|b| b.name.eq_ignore_ascii_case(&p.source) && b.entities.iter().any(|e| matches!(e.kind, EntityKind::Table(_))));
+    let fits = |m: &Mat3| !has_table || cadcraft_doc::ole_frame_accepts(m);
     let source = |item: &Entity| match &item.kind {
-        EntityKind::Insert(i) if i.block.eq_ignore_ascii_case(&p.source) => d.block(&i.block).map(|b| (i.transform(b.base.xy()), b)),
+        EntityKind::Insert(i) if i.block.eq_ignore_ascii_case(&p.source) => {
+            d.block(&i.block).map(|b| (i.transform(b.base.xy()), b)).filter(|(m, _)| fits(m))
+        }
         _ => None,
     };
     // Count first: a hostile array must be refused before any entity is cloned.
@@ -350,8 +357,8 @@ fn copy_all(s: &mut Session, hs: &[Handle], mats: impl Iterator<Item = Mat3>) ->
     // already added in the drawing (a failed command is not rolled back).
     let mats: Vec<Mat3> = mats.collect();
     // A matrix every frame accepts needs no look at the objects; otherwise they are looked at once.
-    if mats.iter().any(|m| !cadcraft_doc::ole_frame_accepts(m)) && super::modify::holds_ole_frame(s, hs, true)? {
-        return Err(super::modify::ole_refusal());
+    if let Some(m) = mats.iter().find(|m| !cadcraft_doc::ole_frame_accepts(m)) {
+        super::modify::refuse_unturnable(s, hs, m, true)?;
     }
     super::modify::say_skipped(s, hs);
     // Clip partners are discovered once for the whole command, not per copy.

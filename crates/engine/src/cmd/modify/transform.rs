@@ -19,7 +19,7 @@ pub(crate) fn transform_entities_quiet(s: &mut Session, hs: &[Handle], m: &Mat3,
     // modes) refuses the whole edit when an image's position is locked; COPY places new objects
     // and is allowed. Preflight, so a mixed selection changes nothing.
     crate::image_lock::refuse_moved(s, hs, copy)?;
-    refuse_ole_frames(s, hs, m, copy)?;
+    refuse_unturnable(s, hs, m, copy)?;
     let pairs = clip_pairs(s, hs);
     let sizes = mirror_sizes(s.doc()?, hs, &pairs, m);
     edit_entities(s, hs, copy, &pairs, |e| {
@@ -34,7 +34,7 @@ pub(crate) fn transform_entities_quiet(s: &mut Session, hs: &[Handle], m: &Mat3,
 /// pay it per copy.
 pub(crate) fn transform_entities_paired(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool, pairs: &[(Handle, Handle)]) -> Result<Vec<Handle>> {
     crate::image_lock::refuse_moved(s, hs, copy)?;
-    refuse_ole_frames(s, hs, m, copy)?;
+    refuse_unturnable(s, hs, m, copy)?;
     edit_entities(s, hs, copy, pairs, |e| {
         e.kind.transform(m);
         e.common.transform_moves(m);
@@ -47,7 +47,7 @@ pub(crate) fn transform_entities_paired(s: &mut Session, hs: &[Handle], m: &Mat3
 /// through the coupled paths, like MOVE.)
 pub(crate) fn transform_entities_uncoupled(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
     crate::image_lock::refuse_moved(s, hs, copy)?;
-    refuse_ole_frames(s, hs, m, copy)?;
+    refuse_unturnable(s, hs, m, copy)?;
     edit_entities(s, hs, copy, &[], |e| {
         e.kind.transform(m);
         e.common.transform_moves(m);
@@ -290,7 +290,7 @@ pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bo
     // its source moves the objects, so a locked picture's placement is refused here, before any
     // copy is made.
     crate::image_lock::refuse_moved(s, hs, copy)?;
-    refuse_ole_frames(s, hs, m, copy)?;
+    refuse_unturnable(s, hs, m, copy)?;
     say_skipped(s, hs);
     let pairs = clip_pairs(s, hs);
     let sizes = mirror_sizes(s.doc()?, hs, &pairs, m);
@@ -302,7 +302,7 @@ pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bo
 pub(crate) fn scale_entities(s: &mut Session, hs: &[Handle], base: Vec3, f: f64, copy: bool) -> Result<Vec<Handle>> {
     let m = Mat3::scale_about(base.xy(), f);
     crate::image_lock::refuse_moved(s, hs, copy)?;
-    refuse_ole_frames(s, hs, &m, copy)?;
+    refuse_unturnable(s, hs, &m, copy)?;
     say_skipped(s, hs);
     let pairs = clip_pairs(s, hs);
     let originals = if copy { Some(s.state()?.doc.clone()) } else { None };
@@ -342,30 +342,38 @@ pub(crate) fn say_skipped(s: &mut Session, hs: &[Handle]) {
     }
 }
 
-/// An OLE2FRAME only translates or scales uniformly (its corners stay axis aligned): refuse any other `m` before anything
-/// changes, instead of reporting success and leaving the frame where it was.
-pub(crate) fn refuse_ole_frames(s: &Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<()> {
-    if cadcraft_doc::ole_frame_accepts(m) || !holds_ole_frame(s, hs, copy)? {
+/// An OLE2FRAME and a table only translate or scale uniformly (they stay axis aligned: neither has a direction of its own):
+/// refuse any other `m` before anything changes, instead of reporting success and leaving them level or where they were.
+pub(crate) fn refuse_unturnable(s: &Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<()> {
+    if cadcraft_doc::ole_frame_accepts(m) {
         return Ok(());
     }
-    Err(ole_refusal())
+    if holds(s, hs, copy, |k| matches!(k, EntityKind::Unknown(u) if u.is_ole_frame()))? {
+        return Err(ole_refusal());
+    }
+    if holds(s, hs, copy, |k| matches!(k, EntityKind::Table(_)))? {
+        return Err(crate::EngineError::Other(
+            "A table can only be moved, copied or scaled uniformly: tables cannot be turned or mirrored yet, and nothing was changed.".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// The refusal for a transform an OLE2FRAME cannot take.
-pub(crate) fn ole_refusal() -> crate::EngineError {
+fn ole_refusal() -> crate::EngineError {
     crate::EngineError::Other(
         "An OLE object can only be moved, copied or scaled uniformly; other transforms (rotation, mirroring, non-uniform scale, alignment) are not supported.".into(),
     )
 }
 
-/// Whether `hs` holds an OLE2FRAME a transform would touch. An in-place edit (`copy` false) skips
-/// an object on a locked layer (see edit_entities), so such a frame cannot be refused.
-pub(crate) fn holds_ole_frame(s: &Session, hs: &[Handle], copy: bool) -> Result<bool> {
+/// Whether `hs` holds an object of a kind `is` picks that a transform would touch. An in-place edit
+/// (`copy` false) skips an object on a locked layer (see edit_entities), so such a one cannot be refused.
+fn holds(s: &Session, hs: &[Handle], copy: bool, is: impl Fn(&EntityKind) -> bool) -> Result<bool> {
     let d = s.doc()?;
     Ok(hs.iter().any(|h| {
         d.entity(*h).is_some_and(|e| {
             let locked = !copy && d.layer(&e.common.layer).is_some_and(|l| l.locked);
-            !locked && matches!(&e.kind, cadcraft_doc::EntityKind::Unknown(u) if u.is_ole_frame())
+            !locked && is(&e.kind)
         })
     }))
 }
