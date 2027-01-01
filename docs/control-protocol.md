@@ -323,13 +323,19 @@ Select a language with `engine.execute` and the UI command `ui.language`:
 {"id":1,"method":"engine.execute","params":{"command":"ui.language","params":{"lang":"uk"}}}
 ```
 
-Supported values are `auto`, `en`, `uk`, `pt-BR`, `de`, `es`, `cs`, `ru`, `fr`, `zh`, `zh-TW`, `it`, `ko`, `sv`, `ar`, `hu`, `tr`, `bs`, `el`, `ka`, `ta`, `nl`, `pt-PT` and `bn`.
+Supported values are `auto`, `en`, `uk`, `pt-BR`, `de`, `es`, `cs`, `ru`, `fr`, `zh`, `zh-TW`, `it`, `ko`, `ja`, `sv`, `ar`, `hu`, `tr`, `bs`, `el`, `ka`, `ta`, `nl`, `pt-PT` and `bn`.
 Chinese needs an installed CJK font, Arabic an installed Arabic font, Tamil an installed Tamil font
-or the `Taml` face from craft-fonts, Bangla an installed Bangla font or the `Beng` face; Korean needs a font covering the Korean interface from the
+or the `Taml` face from craft-fonts, Bangla an installed Bangla font or the `Beng` face, Japanese an installed Japanese font or the `Jpan` face; Korean needs a font covering the Korean interface from the
 optional craft-fonts input or the operating system; Georgian needs the `Geor` face from craft-fonts (an installed font
-does not count). Without a suitable font, the saved choice is
-retained and the result's `shown` is `en`. `ui.set` also accepts
-`{"interfaceLanguage":"uk"}`; `ui.inspect` reports the saved choice in its UI state.
+does not count). An explicit choice that needs an unavailable font stays saved and displays
+English, as does `nl` or `pt-PT`, whose catalogs this build does not carry yet (their replies report
+`en` as shown, without a warning). Auto skips Japanese when its font is unavailable and continues
+through the locale list. The `ui.language` reply reports the display language as `shown`. `ui.set` also accepts
+`{"interfaceLanguage":"ja"}`. The `ui.set`, `ui.inspect`, and `options` replies report the
+language displayed as `shownLanguage`. When Japanese is unavailable and the interface falls
+back to English, these replies and `ui.language` include `languageWarning` with the reason.
+`shownLanguage` and `languageWarning` are read-only and can be included when using a reply as
+input to `ui.set` or Options. `ui.inspect` reports the saved choice in `ui.interfaceLanguage`.
 Invalid choices leave the current language unchanged. Menus, command labels and prompt text
 returned by the control channel retain their English source text. See [localization.md](localization.md).
 

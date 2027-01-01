@@ -89,13 +89,13 @@ fn edit_of(key: &str, old: Option<&Value>, new: &Value) -> Option<Value> {
 }
 
 /// What a JSON document `new` changes: settings (`report` keys) and interface state (`interface`
-/// keys), or the first key that is neither.
+/// keys), or the first unknown key. Read-only language fields from a reply carry no edit.
 pub(super) fn split_edits(
     report: &Map<String, Value>,
     interface: &Map<String, Value>,
     new: &Map<String, Value>,
 ) -> Result<(Map<String, Value>, Map<String, Value>), String> {
-    if let Some(key) = new.keys().find(|k| !report.contains_key(*k) && !interface.contains_key(*k)) {
+    if let Some(key) = new.keys().find(|k| !report.contains_key(*k) && !interface.contains_key(*k) && !super::is_language_report_key(k)) {
         return Err(key.clone());
     }
     let mut diff = changed(report, new);
