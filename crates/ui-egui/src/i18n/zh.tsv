@@ -415,6 +415,7 @@
 	Lines added	添加的行数
 	Lines deleted	删除的行数
 	Linetype	线型
+	Linetype Manager	线型管理器
 	Linetype Scale	线型比例
 	Linetype scale	线型比例
 	Ltscale	Ltscale
@@ -1572,9 +1573,11 @@ menu	View	视图
 	Drawing list	图形列表
 	Scroll tabs left	向左滚动标签页
 	Scroll tabs right	向右滚动标签页
+	Drawing File...	图形文件...
 	Layout from Template...	来自样板的布局...
 	Image	图像
 	Adjust...	调整...
 
 # QLEADER's Settings command.
 	Leader Settings	引线设置
+	Exit	退出

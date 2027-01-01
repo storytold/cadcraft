@@ -195,7 +195,7 @@ pub fn get(s: &Session, name: &str) -> Option<Value> {
         "DYNPIFORMAT" => json!(i32::from(st.dynpi_cartesian)),
         "DYNPICOORDS" => json!(i32::from(st.dynpi_absolute)),
         "DYNPROMPT" => json!(i32::from(st.dynprompt)),
-        "LWDISPLAY" => json!(i32::from(st.lwdisplay)),
+        "LWDISPLAY" => json!(i32::from(s.lwdisplay())),
         "PLOTTRANSPARENCYOVERRIDE" => json!(st.plot_transparency_override),
         // Negative while turned off, so the toggle keeps the display it turns back on.
         "SELECTIONCYCLING" => {
@@ -440,6 +440,16 @@ pub fn format_angle_list(angles: &[f64]) -> String {
     angles.iter().map(|a| format!("{}", (a.to_degrees() * 1e6).round() / 1e6)).collect::<Vec<_>>().join(";")
 }
 
+/// What to tell the user about the value `name` was just given, when it is kept but can't take effect.
+pub(crate) fn warning(name: &str) -> Option<String> {
+    // As with style.fonts, automation under roots must not query installed fonts.
+    if bare_name(name) != "FONTALT" || crate::file_access::current().is_some() {
+        return None;
+    }
+    let missing = cadcraft_fonts::ttf::missing_font_alt();
+    (!missing.is_empty()).then(|| format!("Font {} was not found in the font folders, so FONTALT can't use it.", missing.join(", ")))
+}
+
 /// Set a system variable, refusing values out of its range and folders the automation roots can't hold.
 pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
     let n = bare_name(name);
@@ -515,7 +525,10 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
         "DYNPIFORMAT" => st.dynpi_cartesian = as_bool(v).ok_or_else(bad)?,
         "DYNPICOORDS" => st.dynpi_absolute = as_bool(v).ok_or_else(bad)?,
         "DYNPROMPT" => st.dynprompt = as_bool(v).ok_or_else(bad)?,
-        "LWDISPLAY" => st.lwdisplay = as_bool(v).ok_or_else(bad)?,
+        "LWDISPLAY" => {
+            let on = as_bool(v).ok_or_else(bad)?;
+            set_header_if_changed(s, &n, HVal::Int(on.into()))?;
+        }
         "PLOTTRANSPARENCYOVERRIDE" => {
             st.plot_transparency_override = as_i(v).filter(|i| (0..=2).contains(i)).and_then(|i| u8::try_from(i).ok()).ok_or_else(bad)?
         }
@@ -699,7 +712,7 @@ pub fn list(s: &Session) -> Value {
         }
     }
     // The session's values last: a drawing's header can carry the same names (ORTHOMODE,
-    // LWDISPLAY, an AREA), and `get` reads the session's.
+    // an AREA), and `get` reads the session's.
     for n in SESSION_VARS {
         if let Some(v) = get(s, n) {
             m.insert((*n).to_string(), v);

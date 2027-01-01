@@ -10,7 +10,8 @@ use super::{CadApp, Handle, Input, Vec2};
 /// 1 page for a notch, so those convert to one [`WHEEL_NOTCH`]. macOS speeds a wheel up: the faster it
 /// turns, the more lines each event has, hundreds from a free-spinning one. Such an event, which
 /// names a wheel as its source, counts for one notch at most (#4930). Events egui turns into a pinch zoom
-/// (⌘/Ctrl) or a sideways scroll (⇧) are left out, as it does.
+/// (⌘/Ctrl) or a sideways scroll (⇧) are left out, as it does. So is the scroll that runs
+/// on after the fingers leave a trackpad: the zoom stops with them.
 pub(super) fn wheel_zoom_points(events: &[egui::Event], opts: &egui::InputOptions, page: f32) -> f32 {
     let (line, page) = if cfg!(target_arch = "wasm32") {
         let notch = WHEEL_NOTCH as f32;
@@ -22,7 +23,9 @@ pub(super) fn wheel_zoom_points(events: &[egui::Event], opts: &egui::InputOption
         .iter()
         .filter_map(|e| match e {
             egui::Event::MouseWheel { unit, delta, source, modifiers, .. }
-                if !modifiers.matches_any(opts.zoom_modifier) && !modifiers.matches_any(opts.horizontal_scroll_modifier) =>
+                if *source != egui::MouseWheelSource::Momentum
+                    && !modifiers.matches_any(opts.zoom_modifier)
+                    && !modifiers.matches_any(opts.horizontal_scroll_modifier) =>
             {
                 Some(match (unit, source) {
                     (egui::MouseWheelUnit::Point, _) => delta.y,
@@ -132,5 +135,72 @@ mod hatch_pick_tests {
         assert_eq!(app.hatch_dlg.as_ref().map(|s| s.edit.iter().map(|h| h.hex()).collect::<Vec<_>>()), Some(vec![hx]));
         // The double-click (at the hatch's centre grip) only opens the dialog: no grip edit.
         assert!(app.session.running.is_none(), "{:?}", app.session.running.as_ref().map(|r| r.machine.name()));
+    }
+}
+
+/// #44: every segment LINE and PLINE add appears on the canvas as it is drawn, not only the first
+/// one until the command ends.
+#[cfg(test)]
+mod mid_command_redraw_tests {
+    use std::collections::BTreeSet;
+
+    use cadcraft_engine::Session;
+
+    use crate::{CadApp, Services};
+
+    fn frame(app: &mut CadApp, ctx: &egui::Context, time: f64) {
+        let screen = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0)));
+        app.logic(ctx);
+        let input = egui::RawInput { screen_rect: screen, time: Some(time), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| app.ui(ui));
+        out.textures_delta.clear();
+    }
+
+    /// Handles of the model's entities, and those the canvas's display list draws.
+    fn drawn(app: &CadApp) -> (BTreeSet<u64>, BTreeSet<u64>) {
+        let doc = app.session.doc().unwrap();
+        let model = doc.model.iter().map(|e| e.handle.0).collect();
+        let list = app.canvas.list.as_ref().map(|l| l.prims.iter().map(|p| p.handle.0).collect()).unwrap_or_default();
+        (model, list)
+    }
+
+    #[test]
+    fn successive_line_segments_are_drawn_while_line_runs() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        frame(&mut app, &ctx, 0.0);
+        app.session.cmdline("line").unwrap();
+        for (i, p) in ["0,0", "10,0", "10,10", "20,10", "20,20"].iter().enumerate() {
+            app.session.cmdline(p).unwrap();
+            frame(&mut app, &ctx, 0.1 * (i + 1) as f64);
+            let (model, list) = drawn(&app);
+            assert_eq!(model.len(), i, "LINE adds a segment per point after the first");
+            assert!(model.is_subset(&list), "after point {}: drawing {model:?}, canvas {list:?}", i + 1);
+        }
+        assert!(app.session.running.is_some(), "still in LINE");
+    }
+
+    #[test]
+    fn successive_pline_segments_are_drawn_while_pline_runs() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        frame(&mut app, &ctx, 0.0);
+        app.session.cmdline("pline").unwrap();
+        let mut last = 0;
+        for (i, p) in ["0,0", "10,0", "10,10", "20,10", "20,20"].iter().enumerate() {
+            app.session.cmdline(p).unwrap();
+            frame(&mut app, &ctx, 0.1 * (i + 1) as f64);
+            let (model, list) = drawn(&app);
+            assert!(model.is_subset(&list), "after point {}: drawing {model:?}, canvas {list:?}", i + 1);
+            // The polyline grows in place: the canvas draws its new vertex each time.
+            let verts = app.canvas.list.as_ref().map_or(0, |l| l.verts.len());
+            if i > 0 {
+                assert!(verts > last, "after point {}: {verts} vertices drawn, {last} before", i + 1);
+            }
+            last = verts;
+        }
+        assert!(app.session.running.is_some(), "still in PLINE");
     }
 }

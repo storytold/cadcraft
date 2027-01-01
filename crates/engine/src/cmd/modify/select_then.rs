@@ -116,6 +116,15 @@ impl SelectThen {
                 Ok(Step::Continue)
             }
             Op::Join => {
+                if super::break_join::retain_current_space(s, &mut self.objs)? {
+                    // After a refusal the next command must not get the objects left out either.
+                    s.set_selection(self.objs.clone());
+                    // A mixed set reduced to one arc must not turn into a request to close it.
+                    if self.objs.len() < 2 {
+                        s.echo("Select at least two objects to join.");
+                        return Ok(Step::Done);
+                    }
+                }
                 if let [h] = self.objs[..]
                     && s.doc()?.entity(h).is_some_and(|e| crate::cmd::modify2::closed_kind(&e.kind).is_some())
                 {

@@ -41,6 +41,9 @@ pub struct DimGeometry {
     pub line_roles: Vec<LineRole>,
     /// Filled triangles (three points each) in the dimension line colour.
     pub fills: Vec<Vec<Vec2>>,
+    /// The closed outlines of the filled arrowheads that have straight sides: what a selection
+    /// along a fence takes of `fills`. Not drawn.
+    pub fill_sides: Vec<Vec<Vec2>>,
     /// DIMTFILL 1 or 2: the corners of the text's background, the text box widened by DIMGAP
     /// on every side (empty without a fill or text).
     pub text_fill: Vec<Vec2>,
@@ -320,6 +323,7 @@ impl DimGeometry {
             }
         }
         self.fill(a.tris);
+        self.fill_sides.extend(a.sides);
     }
 }
 

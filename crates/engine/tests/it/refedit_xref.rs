@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use cadcraft_engine::cmd::file::{IoHooks, Version, set_io, set_write_as};
+use cadcraft_engine::cmd::file::{IoHooks, Version, set_dwg_notes, set_io, set_write_as};
 use cadcraft_engine::doc::geom::{Vec2, Vec3};
 use cadcraft_engine::doc::{Block, Circle, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line, XrefStatus};
 use cadcraft_engine::{Input, Session};
@@ -35,6 +35,7 @@ pub(crate) fn hooks() {
     set_write_as(|d, name, o| {
         cadcraft_io::write_with(d, name, &cadcraft_io::SaveOptions { version: o.version, binary: o.binary }).map_err(|e| e.to_string())
     });
+    set_dwg_notes(cadcraft_io::dwg_notes);
 }
 
 /// A fresh folder for one test, removed when the test ends however it ends (a skip, a failed
@@ -569,6 +570,41 @@ EOF
     let warning = s.log.iter().find(|m| m.contains("Not saved in the DXF file")).expect("a warning on the command line");
     assert!(warning.contains("1 3DSOLID") && warning.contains("solid.dxf.bak"), "{warning}");
     assert!(std::fs::read_to_string(dir.join("solid.dxf.bak")).unwrap().contains("3DSOLID"), "the backup still has it");
+}
+
+/// SAVE says what a DWG keeps only in part; the write-back of a DWG xref didn't. A linetype of this
+/// drawing with more dashes than a DWG counts comes along cut, and REFCLOSE says so. A DXF xref
+/// keeps all of it, and a DWG that keeps the edit whole gets no note.
+#[test]
+fn what_a_dwg_xref_keeps_in_part_is_reported() {
+    use cadcraft_engine::doc::Linetype;
+    // The file is our own: DWG is read and written in this process.
+    cadcraft_io::dwg_worker::allow_in_process();
+    hooks();
+    let dir = folder("dwg-notes");
+    let (d, _) = site();
+    for (file, dashes, cut) in [("long.dwg", 256, true), ("short.dwg", 4, false), ("long.dxf", 256, false)] {
+        save(&d, &dir.join(file));
+        let (mut s, insert) = host_with(&dir, file, "plan");
+        let pattern: Vec<f64> = (0..dashes).map(|i| if i % 2 == 0 { 1.0 } else { -1.0 }).collect();
+        s.doc_mut().unwrap().linetypes.push(Linetype::simple("Dashes", "", &pattern));
+        s.execute("refedit", &json!({ "handle": insert })).unwrap();
+        let l = Handle::parse_hex(&hx(s.execute("line", &json!({ "points": [[100, 20], [110, 20]] })).unwrap())).unwrap();
+        s.doc_mut().unwrap().modify_entity(l, |e| e.common.linetype = "Dashes".into()).unwrap();
+        let out = s.execute("refclose", &json!({ "option": "save" })).unwrap();
+        let kept = read(&dir.join(file)).linetype("Dashes").map(|l| l.pattern.len());
+        let said = s.log.iter().filter(|m| m.contains(file) && m.contains("1 linetype has more than")).count();
+        if cut {
+            assert_eq!(kept, Some(255), "{file}");
+            assert_eq!(said, 1, "{file}: {:?}", s.log);
+            let warnings = out["warnings"].as_array().expect("the note in the result");
+            assert!(matches!(warnings.as_slice(), [w] if w.as_str().is_some_and(|w| w.contains(file) && w.contains("1 linetype"))), "{out}");
+        } else {
+            assert_eq!(kept, Some(dashes), "{file}");
+            assert_eq!(said, 0, "{file}: {:?}", s.log);
+            assert!(out.get("warnings").is_none(), "{out}");
+        }
+    }
 }
 
 /// Review of #2355: a reference nested with different X and Y scales was offered as a level, and
@@ -1626,9 +1662,9 @@ fn a_style_saved_during_refedit_keeps_its_linetypes_in_the_xref() {
 }
 
 /// A style saved during REFEDIT that names a linetype of this drawing which the xref's file defines
-/// differently is refused, not written pointing at the file's linetype.
+/// with other dashes is written too, and the file keeps its own linetype of that name.
 #[test]
-fn a_style_naming_a_linetype_the_file_defines_differently_is_refused() {
+fn a_style_naming_a_linetype_the_file_defines_differently_is_saved() {
     hooks();
     let dir = folder("saveas-linetype-clash");
     let mut x = Session::new();
@@ -1646,11 +1682,13 @@ fn a_style_naming_a_linetype_the_file_defines_differently_is_refused() {
     let copy = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Dimension(_))).unwrap().handle;
     s.execute("dimoverride", &json!({ "handles": [copy.hex()], "DIMLTEX1": "HIDDEN" })).unwrap();
     s.execute("dimstyle.saveas", &json!({ "handles": [copy.hex()], "name": "NEW" })).unwrap();
-    let before = std::fs::read(&file).unwrap();
-    let err = s.execute("refclose", &json!({ "option": "save" })).expect_err("the clash is refused").to_string();
-    assert!(err.contains("HIDDEN"), "{err}");
-    assert_eq!(std::fs::read(&file).unwrap(), before, "the file is untouched");
-    assert!(s.doc().unwrap().refedit.is_some(), "the edit goes on");
+    let kept = read(&file).linetype("HIDDEN").expect("the file's own linetype").pattern.clone();
+    assert_ne!(s.doc().unwrap().linetype("HIDDEN").expect("the host's linetype").pattern, kept, "the two differ");
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    let back = read(&file);
+    assert_eq!(back.linetype("HIDDEN").expect("still in the file").pattern, kept, "the file keeps its own dashes");
+    assert_eq!(back.dim_style("NEW").expect("the new style is in the file").ext_linetype1, "HIDDEN");
+    assert!(s.doc().unwrap().refedit.is_none(), "the edit is closed");
 }
 
 /// A drawing file `name` with a square outline, its associative hatch and a line apart from them.
@@ -1732,4 +1770,39 @@ fn a_dimension_on_the_host_drawn_in_an_xref_edit_is_reported() {
     s.execute("dimlinear", &json!({ "p1": [200, 0], "p2": [210, 0], "at": [205, 5] })).unwrap();
     let out = s.execute("refclose", &json!({ "option": "save" })).unwrap();
     assert_eq!(out["notSaved"]["dimension associations"], 1, "{out}");
+}
+
+/// The arrowhead a dimension of an xref names is a block of the xref's file: renaming this
+/// drawing's block of that name while the xref is edited in place leaves it, so the file keeps the
+/// arrowhead.
+#[test]
+fn a_block_renamed_during_an_xref_edit_leaves_the_xrefs_arrowheads() {
+    hooks();
+    let dir = folder("rename-arrowhead");
+    let pin = |s: &mut Session| {
+        let c = s.execute("circle", &json!({ "center": [0, 0], "radius": 1 })).unwrap()["handle"].clone();
+        s.execute("-block", &json!({ "name": "PIN", "base": [0, 0], "handles": [c], "keep": "delete" })).unwrap();
+    };
+    let mut x = Session::new();
+    pin(&mut x);
+    let dim = x.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [50, 0], "at": [0, 10] })).unwrap()["handle"].clone();
+    x.execute("dimoverride", &json!({ "handles": [dim], "DIMBLK": "PIN" })).unwrap();
+    let file = dir.join("site.dxf");
+    save(x.doc().unwrap(), &file);
+    let host = dir.join("host.dxf");
+    save(&Drawing::new_metric(), &host);
+    let mut s = Session::new();
+    s.execute("open", &json!({ "path": host.to_string_lossy() })).unwrap();
+    pin(&mut s);
+    let insert = s.execute("xattach", &json!({ "path": "site.dxf", "at": [0, 0] })).unwrap()["handle"].clone();
+    s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    s.execute("rename", &json!({ "table": "block", "from": "PIN", "to": "MARK" })).unwrap();
+    assert!(s.doc().unwrap().block("MARK").is_some());
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    let back = read(&file);
+    let arrow = back.model.iter().find_map(|e| match &e.kind {
+        EntityKind::Dimension(d) => d.overrides.get("arrowBlock").cloned(),
+        _ => None,
+    });
+    assert_eq!(arrow, Some(json!("PIN")));
 }

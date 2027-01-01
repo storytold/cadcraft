@@ -85,6 +85,8 @@ pub(super) struct LineM {
     handles: Vec<cadcraft_doc::Handle>,
     /// A first point picked as a deferred tangent/perpendicular, resolved by the next point.
     first: Option<snap::Deferred>,
+    /// The Z of `first`: that of the object it was picked on ([`Session::point_z`]).
+    first_z: f64,
     /// Enter at the first point after an arc: the direction the line leaves the arc in. Only its
     /// length is asked.
     tangent: Option<Vec2>,
@@ -133,13 +135,14 @@ impl LineM {
             let what = if first.mode == snap::mode::TAN { "tangent" } else { "perpendicular" };
             return Err(crate::EngineError::Other(format!("No {what} line through that point; pick another point.")));
         };
-        // The deferred start lies on the curve at z = 0; the other end keeps its own Z.
+        // The deferred start lies on the curve, at its Z; the other end keeps its own.
         let z = s.point_z();
-        self.handles.push(s.add_entity(line3(a.to3(0.0), b.to3(z)))?);
+        self.handles.push(s.add_entity(line3(a.to3(self.first_z), b.to3(z)))?);
         self.pts = vec![a, b];
-        self.zs = vec![0.0, z];
+        self.zs = vec![self.first_z, z];
         self.first = None;
         s.last_point = b;
+        s.last_point_z = (b, z);
         Ok(Step::Continue)
     }
 }
@@ -178,10 +181,12 @@ impl Interactive for LineM {
                         && let Some(t) = snap::tangent_point_in_direction(&first.curve, ang, first.at)
                     {
                         let e = t + Vec2::new(ang.cos(), ang.sin()) * dist;
-                        self.handles.push(s.add_entity(line(t, e))?);
+                        let z = self.first_z;
+                        self.handles.push(s.add_entity(line3(t.to3(z), e.to3(z)))?);
                         self.pts = vec![t, e];
-                        self.zs = vec![0.0, 0.0];
+                        self.zs = vec![z, z];
                         s.last_point = e;
+                        s.last_point_z = (e, z);
                         self.first = None;
                         return Ok(Step::Continue);
                     }
@@ -216,6 +221,7 @@ impl Interactive for LineM {
             Input::Enter if self.pts.is_empty() && self.first.is_none() => Ok(self.continue_last(s)),
             Input::Deferred(d) if self.pts.is_empty() => {
                 self.first = Some(d);
+                self.first_z = s.point_z();
                 Ok(Step::Continue)
             }
             // A deferred pick with a known last point (not offered by the prompt, but harmless).
@@ -458,9 +464,9 @@ impl Interactive for PlineM {
             Input::Point(p) => {
                 if self.verts.is_empty() {
                     // The first point's Z is the polyline's elevation, as in AutoCAD; without one
-                    // (or typed as 0) it is ELEVATION.
-                    let z = s.point_z();
-                    self.elevation = if z == 0.0 { current_elevation(s)? } else { z };
+                    // (or typed as 0) it is ELEVATION, above the plane such points are on.
+                    let (z, plane) = (s.point_z(), s.plane_z());
+                    self.elevation = if z == plane { plane + current_elevation(s)? } else { z };
                     s.echo(format!("Current line-width is {:.4}", self.start_w));
                 }
                 self.begin_segment();

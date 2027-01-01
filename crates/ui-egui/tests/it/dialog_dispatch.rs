@@ -167,3 +167,64 @@ fn print_opens_the_plot_dialog_but_json_plot_never_does() {
     assert!(app.ui.dialog.is_none());
     assert_eq!(picks.get(), 0);
 }
+
+#[test]
+fn escape_closes_wblock_and_rename_with_untouched_field_focused() {
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    // Write Block: create a block so "Block name" is enabled; Escape closes the open dropdown first,
+    // then closes the dialog while an untouched field has focus.
+    let mut app = CadApp::new(Session::default(), Services::default());
+    app.ui.start_tab = false;
+    app.ui.in_window_menu = false;
+    let l = app.run("line", json!({ "points": [[0, 0], [5, 0]] })).unwrap()["handles"][0].clone();
+    app.run("block", json!({ "name": "B1", "base": [0, 0], "handles": [l], "keep": "delete" })).unwrap();
+    app.ui.dialog = Some("wblock".into());
+    let mut h =
+        Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1200.0, 900.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(5);
+    h.get_by_role_and_label(Role::RadioButton, "Block").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ComboBox, "Block name").click();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::ListBoxOption, "B1").is_some(), "Block name dropdown opened");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("wblock"), "Escape closes the open dropdown before the dialog");
+    h.get_by_role_and_label(Role::TextInput, "File name and path").focus();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::TextInput, "File name and path").is_focused());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().ui.dialog.is_none(), "Escape closes Write Block while a field has focus");
+
+    // Rename: focus the untouched New name field, then Escape closes it.
+    let mut app = CadApp::new(Session::default(), Services::default());
+    app.ui.start_tab = false;
+    app.ui.in_window_menu = false;
+    app.run("layer.new", json!({ "name": "Walls" })).unwrap();
+    menus::activate(&mut app, "rename");
+    let mut h =
+        Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1200.0, 900.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(5);
+    h.get(egui_kittest::kittest::by().role(Role::TextInput).label_contains("New name")).focus();
+    h.run_steps(2);
+    assert!(h.get(egui_kittest::kittest::by().role(Role::TextInput).label_contains("New name")).is_focused());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().ui.dialog.is_none(), "Escape closes Rename while a field has focus");
+}
