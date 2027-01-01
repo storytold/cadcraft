@@ -20,6 +20,8 @@ pub(super) fn draw_selection_grips(app: &mut CadApp, painter: &egui::Painter, xf
     if !(!app.session.prompting() || grip_edit) || !app.session.shows_grips(sel.len()) {
         return;
     }
+    // Under the other grips, which take a click where they overlap (a viewport tiny on screen).
+    crate::vpgrips::draw(app, painter, xf, rect, hover_pos);
     let Ok(st) = app.session.state() else { return };
     let gs = app.session.settings.gripsize as f32;
     for g in boxed_groups(app, &st.doc, &sel) {
@@ -79,6 +81,14 @@ pub(super) fn draw_selection_grips(app: &mut CadApp, painter: &egui::Painter, xf
     }
     crate::dyngrips::draw(app, painter, xf, rect, hover_pos);
     crate::clipgrips::draw(app, painter, xf, rect, hover_pos);
+}
+
+/// Whether a grip of any kind is under the cursor: a click there is the grip's.
+pub(super) fn on_a_grip(app: &mut CadApp, xf: &Xf, hover: Option<Pos2>) -> bool {
+    crate::dyngrips::at(app, xf, hover).is_some()
+        || crate::clipgrips::at(app, xf, hover).is_some()
+        || crate::vpgrips::at(app, xf, hover).is_some()
+        || grip_at(app, xf, hover).is_some()
 }
 
 /// The groups shown with a box and one grip of their own: the selectable groups selected whole,
@@ -220,6 +230,7 @@ pub(super) fn grip_to_measure(app: &mut CadApp, ui: &egui::Ui, xf: &Xf, at: Pos2
         || app.canvas.layout.active(&app.session)
         || app.canvas.cycle.is_some()
         || app.canvas.dyn_menu.is_some()
+        || app.canvas.vp_menu.is_some()
         || crate::framework::overlay_open(app, ui.ctx())
     {
         return None;

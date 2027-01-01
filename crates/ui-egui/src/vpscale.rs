@@ -133,6 +133,32 @@ pub fn target(app: &CadApp) -> Option<(Handle, Viewport)> {
     }
 }
 
+/// Set the scale of viewport `h` around the same view centre.
+pub(crate) fn set(app: &mut CadApp, h: Handle, scale: f64) {
+    let r = app.run("viewport.set", json!({ "handle": h.hex(), "scale": scale }));
+    app.canvas.list = None;
+    if let Err(e) = r {
+        app.status = Some((e, crate::now_ms()));
+    }
+}
+
+/// The scales offered for the active drawing, that of `vp` checked; the one clicked, if any.
+pub(crate) fn choices(app: &CadApp, ui: &mut egui::Ui, vp: &Viewport) -> Option<f64> {
+    let mut pick = None;
+    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+        for (name, v) in scales(metric(app)) {
+            if crate::dialogs::choice(ui, name, same(v, scale_of(vp)), false).clicks > 0 {
+                pick = Some(v);
+            }
+        }
+    });
+    pick
+}
+
+fn scale_of(vp: &Viewport) -> f64 {
+    if vp.view_height > 0.0 { vp.height / vp.view_height } else { 0.0 }
+}
+
 /// Whether the shown layout's sheet is in millimetres: its page setup says, and MEASUREMENT only
 /// where that leaves it open.
 fn metric(app: &CadApp) -> bool {
@@ -145,7 +171,7 @@ fn metric(app: &CadApp) -> bool {
 pub fn status(app: &mut CadApp, ui: &mut egui::Ui, right: f32, cy: f32) -> f32 {
     let Some((h, vp)) = target(app) else { return right };
     let metric = metric(app);
-    let scale = if vp.view_height > 0.0 { vp.height / vp.view_height } else { 0.0 };
+    let scale = scale_of(&vp);
     // Lock toggle.
     let lr = Rect::from_min_size(pos2(right - 20.0, cy - 9.0), vec2(18.0, 18.0));
     let icon = if vp.locked { Icon::Lock } else { Icon::Unlock };
@@ -170,11 +196,7 @@ pub fn status(app: &mut CadApp, ui: &mut egui::Ui, right: f32, cy: f32) -> f32 {
         .tooltip(if vp.locked { crate::tl!("Viewport is locked") } else { title });
     let (left, pick) = crate::chrome::scale_at(ui, select, title, lr.left() - 4.0, cy);
     if let Some((_, v)) = pick.and_then(|i| choices.get(i)) {
-        let r = app.run("viewport.set", json!({ "handle": h.hex(), "scale": v }));
-        app.canvas.list = None;
-        if let Err(e) = r {
-            app.status = Some((e, crate::now_ms()));
-        }
+        set(app, h, *v);
     }
     left
 }

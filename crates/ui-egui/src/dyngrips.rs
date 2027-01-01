@@ -47,6 +47,12 @@ pub(crate) fn of_selection(app: &mut CadApp) -> Arc<Vec<(Handle, DynGrip)>> {
     app.canvas.dyn_grips.grips.clone()
 }
 
+/// The triangle pointing down that opens a list, about `c`.
+pub(crate) fn list_outline(c: Pos2, gs: f32) -> [Pos2; 3] {
+    let w = gs * 1.3;
+    [c + vec2(-w, -w * 0.6), c + vec2(w, -w * 0.6), c + vec2(0.0, w * 0.9)]
+}
+
 /// The screen outline of grip `g` (size `gs`, half the side of a square grip).
 fn outline(xf: &Xf, g: &DynGrip, gs: f32) -> Vec<Pos2> {
     let c = xf.to_screen(g.at);
@@ -62,10 +68,7 @@ fn outline(xf: &Xf, g: &DynGrip, gs: f32) -> Vec<Pos2> {
         GripShape::Point => {
             vec![c + vec2(-gs, -gs), c + vec2(gs, -gs), c + vec2(gs, gs), c + vec2(-gs, gs)]
         }
-        GripShape::List => {
-            let w = gs * 1.3;
-            vec![c + vec2(-w, -w * 0.6), c + vec2(w, -w * 0.6), c + vec2(0.0, w * 0.9)]
-        }
+        GripShape::List => list_outline(c, gs).to_vec(),
         GripShape::Rotation => (0..16)
             .map(|i| {
                 let a = std::f32::consts::TAU * i as f32 / 16.0;
@@ -202,23 +205,29 @@ pub(crate) fn menu(app: &mut CadApp, ctx: &egui::Context, xf: &Xf) {
             }
         });
     });
-    // The click that opened the list isn't a click elsewhere.
     let fresh = std::mem::take(&mut app.canvas.dyn_menu_fresh);
-    let clicked_elsewhere = !fresh && ctx.input(|i| i.pointer.any_pressed()) && !area.response.contains_pointer();
-    // An Esc while a shortcut is being recorded is the recorder's.
-    let escape = !crate::keys::recording(ctx) && crate::framework::escape_pressed(ctx);
+    let closes = list_closes(app, ctx, &area.response, fresh);
     if let Some(value) = chosen {
         app.canvas.dyn_menu = None;
         if let Err(e) = app.run("blocks.reference.set", json!({ "handle": h.hex(), "name": g.property, "value": value })) {
             app.session.echo(e);
         }
-    } else if clicked_elsewhere || escape {
+    } else if closes {
         app.canvas.dyn_menu = None;
     }
+}
+
+/// Whether the open list of a grip, drawn in the area of `list`, closes in this pass: on a click
+/// elsewhere (the click that opened it, when it is `fresh`, isn't one) or on Esc, which it takes.
+pub(crate) fn list_closes(app: &mut CadApp, ctx: &egui::Context, list: &egui::Response, fresh: bool) -> bool {
+    let clicked_elsewhere = !fresh && ctx.input(|i| i.pointer.any_pressed()) && !list.contains_pointer();
+    // An Esc while a shortcut is being recorded is the recorder's.
+    let escape = !crate::keys::recording(ctx) && crate::framework::escape_pressed(ctx);
     // The list took the Esc, whether it closed by it or by a click elsewhere in the same frame.
     if escape {
         app.canvas.esc_used = true;
     }
+    clicked_elsewhere || escape
 }
 
 #[cfg(test)]

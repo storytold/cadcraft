@@ -38,7 +38,7 @@ pub(crate) use draw::{Look, draw_highlight, draw_list};
 use dyn_boxes::dynamic_input;
 pub(crate) use dyn_boxes::length_units;
 use grid::draw_grid;
-use grips::{click_grip, draw_selection_grips, grip_at, grip_menu, grip_options, grip_to_measure};
+use grips::{click_grip, draw_selection_grips, grip_at, grip_menu, grip_options, grip_to_measure, on_a_grip};
 pub(crate) use hover_details::{REST_SLOP, path_len};
 use list::{AnnoOthers, OnlyList, PrimIndex, draw_anno_others, ensure_list, rebuilt_preview, weights};
 #[cfg(test)]
@@ -205,6 +205,8 @@ pub struct CanvasState {
     pub(crate) dyn_hot: Option<(Handle, i32, cadcraft_engine::doc::dynblock::GripPart)>,
     pub(crate) dyn_menu: Option<(Handle, cadcraft_engine::doc::dynblock::DynGrip)>,
     pub(crate) dyn_menu_fresh: bool,
+    /// The drawing and layout viewport whose scale list its grip opened, and whether it opened this frame.
+    pub(crate) vp_menu: Option<(u64, Handle, bool)>,
     /// Layout mode: the rectangles of the model areas the layouts show ([`crate::layout_mode`]).
     pub layout: crate::layout_mode::LayoutMode,
     /// This pass's Esc closed the selection cycling list or a list grip's choices. Both close
@@ -1304,6 +1306,8 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                             click_grip(app, g, m.shift);
                         } else if let Some(h) = crate::clipgrips::at(app, &xf, Some(at)) {
                             crate::clipgrips::click(app, h);
+                        } else if let Some(h) = crate::vpgrips::at(app, &xf, Some(at)) {
+                            crate::vpgrips::click(app, h);
                         }
                     }
                     continue;
@@ -1533,6 +1537,8 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
             click_grip(app, g, mods.shift);
         } else if let Some(h) = crate::clipgrips::at(app, &xf, hover_pos) {
             crate::clipgrips::click(app, h);
+        } else if let Some(h) = crate::vpgrips::at(app, &xf, hover_pos) {
+            crate::vpgrips::click(app, h);
         } else if let Err(e) = app.session.idle_click(raw_world.unwrap_or(p), mods.shift) {
             app.session.echo(e.to_string());
         }
@@ -1563,6 +1569,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         }
     }
     crate::dyngrips::menu(app, ui.ctx(), &xf);
+    crate::vpgrips::menu(app, ui.ctx(), &xf);
     if idle && !app.canvas.snap_menu && app.canvas.grip_menu.is_some() {
         grip_menu(app, ui, &resp, grip_menu_opened);
     } else if (idle && !enter) || app.canvas.snap_menu {
@@ -1681,7 +1688,7 @@ fn press_takes(app: &mut CadApp, xf: &Xf, pos: Pos2) -> bool {
     if app.session.prompting() {
         return true;
     }
-    crate::dyngrips::at(app, xf, Some(pos)).is_none() && crate::clipgrips::at(app, xf, Some(pos)).is_none() && grip_at(app, xf, Some(pos)).is_none()
+    !on_a_grip(app, xf, Some(pos))
 }
 
 /// Whether the running command is VERTEXEDIT at a prompt that offers its `Toggle` option: a
