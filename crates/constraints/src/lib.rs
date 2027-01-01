@@ -852,9 +852,10 @@ pub fn add(d: &mut Drawing, mut c: Constraint, opts: &SolveOptions) -> Result<u3
         let locked: Vec<usize> = before.iter().enumerate().filter(|(_, j)| !after.contains(j)).map(|(k, _)| k).collect();
         let rows_old = comp.rows(Some(pos));
         let nf = before.len();
-        // `run` was bounded without the held points and this Fix's rows; both are in this check.
+        // `run` was bounded without the held points, which are in this check. Only the existing rows
+        // count: this Fix's own rows would refuse a large object `run` accepts.
         let rows_all = rows_old + locked.len();
-        if (rows_all as f64) * (rows_all as f64) * (nf as f64) > 4e8 {
+        if (rows_old as f64) * (rows_old as f64) * (nf as f64) > 4e8 {
             return Err(SolveError::TooLarge);
         }
         let f = |x: &[f64], out: &mut Vec<f64>| comp.eval(x, out, Some(pos));

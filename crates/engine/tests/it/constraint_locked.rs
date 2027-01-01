@@ -146,3 +146,14 @@ fn constraint_on_an_object_tied_to_a_locked_one_at_both_ends_is_accepted() {
     assert_eq!(kind(&s, a), before);
     assert_eq!(s.doc().unwrap().constraints.len(), 3);
 }
+
+/// Fixing a whole large object is not refused for size on account of the Fix's own equations.
+#[test]
+fn fix_of_a_large_polyline_is_accepted() {
+    let mut s = Session::new();
+    let points: Vec<[f64; 2]> = (0..400).map(|i| [f64::from(i), f64::from(i % 2)]).collect();
+    s.execute("pline", &json!({"points": points})).unwrap();
+    let a = s.doc().unwrap().model.iter().last().unwrap().handle;
+    s.execute("gcfix", &json!({"h1": a.hex(), "p1": "object"})).unwrap();
+    assert_eq!(s.doc().unwrap().constraints.len(), 1);
+}
