@@ -470,6 +470,8 @@ pub struct CadApp {
     pub quit_requested: bool,
     /// Close the open dialog as its title bar's × does ([`dialogs::show`]).
     pub(crate) close_dialog: dialogs::Close,
+    /// The drawing UID and refusal shown by the Layer Properties Manager's delete alert.
+    layer_delete_refusal: Option<(u64, String)>,
     /// The app may close although drawings have unsaved changes (they were dealt with, or the
     /// quit came from the control channel, which never asks).
     pub quit_confirmed: bool,
@@ -628,6 +630,7 @@ impl CadApp {
             frame_ms: 0.0,
             quit_requested: false,
             close_dialog: dialogs::Close::No,
+            layer_delete_refusal: None,
             quit_confirmed: false,
             closing: None,
             save_loss: None,
@@ -854,6 +857,7 @@ impl CadApp {
             _ => error.to_string(),
         });
         self.sync_bars();
+        layers::clear_inactive_delete_alert(self);
         if self.ui.start_tab && r.is_ok() && cadcraft_engine::cmd::find_command(id).is_some_and(|c| matches!(c.id, "open" | "recover")) {
             // Control opens do not go through the file picker or its completion handler.
             self.ui.start_tab = false;
@@ -886,6 +890,8 @@ impl CadApp {
         docking::validate(&u.docking).map_err(|e| e.to_string())?;
         u.shortcuts = keys::load(self, &serde_json::json!(u.shortcuts));
         self.ui = u;
+        // A patch can close the manager, or close and reopen it before a frame is drawn.
+        layers::clear_inactive_delete_alert(self);
         Ok(())
     }
 
