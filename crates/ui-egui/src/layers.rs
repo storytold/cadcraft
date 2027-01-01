@@ -566,23 +566,15 @@ fn section_body(app: &mut CadApp, ui: &mut egui::Ui, cap: f32) {
                 });
             },
         );
-        if cancelled || !open || output.escaped {
+        // While the alert of a refused transfer is up, Escape is its answer, not this window's.
+        if cancelled || ((!open || output.escaped) && app.layer_delete_refusal.is_none()) {
             // A queued transfer is dropped with the request: `run_layer_action` checks it.
             st.pending_delete.clear();
             st.destination.clear();
         }
     }
-    let alerting = app.layer_delete_refusal.is_some();
     for (c, p) in actions {
         run_layer_action(app, &mut st, c, p);
-    }
-    if !alerting && app.layer_delete_refusal.is_some() {
-        // The alert is drawn later in this frame: the Enter that pressed Delete Layer must not close it.
-        ctx.input_mut(|i| {
-            i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
-            i.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
-        });
-        ctx.request_repaint();
     }
     ctx.data_mut(|dd| dd.insert_temp(sid, st));
 }
@@ -623,6 +615,8 @@ fn run_layer_action(app: &mut CadApp, st: &mut LpmState, cmd: &str, params: Valu
         && matches!(cmd, "laymrg" | "layer.delete")
         && let Ok(s) = app.session.state()
     {
+        // LAYMRG's refusals are sentences too, behind the command's name.
+        let why = why.strip_prefix("invalid parameters for `laymrg`: ").map(str::to_string).unwrap_or(why);
         app.layer_delete_refusal = Some((s.uid, why));
     }
     let after = app.session.state().ok().map(|s| s.revision);
@@ -1408,12 +1402,18 @@ mod tests {
         st.destination = "0".into();
         h.ctx.data_mut(|d| d.insert_temp(sid, st));
         steps(&mut h, 3);
-        click(&mut h, "Transfer and delete", Modifiers::NONE);
-        assert!(h.query_by_label_contains("layer 0 and Defpoints always stay").is_some(), "the alert says which layer and why");
-        assert_eq!(layers(&h), total, "nothing is deleted");
-        h.key_press(egui::Key::Escape);
-        steps(&mut h, 3);
-        assert!(h.query_by_label_contains("layer 0 and Defpoints always stay").is_none(), "Escape closes the alert");
+        let why = "Cannot merge layer \"Defpoints\" (layer 0 and Defpoints always stay).";
+        for key in [egui::Key::Escape, egui::Key::Enter] {
+            click(&mut h, "Transfer and delete", Modifiers::NONE);
+            assert!(h.query_by_label(why).is_some(), "the alert says which layer and why");
+            assert_eq!(layers(&h), total, "nothing is deleted");
+            h.key_press(key);
+            steps(&mut h, 3);
+            assert!(h.query_by_label(why).is_none(), "{key:?} closes the alert");
+            let st: LpmState = h.ctx.data_mut(|d| d.get_temp(sid)).unwrap();
+            assert_eq!(st.destination, "0", "{key:?} leaves the transfer window and its choice");
+            assert!(h.query_by_label("Transfer and delete").is_some());
+        }
     }
 
     /// The panel with `selection` selected and the first of them renamed to `new` in its field.
