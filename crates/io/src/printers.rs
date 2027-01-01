@@ -3,9 +3,11 @@
 //! `craft-print` lists the printers and submits the job; this module only turns each printer into
 //! a [`PlotterConfig`] with its papers and printable areas, and names the paper of a job:
 //!
-//! - **CUPS (macOS, Linux):** the papers of the queue's PPD (`*PaperDimension`, `*ImageableArea`),
-//!   and the job names its paper with the PPD's own keyword as the `media` option, as PdfCraft
-//!   does. A queue without a PPD offers no papers of its own and is left out.
+//! - **CUPS (macOS, Linux):** queues with a local PPD read it directly via `craft_print::cups::parse_ppd_media`
+//!   (keeping saved `PageSize` labels, nickname, and `ImageableArea` margins offline). Queues without
+//!   a local PPD (driverless IPP Everywhere / AirPrint queues) ask `craft_print::cups::media_catalog`
+//!   and `paper_margins` in parallel with bounded worker threads under one shared listing time budget.
+//!   The job names its paper with the queue's own keyword as the `media` option.
 //! - **Windows:** the driver's default paper and printable area (`craft_print::rgb::page`), then
 //!   the standard sizes. The job is sent at its exact size, so craft-print picks the driver's
 //!   paper of the sheet's size, or refuses the job when the driver has none.
@@ -22,6 +24,9 @@ const MAX_PRINTERS: usize = 64;
 /// Largest PPD file read (bytes).
 #[cfg(all(unix, not(target_arch = "wasm32")))]
 const MAX_PPD: u64 = 4 << 20;
+/// Most concurrent worker threads probing driverless CUPS queues during one listing.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+const MAX_CUPS_PROBES: usize = 4;
 /// Most copies of one job.
 pub const MAX_COPIES: u32 = 999;
 /// PostScript points per millimetre.
@@ -49,20 +54,6 @@ pub struct Ppd {
     pub papers: Vec<PpdPaper>,
 }
 
-/// A PPD main keyword line: `*Key Option/Label: Value` → (key, option, label, value).
-fn ppd_line(line: &str) -> Option<(&str, &str, &str, &str)> {
-    let rest = line.strip_prefix('*')?;
-    let (head, value) = rest.split_once(':')?;
-    let (key, option) = head.split_once(' ').unwrap_or((head, ""));
-    let (option, label) = option.split_once('/').unwrap_or((option, ""));
-    Some((key.trim(), option.trim(), label.trim(), value.trim().trim_matches('"').trim()))
-}
-
-fn numbers<const N: usize>(s: &str) -> Option<[f64; N]> {
-    let v: Vec<f64> = s.split_whitespace().filter_map(|t| t.parse().ok()).filter(|x: &f64| x.is_finite()).collect();
-    v.try_into().ok()
-}
-
 /// The name a paper is shown with: its label, else its keyword; a borderless variant
 /// (`Letter.Fullbleed`) says so.
 fn paper_name(keyword: &str, label: &str) -> String {
@@ -79,41 +70,81 @@ fn paper_name(keyword: &str, label: &str) -> String {
     format!("{}{suffix}", shown.trim_end())
 }
 
-/// Parse a PPD's nickname, default page size and page sizes (with `PaperDimension` and
-/// `ImageableArea`). Page sizes without dimensions are dropped.
+fn numbers<const N: usize>(value: &str) -> Option<[f64; N]> {
+    let mut values = value.split_whitespace().filter_map(|s| s.parse::<f64>().ok()).filter(|v| v.is_finite());
+    let mut result = [0.; N];
+    for n in &mut result {
+        *n = values.next()?;
+    }
+    values.next().is_none().then_some(result)
+}
+
+/// Keep the PageSize order and labels used by saved setups. A dimension-only entry
+/// can add a choice, but must never take an existing name away from a PageSize.
 pub fn parse_ppd(text: &str) -> Ppd {
+    use std::collections::HashMap;
     let mut ppd = Ppd::default();
-    let mut sizes: Vec<(String, String)> = Vec::new();
-    let mut dims: Vec<(String, [f64; 2])> = Vec::new();
-    let mut areas: Vec<(String, [f64; 4])> = Vec::new();
+    let mut pages = Vec::new();
+    let mut extra = Vec::new();
+    let mut areas = HashMap::new();
+    // craft-print is native only and its catalog may be shorter than MAX_DEVICE_PAPERS.
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut dimensions: HashMap<_, _> =
+        craft_print::cups::parse_ppd_media(text).sizes.into_iter().map(|s| (s.key.to_ascii_lowercase(), [s.width, s.height])).collect();
+    #[cfg(target_arch = "wasm32")]
+    let mut dimensions = HashMap::new();
     for line in text.lines() {
-        let Some((key, option, label, value)) = ppd_line(line) else { continue };
+        let Some((head, value)) = line.split_once(':') else { continue };
+        let value = value.trim().trim_matches('"').trim();
+        let (key, option) = head.split_once(char::is_whitespace).unwrap_or((head, ""));
+        let (name, label) = option.split_once('/').unwrap_or((option, ""));
+        let name = name.trim();
         match key {
-            "NickName" => ppd.nick_name = value.to_string(),
-            "DefaultPageSize" => ppd.default_size = value.to_string(),
-            "PageSize" if !option.is_empty() && !sizes.iter().any(|(k, _)| k == option) => sizes.push((option.into(), label.into())),
-            "PaperDimension" => {
-                if let Some(d) = numbers::<2>(value) {
-                    dims.push((option.into(), d));
+            "*NickName" => ppd.nick_name = value.into(),
+            "*DefaultPageSize" => ppd.default_size = value.into(),
+            _ if name.is_empty() => continue,
+            "*PageSize" => pages.push((name, label.trim())),
+            "*PaperDimension" => {
+                if let std::collections::hash_map::Entry::Vacant(slot) = dimensions.entry(name.to_ascii_lowercase())
+                    && let Some([w, h]) = numbers(value)
+                    && w > 0.
+                    && h > 0.
+                {
+                    slot.insert([w, h]);
                 }
+                extra.push((name, label.trim()));
             }
-            "ImageableArea" => {
-                if let Some(a) = numbers::<4>(value) {
-                    areas.push((option.into(), a));
+            "*ImageableArea" => {
+                if let Some(area) = numbers(value) {
+                    areas.entry(name.to_ascii_lowercase()).or_insert(area);
                 }
             }
             _ => {}
         }
     }
-    for (keyword, label) in sizes {
-        let Some((_, [w, h])) = dims.iter().find(|(k, _)| *k == keyword) else { continue };
-        if *w <= 0.0 || *h <= 0.0 {
-            continue;
-        }
-        let imageable = areas.iter().find(|(k, _)| *k == keyword).map(|(_, a)| *a);
-        ppd.papers.push(PpdPaper { name: paper_name(&keyword, &label), keyword, width: *w, height: *h, imageable });
+    for (keyword, label) in pages.into_iter().chain(extra) {
+        let key = keyword.to_ascii_lowercase();
+        let Some([width, height]) = dimensions.remove(&key) else { continue };
+        ppd.papers.push(PpdPaper { name: paper_name(keyword, label), imageable: areas.remove(&key), keyword: keyword.into(), width, height });
     }
     ppd
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn catalog_papers(catalog: craft_print::cups::MediaCatalog) -> Ppd {
+    let papers = catalog
+        .sizes
+        .into_iter()
+        .take(cadcraft_doc::MAX_DEVICE_PAPERS)
+        .map(|size| PpdPaper {
+            name: paper_name(&size.key, if size.label == size.key { "" } else { &size.label }),
+            keyword: size.key,
+            width: size.width,
+            height: size.height,
+            imageable: None,
+        })
+        .collect();
+    Ppd { default_size: catalog.default.unwrap_or_default(), papers, ..Ppd::default() }
 }
 
 /// The PPD keyword of the paper called `paper` (any case), as [`printer_config`] named it.
@@ -149,7 +180,7 @@ pub fn printer_config(name: &str, description: &str, ppd: &Ppd) -> PlotterConfig
             DevicePaper { name: p.name.clone(), width: p.width / PT_PER_MM, height: p.height / PT_PER_MM, margins }
         })
         .collect();
-    let default_paper = ppd.papers.iter().find(|p| p.keyword == ppd.default_size).map(|p| p.name.clone()).unwrap_or_default();
+    let default_paper = ppd.papers.iter().find(|p| p.keyword.eq_ignore_ascii_case(&ppd.default_size)).map(|p| p.name.clone()).unwrap_or_default();
     let description = if description.trim().is_empty() { ppd.nick_name.as_str() } else { description };
     system_device(name, description, default_paper, papers)
 }
@@ -177,26 +208,253 @@ pub fn windows_config(name: &str, paper: (f64, f64), printable: (f64, f64, f64, 
     system_device(name, "", default_name, papers)
 }
 
+/// Base CUPS queue name, rejecting paths and control characters. An instance (`queue/instance`)
+/// shares its queue's PPD.
 #[cfg(all(unix, not(target_arch = "wasm32")))]
-fn ppd(queue: &str) -> Option<Ppd> {
-    // A queue name, never a path: an instance (`queue/instance`) shares its queue's PPD.
-    let queue = queue.split('/').next()?;
-    if queue.is_empty() || queue.starts_with('.') || queue.contains(['\\', '\0']) {
-        return None;
-    }
-    let path = std::path::Path::new("/etc/cups/ppd").join(format!("{queue}.ppd"));
-    if std::fs::metadata(&path).ok()?.len() > MAX_PPD {
-        return None;
-    }
-    Some(parse_ppd(&craft_print::ppd_text(&std::fs::read(path).ok()?)))
+fn valid_queue(printer: &str) -> Option<&str> {
+    let queue = printer.split('/').next()?;
+    (!queue.is_empty() && !queue.starts_with('.') && !queue.contains(['\\', '\0'])).then_some(queue)
 }
 
-/// The device for one printer craft-print listed; `None` when it offers no papers.
-#[cfg(all(any(unix, windows), not(target_arch = "wasm32")))]
+/// Fast local PPD path: reads `/etc/cups/ppd/<queue>.ppd` directly without starting `lpstat` or
+/// `lpoptions`. Returns `None` for driverless queues (no PPD, unreadable, oversized, or empty).
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn local_ppd(printer: &str) -> Option<Ppd> {
+    use std::io::Read;
+    let queue = valid_queue(printer)?;
+    let path = std::path::Path::new("/etc/cups/ppd").join(format!("{queue}.ppd"));
+    let file = std::fs::File::open(&path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(MAX_PPD + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_PPD {
+        return None;
+    }
+    let ppd = parse_ppd(&craft_print::ppd_text(&bytes));
+    (!ppd.papers.is_empty()).then_some(ppd)
+}
+
+/// Tracks driverless CUPS queues whose background discovery thread is still running, so a stuck
+/// queue is not spawned again on later refreshes until its thread finishes.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+struct CupsInFlight {
+    key: String,
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+impl CupsInFlight {
+    fn pool() -> std::sync::MutexGuard<'static, Vec<String>> {
+        use std::sync::{Mutex, PoisonError};
+        static OUT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        OUT.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn claim(key: &str) -> Option<Self> {
+        let mut out = Self::pool();
+        if out.iter().any(|k| k == key) {
+            return None;
+        }
+        out.push(key.to_string());
+        Some(Self { key: key.to_string() })
+    }
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+impl Drop for CupsInFlight {
+    fn drop(&mut self) {
+        Self::pool().retain(|k| *k != self.key);
+    }
+}
+
+/// A late catalog is useful on the next refresh. Keep only the most recent
+/// successful answer for each queue, never more queues than one printer list.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+struct CachedCatalog {
+    name: String,
+    received: std::time::Instant,
+    ppd: Ppd,
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+impl CachedCatalog {
+    fn entries() -> std::sync::MutexGuard<'static, std::collections::VecDeque<Self>> {
+        use std::{
+            collections::VecDeque,
+            sync::{Mutex, PoisonError},
+            time::Duration,
+        };
+        static CACHE: Mutex<VecDeque<CachedCatalog>> = Mutex::new(VecDeque::new());
+        let mut entries = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+        entries.retain(|entry| entry.received.elapsed() < Duration::from_secs(60));
+        entries
+    }
+
+    fn get(name: &str) -> Option<Ppd> {
+        Self::entries().iter().find(|e| e.name == name).map(|e| e.ppd.clone())
+    }
+
+    fn save(name: &str, mut ppd: Ppd) {
+        let mut entries = Self::entries();
+        // Catalogs arrive before margin probes, which may never finish. Match by
+        // driver keyword and geometry, since the order and labels can change.
+        if let Some(previous) = entries.iter().find(|e| e.name == name) {
+            let sheets: std::collections::HashMap<_, _> = previous.ppd.papers.iter().map(|p| (p.keyword.as_str(), p)).collect();
+            for paper in &mut ppd.papers {
+                if paper.imageable.is_none()
+                    && let Some(old) = sheets.get(paper.keyword.as_str())
+                    && (paper.width, paper.height) == (old.width, old.height)
+                {
+                    paper.imageable = old.imageable;
+                }
+            }
+        }
+        entries.retain(|e| e.name != name);
+        if entries.len() == MAX_PRINTERS {
+            entries.pop_front();
+        }
+        entries.push_back(Self { name: name.into(), received: std::time::Instant::now(), ppd });
+    }
+}
+
+/// Dispatch every catalog before margin work. Keep the queue claimed through both
+/// stages, including any call still in progress when the listing stops waiting.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn probe_driverless_queues<F, M>(
+    queues: &[String],
+    budget: std::time::Duration,
+    max_threads: usize,
+    fetch_catalog: F,
+    fetch_margin: M,
+) -> std::collections::HashMap<String, Ppd>
+where
+    F: Fn(&str) -> craft_print::cups::MediaCatalog + Send + Sync + 'static,
+    M: Fn(&str, &str, f64, f64) -> Option<[f64; 4]> + Send + Sync + 'static,
+{
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex, PoisonError, mpsc};
+    use std::time::Instant;
+
+    enum Probe {
+        Catalog(String),
+        Margins(CupsInFlight),
+    }
+
+    let deadline = Instant::now() + budget;
+    let pending = Arc::new(Mutex::new(queues.iter().filter(|q| valid_queue(q).is_some()).cloned().map(Probe::Catalog).collect::<VecDeque<_>>()));
+    let fetch_catalog = Arc::new(fetch_catalog);
+    let fetch_margin = Arc::new(fetch_margin);
+    // The last sender dropping wakes the caller if all workers finish early.
+    let (tx, rx) = mpsc::channel::<()>();
+    for _ in 0..queues.len().min(max_threads.max(1)) {
+        let pending = Arc::clone(&pending);
+        let fetch_catalog = Arc::clone(&fetch_catalog);
+        let fetch_margin = Arc::clone(&fetch_margin);
+        let tx = tx.clone();
+        let _ = std::thread::Builder::new().name("cups-media".into()).spawn(move || {
+            let _alive = tx;
+            while Instant::now() < deadline {
+                let next = pending.lock().unwrap_or_else(PoisonError::into_inner).pop_front();
+                match next {
+                    Some(Probe::Catalog(name)) => {
+                        let Some(guard) = CupsInFlight::claim(&name) else { continue };
+                        let ppd = catalog_papers(fetch_catalog(&name));
+                        if !ppd.papers.is_empty() {
+                            CachedCatalog::save(&name, ppd);
+                            let mut tasks = pending.lock().unwrap_or_else(PoisonError::into_inner);
+                            if Instant::now() < deadline {
+                                tasks.push_back(Probe::Margins(guard));
+                            }
+                        }
+                    }
+                    Some(Probe::Margins(guard)) => {
+                        let name = &guard.key;
+                        let Some(ppd) = CachedCatalog::get(name) else { continue };
+                        for (index, p) in ppd.papers.iter().enumerate() {
+                            if Instant::now() >= deadline {
+                                break;
+                            }
+                            if let Some([l, b, r, t]) = fetch_margin(name, &p.keyword, p.width, p.height)
+                                && let Some(entry) = CachedCatalog::entries().iter_mut().find(|e| e.name == *name)
+                                && let Some(sheet) = entry.ppd.papers.get_mut(index)
+                            {
+                                sheet.imageable = Some([l, b, p.width - r, p.height - t]);
+                            }
+                        }
+                    }
+                    None => break,
+                }
+            }
+        });
+    }
+    drop(tx);
+    let _ = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+    // A worker still inside CUPS may own the queue for much longer. Release
+    // claims for margin work that no worker picked up before the deadline.
+    pending.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    queues.iter().filter_map(|name| CachedCatalog::get(name).map(|ppd| (name.clone(), ppd))).collect()
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+struct CupsDiscover<L, F, M> {
+    local: L,
+    catalog: F,
+    margin: M,
+}
+
+/// Lists CUPS queues: fast local PPD first, then parallel driverless discovery under one `budget`.
+/// Leaves a queue visible even when discovery found no fixed sheets.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn list_cups_printers<L, F, M>(
+    queues: &[craft_print::Printer],
+    budget: std::time::Duration,
+    max_threads: usize,
+    discover: CupsDiscover<L, F, M>,
+) -> Vec<PlotterConfig>
+where
+    L: Fn(&str) -> Option<Ppd>,
+    F: Fn(&str) -> craft_print::cups::MediaCatalog + Send + Sync + 'static,
+    M: Fn(&str, &str, f64, f64) -> Option<[f64; 4]> + Send + Sync + 'static,
+{
+    let mut ppds: Vec<Option<Ppd>> = queues.iter().map(|p| (discover.local)(&p.name)).collect();
+    let driverless: Vec<String> = queues.iter().zip(&ppds).filter(|(_, ppd)| ppd.is_none()).map(|(p, _)| p.name.clone()).collect();
+    if !driverless.is_empty() {
+        let mut probed = probe_driverless_queues(&driverless, budget, max_threads, discover.catalog, discover.margin);
+        for (p, slot) in queues.iter().zip(&mut ppds) {
+            if slot.is_none() {
+                *slot = probed.remove(&p.name);
+            }
+        }
+    }
+    queues.iter().zip(ppds).map(|(p, ppd)| printer_config(&p.name, &p.description, &ppd.unwrap_or_default())).collect()
+}
+
+/// Paper lookup when submitting a CUPS job: fast local PPD first, then a recent catalog or `media_catalog` without
+/// probing margins or sharing the listing's in-flight lock.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+fn queue_papers_for_job<L, F>(printer: &str, local: L, fetch_catalog: F) -> Option<Ppd>
+where
+    L: Fn(&str) -> Option<Ppd>,
+    F: Fn(&str) -> craft_print::cups::MediaCatalog,
+{
+    if let Some(ppd) = local(printer) {
+        return Some(ppd);
+    }
+    valid_queue(printer)?;
+    Some(CachedCatalog::get(printer).unwrap_or_else(|| catalog_papers(fetch_catalog(printer))))
+}
+
+/// The device for one printer craft-print listed.
+#[cfg(any(windows, all(unix, test, not(target_arch = "wasm32"))))]
 fn device(p: &craft_print::Printer) -> Option<PlotterConfig> {
     #[cfg(unix)]
     {
-        ppd(&p.name).filter(|ppd| !ppd.papers.is_empty()).map(|ppd| printer_config(&p.name, &p.description, &ppd))
+        list_cups_printers(
+            std::slice::from_ref(p),
+            DRIVER_WAIT,
+            1,
+            CupsDiscover { local: local_ppd, catalog: craft_print::cups::media_catalog, margin: craft_print::cups::paper_margins },
+        )
+        .into_iter()
+        .next()
     }
     #[cfg(windows)]
     {
@@ -207,8 +465,9 @@ fn device(p: &craft_print::Printer) -> Option<PlotterConfig> {
     }
 }
 
-/// Longest a printer's driver is waited for when the printers are listed.
-#[cfg(windows)]
+/// Longest a Windows driver is waited for per printer, and the single shared budget for all
+/// driverless CUPS queue catalog and margin probes during one listing.
+#[cfg(all(any(unix, windows), not(target_arch = "wasm32")))]
 const DRIVER_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// `ask()` for the printer `key`, on its own thread, given up after `wait`. A printer whose
@@ -240,7 +499,20 @@ fn bounded<T: Send + 'static>(key: &str, wait: std::time::Duration, ask: impl Fn
 /// on Windows each driver, so it is slow: call it off the UI thread.
 #[cfg(all(any(unix, windows), not(target_arch = "wasm32")))]
 pub fn printers() -> Vec<PlotterConfig> {
-    craft_print::printer_queues().iter().take(MAX_PRINTERS).filter_map(device).collect()
+    #[cfg(unix)]
+    {
+        let queues: Vec<craft_print::Printer> = craft_print::printer_queues().into_iter().take(MAX_PRINTERS).collect();
+        list_cups_printers(
+            &queues,
+            DRIVER_WAIT,
+            MAX_CUPS_PROBES,
+            CupsDiscover { local: local_ppd, catalog: craft_print::cups::media_catalog, margin: craft_print::cups::paper_margins },
+        )
+    }
+    #[cfg(windows)]
+    {
+        craft_print::printer_queues().iter().take(MAX_PRINTERS).filter_map(device).collect()
+    }
 }
 
 /// The craft-print job for a plot sent to `printer` on its paper called `paper`.
@@ -260,7 +532,9 @@ fn job(printer: &str, paper: &str, copies: u32, title: &str) -> Result<craft_pri
     let job = {
         // The PPD's keyword for the paper: a printer that no longer offers it refuses the plot
         // rather than printing it on its default paper.
-        let ppd = ppd(printer).ok_or_else(|| format!("`{printer}` has no printer description (PPD) to take the paper from"))?;
+        let ppd = queue_papers_for_job(printer, local_ppd, craft_print::cups::media_catalog)
+            .filter(|p| !p.papers.is_empty())
+            .ok_or_else(|| format!("`{printer}` has no available papers in its PPD or media catalog"))?;
         let keyword = ppd_keyword(&ppd, paper).ok_or_else(|| format!("`{printer}` no longer offers the paper `{paper}`"))?;
         let mut job = job;
         job.options.push(("media".into(), keyword.into()));
@@ -307,6 +581,265 @@ mod tests {
 *PaperDimension Letter.Fullbleed/US Letter (Borderless): "612 792"
 *PaperDimension Roll24/Roll 24 in: "1728 2592"
 "#;
+
+    #[test]
+    fn saved_page_sizes_win_over_extra_dimensions_in_page_order() {
+        let ppd = parse_ppd(
+            "*DefaultPageSize: A4\n*PageSize A4/Saved sheet: \n*PageSize B5/Small: \n\
+            *PaperDimension Roll/Saved sheet: 612 900\n*PaperDimension B5: 499 709\n*PaperDimension A4: 595 842",
+        );
+        let dev = printer_config("Local", "", &ppd);
+        assert_eq!(ppd_keyword(&ppd, &dev.default_paper), Some("A4"));
+        assert_eq!(dev.papers[0].name, "Saved sheet");
+        assert!(dev.papers[0].width < 612. / PT_PER_MM);
+    }
+
+    #[test]
+    fn saved_default_beyond_the_shared_catalog_limit_survives() {
+        let mut text = String::from("*DefaultPageSize: Last\n");
+        for i in 1..cadcraft_doc::MAX_DEVICE_PAPERS {
+            text.push_str(&format!("*PageSize P{i}: \n*PaperDimension P{i}: {} 842\n", 400 + i));
+        }
+        text.push_str("*PageSize Last/Saved roll: \n*PaperDimension Last: 612 900");
+        let ppd = parse_ppd(&text);
+        let dev = printer_config("Local", "", &ppd);
+        assert_eq!(dev.default_paper, "Saved roll");
+        assert_eq!(ppd_keyword(&ppd, &dev.default_paper), Some("Last"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn catalogs_precede_margins_even_with_more_queues_than_workers() {
+        use std::sync::{Arc, Mutex};
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let log = calls.clone();
+        let margins = calls.clone();
+        let queues = ["FirstCatalog".into(), "SecondCatalog".into()];
+        let results = probe_driverless_queues(
+            &queues,
+            std::time::Duration::from_secs(5),
+            1,
+            move |name| {
+                log.lock().unwrap().push(name.to_string());
+                craft_print::cups::parse_ppd_media("*PaperDimension A4: 595 842")
+            },
+            move |_, _, _, _| {
+                margins.lock().unwrap().push("margin".into());
+                None
+            },
+        );
+        assert!(queues.iter().all(|q| results[q].papers.len() == 1));
+        assert_eq!(&calls.lock().unwrap()[..2], &queues);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refresh_keeps_printable_areas_only_for_unchanged_sheets() {
+        let queues = ["RefreshMargins".to_string()];
+        let refresh = |media: &'static str, margins: Option<[f64; 4]>| {
+            let mut found = probe_driverless_queues(
+                &queues,
+                std::time::Duration::from_secs(5),
+                1,
+                move |_| craft_print::cups::parse_ppd_media(media),
+                move |_, _, _, _| margins,
+            );
+            found.remove(&queues[0]).unwrap()
+        };
+        let first = refresh("*PaperDimension A: 600 800\n*PaperDimension B: 600 800\n*PaperDimension C: 600 800", Some([10., 20., 30., 40.]));
+        let area = first.papers[0].imageable.unwrap();
+        // Reorder and relabel A, resize B and C on different axes and add a same-size D.
+        let next =
+            refresh("*PaperDimension D: 600 800\n*PaperDimension A/New label: 600 800\n*PaperDimension B: 610 800\n*PaperDimension C: 600 810", None);
+        assert_eq!(next.papers.iter().filter(|p| p.imageable.is_some()).count(), 1);
+        assert!(next.papers.iter().any(|p| p.keyword == "A" && p.imageable == Some(area)));
+        let measured = refresh("*PaperDimension A: 600 800", Some([0.; 4]));
+        assert_ne!(measured.papers[0].imageable.unwrap(), area);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn late_catalog_and_pending_margins_keep_sheets_for_refresh_and_job() {
+        use std::sync::{Mutex, mpsc};
+        use std::time::{Duration, Instant};
+        let queues = ["LateCatalog".to_string(), "BusyMargin".to_string()];
+        let (send, wait) = mpsc::channel();
+        let wait = Mutex::new(wait);
+        let (finish, stalled) = mpsc::channel();
+        let stalled = Mutex::new(stalled);
+        let first = probe_driverless_queues(
+            &queues,
+            Duration::from_millis(250),
+            2,
+            move |name| {
+                if name == "LateCatalog" {
+                    let _ = wait.lock().unwrap().recv();
+                }
+                craft_print::cups::parse_ppd_media("*PaperDimension A4: 595 842")
+            },
+            move |_, _, _, _| {
+                let _ = stalled.lock().unwrap().recv();
+                None
+            },
+        );
+        assert_eq!(first["BusyMargin"].papers.len(), 1);
+        send.send(()).unwrap();
+        let start = Instant::now();
+        // The slow margin must not hold the completed catalog's claim.
+        while CupsInFlight::claim("LateCatalog").is_none() {
+            assert!(start.elapsed() < Duration::from_secs(5), "catalog still claimed while a different queue waits on margins");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let next = probe_driverless_queues(&queues, Duration::from_secs(5), 2, |_| Default::default(), |_, _, _, _| None);
+        finish.send(()).unwrap();
+        for name in &queues {
+            assert_eq!(next.get(name).and_then(|p| ppd_keyword(p, "A4")), Some("A4"), "{name}");
+            let job = queue_papers_for_job(name, |_| None, |_| panic!("fresh catalog queried again")).unwrap();
+            assert_eq!(ppd_keyword(&job, "A4"), Some("A4"));
+        }
+    }
+
+    #[test]
+    fn dimension_only_media_and_saved_page_labels_survive() {
+        let ppd = parse_ppd("*PageSize A4/Saved sheet: \n*PaperDimension A4/Other: 595 842\n*PaperDimension Roll/Roll stock: 612 900");
+        assert_eq!(ppd_keyword(&ppd, "Saved sheet"), Some("A4"));
+        assert_eq!(ppd_keyword(&ppd, "Roll stock"), Some("Roll"));
+    }
+
+    #[test]
+    fn ppd_tabs_and_case_insensitive_keywords_keep_labels_and_margins() {
+        let text = "*NickName: \"Tab Printer\"\n\
+            *DefaultPageSize: A4\n\
+            *PageSize\ta4/Saved A4: \"\"\n\
+            *PaperDimension\ta4: \"595 842\"\n\
+            *ImageableArea\tA4: \"14.17 14.17 580.83 827.83\"\n";
+        let ppd = parse_ppd(text);
+        assert_eq!(ppd.nick_name, "Tab Printer");
+        assert_eq!(ppd.papers.len(), 1);
+        assert_eq!(ppd.papers[0].name, "Saved A4");
+        assert_eq!(ppd.papers[0].imageable, Some([14.17, 14.17, 580.83, 827.83]));
+        let dev = printer_config("TabQueue", "", &ppd);
+        assert_eq!(dev.default_paper, "Saved A4");
+        let a4 = dev.paper("Saved A4").unwrap();
+        assert!(a4.margins.iter().all(|m| (m - 5.0).abs() < 0.05), "{:?}", a4.margins);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_queue_without_a_ppd_or_known_sheets_is_still_listed() {
+        let queue =
+            craft_print::Printer { name: "cadcraft-test-no-such-queue".into(), description: "Driverless".into(), default: false, two_sided: None };
+        let listed = device(&queue).unwrap();
+        assert_eq!(listed.description, queue.description);
+        assert!(listed.papers.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cups_local_ppd_skips_catalog_and_driverless_queues_share_one_budget() {
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        };
+        use std::time::Duration;
+
+        let sample_catalog = || craft_print::cups::MediaCatalog {
+            sizes: vec![craft_print::cups::MediaSize { key: "A4".into(), label: "A4".into(), width: 595.0, height: 842.0 }],
+            default: Some("A4".into()),
+            custom_ranges: Vec::new(),
+        };
+
+        let local_catalog_calls = Arc::new(AtomicUsize::new(0));
+        let asleep1_calls = Arc::new(AtomicUsize::new(0));
+        let (release_margin_tx, release_margin_rx) = mpsc::channel::<()>();
+        let release_margin_rx = Arc::new(Mutex::new(release_margin_rx));
+        let (tx3, rx3) = mpsc::channel::<()>();
+        let (tx4, rx4) = mpsc::channel::<()>();
+        let rx3 = Arc::new(Mutex::new(rx3));
+        let rx4 = Arc::new(Mutex::new(rx4));
+
+        let queues = vec![
+            craft_print::Printer { name: "LocalPpd".into(), description: "Local".into(), default: false, two_sided: None },
+            craft_print::Printer { name: "DriverlessAwake".into(), description: "Awake".into(), default: false, two_sided: None },
+            craft_print::Printer { name: "DriverlessSlowMargin".into(), description: "SlowM".into(), default: false, two_sided: None },
+            craft_print::Printer { name: "DriverlessAsleep1".into(), description: "Sleep1".into(), default: false, two_sided: None },
+            craft_print::Printer { name: "DriverlessAsleep2".into(), description: "Sleep2".into(), default: false, two_sided: None },
+        ];
+
+        let catalog_calls = Arc::clone(&local_catalog_calls);
+        let asleep1_count = Arc::clone(&asleep1_calls);
+        let budget = Duration::from_millis(150);
+        let listed = list_cups_printers(
+            &queues,
+            budget,
+            4,
+            CupsDiscover {
+                local: |name: &str| (name == "LocalPpd").then(|| parse_ppd(PPD)),
+                catalog: move |name: &str| match name {
+                    "LocalPpd" => {
+                        catalog_calls.fetch_add(1, Ordering::Relaxed);
+                        sample_catalog()
+                    }
+                    "DriverlessAwake" | "DriverlessSlowMargin" => sample_catalog(),
+                    "DriverlessAsleep1" => {
+                        asleep1_count.fetch_add(1, Ordering::Relaxed);
+                        let _ = rx3.lock().unwrap().recv();
+                        sample_catalog()
+                    }
+                    "DriverlessAsleep2" => {
+                        let _ = rx4.lock().unwrap().recv();
+                        sample_catalog()
+                    }
+                    _ => craft_print::cups::MediaCatalog::default(),
+                },
+                margin: move |name: &str, _key: &str, _w: f64, _h: f64| match name {
+                    "DriverlessAwake" => Some([14.17; 4]),
+                    "DriverlessSlowMargin" => {
+                        let _ = release_margin_rx.lock().unwrap().recv();
+                        Some([14.17; 4])
+                    }
+                    _ => None,
+                },
+            },
+        );
+
+        assert_eq!(local_catalog_calls.load(Ordering::Relaxed), 0, "local PPD queue must not call media_catalog");
+        assert_eq!(listed.len(), 5);
+        assert!(listed[0].paper("A4").is_some(), "local PPD queue listed with papers");
+        let awake_a4 = listed[1].paper("A4").unwrap();
+        assert!(awake_a4.margins.iter().all(|m| (m - 5.0).abs() < 0.05), "awake margins: {:?}", awake_a4.margins);
+        let slow_margin_a4 = listed[2].paper("A4").unwrap();
+        assert_eq!(slow_margin_a4.margins, [0.0; 4], "slow margin keeps catalog paper unmeasured");
+        assert!(listed[3].papers.is_empty() && listed[4].papers.is_empty(), "sleeping queues timed out without blocking");
+
+        // A second listing while DriverlessAsleep1 is still stuck does not spawn a duplicate probe.
+        let asleep1_again = Arc::clone(&asleep1_calls);
+        let second = list_cups_printers(
+            &queues[3..4],
+            Duration::from_secs(2),
+            4,
+            CupsDiscover {
+                local: |_: &str| None,
+                catalog: move |_: &str| {
+                    asleep1_again.fetch_add(1, Ordering::Relaxed);
+                    sample_catalog()
+                },
+                margin: |_: &str, _: &str, _: f64, _: f64| None,
+            },
+        );
+        assert_eq!(second.len(), 1);
+        assert_eq!(asleep1_calls.load(Ordering::Relaxed), 1, "stuck queue is skipped while its probe is still out");
+
+        // While DriverlessAsleep1 is still stuck in listing discovery, job lookup for it is not refused.
+        let job_ppd = queue_papers_for_job("DriverlessAsleep1", |_| None, |_| sample_catalog()).unwrap();
+        assert_eq!(ppd_keyword(&job_ppd, "A4"), Some("A4"));
+
+        // Release blocked background threads so they clean up their in-flight entries.
+        let _ = release_margin_tx.send(());
+        let _ = tx3.send(());
+        let _ = tx4.send(());
+    }
 
     #[test]
     fn a_paper_with_a_long_name_is_listed_and_printed_by_the_same_name() {
