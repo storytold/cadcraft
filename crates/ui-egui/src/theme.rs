@@ -467,6 +467,23 @@ fn finish_font_stack(
             }
         }
     }
+    // Use the face that passed the coverage check, including a nonzero collection index
+    // in an embedded font on the web. Kanji and kana sit on the Latin baseline.
+    if language == "ja"
+        && let Some(font) = japanese_font_source()
+    {
+        let mut data = egui::FontData::from_blob(font.face.bytes.clone(), font.face.index);
+        data.tweak.set_baseline_fallback(true);
+        let name = font.embedded_name.as_deref().unwrap_or("system-japanese");
+        if font.embedded_name.is_some() {
+            stack.replace(name, data.clone());
+        }
+        for family in [&proportional, &monospace] {
+            if !stack.chain(family).iter().any(|entry| entry == name) {
+                stack.insert(family, usize::MAX, name, data.clone());
+            }
+        }
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         if let Some(data) = system_ui_font(language) {
@@ -507,17 +524,6 @@ fn finish_font_stack(
         {
             for family in [&proportional, &monospace] {
                 stack.insert(family, usize::MAX, "system-thai", data.clone());
-            }
-        }
-        // The validated Japanese face, for the same reason as Thai.
-        if language == "ja"
-            && let Some(face) = japanese_font()
-        {
-            let mut data = egui::FontData::from_blob(face.bytes.clone(), face.index);
-            // Like the Chinese face: kanji and kana sit on the Latin baseline.
-            data.tweak.set_baseline_fallback(true);
-            for family in [&proportional, &monospace] {
-                stack.insert(family, usize::MAX, "system-japanese", data.clone());
             }
         }
         // Install the validated Hebrew face in every interface so `can_show("he")` and the
@@ -1216,13 +1222,19 @@ fn covers_japanese(face: &cadcraft_fonts::ttf::Face) -> bool {
     japanese_letters().iter().all(|c| face.has_glyph(*c))
 }
 
-/// A Japanese face for the 日本語 interface: one from the optional craft-fonts input, else one
-/// installed where the OS or common packages put it (inside a collection, the first face that
-/// covers the catalog, so a CJK collection yields its Japanese face). Nothing is bundled or
-/// downloaded; without one the interface stays English. Only looked for when Japanese is asked
-/// about. Checked once.
+/// A face covering the Japanese interface, from the optional craft-fonts input or the known
+/// installed Japanese fonts. Discovery runs once, when Japanese is first requested.
 pub fn japanese_font() -> Option<&'static cadcraft_fonts::ttf::Face> {
-    static FOUND: std::sync::OnceLock<Option<cadcraft_fonts::ttf::Face>> = std::sync::OnceLock::new();
+    japanese_font_source().map(|font| &font.face)
+}
+
+struct JapaneseFont {
+    face: cadcraft_fonts::ttf::Face,
+    embedded_name: Option<String>,
+}
+
+fn japanese_font_source() -> Option<&'static JapaneseFont> {
+    static FOUND: std::sync::OnceLock<Option<JapaneseFont>> = std::sync::OnceLock::new();
     FOUND
         .get_or_init(|| {
             for font in cadcraft_fonts::CRAFT_FONTS.iter().filter(|f| f.scripts.contains(&"Jpan")) {
@@ -1230,7 +1242,7 @@ pub fn japanese_font() -> Option<&'static cadcraft_fonts::ttf::Face> {
                     continue;
                 }
                 if let Some(face) = cadcraft_fonts::ttf::faces(&std::sync::Arc::new(font.bytes.to_vec())).into_iter().find(covers_japanese) {
-                    return Some(face);
+                    return Some(JapaneseFont { face, embedded_name: Some(format!("{} {}", font.family, font.style)) });
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]
@@ -1263,7 +1275,7 @@ pub fn japanese_font() -> Option<&'static cadcraft_fonts::ttf::Face> {
                     if let Some(face) = read_capped(&path, MAX_UI_FONT_BYTES)
                         .and_then(|bytes| cadcraft_fonts::ttf::faces(&std::sync::Arc::new(bytes)).into_iter().find(covers_japanese))
                     {
-                        return Some(face);
+                        return Some(JapaneseFont { face, embedded_name: None });
                     }
                 }
             }
@@ -1836,8 +1848,15 @@ mod tests {
             assert!(cadcraft_fonts::ttf::faces(&std::sync::Arc::new(bytes)).iter().all(|f| !super::covers_japanese(f)));
         }
         assert_eq!(super::can_show("ja"), super::japanese_font().is_some());
-        if let Some(face) = super::japanese_font() {
-            assert!(super::covers_japanese(face));
+        if let Some(font) = super::japanese_font_source() {
+            assert!(super::covers_japanese(&font.face));
+            let definitions = super::build_font_stack("ja").flat_definitions();
+            let name = font.embedded_name.as_deref().unwrap_or("system-japanese");
+            assert_eq!(definitions.font_data[name].index, font.face.index);
+            assert!(matches!(definitions.font_data[name].tweak.fallback_align, egui::epaint::text::FallbackAlign::Baseline));
+            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                assert!(definitions.families[&family].iter().any(|entry| entry == name));
+            }
         }
     }
 

@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use super::*;
 use crate::{CadApp, Services};
 use cadcraft_engine::Session;
-use serde_json::json;
+use serde_json::{Value, json};
 
 fn placeholders(text: &str) -> BTreeSet<&str> {
     text.split('{').skip(1).filter_map(|s| s.split_once('}').map(|(key, _)| key)).collect()
@@ -1033,30 +1033,66 @@ fn japanese_takes_one_form_and_needs_a_japanese_font() {
     let mut app = CadApp::new(Session::new(), Services::default());
     let r = app.run("ui.language", json!({"lang": "ja"})).unwrap();
     let shown = crate::theme::can_show("ja");
+    let displayed = if shown { "ja" } else { "en" };
     assert_eq!(r["interfaceLanguage"], "ja");
-    assert_eq!(r["shown"], if shown { "ja" } else { "en" });
-    if shown {
-        assert_eq!(with_language("ja", || Preference::Japanese.name()), "日本語");
-    } else {
+    assert_eq!(r["shown"], displayed);
+    let warning = if shown { Value::Null } else { json!(crate::menus::NO_JAPANESE_FONT) };
+    assert_eq!(r["languageWarning"], warning);
+    assert_eq!(with_language("ja", || Preference::Japanese.name()), if shown { "日本語" } else { "Japanese" });
+    if !shown {
         assert!(app.status.as_ref().is_some_and(|(s, _)| s.contains("Japanese font")));
-        assert_eq!(with_language("ja", || Preference::Japanese.name()), "Japanese");
-        // The other routes that set the language warn the same way instead of failing
-        // silently: `ui.set` and the Options JSON form.
-        let ctx = egui::Context::default();
-        for route in ["ui.set", "options"] {
-            app.run("ui.language", json!({"lang": "en"})).unwrap();
-            app.status = None;
-            if route == "ui.set" {
-                let (request, _) = crate::ControlRequest::new("ui.set", json!({ "interfaceLanguage": "ja" }));
-                let _ = crate::control::handle(&mut app, &ctx, &request);
-            } else {
-                app.run("options", json!({ "interfaceLanguage": "ja" })).unwrap();
-            }
-            assert_eq!(app.ui.interface_language, Preference::Japanese, "{route}");
-            assert_eq!(app.language(), "en", "{route}");
-            assert!(app.status.as_ref().is_some_and(|(s, _)| s.contains("Japanese font")), "{route}: {:?}", app.status);
-        }
     }
+
+    let ctx = egui::Context::default();
+    for route in ["ui.set", "options"] {
+        app.run("ui.language", json!({"lang": "en"})).unwrap();
+        assert_eq!(app.ui.interface_language, Preference::English, "{route}");
+        app.status = None;
+        let params = json!({ "interfaceLanguage": "ja" });
+        let reply = if route == "ui.set" {
+            let (request, _) = crate::ControlRequest::new("ui.set", params);
+            let crate::control::Outcome::Done(reply) = crate::control::handle(&mut app, &ctx, &request) else {
+                panic!("expected a ui.set reply");
+            };
+            assert_eq!(reply["ok"], true);
+            reply["result"].clone()
+        } else {
+            app.run("options", params).unwrap()
+        };
+        assert_eq!(app.ui.interface_language, Preference::Japanese, "{route}");
+        assert_eq!(app.language(), displayed, "{route}");
+        assert_eq!(reply["interfaceLanguage"], "ja", "{route}");
+        assert_eq!(reply["shownLanguage"], displayed, "{route}");
+        assert_eq!(reply["languageWarning"], warning, "{route}");
+        assert_eq!(app.status.as_ref().is_some_and(|(s, _)| s.contains("Japanese font")), !shown, "{route}: {:?}", app.status);
+    }
+
+    let replay = app.run("options", json!({"shownLanguage": "de", "languageWarning": "stale", "interfaceLanguage": "ja"})).unwrap();
+    assert_eq!(replay["shownLanguage"], displayed);
+    assert_eq!(replay["languageWarning"], warning);
+
+    let mut restored = CadApp::new(Session::new(), Services::default());
+    restored.load_prefs(&app.prefs_json());
+    let snapshot = crate::control::inspect(&restored, &ctx);
+    assert_eq!(snapshot["ui"]["interfaceLanguage"], "ja");
+    assert_eq!(snapshot["shownLanguage"], displayed);
+    assert_eq!(snapshot["languageWarning"], warning);
+}
+
+#[test]
+fn auto_continues_to_the_next_locale_when_japanese_cannot_be_shown() {
+    let locales = ["ja_JP.UTF-8".into(), "de-DE".into()];
+    assert_eq!(Preference::Auto.resolve_with(&locales, |code| code != "ja"), "de");
+    assert_eq!(Preference::Auto.resolve_with(&locales[..1], |code| code != "ja"), "en");
+    assert_eq!(Preference::Auto.resolve_with(&locales, |_| true), "ja");
+    assert_eq!(Preference::Japanese.resolve_with(&locales, |code| code != "ja"), "ja");
+
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.system_languages = locales.to_vec();
+    let result = app.run("ui.language", json!({"lang": "auto"})).unwrap();
+    assert_eq!(result["shown"], if crate::theme::can_show("ja") { "ja" } else { "de" });
+    assert_eq!(result["languageWarning"], Value::Null);
+    assert_eq!(app.ui.interface_language, Preference::Auto);
 }
 
 /// Vietnamese has one form for every count, and shows only with an interface font that has its

@@ -397,23 +397,23 @@ const NO_THAI_FONT: &str = if cfg!(target_arch = "wasm32") {
     "No Thai font is installed, so the interface stays in English. Install one (Noto Sans Thai or Loma) and restart CADCraft to use Thai."
 };
 
-const NO_JAPANESE_FONT: &str = if cfg!(target_arch = "wasm32") {
-    "The web version has no Japanese font, so the interface stays in English. Use the desktop app for Japanese."
+pub(crate) const NO_JAPANESE_FONT: &str = if cfg!(target_arch = "wasm32") {
+    "This web build has no Japanese font that covers the interface, so it stays in English. Use the desktop app for Japanese."
 } else if cfg!(windows) {
-    "No Japanese font is installed, so the interface stays in English. Install one (Yu Gothic or Meiryo) and restart CADCraft to use Japanese."
+    "CADCraft found no Japanese font that covers the interface, so it stays in English. Install one (Yu Gothic or Meiryo) and restart CADCraft to use Japanese."
 } else if cfg!(target_os = "macos") {
-    "No Japanese font is installed, so the interface stays in English. Install one (Hiragino Sans) and restart CADCraft to use Japanese."
+    "CADCraft found no Japanese font that covers the interface, so it stays in English. Install one (Hiragino Sans) and restart CADCraft to use Japanese."
 } else {
-    "No Japanese font is installed, so the interface stays in English. Install one (Noto Sans CJK JP or IPA Gothic) and restart CADCraft to use Japanese."
+    "CADCraft found no Japanese font that covers the interface, so it stays in English. Install one (Noto Sans CJK JP or IPA Gothic) and restart CADCraft to use Japanese."
 };
 
 /// Warn in the status bar when the chosen interface language cannot be shown for lack of a
 /// font, so every route that sets it (`ui.language`, Options, `ui.set`) says why the
 /// interface stays English instead of failing silently.
 pub(crate) fn warn_if_language_font_missing(app: &mut CadApp) {
-    let preference = app.ui.interface_language;
-    if app.language() != preference.resolve(&app.system_languages) {
-        app.set_status(match preference.resolve(&app.system_languages) {
+    let requested = app.ui.interface_language.resolve(&app.system_languages);
+    if requested != "en" && app.language() == "en" {
+        app.set_status(match requested {
             "ko" => {
                 "No font covers the Korean interface, so it stays in English. Install a Hangul font (Malgun Gothic or Nanum Gothic), or build with a Hang/Kore craft-fonts face."
             }
@@ -429,6 +429,8 @@ pub(crate) fn warn_if_language_font_missing(app: &mut CadApp) {
             "ja" => NO_JAPANESE_FONT,
             _ => "No Chinese font is installed, so the interface stays in English. Install one (Noto Sans CJK, for example) to use Chinese.",
         });
+    } else if app.status.as_ref().is_some_and(|(message, _)| message == NO_JAPANESE_FONT) {
+        app.status = None;
     }
 }
 
@@ -441,7 +443,11 @@ fn run_language_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
     };
     app.ui.interface_language = preference;
     warn_if_language_font_missing(app);
-    Some(Ok(json!({"interfaceLanguage": preference.code(), "shown": app.language()})))
+    let mut report = json!({"interfaceLanguage": preference.code(), "shown": app.language()});
+    if let Some(warning) = app.japanese_font_warning() {
+        report["languageWarning"] = json!(warning);
+    }
+    Some(Ok(report))
 }
 
 fn run_close_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {

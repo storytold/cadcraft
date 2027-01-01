@@ -280,6 +280,11 @@ impl Preference {
     }
 
     pub fn resolve(self, locales: &[String]) -> &'static str {
+        self.resolve_with(locales, |_| true)
+    }
+
+    /// Resolve a preference with an additional eligibility rule for Auto's locale search.
+    pub(crate) fn resolve_with(self, locales: &[String], auto_eligible: impl Fn(&str) -> bool) -> &'static str {
         match self {
             Self::English => "en",
             Self::Greek => "el",
@@ -307,7 +312,7 @@ impl Preference {
             Self::Tamil => "ta",
             Self::Dutch => "nl",
             Self::Portuguese => "pt-PT",
-            Self::Auto => locales.iter().find_map(|s| resolve_locale(s, language_is_available)).unwrap_or("en"),
+            Self::Auto => locales.iter().find_map(|s| resolve_locale(s, language_is_available).filter(|code| auto_eligible(code))).unwrap_or("en"),
             Self::Finnish => "fi",
             Self::Bangla => "bn",
             Self::Thai => "th",

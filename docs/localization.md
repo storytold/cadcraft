@@ -12,6 +12,7 @@ browser's `navigator.languages` on the web. BCP 47 and POSIX tags match an exact
 `uk-UA` → `uk`, `de_AT.UTF-8` → `de`, `es-MX` → `es`, `pt_BR.UTF-8` → `pt-BR`,
 `cs-CZ` and `cs_CZ.UTF-8` → `cs`, `sk-SK` and `sk_SK.UTF-8` → `sk`, `it-IT` and `it_CH.UTF-8` → `it`, `ko-KR` and `ko_KR.UTF-8` → `ko`, `ja-JP` and `ja_JP.UTF-8` → `ja`,
 `sv-SE`, `sv-FI` and `sv_SE.UTF-8` → `sv`, `he-IL` and `iw-IL` → `he`, `hu-HU` and `hu_HU.UTF-8` → `hu`, `tr-TR` and `tr_TR.UTF-8` → `tr`, `ka-GE` and `ka_GE.UTF-8` → `ka`, `ta-IN`, `ta-LK` and `ta_IN.UTF-8` → `ta`, `bn-BD`, `bn-IN` and `bn_BD.UTF-8` → `bn`, `fi-FI` and `fi_FI.UTF-8` → `fi`, `zh-Hant`, `zh-TW`, `zh-HK` and `zh-MO` → `zh-TW`, while `zh-Hans`, `zh-CN` and bare `zh` → `zh`, `nl-NL`, `nl-BE` and `nl_NL.UTF-8` → `nl`, `pt-PT`, `pt_PT.UTF-8` and `pt-Latn-PT` → `pt-PT` (extension/private-use tags like `pt-x-pt` fall back to `pt-BR`). Until CADCraft embeds the `nl` and `pt-PT` catalogs from `storytold/craft-i18n`, `Auto` skips empty catalogs so existing translated fallbacks stay intact (`nl-NL, de-DE` → `de`; `pt-PT` → `pt-BR`), while explicitly selecting `nl` or `pt-PT` saves the preference and displays English.
+Auto also skips Japanese when no usable Japanese font is available and continues through the locale list.
 Set `CADCRAFT_LOCALE=cs-CZ` to override the desktop's locale for a launch.
 An explicit saved language choice takes precedence over that override.
 
@@ -247,13 +248,14 @@ egui's bundled faces have no Japanese letters. The Japanese interface loads an i
 Japanese font whose first covering face has every Japanese character the catalog uses
 (Hiragino Sans on macOS, Yu Gothic or Meiryo on Windows, Noto Sans CJK JP or IPA Gothic on
 Linux), or the craft-fonts `Jpan` face when a build embeds it; the embedded face is checked
-for the same glyph coverage, not taken on its script tag alone. Only the Japanese interface
-installs that font up front, so the picker shows **日本語** there and **Japanese** in every
-other language. Without a Japanese font the saved `ja` choice is kept, the interface stays
-in English, and choosing Japanese — in the language picker, in Options, or through
-`ui.language` / `ui.set` — reports that a Japanese font is needed. On the web, where no
-installed font can be loaded, the interface likewise stays in English unless the build
-embeds a `Jpan` face covering the catalog.
+for the same glyph coverage, including when it is a face in a font collection. The Japanese
+interface uses the validated face up front, so the picker shows **日本語** there and **Japanese**
+in every other language. Without a covering Japanese face, an explicit `ja` choice is kept and
+the interface displays English. CADCraft explains this fallback when Japanese is selected and
+when a saved Japanese choice is restored. The Preferences tab also shows the reason.
+Auto continues to the next supported locale. On the web, Japanese requires a build that embeds
+a `Jpan` face covering the catalog. See the [control protocol](control-protocol.md#interface-language)
+for the automation replies.
 
 ## Hebrew (`he`) interface
 
