@@ -1821,15 +1821,11 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
         Some(sh) => {
             // Paper space: grey surround, the sheet with a shadow, the printable area dashed.
             painter.rect_filled(rect, 0.0, surround);
-            let a = xf_paper.to_screen(Vec2::new(0.0, sh.size.y));
-            let b = xf_paper.to_screen(Vec2::new(sh.size.x, 0.0));
-            let paper = Rect::from_two_pos(a, b);
+            let on_screen = |b: Bounds2| Rect::from_two_pos(xf_paper.to_screen(b.min), xf_paper.to_screen(b.max));
+            let paper = on_screen(sh.bounds());
             painter.rect_filled(paper.translate(vec2(5.0, 5.0)), 0.0, Color32::from_black_alpha(110));
             painter.rect_filled(paper, 0.0, t.paper);
-            let pa = Rect::from_two_pos(
-                xf_paper.to_screen(Vec2::new(sh.printable.min.x, sh.printable.max.y)),
-                xf_paper.to_screen(Vec2::new(sh.printable.max.x, sh.printable.min.y)),
-            );
+            let pa = on_screen(sh.printable_bounds());
             painter.extend(dashed_rect(painter.clip_rect(), pa, Stroke::new(1.0, Color32::from_gray(150)), 4.0, 4.0));
             (Rgb(t.paper.r(), t.paper.g(), t.paper.b()), Some(paper))
         }

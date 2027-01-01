@@ -305,7 +305,7 @@ fn mview_new_picks_the_area_in_the_model_tab_then_the_place() {
     for text in ["mview", "new", "10,10", "50,40", ""] {
         s.cmdline(text).unwrap();
     }
-    let sheet = cadcraft_render::sheet(s.doc().unwrap(), "Layout1").unwrap().printable;
+    let sheet = cadcraft_render::sheet(s.doc().unwrap(), "Layout1").unwrap().printable_bounds();
     assert!(s.running.is_none() && viewports(&s, "Layout1").pop().unwrap().1.center.xy().near(sheet.center(), 1e-9));
 }
 
@@ -1070,7 +1070,9 @@ fn layout_set_falls_back_to_sheet_when_all_layers_hidden() {
         let page = doc.layout("ALL_OFF").map(|l| l.page.clone()).unwrap_or_default();
         let (w, h) = if page.landscape { (page.height_mm, page.width_mm) } else { (page.width_mm, page.height_mm) };
         let unit = if doc.header.i64("MEASUREMENT", 0) == 1 { 1.0 } else { 1.0 / 25.4 };
-        (cadcraft_geom::Vec2::new(w * unit / 2.0, h * unit / 2.0), h * unit * 1.15)
+        // From paper-space 0,0, the printable area's corner.
+        let [left, bottom, ..] = page.margins_mm;
+        (cadcraft_geom::Vec2::new(w / 2.0 - left, h / 2.0 - bottom) * unit, h * unit * 1.15)
     };
     s.execute("layout.set", &json!({"name": "ALL_OFF"})).unwrap();
     let v = s.state().unwrap().view();

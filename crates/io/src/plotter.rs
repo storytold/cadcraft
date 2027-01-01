@@ -46,19 +46,6 @@ pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, 
     if matches!(space, Space::Model) && output.as_deref() == Some("svg") && opts.get("center").and_then(Value::as_bool) == Some(false) {
         return Err(IoError::Format("model-space plot offsets are not supported for SVG; choose PDF/PNG/JPEG or center the plot".into()));
     }
-    let margins = pdf::margins(opts.get("margins"));
-    let with_margins;
-    let d = match (space, margins) {
-        (Space::Paper(n), Some(m)) => {
-            let mut c = d.clone();
-            if let Some(l) = c.layouts.by_name_mut(n) {
-                l.page.margins_mm = m;
-            }
-            with_margins = c;
-            &with_margins
-        }
-        _ => d,
-    };
     let mut resolution = None;
     let (bytes, loss) = match output.as_deref() {
         None | Some("pdf") => pdf::plot_noted(d, space, opts)?,
@@ -199,7 +186,7 @@ fn image(d: &Drawing, space: &Space, opts: &Value, jpeg: bool, of_svg: bool) -> 
         // A window is placed like model space, whatever the space (as in PDF).
         pdf::placement(if window.is_some() || o.extents { &Space::Model } else { space }, &b, fit, &sheet, &o)
     } else {
-        (Vec2::ZERO, paper::layout_offset(&page, sheet.unit_mm))
+        (Vec2::ZERO, paper::layout_origin(&page, &sheet))
     };
     // The world point at the image centre, mapped through the same paper origin as PDF.
     let center = from + (half - to) / s;
@@ -944,6 +931,7 @@ mod tests {
         (p.width_mm, p.height_mm) = (210.0, 297.0);
         p.file_paper = Some((297.0, 210.0, 0));
         p.plot_offset = [17.0, 9.0];
+        p.margins_mm = [0.0; 4];
         let corners = [(30.0, 20.0), (290.0, 20.0), (290.0, 160.0), (30.0, 160.0), (30.0, 20.0)];
         for pair in corners.windows(2) {
             let point = |(x, y)| Vec3::new(x, y, 0.0);
@@ -966,10 +954,10 @@ mod tests {
         let mut by_area = extents_layout(true, [20.0, 15.0]);
         by_area.layouts.iter_mut().find(|l| l.name == "L1").unwrap().page.plot_area = "layout".into();
         let area = plot(&by_area, &sp, &serde_json::from_str(LAYOUT_PNG).unwrap()).unwrap();
-        assert!(inked(&plain, 20.0, 90.0, 30.0), "the line is at the sheet origin: {}", ink_box(&plain));
+        assert!(inked(&plain, 20.0, 90.0, 40.0), "the line is at the printable corner: {}", ink_box(&plain));
         assert!(!inked(&plain, 140.0, 160.0, 105.0));
-        assert!(inked(&area, 110., 114., 50.), "quarter turn moves the line by 15,20 mm");
-        assert!(!inked(&area, 20., 90., 30.));
+        assert!(inked(&area, 120., 124., 60.), "quarter turn moves the line by 15,20 mm");
+        assert!(!inked(&area, 30., 90., 40.));
         assert!(!inked(&area, 140., 160., 105.));
     }
 

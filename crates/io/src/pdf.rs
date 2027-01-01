@@ -127,7 +127,7 @@ pub struct PdfOptions {
     /// always geometry.
     pub text_as_geometry: bool,
     /// Margins (left, bottom, right, top; mm) of the plot device's paper, bounding the printable
-    /// area of a model-space plot. `None` keeps the page setup's (none for model space).
+    /// area of each sheet. `None` keeps the page setup's (none for model space).
     pub margins: Option<[f64; 4]>,
     /// Entity hyperlinks read from a drawing file (`PE_URL` extended data) become link
     /// annotations too, after [`PdfOptions::links`]. Default on.
@@ -396,8 +396,8 @@ pub fn page_for(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<PageSetup>
     if let Some(t) = &o.plot_style_table {
         page.plot_style_table = t.clone();
     }
-    // The plot device's margins bound a model-space plot (a layout's come with its page setup).
-    if let (Space::Model, Some(m)) = (space, o.margins) {
+    // The plot's own margins, else a layout keeps those of its page setup.
+    if let Some(m) = o.margins {
         page.margins_mm = m;
     }
     // A model-space plot takes its units from the paper it was given; a layout keeps its page setup's.
@@ -886,7 +886,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
         let (from, to) = placement(by, &b, fit, &sheet, o);
         Map { from, s, to, k }
     } else {
-        Map { from: Vec2::ZERO, s, to: paper::layout_offset(&page, unit_mm), k }
+        Map { from: Vec2::ZERO, s, to: paper::layout_origin(&page, &sheet), k }
     };
     // Plot style ends, joins and fill patterns at the plot scale (a layout's are already drawn).
     let mut list = list;
@@ -2998,14 +2998,14 @@ mod extents_placement_tests {
             p.plot_offset = [12.0, 7.0];
         });
         let m = map(&d, json!({"fit": false}));
-        assert_eq!((m.s, m.from, m.to), (1.0, Vec2::ZERO, Vec2::ZERO), "fit: false without a scale is the plain plot");
+        assert_eq!((m.s, m.from, m.to), (1.0, Vec2::ZERO, printable_min()), "fit: false without a scale is the plain plot");
         let layout = drawing(|p| {
             p.plot_area = "layout".into();
             p.center = true;
             p.plot_offset = [12.0, 7.0];
         });
         let m = map(&layout, json!({}));
-        assert_eq!((m.s, m.from, m.to), (1.0, Vec2::ZERO, Vec2::new(7.0, 12.0)));
+        assert_eq!((m.s, m.from, m.to), (1.0, Vec2::ZERO, printable_min() + Vec2::new(7.0, 12.0)));
         for area in ["display", "limits", "view"] {
             let d = drawing(|p| {
                 p.plot_area = area.into();
@@ -3013,7 +3013,7 @@ mod extents_placement_tests {
                 p.plot_offset = [12.0, 7.0];
             });
             let m = map(&d, json!({}));
-            assert_eq!((m.s, m.from, m.to), (1.0, Vec2::ZERO, Vec2::ZERO), "plot area {area}");
+            assert_eq!((m.s, m.from, m.to), (1.0, Vec2::ZERO, printable_min()), "plot area {area}");
         }
     }
 }

@@ -1,7 +1,8 @@
 //! Paper sizes and the layout sheet (paper rectangle, printable area) for paper space.
 //!
 //! Paper-space units follow a layout's explicit page-setup choice (millimetres or inches), and
-//! otherwise `MEASUREMENT` (millimetres when 1, inches otherwise). The sheet's lower-left corner is the paper-space origin.
+//! otherwise `MEASUREMENT` (millimetres when 1, inches otherwise). The paper-space origin is the lower-left corner of the printable
+//! area, as in AutoCAD: a layout's default limits start at minus the left and bottom margins.
 //! Model-space plots have no stored page setup, so they take their units from the paper itself
 //! ([`model_page`], [`model_unit_mm`]).
 
@@ -76,17 +77,19 @@ fn media_is_landscape(paper: &str) -> bool {
     matches!((num(sides.next()), num(sides.next())), (Some(w), Some(h)) if w > h)
 }
 
-/// Whole-sheet displacement in paper units, using the paper and orientation of this print.
-/// DXF PLOTSETTINGS 46/47 are in mm.
-pub fn layout_offset(page: &PageSetup, unit_mm: f64) -> Vec2 {
+/// Where a layout's paper-space origin lands on its sheet, from the sheet's lower-left corner in
+/// paper units: the printable area's corner, moved by the saved plot offset (DXF PLOTSETTINGS
+/// 46/47, mm) in the orientation of this print.
+pub fn layout_origin(page: &PageSetup, sheet: &Sheet) -> Vec2 {
+    let corner = sheet.printable.min;
     let [x, y] = page.plot_offset;
     if !page.plot_area.eq_ignore_ascii_case("layout") || [x, y] == [0.0; 2] || ![x, y].iter().all(|v| v.abs() <= MAX_PLOT_OFFSET_MM) {
-        return Vec2::ZERO;
+        return corner;
     }
     let rotation = plot_paper(page).2;
     // Device axes swap on quarter turns (truedxf layout notes, d03820cf).
     let mm = if matches!(rotation, 1 | 3) { Vec2::new(y, x) } else { Vec2::new(x, y) };
-    mm / unit_mm
+    corner + mm / sheet.unit_mm
 }
 
 /// A standard paper size (portrait: `width_mm <= height_mm`).
@@ -269,17 +272,22 @@ pub fn unit_mm_of(d: &Drawing, h: cadcraft_doc::Handle) -> f64 {
 /// The paper sheet of a layout, in paper-space units.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sheet {
-    /// Sheet size (already rotated for landscape). The sheet spans `(0,0)..size`.
+    /// Sheet size (already rotated for landscape).
     pub size: Vec2,
-    /// Printable area (inside the margins).
+    /// Printable area (inside the margins), from the sheet's lower-left corner.
     pub printable: Bounds2,
     /// Millimetres per paper-space unit.
     pub unit_mm: f64,
 }
 
 impl Sheet {
+    /// The sheet in paper space, whose origin is the printable area's corner.
     pub fn bounds(&self) -> Bounds2 {
-        Bounds2::new(Vec2::ZERO, self.size)
+        Bounds2::new(-self.printable.min, self.size - self.printable.min)
+    }
+    /// The printable area in paper space.
+    pub fn printable_bounds(&self) -> Bounds2 {
+        Bounds2::new(Vec2::ZERO, self.printable.max - self.printable.min)
     }
     /// The sheet for a page setup in a drawing whose paper units are `unit_mm` millimetres.
     pub fn from_page(page: &PageSetup, unit_mm: f64) -> Sheet {
