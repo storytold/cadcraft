@@ -11,11 +11,18 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use egui::{Key, KeyboardShortcut, Modifiers, RichText, vec2};
+use craft::theme::variant::Tone;
+use craft::ui::style::TypeRole;
+
+use craft::ui::buttons::{Button, ToggleButton};
+use craft::ui::contract::{Bind, Props as _, Show};
+use craft::ui::dialog::Dialog;
+use craft::ui::display::{Shade, Text};
+use craft::ui::text::TextField;
+use egui::{Key, KeyboardShortcut, Modifiers, vec2};
 use serde_json::{Value, json};
 
 use crate::CadApp;
-use crate::theme::Tokens;
 
 /// The user's shortcuts: command id → registry shortcut ("Cmd+Shift+K"). Empty: the command has
 /// none (its built-in one is removed).
@@ -28,8 +35,8 @@ const MAX_LEN: usize = 64;
 
 /// Commands whose built-in key is handled outside the shortcut table and stays as it is: the
 /// clipboard keys, Shift ones included, arrive as clipboard events, Delete belongs to the command
-/// line, Cmd+Q to the macOS app menu.
-const FIXED: &[&str] = &["copyclip", "cutclip", "pasteclip", "copybase", "pasteblock", "erase.selection", "ui.quit"];
+/// line, Cmd+Q to the macOS app menu, and Cmd+Shift+F12 always restores the interface.
+const FIXED: &[&str] = &["copyclip", "cutclip", "pasteclip", "copybase", "pasteblock", "erase.selection", "ui.quit", "restoreinterface"];
 
 /// The dialog name in `UiState::dialog`.
 pub const DIALOG: &str = "shortcuts";
@@ -97,8 +104,13 @@ pub fn format(m: Modifiers, k: Key) -> String {
 
 /// Whether `s` can be a user shortcut: with Cmd, Ctrl or Alt, or a function or paging key alone.
 /// The keys the drawing area and the command line live on (letters as typing, Space, Enter, Tab,
-/// Esc, Delete, Backspace, the arrows), the clipboard keys and Cmd+Q never are.
+/// Esc, Delete, Backspace, the arrows), the clipboard keys, Cmd+Q and Cmd+Shift+F12 (restore the
+/// interface) never are.
 pub fn allowed(s: &KeyboardShortcut) -> bool {
+    allowed_on(s, cfg!(target_os = "macos"))
+}
+
+fn allowed_on(s: &KeyboardShortcut, mac: bool) -> bool {
     let k = s.logical_key;
     let never =
         [Key::Space, Key::Enter, Key::Tab, Key::Escape, Key::Delete, Key::Backspace, Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight];
@@ -109,9 +121,15 @@ pub fn allowed(s: &KeyboardShortcut) -> bool {
     let command = m.command || m.ctrl || m.mac_cmd;
     // Cmd+C, X and V arrive as clipboard events whatever else is held (Shift+Cmd+C is Copy with
     // Base Point, Shift+Cmd+V Paste as Block).
-    let reserved = command && ([Key::C, Key::X, Key::V].contains(&k) || k == Key::Q && !m.shift && !m.alt);
+    let reserved = command && ([Key::C, Key::X, Key::V].contains(&k) || k == Key::Q && !m.shift && !m.alt) || reserved_for_restore(s, mac);
     let alone_ok = matches!(k, Key::PageUp | Key::PageDown | Key::Home | Key::End) || k.name().starts_with('F') && k.name().len() > 1;
     !reserved && (command || m.alt || alone_ok)
+}
+
+fn reserved_for_restore(s: &KeyboardShortcut, mac: bool) -> bool {
+    // The restore chord needs the command modifier, which on macOS is Cmd and not Control.
+    let m = s.modifiers;
+    s.logical_key == crate::menus::restore_shortcut().logical_key && m.shift && !m.alt && (m.command || m.mac_cmd || m.ctrl && !mac)
 }
 
 /// Shortcuts are tried most specific first (egui lets a shortcut match with Shift or Alt held on
@@ -249,11 +267,40 @@ pub fn assign(user: &mut UserKeys, id: &str, key: &str) -> Result<Vec<String>, S
     Ok(replaced)
 }
 
-/// The user's shortcuts from saved preferences: unknown commands, bad strings, a shortcut an
-/// earlier command already has (it would show on both, run one) and anything past [`MAX_KEYS`]
-/// are dropped.
+/// The user's shortcuts from saved preferences: unknown commands, bad or reserved shortcuts,
+/// a shortcut an earlier command already has, and anything past [`MAX_KEYS`] are dropped.
 pub fn from_prefs(v: &Value) -> UserKeys {
+    from_prefs_reporting(v, |_, _| {})
+}
+
+/// Check shortcuts from preferences or a UI state patch and report the first binding lost per reserved chord.
+pub(crate) fn load(app: &mut CadApp, v: &Value) -> UserKeys {
+    from_prefs_reporting(v, |id, s| {
+        if let Some((_, command)) = app.last_restore_shortcut_notices.iter_mut().find(|(previous, _)| same(previous, &s)) {
+            if command == id {
+                return;
+            }
+            id.clone_into(command);
+        } else {
+            app.last_restore_shortcut_notices.push((s, id.to_owned()));
+        }
+        // Keep the stored modifiers on the web, where the compile target cannot tell us the host OS.
+        let modifiers = if cfg!(any(target_os = "macos", target_arch = "wasm32")) { s.modifiers } else { Modifiers::CTRL | Modifiers::SHIFT };
+        let shortcut = format(modifiers, s.logical_key);
+        let message = crate::i18n::with_language(app.language(), || {
+            crate::tf!(
+                "{shortcut} is reserved for Restore Interface. Your shortcut for {command} was removed.",
+                shortcut = shortcut,
+                command = id.to_ascii_uppercase()
+            )
+        });
+        app.session.echo(message);
+    })
+}
+
+fn from_prefs_reporting(v: &Value, mut removed: impl FnMut(&str, KeyboardShortcut)) -> UserKeys {
     let Some(m) = v.as_object() else { return UserKeys::new() };
+    let mac = cfg!(target_os = "macos");
     let mut out = UserKeys::new();
     let mut taken: Vec<KeyboardShortcut> = Vec::new();
     for (id, k) in m.iter().filter_map(|(id, k)| Some((id, k.as_str()?))) {
@@ -268,11 +315,17 @@ pub fn from_prefs(v: &Value) -> UserKeys {
                 continue;
             }
         } else {
-            let Some(s) = parse(k).filter(allowed) else { continue };
-            if taken.iter().any(|o| same(o, &s)) {
+            let Some(s) = parse(k) else { continue };
+            let allowed = allowed_on(&s, mac);
+            if (!allowed && !reserved_for_restore(&s, mac)) || taken.iter().any(|o| same(o, &s)) {
                 continue;
             }
+            // A reserved chord can displace only the first command that would have kept it.
             taken.push(s);
+            if !allowed {
+                removed(id, s);
+                continue;
+            }
         }
         out.insert(id.clone(), k.to_string());
     }
@@ -424,7 +477,6 @@ fn label_of(id: &str) -> String {
 /// The Keyboard Shortcuts dialog: every command with its shortcut, a filter, a click to record a
 /// new one. Changes apply at once.
 pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
-    let t = Tokens::get();
     let mac = ctx.os().is_mac();
     let rec_id = egui::Id::unique(RECORDING);
     let filter_id = egui::Id::unique("user_keys_filter");
@@ -459,34 +511,44 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         }
     }
     let mut reset_all = false;
-    egui::Window::new(crate::tl!("Keyboard Shortcuts"))
-        .id(egui::Id::unique("shortcuts_dialog"))
-        .open(open)
-        .collapsible(false)
-        .default_size(vec2(600.0, 520.0))
-        .show(ctx, |ui| {
+    // Recording must leave the drawing available for selection and in-place editing.
+    crate::dialogs::placed_tool(
+        ctx,
+        egui::Id::unique("shortcuts_dialog"),
+        Dialog::new(crate::tl!("Keyboard Shortcuts"))
+            .opened(Bind::bound(open))
+            .resizable(true)
+            .first_place(ctx.content_rect().right_top(), egui::Align2::RIGHT_TOP)
+            .overlay(|layer| layer.size(vec2(600.0, 488.0))),
+        |ui| {
             ui.horizontal(|ui| {
-                let label = ui.label(crate::tl!("Filter"));
-                ui.text_edit_singleline(&mut filter).labelled_by(label.id);
+                let label = Text::new(crate::tl!("Filter")).show(ui);
+                TextField::new(crate::tl!("Filter"), Bind::bound(&mut filter))
+                    .limit(None)
+                    .width_chars(34)
+                    .keeps_on_escape()
+                    .show(ui)
+                    .response
+                    .labelled_by(label.id);
             });
             let f = filter.trim().to_lowercase();
             let rows: Vec<(Cow<'static, str>, String, String)> = rows(app)
                 .into_iter()
                 .filter(|(_, label, detail)| f.is_empty() || label.to_lowercase().contains(&f) || detail.to_lowercase().contains(&f))
                 .collect();
-            let row_h = ui.spacing().interact_size.y + 4.0;
+            let row_h = ui.spacing().interact_size.y.max(24.0) + 4.0;
             egui::ScrollArea::vertical().max_height(360.0).auto_shrink([false, true]).show_rows(ui, row_h, rows.len(), |ui, range| {
                 for (id, label, detail) in rows.get(range).unwrap_or_default() {
                     let id = id.as_ref();
                     ui.horizontal(|ui| {
-                        let cell = |ui: &mut egui::Ui, w: f32, text: RichText| {
+                        let cell = |ui: &mut egui::Ui, w: f32, text: Text| {
                             ui.allocate_ui_with_layout(vec2(w, row_h - 4.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                                 ui.set_width(w);
-                                ui.add(egui::Label::new(text).truncate());
+                                text.elide(craft::ui::display::Elide::End).show(ui);
                             });
                         };
-                        cell(ui, 190.0, RichText::new(label.as_str()));
-                        cell(ui, 140.0, RichText::new(detail.as_str()).color(t.text_dim).small());
+                        cell(ui, 190.0, Text::new(label.clone()));
+                        cell(ui, 140.0, Text::new(detail.clone()).shade(Shade::Muted).role(TypeRole::Caption));
                         let fixed = FIXED.contains(&id);
                         let key = shown(&app.ui.shortcuts, id, default_key(id));
                         let text = if recording.as_deref() == Some(id) {
@@ -494,17 +556,32 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                         } else {
                             key.as_deref().map_or_else(|| crate::tl!("None").to_string(), |k| crate::menus::shortcut_label(k, mac))
                         };
-                        let b = egui::Button::new(text).selected(recording.as_deref() == Some(id)).min_size(vec2(120.0, 0.0));
-                        if ui.add_enabled(!fixed, b).clicked() {
+                        let (rect, _) = ui.allocate_exact_size(vec2(120.0, row_h - 4.0), egui::Sense::hover());
+                        // Keep the editable shortcut distinct from the two columns of plain text.
+                        let recorder = craft::ui::runtime::env::with_env(
+                            ui,
+                            |overrides| {
+                                overrides.values.set(craft::ui::buttons::TextToggleLook::new(craft::ui::buttons::ActiveLook::Solid));
+                            },
+                            |ui| ToggleButton::new(text, Bind::given(recording.as_deref() == Some(id))).id_salt(id).enabled(!fixed).show_at(ui, rect),
+                        );
+                        if recorder.clicks > 0 {
+                            // The next key belongs to the recorder, even if the filter was editing.
+                            ctx.memory_mut(|memory| memory.stop_text_input());
                             recording = Some(id.to_string());
                             note = None;
                         }
-                        if !fixed && key.is_some() && ui.small_button(crate::tl!("Clear")).clicked() {
+                        if !fixed && key.is_some() && Button::new(crate::tl!("Clear")).size(craft::theme::ControlSize::Sm).show(ui).clicked() {
                             let _ = assign(&mut app.ui.shortcuts, id, "");
                         }
                         if app.ui.shortcuts.contains_key(id)
                             && lisp_name(id).is_none()
-                            && ui.small_button(crate::tl!("Default")).on_hover_text(crate::tl!("Back to CADCraft's shortcut")).clicked()
+                            && Button::new(crate::tl!("Default"))
+                                .size(craft::theme::ControlSize::Sm)
+                                .show(ui)
+                                .response
+                                .on_hover_text(crate::tl!("Back to CADCraft's shortcut"))
+                                .clicked()
                         {
                             app.ui.shortcuts.remove(id);
                         }
@@ -513,23 +590,23 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             });
             match &note {
                 Some((n, true)) => {
-                    ui.colored_label(t.warn, n.as_str());
+                    Text::new(n.as_str().to_string()).tone(Tone::Warn).show(ui);
                 }
                 Some((n, false)) if !n.is_empty() => {
-                    ui.label(RichText::new(n.as_str()).color(t.text_dim));
+                    Text::new(n.as_str().to_string()).shade(Shade::Muted).show(ui);
                 }
                 _ => {}
             }
-            ui.separator();
+            crate::dialogs::rule(ui);
             ui.horizontal(|ui| {
-                reset_all = ui.button(crate::tl!("Reset to Defaults")).clicked();
+                reset_all = Button::new(crate::tl!("Reset to Defaults")).show(ui).clicked();
             });
-            ui.label(
-                RichText::new(crate::tl!("A shortcut you give wins over CADCraft's own. Changes apply at once and are kept for next time."))
-                    .color(t.text_dim)
-                    .small(),
-            );
-        });
+            Text::new(crate::tl!("A shortcut you give wins over CADCraft's own. Changes apply at once and are kept for next time."))
+                .shade(Shade::Muted)
+                .role(TypeRole::Caption)
+                .show(ui);
+        },
+    );
     if reset_all {
         app.ui.shortcuts.clear();
         note = None;
@@ -753,6 +830,26 @@ mod tests {
         // One key for two commands (an edited file): the first keeps it, the other is dropped.
         c.load_prefs(r#"{"shortcuts": {"arc": "Cmd+K", "line": "Cmd+K", "circle": "Cmd+J"}}"#);
         assert_eq!(c.ui.shortcuts, UserKeys::from([("arc".to_string(), "Cmd+K".to_string()), ("circle".to_string(), "Cmd+J".to_string())]));
+    }
+
+    #[test]
+    fn the_restore_key_is_reserved() {
+        for mac in [false, true] {
+            assert!(!allowed_on(&key("Cmd+Shift+F12"), mac), "mac: {mac}");
+            assert!(!allowed_on(&key("Cmd+Ctrl+Shift+F12"), mac), "mac: {mac}");
+        }
+        // Outside macOS Ctrl is the command key; on macOS Control+Shift+F12 is another key press,
+        // which restores nothing and stays the user's.
+        assert!(!allowed_on(&key("Ctrl+Shift+F12"), false));
+        assert!(allowed_on(&key("Ctrl+Shift+F12"), true));
+        assert_eq!(allowed(&key("Ctrl+Shift+F12")), cfg!(target_os = "macos"));
+        for free in ["Cmd+F12", "Shift+Cmd+F11", "Alt+F12"] {
+            assert!(allowed(&key(free)), "{free}");
+        }
+        // No other built-in shortcut is the same key press on this platform.
+        let restore = crate::menus::restore_shortcut();
+        let same_key: Vec<_> = defaults().into_iter().filter(|(s, _)| same(s, &restore)).map(|(_, id)| id).collect();
+        assert_eq!(same_key, ["restoreinterface"]);
     }
 
     /// Window ▸ Reset Palettes puts the palettes back, not the user's shortcuts.

@@ -411,12 +411,12 @@ fn a_held_paste_is_cancelled_by_escape_and_runs_once() {
     assert_eq!(running(&app).as_deref(), Some("pasteblock"), "its own deadline runs it");
 }
 
-/// Where the window answers in the next frame or not at all, a request stops being answerable
-/// after that frame: the paste falls back at once and a later plain-text `Paste` is ordinary
+/// Where the window answers within two frames or not at all, a request stops being answerable
+/// after those: the paste falls back at once and a later plain-text `Paste` is ordinary
 /// command-line text, not a drawing paste or an answer.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn without_late_answers_a_paste_after_the_next_frame_is_ordinary() {
+fn without_late_answers_a_paste_after_the_answer_frames_is_ordinary() {
     let mut app = CadApp::new(Session::new(), Services::default());
     app.set_clipboard_late_answers(false);
     app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
@@ -438,6 +438,8 @@ fn without_late_answers_a_paste_after_the_next_frame_is_ordinary() {
     frame(&mut app, vec![]);
     assert_eq!(running(&app), None, "the answer may still come in the next frame");
     frame(&mut app, vec![]);
+    assert_eq!(running(&app), None, "or in the one after");
+    frame(&mut app, vec![]);
     assert_eq!(running(&app), None);
     frame(&mut app, vec![]);
     assert_eq!(running(&app).as_deref(), Some("pasteclip"), "no answer: pasted without waiting for the deadline");
@@ -454,12 +456,56 @@ fn without_late_answers_a_paste_after_the_next_frame_is_ordinary() {
     app.session.cancel();
     frame(&mut app, vec![]);
     frame(&mut app, vec![]);
+    frame(&mut app, vec![]);
     assert_eq!(running(&app), None);
 
     // A plain-text Ctrl+V in the frame the request goes out is not its answer.
     app.start("pasteblock");
     frame(&mut app, paste());
     assert_eq!(running(&app), None, "the Ctrl+V is not its answer and stays command-line text");
+}
+
+/// The window reads the clipboard once the frame after the request is painted, so its answer is in the input of the frame
+/// after that. It completes the command that asked, however long the frames take: Paste as Block stays that, and text the
+/// drawing cannot take is not typed on the command line.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn without_late_answers_the_answer_two_frames_later_completes_the_paste_that_asked() {
+    for dt in [0.01, 0.6] {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.set_clipboard_late_answers(false);
+        app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        let h = app.session.doc().unwrap().model.handles();
+        app.session.set_selection(h);
+        app.run("copyclip", json!({})).unwrap();
+        let ctx = egui::Context::default();
+        let mut now = 0.0;
+        let mut frame = |app: &mut CadApp, events: Vec<egui::Event>| {
+            now += dt;
+            ctx.begin_pass(egui::RawInput { events, time: Some(now), ..Default::default() });
+            cadcraft_ui_egui::menus::shortcuts(app, &ctx);
+            cadcraft_ui_egui::cmdline::keyboard(app, &ctx);
+            let mut out = ctx.end_pass();
+            out.textures_delta.clear();
+            out.platform_output.commands.into_iter().find_map(|c| match c {
+                egui::OutputCommand::CopyText(text) => Some(text),
+                _ => None,
+            })
+        };
+        let running = |app: &CadApp| app.session.running.as_ref().map(|r| r.id.clone());
+        let copied = frame(&mut app, vec![]).expect("the copy is on the system clipboard as text");
+
+        for text in [copied, "text from another program".to_string()] {
+            app.start("pasteblock");
+            frame(&mut app, vec![]);
+            frame(&mut app, vec![]);
+            assert_eq!(running(&app), None, "frames of {dt} s: the answer can still come");
+            frame(&mut app, vec![egui::Event::Paste(text)]);
+            assert_eq!(running(&app).as_deref(), Some("pasteblock"), "frames of {dt} s");
+            assert_eq!(app.cmd.buffer, "", "frames of {dt} s");
+            app.session.cancel();
+        }
+    }
 }
 
 /// A paste command the user bound to a key of its own reads the system clipboard first, like a
@@ -762,6 +808,7 @@ fn unsolicited_paste_text_cancels_the_waiting_paste_it_does_not_answer() {
     app.start("pasteblock");
     frame(&mut app, vec![egui::Event::Paste("10,20".into())], 0.01);
     assert_eq!(app.cmd.buffer, "10,20");
+    frame(&mut app, vec![], 0.01);
     frame(&mut app, vec![], 0.01);
     frame(&mut app, vec![], 0.01);
     assert_eq!(app.cmd.buffer, "10,20", "the old paste's fallback must not clear the pasted text");

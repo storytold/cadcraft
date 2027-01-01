@@ -95,7 +95,7 @@ pub(super) struct VpFrame {
 
 /// Build or reuse the active viewport's [`VpContent`] for this frame.
 pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Context) -> Option<VpFrame> {
-    let (lwdisplay, transparency) = (app.session.settings.lwdisplay, app.session.settings.transparency_display);
+    let (lwdisplay, transparency) = (app.session.lwdisplay(), app.session.settings.transparency_display);
     let stencil = stencil_clip(app);
     let doc = app.session.shown_doc().ok()?;
     let c = &mut app.canvas.vp;
@@ -157,6 +157,7 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
             clip_frames: false,
             view_twist: 0.0,
             view_center: cadcraft_geom::Vec2::ZERO,
+            thin_text: None,
         };
         c.list = cadcraft_render::viewport_content(&doc, &st.space, h, area, &opts);
         c.key = Some(key);

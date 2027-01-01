@@ -257,13 +257,16 @@ impl<'a> Objects<'a> {
         }
     }
 
-    fn apply_table_styles(&self, d: &mut Drawing) {
+    fn apply_table_styles(&self, d: &mut Drawing, from_dwg: bool) {
         // Table styles (named by their ACAD_TABLESTYLE dictionary entries); a later style of a
         // name replaces the first.
         let mut by_name = ByName::new(&d.table_styles, |s| &s.name);
         for (h, tags) in &self.table_styles {
             let Some(name) = self.names.get(h).filter(|n| !n.is_empty()) else { continue };
-            let st = crate::dxf_table::read_table_style(name, tags);
+            let mut st = crate::dxf_table::read_table_style(name, tags);
+            if from_dwg {
+                st.cell_styles.iter_mut().for_each(|c| c.text_style = crate::dxf_table::text_style_of_bridge(&c.text_style));
+            }
             by_name.put(&mut d.table_styles, name, st);
         }
     }
@@ -273,7 +276,7 @@ impl<'a> Objects<'a> {
     fn apply_table_style_fixes(&self, d: &mut Drawing, rx: &Rx) -> HashSet<Handle> {
         let mut from_content = HashSet::new();
         let contents = if rx.table_style_fix.is_empty() { HashMap::new() } else { self.table_contents_by_table() };
-        for (h, sh, off) in &rx.table_style_fix {
+        for (h, sh, off, heights) in &rx.table_style_fix {
             let name = self.names.get(sh).cloned();
             // A table from another writer has no scale of its own: its text height is its
             // style's, so every cell style height applies as it is.
@@ -290,6 +293,10 @@ impl<'a> Objects<'a> {
                         t.style = name;
                     }
                     t.text_height = height;
+                    // What the table says of its title goes before the guess from the merged cells.
+                    if let Some(off) = off.0 {
+                        t.title = !off;
+                    }
                     let mut inferred = (!rows.is_empty()).then(|| t.clone());
                     crate::dxf_table::set_row_kinds(t, &rows, suppressed);
                     if let Some(inferred) = &mut inferred {
@@ -298,6 +305,7 @@ impl<'a> Objects<'a> {
                             from_content.insert(*h);
                         }
                     }
+                    crate::dxf_table::set_row_text_heights(t, *heights);
                 }
             });
         }
@@ -465,7 +473,7 @@ impl<'a> Objects<'a> {
             d.header.set_str("CMLEADERSTYLE", &style);
         }
         self.apply_ucs_name(d);
-        self.apply_table_styles(d);
+        self.apply_table_styles(d, rx.from_dwg);
         let from_content = self.apply_table_style_fixes(d, rx);
         self.apply_kept_tables(d, rx, &from_content);
         // Parametric constraints and parameters.
@@ -577,6 +585,10 @@ pub(super) fn page_setup(t: &T, tags: &[Tag]) -> PageSetup {
     // Plot rotation 1 or 3 turns the media a quarter turn; media defined wider than tall is
     // already landscape.
     let rotated = matches!(t.i(73), Some(1 | 3));
+    // The file has the margins on the unturned media, the page on the sheet as it lies.
+    if let Some(turns @ 1..=3) = t.i(73) {
+        p.margins_mm.rotate_right(turns as usize);
+    }
     if w > 0.0 && h > 0.0 {
         p.landscape = rotated != (w > h);
         // Kept to be written back, so only a rotation the DXF Reference defines (0-3): any other

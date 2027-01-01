@@ -423,6 +423,29 @@ fn scan() -> HashMap<String, PathBuf> {
 #[cfg(not(target_arch = "wasm32"))]
 fn scan_dirs(dirs: &[PathBuf], in_order: bool) -> HashMap<String, PathBuf> {
     let mut out = HashMap::new();
+    walk_font_files(dirs, in_order, |stem, p| {
+        out.entry(stem).or_insert(p);
+    });
+    out
+}
+
+/// Every font file under `dirs` whose lower-case stem is one of `stems`, in the order
+/// [`scan_dirs`] meets them: for each stem, the file it keeps first, then those it passes over.
+#[cfg(not(target_arch = "wasm32"))]
+fn files_with_stems(dirs: &[PathBuf], in_order: bool, stems: &[String]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    walk_font_files(dirs, in_order, |stem, p| {
+        if stems.contains(&stem) {
+            out.push(p);
+        }
+    });
+    out
+}
+
+/// Gives `each` the lower-case stem and the path of every font file under `dirs`, in search
+/// order (`in_order`: a folder listed earlier first), stopping after 20 000 entries.
+#[cfg(not(target_arch = "wasm32"))]
+fn walk_font_files(dirs: &[PathBuf], in_order: bool, mut each: impl FnMut(String, PathBuf)) {
     let mut stack: Vec<PathBuf> = if in_order { dirs.iter().rev().cloned().collect() } else { dirs.to_vec() };
     let mut seen = 0usize;
     let mut visited = std::collections::HashSet::new();
@@ -434,7 +457,7 @@ fn scan_dirs(dirs: &[PathBuf], in_order: bool) -> HashMap<String, PathBuf> {
         for e in rd.flatten() {
             seen += 1;
             if seen > 20_000 {
-                return out;
+                return;
             }
             let p = e.path();
             // Linked folders are followed (font folders often are links); `first_visit` keeps a
@@ -448,11 +471,10 @@ fn scan_dirs(dirs: &[PathBuf], in_order: bool) -> HashMap<String, PathBuf> {
                 continue;
             }
             if let Some(stem) = p.file_stem().map(|s| s.to_string_lossy().to_ascii_lowercase()) {
-                out.entry(stem).or_insert(p);
+                each(stem, p);
             }
         }
     }
-    out
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1042,6 +1064,27 @@ pub fn installed_font_path(stem: &str) -> Option<PathBuf> {
     }
 }
 
+/// Every installed font file with one of these stems (as [`installed_font_path`] takes them):
+/// those in the user's font folders first, then wherever the system keeps its fonts, each in
+/// search order. The font table keeps one file per stem, the one [`installed_font_path`] gives;
+/// this also lists the files with the same stem in other folders, for a caller whose first file
+/// lacks the letters it needs. It walks the font folders again, so it is for that rare case.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn installed_font_files(stems: &[&str]) -> Vec<PathBuf> {
+    let keys: Vec<String> = stems.iter().map(|s| key(s)).collect();
+    let mut out = files_with_stems(&user_dirs(), true, &keys);
+    out.extend(files_with_stems(&system_font_dirs(), false, &keys));
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|p| seen.insert(p.clone()));
+    out
+}
+
+/// The web build has no font files.
+#[cfg(target_arch = "wasm32")]
+pub fn installed_font_files(_stems: &[&str]) -> Vec<PathBuf> {
+    Vec::new()
+}
+
 struct Prefs {
     alt: String,
     fallback: Vec<String>,
@@ -1080,10 +1123,41 @@ pub fn font_alt() -> String {
     a
 }
 
-/// Set FONTALT ("" or "." clears it).
+/// Set FONTALT ("" or "." clears it). The value it has already changes nothing, so nothing is
+/// drawn again for it.
 pub fn set_font_alt(name: &str) {
-    prefs().alt = clean_name(name);
-    changed();
+    let name = clean_name(name);
+    // Held until the change is counted, so another thread that sees the value also sees the count.
+    let mut prefs = prefs();
+    if prefs.alt != name {
+        prefs.alt = name;
+        changed();
+    }
+}
+
+/// The TrueType font FONTALT's font `name` means. It may be the full path of a font file: its file
+/// name is looked up among the fonts CADCraft found, as SHX fonts are, and nothing is read from
+/// the path itself, which a script or an AutoLISP routine can set to any folder.
+pub(crate) fn find_alt(name: &str) -> Option<Face> {
+    let native = std::path::Path::new(name).file_name().and_then(|n| n.to_str());
+    find(name)
+        .or_else(|| native.filter(|&file| file != name).and_then(find))
+        .or_else(|| file_name(name).filter(|&file| Some(file) != native).and_then(find))
+}
+
+/// The file name of `name` when it is a path, of any system.
+fn file_name(name: &str) -> Option<&str> {
+    name.rsplit_once(['/', '\\']).map(|(_, file)| file)
+}
+
+/// The fonts FONTALT names that CADCraft doesn't find, so they replace nothing. Its second name,
+/// after a comma, replaces big fonts, which only an SHX font does.
+pub fn missing_font_alt() -> Vec<String> {
+    let alt = font_alt();
+    let (main, big) = alt.split_once(',').map_or((alt.as_str(), ""), |(main, big)| (main.trim(), big.trim()));
+    let main_found = available(main) || find_alt(main).is_some();
+    let big_found = big.is_empty() || crate::shx::find(big).is_some();
+    [(main, main_found), (big, big_found)].into_iter().filter(|(_, found)| !found).map(|(name, _)| name.to_string()).collect()
 }
 
 /// FONTFALLBACK: fonts tried first for characters a text's font lacks, comma-separated.
@@ -1091,10 +1165,15 @@ pub fn fallback_fonts() -> String {
     prefs().fallback.join(", ")
 }
 
-/// Set FONTFALLBACK from a comma- or semicolon-separated list ("" or "." clears it).
+/// Set FONTFALLBACK from a comma- or semicolon-separated list ("" or "." clears it). The list it
+/// has already changes nothing, as for [`set_font_alt`].
 pub fn set_fallback_fonts(list: &str) {
-    prefs().fallback = split_list(list);
-    changed();
+    let list = split_list(list);
+    let mut prefs = prefs();
+    if prefs.fallback != list {
+        prefs.fallback = list;
+        changed();
+    }
 }
 
 /// Characters worth a fallback search (not spaces, controls or private-use code points).
@@ -1129,10 +1208,8 @@ fn fallback_shared(c: char) -> Option<Face> {
         let p = prefs();
         (p.fallback.clone(), p.alt.clone())
     };
-    for n in list.iter().chain(std::iter::once(&alt)) {
-        if let Some(f) = find(n).filter(|f| f.has_glyph(c)) {
-            return Some(f);
-        }
+    if let Some(f) = list.iter().filter_map(|n| find(n)).chain(std::iter::once_with(|| find_alt(&alt)).flatten()).find(|f| f.has_glyph(c)) {
+        return Some(f);
     }
     let mut g = lock();
     let i = g.search_fallback(c)?;
@@ -2284,6 +2361,15 @@ mod local_cache_tests {
         let before = generation();
         set_fallback_fonts("cadcraft-generation-fallback.ttf");
         assert_ne!(generation(), before, "FONTFALLBACK");
+        // The same values again move nothing. Another test may register a font just then, so one
+        // quiet try is enough.
+        let quiet = (0..100).any(|_| {
+            let before = generation();
+            set_font_alt("cadcraft-generation-alt.ttf");
+            set_fallback_fonts("cadcraft-generation-fallback.ttf");
+            generation() == before
+        });
+        assert!(quiet, "settings that stay as they are");
         let before = generation();
         register(name, Vec::new());
         assert_ne!(generation(), before, "a registered font");
@@ -2375,6 +2461,26 @@ mod scan_tests {
         let found = scan_dirs(&[other.clone(), looped.clone()], false);
         std::fs::remove_dir_all(&root).unwrap();
         assert!(found.contains_key("a") && found.contains_key("b"), "{found:?}");
+    }
+
+    /// The font table keeps one file per stem; every file with a stem is listed, the one it keeps
+    /// first, then the one with the same stem in a later folder.
+    #[test]
+    fn every_file_with_a_stem_is_listed_after_the_one_the_table_keeps() {
+        let root = std::env::temp_dir().join(format!("cadcraft-font-stems-{}", std::process::id()));
+        let (first, second) = (root.join("first"), root.join("second"));
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        for dir in [&first, &second] {
+            std::fs::write(dir.join("Same.ttf"), b"").unwrap();
+        }
+        std::fs::write(second.join("Other.ttf"), b"").unwrap();
+        let dirs = [first.clone(), second.clone()];
+        let kept = scan_dirs(&dirs, true);
+        let listed = files_with_stems(&dirs, true, &["same".to_string()]);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(listed, [first.join("Same.ttf"), second.join("Same.ttf")]);
+        assert_eq!(kept.get("same"), listed.first());
     }
 }
 
