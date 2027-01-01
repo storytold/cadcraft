@@ -224,6 +224,27 @@ fn inherit_properties_takes_the_lines_of_the_picked_hatch() {
     }
 }
 
+/// The dialog stays open while the drawing is edited: a pattern other than the one it shows is
+/// not used, and picking the hatch again takes the new one.
+#[test]
+fn inherit_properties_refuses_a_source_changed_since_the_pick() {
+    let (mut app, _) = app_with_rect();
+    let target = hatch_in_rect(&mut app, 20.0, json!({ "pattern": "ANSI32" }));
+    let source = hatch_in_rect(&mut app, 40.0, json!({ "pattern": "ANSI31" }));
+    app.session.set_selection(vec![target]);
+    open_edit(&mut app);
+    start_inherit(&mut app);
+    app.session.input(cadcraft_engine::Input::Pick(vec![source])).unwrap();
+    resume(&mut app);
+    app.session.execute("hatchedit", &json!({ "handles": [source.hex()], "pattern": "ANSI37" })).unwrap();
+    assert!(!ok(&mut app));
+    assert!(app.hatch_dlg.as_ref().unwrap().error.as_deref().unwrap().contains("has changed"));
+    let pattern = |app: &CadApp| hatch_at(app.session.doc().unwrap(), target).unwrap().pattern.clone();
+    assert_eq!(pattern(&app), "ANSI32");
+    inherit_and_ok(&mut app, source);
+    assert_eq!(pattern(&app), "ANSI37");
+}
+
 #[test]
 fn a_cancelled_inherit_pick_brings_the_dialog_back_unchanged() {
     use egui_kittest::{Harness, kittest::Queryable};

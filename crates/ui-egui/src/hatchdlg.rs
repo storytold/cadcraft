@@ -3,6 +3,7 @@
 //! picks go through HATCHPICK, and OK runs one HATCH, GRADIENT or HATCHEDIT call.
 
 use cadcraft_color::Color;
+use cadcraft_doc::library::PatternLine;
 use cadcraft_doc::{Drawing, EntityKind, Handle, Hatch, HatchLoop, Space};
 use cadcraft_engine::{HatchPicks, PickMode};
 use craft::theme::variant::Tone;
@@ -59,8 +60,8 @@ pub struct HatchDlgState {
     saved_source: Option<String>,
     /// The fill was inherited from a picked hatch: edit mode sends all of it, to every hatch.
     inherited: bool,
-    /// The hatch whose pattern was inherited, for the line definition it carries.
-    pattern_from: Option<Handle>,
+    /// The hatch whose pattern was inherited, and the line definition it had when it was picked.
+    pattern_from: Option<(Handle, Vec<PatternLine>)>,
     /// The fill as the dialog opened: edit mode sends only what changed.
     pub opened: Fill,
     /// The hatches being edited; empty in create mode.
@@ -240,6 +241,15 @@ fn take_fill(f: &mut Fill, h: &Hatch) {
     f.centered = g.centered;
 }
 
+/// Whether the hatch whose pattern was inherited has another one than when it was picked: the
+/// dialog stays open while the drawing is edited, and still shows the old one. An erased hatch is
+/// refused by the command.
+fn source_changed(st: &HatchDlgState, d: &Drawing) -> bool {
+    st.pattern_from.as_ref().is_some_and(|(from, lines)| {
+        hatch_at(d, *from).is_some_and(|h| h.gradient.is_some() || !h.pattern.eq_ignore_ascii_case(&st.fill.pattern) || h.pattern_lines != *lines)
+    })
+}
+
 /// Inherit Properties: take the fill of the picked hatch `h`, whose handle is `from`. The origin stays the dialog's. A
 /// pattern HATCH can't make by name (a user-defined one) changes nothing and says so.
 fn inherit_from(st: &mut HatchDlgState, from: Handle, h: &Hatch) {
@@ -249,7 +259,7 @@ fn inherit_from(st: &mut HatchDlgState, from: Handle, h: &Hatch) {
     }
     take_fill(&mut st.fill, h);
     st.inherited = true;
-    st.pattern_from = h.gradient.is_none().then_some(from);
+    st.pattern_from = h.gradient.is_none().then(|| (from, h.pattern_lines.clone()));
     // Either would be used instead of the inherited pattern.
     st.custom = None;
     st.saved_source = None;
@@ -316,7 +326,7 @@ pub fn ok_call(st: &HatchDlgState) -> Option<(&'static str, Value)> {
                 p.insert("patternText".into(), json!(text));
                 name
             } else {
-                if let Some(from) = st.pattern_from {
+                if let Some((from, _)) = &st.pattern_from {
                     p.insert("patternFrom".into(), json!(from.hex()));
                 } else if let Some(text) = &st.saved_source {
                     p.insert("patternText".into(), json!(text));
@@ -363,7 +373,7 @@ pub fn ok_call(st: &HatchDlgState) -> Option<(&'static str, Value)> {
             );
         }
     } else {
-        if let Some(from) = st.pattern_from {
+        if let Some((from, _)) = &st.pattern_from {
             p.insert("patternFrom".into(), json!(from.hex()));
         } else if st.inherited || o.gradient || f.pattern != o.pattern {
             p.insert("pattern".into(), json!(f.pattern));
@@ -591,6 +601,13 @@ pub fn ok(app: &mut CadApp) -> bool {
         && let Err(e) = check_staged_picks(st, &app.session, &p)
     {
         st.error = Some(e);
+        return false;
+    }
+    if let Some(st) = app.hatch_dlg.as_mut()
+        && !p["patternFrom"].is_null()
+        && app.session.doc().is_ok_and(|d| source_changed(st, d))
+    {
+        st.error = Some(crate::tl!("The hatch whose properties were inherited has changed. Pick it again.").to_string());
         return false;
     }
     let authored = p["pattern"].as_str().zip(p["patternText"].as_str()).map(|(n, t)| (n.to_owned(), t.to_owned()));
@@ -836,7 +853,7 @@ fn fill_ui(
     ui: &mut egui::Ui,
     f: &mut Fill,
     choices: &[cadcraft_engine::PatternChoice],
-    (saved_source, pattern_from): (&mut Option<String>, &mut Option<Handle>),
+    (saved_source, pattern_from): (&mut Option<String>, &mut Option<(Handle, Vec<PatternLine>)>),
     action: &mut Action,
 ) {
     f.gradient = crate::dialogs::page_tabs(ui, crate::tl!("Hatch"), usize::from(f.gradient), [crate::tl!("Pattern"), crate::tl!("Gradient")]) == 1;
