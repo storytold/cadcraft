@@ -199,9 +199,11 @@ impl CadApp {
         let uid = self.session.state().ok()?.uid;
         let at = self.after_save.saves.iter().position(|a| a.uid == uid)?;
         let Again { roots, .. } = self.after_save.saves.remove(at);
-        Some(file_access::confine(roots.as_ref(), || {
+        let r = file_access::confine(roots.as_ref(), || {
             if self.session.state().is_ok_and(|st| st.path.is_some()) { self.save_checked() } else { self.run("qsave", Value::Null) }
-        }))
+        });
+        // The status bar says what the save before it came to.
+        Some(r.inspect_err(|e| self.set_status(e.clone())))
     }
 
     /// Say which drawings are saved later, being not the active one now.
@@ -215,9 +217,10 @@ impl CadApp {
     }
 
     /// Record QSAVE typed or given from a menu as the command it is, for the history and for Enter
-    /// to repeat, as when the engine starts it. A command that is running goes on.
+    /// to repeat, as when the engine starts it, also when it has to ask for a file first. A command
+    /// that is running goes on.
     pub(crate) fn note_qsave(&mut self, name: &str) {
-        if is_qsave(name) && !self.file_providers.enabled() && self.session.state().is_ok_and(|st| st.path.is_some()) {
+        if is_qsave(name) && !self.file_providers.enabled() && self.session.state().is_ok() {
             self.session.note_user_command("qsave");
         }
     }
