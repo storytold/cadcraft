@@ -17,8 +17,24 @@ impl Session {
     /// are as able to panic as the command, and a panic there restores the drawing the same way.
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value> {
         let before = self.state().ok().map(|s| (s.doc.clone(), s.selection.clone(), s.uid));
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.execute_guarded(id, params))) {
-            Ok(r) => r,
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.execute_guarded(id, params)));
+        let left_out = std::mem::take(&mut self.groups_left_out);
+        match r {
+            Ok(Ok(mut v)) => {
+                cmd::file::report_notes(self, &mut v, cmd::groups::left_out_note(left_out).into_iter().collect());
+                Ok(v)
+            }
+            Ok(Err(e)) => {
+                // Copies made before the error stay in the drawing unless it was put back as it was: the groups they
+                // went without are said too, on the command line.
+                let kept = before
+                    .as_ref()
+                    .is_some_and(|(doc, _, uid)| self.docs.iter().find(|d| d.uid == *uid).is_some_and(|st| !Arc::ptr_eq(&st.doc, doc)));
+                if kept && let Some(note) = cmd::groups::left_out_note(left_out) {
+                    self.echo(note);
+                }
+                Err(e)
+            }
             Err(p) => {
                 if let Some((doc, sel, uid)) = before
                     && let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid)

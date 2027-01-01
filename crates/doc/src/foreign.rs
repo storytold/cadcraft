@@ -126,6 +126,14 @@ pub struct Foreign {
     /// Extras of table records (`("LAYER", "WALLS")`), tables (`("TABLE", "LAYER")`) and blocks
     /// (`("BLOCK", "DOOR")`), by [`ForeignKey`].
     pub records: BTreeMap<ForeignKey, ForeignExtra>,
+    /// Blocks whose names differ only in case share a [`ForeignKey`]. Where only one of them came
+    /// with data for a key of [`Foreign::records`], its name as read: saving writes that data on
+    /// it alone, and RENAME moves it with it alone ([`Foreign::rename_block`]).
+    pub record_spellings: BTreeMap<ForeignKey, String>,
+    /// For a file handle in [`Foreign::targets`] under a key that such blocks shared in the file: the
+    /// name of the block whose record it was, followed through RENAME, so that saving and RENAME keep
+    /// a reference to it on that block.
+    pub target_spellings: BTreeMap<Handle, String>,
     /// The roles of the file handles the kept data refers to, for objects CADCraft rewrites.
     pub targets: BTreeMap<Handle, ForeignKey>,
     /// The upper-case names of the file's classes in its CLASSES order, kept when the file has
@@ -155,6 +163,10 @@ pub struct Foreign {
     /// Block references with kept annotation scale contexts, as they were read: what a context
     /// is brought up to date from (see [`KeptPlacement`]), by handle.
     pub placements: BTreeMap<Handle, KeptPlacement>,
+    /// Tables with a kept content object (TABLECONTENT, a second copy of their cells), as they
+    /// were read: a table that differs from it now is saved with its content brought up to date.
+    /// By handle.
+    pub tables: BTreeMap<Handle, std::sync::Arc<KeptTable>>,
     /// The file's registered applications (APPID names as read, in file order). Saving writes
     /// them all back, whether or not any xdata still names them.
     pub appids: Vec<String>,
@@ -183,6 +195,15 @@ pub struct KeptGroups {
     /// multileader's one part holds all its own groups; a hatch's parts are its boundary
     /// loops, by index; an MTEXT's holds its defined height and extents).
     pub parts: Vec<(usize, Vec<RawTag>)>,
+}
+
+/// A table with a kept content object as read, and the form of the values in that object, which
+/// what is written into it later keeps, in whichever drawing the table is by then.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeptTable {
+    pub table: crate::Table,
+    /// The values are in the form of DXF 2007 and later (with flags, a unit and a format).
+    pub modern_values: bool,
 }
 
 /// A block reference as read: its insertion point, rotation (radians) and scale, and each of its
@@ -313,6 +334,59 @@ impl Foreign {
     pub fn rename_shared(this: &mut std::sync::Arc<Foreign>, kinds: &[&str], from: &str, to: &str) {
         if !from.trim().eq_ignore_ascii_case(to.trim()) && this.names(kinds, from) {
             std::sync::Arc::make_mut(this).rename(kinds, from, to);
+        }
+    }
+
+    /// [`Foreign::rename_shared`] for a block renamed from `from` to `to`. With `twin`, another
+    /// block's name differs from `from` only in case and goes on using the shared keys: only the
+    /// data that came with `from` ([`Foreign::record_spellings`]) and the file handles that named
+    /// it ([`Foreign::target_spellings`]) move.
+    pub fn rename_block(this: &mut std::sync::Arc<Foreign>, from: &str, to: &str, twin: bool) {
+        if from == to {
+            return;
+        }
+        const KINDS: [&str; 3] = ["BLOCK_RECORD", "BLOCK", "ENDBLK"];
+        let key = |kind: &str, name: &str| (kind.to_string(), name.trim().to_ascii_uppercase());
+        if !twin {
+            let old = KINDS.map(|kind| key(kind, from));
+            let named = |h: &Handle| this.targets.get(h).is_some_and(|k| old.contains(k));
+            let handles: Vec<Handle> = this.target_spellings.keys().copied().filter(named).collect();
+            Foreign::rename_shared(this, &KINDS, from, to);
+            let keys: Vec<ForeignKey> = KINDS.iter().flat_map(|kind| [key(kind, from), key(kind, to)]).collect();
+            if !handles.is_empty() || keys.iter().any(|k| this.record_spellings.contains_key(k)) {
+                let f = std::sync::Arc::make_mut(this);
+                keys.iter().for_each(|k| {
+                    f.record_spellings.remove(k);
+                });
+                f.target_spellings.extend(handles.into_iter().map(|h| (h, to.to_string())));
+            }
+            return;
+        }
+        let record = this.record_spellings.get(&key("BLOCK_RECORD", from)).cloned();
+        for kind in KINDS {
+            let (old, new) = (key(kind, from), key(kind, to));
+            // A kind without data of its own goes with the block record.
+            let owner = this.record_spellings.get(&old).or_else(|| record.as_ref().filter(|_| !this.records.contains_key(&old))).cloned();
+            let data = owner.as_deref() == Some(from);
+            // A handle whose block is not known goes with the data.
+            let named = |h: &Handle| this.target_spellings.get(h).or(owner.as_ref()).is_some_and(|name| name == from);
+            let handles: Vec<Handle> = this.targets.iter().filter(|(h, k)| **k == old && named(h)).map(|(h, _)| *h).collect();
+            if !data && handles.is_empty() {
+                continue;
+            }
+            let f = std::sync::Arc::make_mut(this);
+            if data {
+                if let Some(extra) = f.records.remove(&old) {
+                    f.records.insert(new.clone(), extra);
+                }
+                f.record_spellings.remove(&old);
+            }
+            for h in handles {
+                f.targets.insert(h, new.clone());
+                if let Some(name) = f.target_spellings.get_mut(&h) {
+                    to.clone_into(name);
+                }
+            }
         }
     }
 
@@ -732,7 +806,7 @@ impl Foreign {
 
 /// The handle of the object that owns the one with these `tags`: its first group 330 outside the
 /// `102 {NAME` … `102 }` groups, which hold its reactors.
-fn owner_of(tags: &[RawTag]) -> Option<Handle> {
+pub fn owner_of(tags: &[RawTag]) -> Option<Handle> {
     let mut in_group = false;
     for t in tags {
         match t.code {

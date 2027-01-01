@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::common::{T, common, entity_groups, first_outside_app, ocs_n, outside_app};
 use super::{Attrib, AttribModes, AttribProps, Common, HAlign, MText, MultilineAttrib, Tag, Text, VAlign, Vec2, Vec3, mtext_dxf};
 
@@ -38,6 +40,22 @@ pub(super) fn split_embedded(tags: &[Tag]) -> (&[Tag], Option<&[Tag]>) {
         Some(i) => (tags.get(..i).unwrap_or(tags), tags.get(i + 1..)),
         None => (tags, None),
     }
+}
+
+/// The groups of an ATTRIB's or ATTDEF's own record that describe its text. All of them, but in
+/// a `multiline` one those from its `AcDbAttribute`/`AcDbAttributeDefinition` subclass on include
+/// the multiline header (71, 72 and the point 11, with the field length 73): there 72 isn't the
+/// justification nor 11 the alignment point, and a left-justified attribute writes no 72 of its
+/// own, so the header's was read and the attribute came out centred. A single-line attribute
+/// keeps every group, as some writers put its 72 and 11 in that subclass.
+pub(super) fn attrib_text_groups(own: &[Tag], multiline: bool) -> Cow<'_, [Tag]> {
+    if !multiline {
+        return Cow::Borrowed(own);
+    }
+    // An application's group (102) may hold anything, the marker's text included.
+    let at = outside_app(own).find(|(_, t)| t.code == 100 && t.str().trim().starts_with("AcDbAttribute")).map_or(own.len(), |(i, _)| i);
+    let (text, attrib) = own.split_at(at);
+    Cow::Owned(text.iter().chain(attrib.iter().filter(|t| !matches!(t.code, 71 | 72 | 73 | 11 | 21 | 31))).cloned().collect())
 }
 
 /// A multiline attribute's text, from the MTEXT groups embedded in it.
@@ -225,8 +243,9 @@ pub(super) fn attdef(tags: &[Tag], c: &mut Common) -> Attrib {
     // A multiline definition has its text as embedded MTEXT after its own groups.
     let (own, embedded) = split_embedded(tags);
     let multiline = multiline_attrib(embedded, c);
+    let text_groups = attrib_text_groups(own, multiline.is_some());
     let own = T(own);
-    let mut text = text_from(&own, true);
+    let mut text = text_from(&T(&text_groups), true);
     if flatten_tilted(&mut text, &own) {
         c.extrusion = Vec3::Z;
     }

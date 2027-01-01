@@ -70,8 +70,10 @@ fn fitted(d: &Drawing, t: &Text, start: Option<Vec2>, reach: Reach) -> std::resu
     if between {
         // Aligned text would change its height with its width, so it becomes fit text.
         new.halign = HAlign::Fit;
-        new.insert = start.to3(z);
-        new.align_pt = Some(Vec2::polar(start, width, f.rot).to3(z));
+        // The baseline already includes the vertical justification offset.
+        let at = t.insert.xy() + (start - f.start);
+        new.insert = at.to3(z);
+        new.align_pt = Some(Vec2::polar(at, width, f.rot).to3(z));
         return Ok(new);
     }
     // Justified elsewhere than at its start, the text grew about that point: move it back.

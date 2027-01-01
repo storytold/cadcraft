@@ -62,7 +62,7 @@ pub use cadcraft_geom as geom;
 pub use cadcraft_render as render;
 pub use cmd::blocks::WblockPicks;
 pub use cmd::blocks::attedit::{AttributeRow, attributes};
-pub use cmd::hatch::{HatchPicks, PatternChoice, PickMode, pattern_choices, pattern_choices_in, register_drawing_patterns};
+pub use cmd::hatch::{HatchPicks, PatternChoice, PickMode, check_hatch_dialog_picks, pattern_choices, pattern_choices_in, register_drawing_patterns};
 pub use cmd::{CommandInfo, CommandSpec, command_specs, find_command};
 pub use cmd::{ImageAdjust, ImageSettings, LayerWalk, WalkLayer};
 pub use prompt::{Accept, AttribAsk, AttribEntry, DisplayOnly, Drag, EditorKind, Input, Interactive, Picker, Prompt, Step, TextEditor};
@@ -184,6 +184,11 @@ pub struct Session {
     /// The last command that ended by itself, not cancelled: its number in `commands_started`, and
     /// whether it took new handles (it added to the drawing, and nothing took that back).
     pub last_finished: Option<(u64, bool)>,
+    /// XATTACH takes a free name (`plan_1`) for a file whose own is another block's, instead of
+    /// refusing it: the file was picked in a dialog, so there is nobody to type another path.
+    pub xattach_free_name: bool,
+    /// The name of the xref XATTACH or -XREF Attach attached last.
+    pub attached_xref: Option<String>,
     /// A script is running ([`Session::script`]); a SCRIPT command inside it is refused.
     in_script: bool,
     /// The LISP evaluator is running ([`Session::lisp_drive`]): what a routine feeds the command
@@ -191,6 +196,10 @@ pub struct Session {
     /// program's input, so [`Session::start`] records [`Origin::Program`] for it. Saved and
     /// restored around each slice of a routine, so nesting keeps the outer answer.
     program_input: bool,
+    /// A LISP routine started the command running now, which may outlive the routine: the points
+    /// given to it without a Z stay on the UCS plane ([`Session::point_z`]). A transparent command
+    /// run inside it goes by it too.
+    lisp_command: bool,
     /// The command suspended while a transparent command (`'ZOOM`, `'PAN`…) prompts inside it;
     /// it resumes when that command ends. One level, as in AutoCAD.
     pub suspended: Option<Running>,
@@ -227,14 +236,18 @@ pub struct Session {
     /// (whatever sets `last_point` without a Z puts it back on z = 0). See [`Session::last_point3`].
     last_point_z: (Vec2, f64),
     /// The Z of the point being entered: the third number of a typed point
-    /// ([`prompt::parse_point3_with`]), 0 for a picked one. See [`Session::point_z`].
-    point_z: f64,
+    /// ([`prompt::parse_point3_with`]) or an object snap's, in world coordinates; `None` for a
+    /// point given without one (typed `x,y`, or picked). See [`Session::point_z`].
+    point_z: Option<f64>,
     /// How the point being entered was typed, `(vector, place)`: the numbers typed as a world
     /// vector ([`Session::parse_typed_displacement`]) and the point they name (what LASTPOINT
     /// gets). Set by the command line around the input; `None` for a picked point.
     point_typed: Option<(Vec2, Vec2)>,
     /// `point_typed` on its way from `Session::input` to `feed`, which takes it.
     feed_typed: Option<(Vec2, Vec2)>,
+    /// During a command's input handler, the byte length before an opening quote in a decoded name.
+    /// `Some(0)` means the entire name was quoted. `None` is ordinary input.
+    quoted_name_prefix_len: Option<usize>,
     /// The last point entered in the command the user is in, `(place, vector)`, when it was typed
     /// ([`Session::first_point_as_displacement`]). A transparent command running inside it
     /// leaves it alone.
@@ -314,11 +327,15 @@ pub struct Session {
     pub hatch_picks: Option<cmd::hatch::HatchPicks>,
     /// Exact SCALE XY source geometry, consumed by the post-command pass.
     pub(crate) hatch_scale_xy: Option<assoc::HatchScaleXY>,
+    /// Groups the group limit kept from being copied with their objects, counted over all the
+    /// copies a command makes and reported once: when [`Session::execute`] returns, or after the
+    /// input that made the copies.
+    pub(crate) groups_left_out: usize,
     /// What the last WBLOCKPICK kept (the Write Block dialog's picks).
     pub wblock_picks: Option<cmd::blocks::WblockPicks>,
     /// The window's menu bar and tool bar as the UI shows them (it reports them every frame).
     pub bars_shown: cmd::interface::InterfaceBars,
-    /// The bars MENUBAR or TOOLBAR asked to change, for the UI to apply.
+    /// The bars MENUBAR, TOOLBAR or RESTOREINTERFACE asked to change, for the UI to apply.
     pub bars_request: cmd::interface::BarsRequest,
     /// The host has no file system (the web): a plotted or exported file a typed call gets back
     /// as base64 is not printed in the command history.
@@ -363,8 +380,11 @@ impl Session {
             inputs: 0,
             command_origin: Origin::Person,
             last_finished: None,
+            xattach_free_name: false,
+            attached_xref: None,
             in_script: false,
             program_input: false,
+            lisp_command: false,
             suspended: None,
             suspended_input: session::PendingInput::default(),
             cal_answer: None,
@@ -379,9 +399,10 @@ impl Session {
             last_paste_image: None,
             last_point: Vec2::ZERO,
             last_point_z: (Vec2::ZERO, 0.0),
-            point_z: 0.0,
+            point_z: None,
             point_typed: None,
             feed_typed: None,
+            quoted_name_prefix_len: None,
             last_point_vec: None,
             area: 0.0,
             perimeter: 0.0,
@@ -414,6 +435,7 @@ impl Session {
             lisp_last: None,
             hatch_picks: None,
             hatch_scale_xy: None,
+            groups_left_out: 0,
             wblock_picks: None,
             bars_shown: Default::default(),
             bars_request: Default::default(),
@@ -448,12 +470,17 @@ impl Session {
         st.revision += 1;
         Ok(Arc::make_mut(&mut st.doc))
     }
+    /// LWDISPLAY, which the drawing keeps in its header; the session's value with none open.
+    pub fn lwdisplay(&self) -> bool {
+        self.try_doc().map_or(self.settings.lwdisplay, |d| d.header.i64("LWDISPLAY", 0) != 0)
+    }
     /// Settings for the active drawing, without caching drawing variables in the profile.
     pub fn drafting_settings(&self) -> Settings {
         let mut settings = self.settings.clone();
         if let Ok(d) = self.doc() {
             settings.snapunit = d.header.snap_unit();
             settings.gridunit = d.header.grid_unit();
+            settings.lwdisplay = self.lwdisplay();
         }
         let a = self.input_ucs().rotation();
         settings.ucs_angle = if a.is_finite() { a } else { 0.0 };

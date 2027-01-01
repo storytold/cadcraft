@@ -2,7 +2,7 @@ use super::{Deserialize, Serialize, Vec2, snap};
 
 /// Session-level drafting settings. [`Session::drafting_settings`] supplies the active drawing's
 /// snap/grid spacing in the corresponding fields for UI and JSON consumers.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     pub osmode: u32,
@@ -27,6 +27,8 @@ pub struct Settings {
     pub zoomfactor: u32,
     /// ZOOMWHEEL: `false` (0, the default) a forward wheel turn zooms in; `true` (1) it zooms out.
     pub zoomwheel: bool,
+    /// ZOOMONOPEN: fit the Model tab to its extents even if the file has a saved view.
+    pub zoom_on_open: bool,
     /// MEASUREINIT: the units of a new drawing made without a template (NEW, QNEW and the first
     /// drawing at startup): `false` (0, the default) imperial, `true` (1) metric.
     pub measureinit: bool,
@@ -58,6 +60,7 @@ pub struct Settings {
     /// DYNPROMPT: Dynamic Input shows the prompt beside the cursor, and Down Arrow opens the
     /// prompt's options there (on by default).
     pub dynprompt: bool,
+    /// LWDISPLAY in a drafting settings snapshot; stored in the drawing header.
     pub lwdisplay: bool,
     /// TRANSPARENCYDISPLAY: draw objects with their transparency on screen (on by default).
     pub transparency_display: bool,
@@ -190,6 +193,7 @@ impl Default for Settings {
             gridmajor: 5,
             zoomfactor: 60,
             zoomwheel: false,
+            zoom_on_open: false,
             measureinit: false,
             qnewtemplate: String::new(),
             dimlayer: String::new(),

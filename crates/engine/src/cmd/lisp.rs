@@ -35,7 +35,7 @@ fn source(p: &Value) -> Result<(String, String)> {
     }
     if let Some(data) = str_param(p, "data") {
         let bytes = super::file::base64_decode(data).ok_or_else(|| bad("appload", "invalid base64"))?;
-        return Ok((str_param(p, "name").unwrap_or("untitled.lsp").to_string(), String::from_utf8_lossy(&bytes).into_owned()));
+        return Ok((str_param(p, "name").unwrap_or("untitled.lsp").to_string(), super::file::decode_script(&bytes).into_owned()));
     }
     // The path is read as it is given (a JSON caller may name a file or folder with spaces);
     // only a path of blanks alone is refused.
@@ -98,7 +98,7 @@ impl Interactive for ApploadM {
         "APPLOAD"
     }
     fn prompt(&self, _: &Session) -> Prompt {
-        Prompt::new("Enter name of LISP file to load", Accept::TEXT)
+        Prompt::new("Enter name of LISP file to load", Accept::TEXT).quoted_name()
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if matches!(i, Input::Cancel | Input::Enter) {

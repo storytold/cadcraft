@@ -8,6 +8,7 @@
 /// Commands that read or write files, each path held to the roots where the file is touched.
 pub const FILES: &[&str] = &[
     "-hatch",
+    "-image",
     "-linetype",
     "-pagesetup",
     "-plot",
@@ -90,6 +91,7 @@ pub const NO_FILES: &[&str] = &[
     "ucsicon",
     "menubar",
     "toolbar",
+    "restoreinterface",
     "blockspalette",
     "dimoverride.clear",
     "-dimstyle",
@@ -129,6 +131,7 @@ pub const NO_FILES: &[&str] = &[
     "xclip",
     "xclipframe",
     "imageframe",
+    "frame",
     "imagepositionlock",
     "imageadjust",
     "zoom",
@@ -398,6 +401,7 @@ pub const NO_FILES: &[&str] = &[
     "layout.list",
     "mview",
     "mview.polygonal",
+    "alignspace",
     "vpclip",
     "vports",
     "vports.1",

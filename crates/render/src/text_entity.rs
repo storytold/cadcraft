@@ -20,6 +20,14 @@ pub fn place_text_entity(d: &Drawing, t: &cadcraft_doc::Text, value: &str) -> (c
     cadcraft_fonts::place(&font, value, &params)
 }
 
+/// [`place_text_entity`] for a text of proxy graphics: a matrix may lean it further than ordinary text leans, and the
+/// lean beyond the shapers' limit is applied to the shaped glyphs ([`cadcraft_fonts::place_leaning`]).
+pub(crate) fn place_proxy_text_entity(d: &Drawing, t: &cadcraft_doc::Text, value: &str) -> (cadcraft_fonts::Shaped, Bounds2) {
+    let (font, mut params) = text_params(d, t);
+    params.height = d.text_height(t);
+    cadcraft_fonts::place_leaning(&font, value, &params)
+}
+
 /// The dimensions used to display a two-point TEXT, ATTRIB or ATTDEF, for file writers.
 pub fn fitted_text_entity(d: &Drawing, t: &cadcraft_doc::Text, value: &str) -> cadcraft_doc::Text {
     let (font, params) = text_params(d, t);
@@ -49,8 +57,19 @@ fn text_params(d: &Drawing, t: &cadcraft_doc::Text) -> (cadcraft_fonts::TextFont
 /// Lay out an MTEXT with its style's font, at the height it is laid out at
 /// ([`Drawing::mtext_height`]).
 pub fn layout_mtext_entity(d: &Drawing, t: &cadcraft_doc::MText) -> cadcraft_fonts::MTextLayout {
+    cadcraft_fonts::layout_mtext_with(&t.contents, &mtext_params(d, t))
+}
+
+/// [`layout_mtext_entity`] without the geometry: the rows of text, where each starts and the
+/// boxes, for a caller that draws nothing ([`cadcraft_fonts::layout_mtext_rows`]).
+pub fn layout_mtext_rows_entity(d: &Drawing, t: &cadcraft_doc::MText) -> cadcraft_fonts::MTextLayout {
+    cadcraft_fonts::layout_mtext_rows(&t.contents, &mtext_params(d, t))
+}
+
+/// What an MTEXT is laid out by: its own sizes and its style's font.
+fn mtext_params(d: &Drawing, t: &cadcraft_doc::MText) -> cadcraft_fonts::MTextParams {
     let ts = text_style(d, &t.style);
-    let params = cadcraft_fonts::MTextParams {
+    cadcraft_fonts::MTextParams {
         insert: t.insert.xy(),
         height: d.mtext_height(t),
         width: t.width,
@@ -70,8 +89,7 @@ pub fn layout_mtext_entity(d: &Drawing, t: &cadcraft_doc::MText) -> cadcraft_fon
             reversed: c.flow_reversed,
         }),
         break_long_words: false,
-    };
-    cadcraft_fonts::layout_mtext_with(&t.contents, &params)
+    }
 }
 
 /// The ink of an MTEXT run with inline colour `c`: `rgb` (the object's) when there is none,

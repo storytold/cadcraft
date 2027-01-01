@@ -32,12 +32,12 @@ fn canonical_reference(kind: &str, name: &str) {
 
 #[test]
 fn legacy_block_metadata() {
-    // DWG BLOCK_HEADER gains insertion units and explodability in R2007 (ODA specification).
+    // DWG BLOCK_HEADER gains explodability in R2007 (ODA specification). Insertion units are kept
+    // before that too, in the block record's xdata (#5533).
     for case in blocks::metadata() {
         let mut expected = case.drawing.clone();
         let block = std::sync::Arc::make_mut(expected.blocks.get_mut("Z_Leaf").unwrap());
         block.explodable = true;
-        block.units = 0;
         for version in [Version::R2000, Version::R2004] {
             super::check_version(&case.name, &case.drawing, &expected, version);
         }
@@ -433,17 +433,9 @@ fn layouts_and_paperspace() {
 }
 
 fn with_dimension_styles(cases: Vec<Case>) {
-    // Fixed-length extension lines (DIMFXL) were added in 2007. Older DWG records have no
-    // slot for the inactive default length, and the bridge supplies zero on read.
     for case in cases {
         for version in Version::ALL {
-            let mut expected = case.drawing.clone();
-            if version < Version::R2007 {
-                for style in &mut expected.dim_styles {
-                    style.fixed_ext_length = 0.0;
-                }
-            }
-            super::check_version(&case.name, &case.drawing, &expected, version);
+            super::check_version(&case.name, &case.drawing, &case.drawing, version);
         }
     }
 }
@@ -459,6 +451,8 @@ fn dwg_2004_keeps_the_fixed_extension_length_from_xdata() {
     let options = cadcraft_io::SaveOptions { version: Some(Version::R2004), binary: false };
     let dwg = cadcraft_io::write_with(&drawing, "memory.dwg", &options).unwrap();
     let back = cadcraft_io::read(&dwg, "memory.dwg").unwrap();
+    let default = |d: &cadcraft_doc::Drawing| d.dim_style("Standard").unwrap().fixed_ext_length;
+    assert_eq!(default(&back), default(&drawing), "a style that was not touched");
     let got = back.dim_style("Detail").unwrap();
     assert!((got.fixed_ext_length - style.fixed_ext_length).abs() < 1e-9, "{}", got.fixed_ext_length);
     assert!((got.jog_angle - style.jog_angle).abs() < 1e-6, "{}", got.jog_angle);

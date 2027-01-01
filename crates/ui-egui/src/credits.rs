@@ -3,8 +3,13 @@
 //! build.rs from contributors/contributors.json; nothing is
 //! read at run time.
 
+use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer as _};
+use craft::ui::display::{Divider, Shade, Text};
+use craft::ui::layout_components::Row;
 use std::cmp::Ordering;
 
+use craft::ui::buttons::Button;
+use craft::ui::style::TypeRole;
 use egui::RichText;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -214,59 +219,61 @@ impl Default for View {
 pub fn contributors_ui(ui: &mut egui::Ui) {
     let id = egui::Id::unique("credits_view");
     let mut v = ui.data_mut(|d| d.get_temp::<View>(id)).unwrap_or_default();
-    ui.horizontal_wrapped(|ui| {
-        ui.label(crate::tl!("Show"));
+    Row::new().wrap(true).show(ui, |ui, _| {
+        Text::new(crate::tl!("Show")).show(ui);
         for m in NameMode::ALL {
-            if ui.selectable_label(v.names == m, crate::i18n::t(m.label())).clicked() {
+            if crate::dialogs::choice(ui, crate::i18n::t(m.label()), v.names == m, false).clicks > 0 {
                 v.names = m;
             }
         }
-        ui.separator();
-        ui.label(crate::tl!("Sort"));
-        egui::ComboBox::from_id_salt("credits_sort").selected_text(crate::i18n::t(v.key.label().0)).show_ui(ui, |ui| {
-            for k in SortKey::ALL {
-                if ui.selectable_label(v.key == k, crate::i18n::t(k.label().0)).clicked() {
-                    v.key = k;
-                    v.ascending = k.default_ascending();
-                }
-            }
-        });
-        if ui.button(if v.ascending { "▲" } else { "▼" }).on_hover_text(crate::tl!("Reverse the order")).clicked() {
+        Divider::vertical().show(ui);
+        Text::new(crate::tl!("Sort")).show(ui);
+        let choices = SortKey::ALL.map(|k| Entry::new(k, crate::i18n::t(k.label().0)));
+        let pick = crate::framework::select(crate::tl!("Sort"), Bind::given(v.key), &choices).show(ui);
+        if let Some(&key) = pick.events.committed()
+            && key != v.key
+        {
+            v.key = key;
+            v.ascending = v.key.default_ascending();
+        }
+        if Button::new((if v.ascending { "▲" } else { "▼" }).to_string()).tooltip(crate::tl!("Reverse the order")).show(ui).clicked() {
             v.ascending = !v.ascending;
         }
-        ui.separator();
-        if ui.selectable_label(!v.table, crate::tl!("Grab bag")).clicked() {
+        Divider::vertical().show(ui);
+        if crate::dialogs::choice(ui, crate::tl!("Grab bag"), !v.table, false).clicks > 0 {
             v.table = false;
         }
-        if ui.selectable_label(v.table, crate::tl!("Table")).clicked() {
+        if crate::dialogs::choice(ui, crate::tl!("Table"), v.table, false).clicks > 0 {
             v.table = true;
         }
     });
     let list = sorted(CONTRIBUTORS, v.names, v.key, v.ascending);
-    ui.label(
-        RichText::new(crate::tf!(
-            "{contributors} · {commits}",
-            contributors = crate::i18n::count(list.len() as u64, "{n} contributor", "{n} contributors"),
-            commits = crate::i18n::count(TOTAL_COMMITS, "{n} commit", "{n} commits")
-        ))
-        .small()
-        .weak(),
-    );
-    ui.separator();
+    Text::new(crate::tf!(
+        "{contributors} · {commits}",
+        contributors = crate::i18n::count(list.len() as u64, "{n} contributor", "{n} contributors"),
+        commits = crate::i18n::count(TOTAL_COMMITS, "{n} commit", "{n} commits")
+    ))
+    .role(TypeRole::Caption)
+    .shade(Shade::Muted)
+    .show(ui);
+    crate::dialogs::rule(ui);
     if list.is_empty() {
-        ui.label(crate::tl!("No contributor data was built into this copy."));
+        Text::new(crate::tl!("No contributor data was built into this copy.")).show(ui);
     } else if v.table {
         // The table scrolls vertically itself, under a fixed header; it only scrolls sideways
         // once its columns are dragged wider than the dialog.
         egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| table(ui, &list, &mut v));
     } else {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
+            Row::new().wrap(true).show(ui, |ui, _| {
                 for (i, c) in list.iter().enumerate() {
                     if i > 0 {
-                        ui.label(RichText::new("·").weak());
+                        Text::new("·").shade(Shade::Muted).show(ui);
                     }
-                    ui.hyperlink_to(c.name(v.names), format!("https://github.com/{}", c.login)).on_hover_text(c.summary());
+                    craft::ui::buttons::Link::new(c.name(v.names).to_string())
+                        .url(format!("https://github.com/{}", c.login))
+                        .tooltip(c.summary())
+                        .show(ui);
                 }
             });
         });
@@ -388,8 +395,9 @@ fn table(ui: &mut egui::Ui, list: &[&Contributor], v: &mut View) {
         .header(h + 4.0, |mut header| {
             for k in SortKey::ALL {
                 header.col(|ui| {
-                    let r = aligned(ui, k != SortKey::Name, |ui| ui.selectable_label(v.key == k, header_text(k)))
-                        .on_hover_text(crate::i18n::t(k.label().0));
+                    let r =
+                        aligned(ui, k != SortKey::Name, |ui| crate::dialogs::choice(ui, crate::i18n::t(k.label().1), v.key == k, true).edit.response)
+                            .on_hover_text(crate::i18n::t(k.label().0));
 
                     if r.clicked() {
                         if v.key == k {
@@ -406,12 +414,17 @@ fn table(ui: &mut egui::Ui, list: &[&Contributor], v: &mut View) {
             for (c, cells) in list.iter().zip(rows) {
                 body.row(h, |mut row| {
                     row.col(|ui| {
-                        aligned(ui, false, |ui| ui.hyperlink_to(c.name(v.names), format!("https://github.com/{}", c.login)))
-                            .on_hover_text(c.summary());
+                        aligned(ui, false, |ui| {
+                            craft::ui::buttons::Link::new(c.name(v.names).to_string())
+                                .url(format!("https://github.com/{}", c.login))
+                                .tooltip(c.summary())
+                                .show(ui)
+                                .response
+                        });
                     });
                     for text in cells {
                         row.col(|ui| {
-                            aligned(ui, true, |ui| ui.label(text));
+                            aligned(ui, true, |ui| Text::new(text.to_string()).show(ui));
                         });
                     }
                 });
@@ -422,7 +435,7 @@ fn table(ui: &mut egui::Ui, list: &[&Contributor], v: &mut View) {
 /// About ▸ Models: AI models credited in Co-Authored-By trailers.
 pub fn models_ui(ui: &mut egui::Ui) {
     if MODELS.is_empty() {
-        ui.label(crate::tl!("No model credits were built into this copy."));
+        Text::new(crate::tl!("No model credits were built into this copy.")).show(ui);
         return;
     }
     let assisted: u64 = MODELS.iter().map(|m| m.commits).max().unwrap_or(0).max(1);
@@ -453,7 +466,7 @@ pub fn models_ui(ui: &mut egui::Ui) {
             .header(h + 4.0, |mut header| {
                 for (title, r) in titles.into_iter().zip(right) {
                     header.col(|ui| {
-                        aligned(ui, r, |ui| ui.label(RichText::new(crate::i18n::t(title)).strong()));
+                        aligned(ui, r, |ui| Text::new(crate::i18n::t(title).to_string()).role(TypeRole::BodyStrong).show(ui));
                     });
                 }
             })
@@ -462,7 +475,7 @@ pub fn models_ui(ui: &mut egui::Ui) {
                     body.row(h, |mut row| {
                         for (text, r) in cells.into_iter().zip(right) {
                             row.col(|ui| {
-                                aligned(ui, r, |ui| ui.label(text));
+                                aligned(ui, r, |ui| Text::new(text.to_string()).show(ui));
                             });
                         }
                     });
@@ -599,7 +612,7 @@ mod tests {
                             body.row(20.0, |mut row| {
                                 for _ in natural {
                                     row.col(|ui| {
-                                        ui.label("x");
+                                        Text::new("x").show(ui);
                                     });
                                 }
                             });
@@ -673,5 +686,50 @@ mod tests {
             let scrolled = scrolled_frame(&ctx, WINDOW, &NATURAL, offset, Vec::new());
             assert!((scrolled[0].width() - dragged[0].width()).abs() < 1.0, "scrolled {offset}: {scrolled:?}");
         }
+    }
+
+    #[test]
+    fn sort_list_down_then_escape_preserves_reversed_order() {
+        use egui::accesskit::Role;
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::theme::install_fonts(ctx, "en");
+            })
+            .with_size(egui::vec2(900.0, 600.0))
+            .build_ui(|ui| {
+                contributors_ui(ui);
+            });
+        h.run_steps(4);
+
+        let before_sort = h.get_by_role_and_label(Role::ComboBox, "Sort").value();
+        // Reverse the default ascending order (`▲` -> `▼`).
+        h.get_by_role_and_label(Role::Button, "▲").click();
+        h.run_steps(3);
+        assert!(h.query_by_role_and_label(Role::Button, "▼").is_some(), "order is reversed");
+
+        // Open Sort, press Down (moves highlight without changing order), then Escape.
+        h.get_by_role_and_label(Role::ComboBox, "Sort").click();
+        h.run_steps(3);
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(3);
+        assert_ne!(h.get_by_role_and_label(Role::ComboBox, "Sort").value(), before_sort, "Down arrow moves highlighted sort key");
+        assert!(h.query_by_role_and_label(Role::Button, "▼").is_some(), "Down arrow does not reset reversed order before commit");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Sort").value(), before_sort, "Escape restores original sort key");
+        assert!(h.query_by_role_and_label(Role::Button, "▼").is_some(), "Escape preserves reversed order");
+
+        // Committing a different sort key with Enter updates the key and applies its default direction.
+        h.get_by_role_and_label(Role::ComboBox, "Sort").click();
+        h.run_steps(3);
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(3);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_ne!(h.get_by_role_and_label(Role::ComboBox, "Sort").value(), before_sort, "Enter commits the new sort key");
     }
 }
