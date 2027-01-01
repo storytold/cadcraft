@@ -811,3 +811,66 @@ fn a_handle_in_an_application_group_is_not_the_viewport() {
     let d = read(&grouped);
     assert_eq!(view(&d).1.view_viewport(), Some(Handle(0xA2)));
 }
+
+/// What an application group holds is that application's: not the view's block, its placement
+/// or the end of its groups.
+#[test]
+fn an_application_group_does_not_name_the_block() {
+    let marker = "100\nAcDbBlockReference\n";
+    let group = "102\n{APP\n2\nLINES\n10\n999\n100\nOther\n102\n}\n";
+    let d = read(&file("VIEW_A", "1").replace(marker, &format!("{marker}{group}")));
+    assert_eq!(view(&d).1.drawn_block(), Some("VIEW_A"));
+    assert_covers(bounds(&d), [100.0, 50.0], [100.0, 70.0]);
+    let mut renamed = view(&d).1.clone();
+    renamed.set_drawn_block("OTHER");
+    assert_eq!(renamed.drawn_block(), Some("OTHER"));
+    assert!(renamed.tags.iter().any(|t| t.code == 2 && t.value == "LINES"));
+}
+
+/// The proxy graphics a view keeps lean as a proxy's do: drawn as the same record of a proxy
+/// entity is.
+fn assert_leans_as_a_proxy(mut d: Drawing) {
+    let h = view(&d).0;
+    let text = Text {
+        insert: Vec3::ZERO,
+        align_pt: None,
+        height: 1.0,
+        value: "L".into(),
+        rotation: 0.0,
+        width_factor: 1.0,
+        oblique: 50.0_f64.atan(),
+        style: "Standard".into(),
+        halign: Default::default(),
+        valign: Default::default(),
+        backwards: false,
+        upside_down: false,
+    };
+    d.model.modify(h, |e| {
+        if let EntityKind::Unknown(u) = &mut e.kind {
+            u.graphics = vec![Entity::new(Handle(0x702), EntityKind::Text(text.clone()))];
+        }
+    });
+    let mut proxy = d.clone();
+    proxy.model.modify(h, |e| {
+        if let EntityKind::Unknown(u) = &mut e.kind {
+            u.dxf_type = "ACAD_PROXY_ENTITY".into();
+        }
+    });
+    let drawn = |d: &Drawing| cadcraft_render::build(d, &Space::Model, &Default::default()).verts;
+    assert!(!drawn(&d).is_empty());
+    assert_eq!(drawn(&d), drawn(&proxy));
+}
+
+#[test]
+fn a_view_of_a_missing_block_draws_its_proxy_graphics_as_a_proxy_does() {
+    assert_leans_as_a_proxy(read(&file("NOWHERE", "1")));
+}
+
+#[test]
+fn a_view_of_an_empty_block_draws_its_proxy_graphics_as_a_proxy_does() {
+    let mut d = read(&file("VIEW_A", "1"));
+    let mut block = Block::clone(d.block("VIEW_A").unwrap());
+    block.entities = Default::default();
+    d.blocks.insert("VIEW_A".into(), Arc::new(block));
+    assert_leans_as_a_proxy(d);
+}

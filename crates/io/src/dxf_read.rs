@@ -206,7 +206,7 @@ fn draw_kept_entities_from_their_blocks(d: &mut Drawing) {
                 EntityKind::Unknown(u) => {
                     let block = d.block(u.drawn_block()?)?;
                     let reference = if u.is_view_reference() {
-                        let tags: Vec<Tag> = u.drawn_block_part()?.iter().map(crate::dxf_raw::tag).collect();
+                        let tags: Vec<Tag> = u.drawn_block_part()?.map(crate::dxf_raw::tag).collect();
                         Insert { block: block.name.clone(), ..entities::block_reference(&common::T(&tags), &e.common) }
                     } else {
                         // The block holds the dimension as drawn, in the dimension's coordinates:

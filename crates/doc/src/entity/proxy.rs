@@ -159,14 +159,19 @@ impl Unknown {
         }
     }
 
-    /// The groups of the subclass that names the drawn block: from its marker to the next one.
-    pub fn drawn_block_part(&self) -> Option<&[RawTag]> {
+    /// The groups of the subclass that names the drawn block: from its marker to the next one,
+    /// without what application groups hold.
+    pub fn drawn_block_part(&self) -> Option<impl Iterator<Item = &RawTag>> {
+        Some(self.drawn_block_places()?.filter_map(|i| self.tags.get(i)))
+    }
+
+    /// Where the groups of [`Unknown::drawn_block_part`] are.
+    fn drawn_block_places(&self) -> Option<impl Iterator<Item = usize> + '_> {
         let marker = if self.is_view_reference() { "AcDbBlockReference" } else { "AcDbDimension" };
-        let start = self.tags.iter().position(|t| t.code == 100 && t.value.trim() == marker)? + 1;
-        let part = self.tags.get(start..)?;
+        let mut own = crate::extents::outside_app(&self.tags).filter_map(|i| Some((i, self.tags.get(i)?)));
+        own.find(|(_, t)| t.code == 100 && t.value.trim() == marker)?;
         // Extended data (1000 and up) follows the last subclass.
-        let end = part.iter().position(|t| t.code == 100 || t.code >= 1000).unwrap_or(part.len());
-        part.get(..end)
+        Some(own.take_while(|(_, t)| t.code != 100 && t.code < 1000).map(|(i, _)| i))
     }
 
     /// Give the block of an entity CADCraft keeps as read ([`Unknown::drawn_block`]) its new
@@ -184,10 +189,8 @@ impl Unknown {
     }
 
     fn drawn_block_tag(&self) -> Option<usize> {
-        let part = self.drawn_block_part()?;
-        let at = part.iter().position(|t| t.code == 2).filter(|&i| part.get(i).is_some_and(|t| !t.value.trim().is_empty()))?;
-        let marker = if self.is_view_reference() { "AcDbBlockReference" } else { "AcDbDimension" };
-        Some(self.tags.iter().position(|t| t.code == 100 && t.value.trim() == marker)? + 1 + at)
+        let at = self.drawn_block_places()?.find(|&i| self.tags.get(i).is_some_and(|t| t.code == 2))?;
+        self.tags.get(at).is_some_and(|t| !t.value.trim().is_empty()).then_some(at)
     }
 
     /// Where the proxy graphics size group (92, or 160 in newer files) is, and the size it gives:

@@ -63,8 +63,9 @@ pub(crate) fn proxy(b: &mut Builder, ctx: &Ctx, e: &Entity, u: &cadcraft_doc::Un
     if u.graphics.is_empty() || ctx.depth >= cadcraft_doc::MAX_BLOCK_DEPTH {
         return;
     }
-    // A drawing view's picture is its block, not proxy graphics: drawn as through an INSERT.
-    let proxy = !u.is_view_reference();
+    // A drawing view drawn from its block is drawn as through an INSERT. The proxy graphics it
+    // keeps when the block gives nothing (they never hold a block reference) are a proxy's.
+    let proxy = !(u.is_view_reference() && u.graphics.iter().any(|g| matches!(g.kind, EntityKind::Insert(_))));
     let sub = Ctx { block_pstyle: b.named, block_transparency: own, proxy, ..sub_ctx(ctx, e, Mat3::IDENTITY) };
     for g in &u.graphics {
         if !b.expand() {
