@@ -71,8 +71,8 @@ pub fn pattern_choices() -> Vec<PatternChoice> {
     v
 }
 
-/// The xdata application that marks a hatch whose line families a mirrored or stretched block
-/// changed: they are no longer those of its pattern. Its group 1000 is the pattern's name; a group
+/// The xdata application that marks a hatch whose line families a mirrored or stretched block, or
+/// grip MIRROR, changed: they are no longer those of its pattern. Its group 1000 is the pattern's name; a group
 /// 1070 of 1 says that they are only mirrored, so another mirror gives the pattern's lines back.
 const CHANGED_APP: &str = "CADCRAFT_HATCH_CHANGED";
 

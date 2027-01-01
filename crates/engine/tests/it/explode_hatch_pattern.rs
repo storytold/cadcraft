@@ -320,3 +320,71 @@ fn refedit_keeps_the_mark_of_a_changed_hatch() {
         assert_same_lines(&new_hatch_lines(&mut s), &own, &format!("{at:?} after REFCLOSE"));
     }
 }
+
+fn grip_mirror(s: &mut Session, h: Handle) {
+    s.execute("grip.mirror", &json!({"handles": [h.hex()], "base": [0, 0], "to": [3, 10]})).unwrap();
+}
+
+/// Grip MIRROR reflects a hatch's lines, unlike MIRROR, and a second one gives them back.
+#[test]
+fn a_new_hatch_does_not_take_the_lines_grip_mirror_changed() {
+    let mut s = hatched(false, &json!({"pattern": "EXPLODE5541", "patternText": CUSTOM, "scale": 2}));
+    let (h, own) = hatch(s.doc().unwrap());
+    grip_mirror(&mut s, h);
+    assert_ne!(hatch(s.doc().unwrap()).1.pattern_lines, own.pattern_lines);
+    assert_same_lines(&new_hatch_lines(&mut s), &own.pattern_lines, "mirrored");
+    grip_mirror(&mut s, h);
+    assert_same_lines(&hatch(s.doc().unwrap()).1.pattern_lines, &own.pattern_lines, "mirrored back");
+    assert!(s.doc().unwrap().entity(h).unwrap().common.xdata.is_empty(), "it defines the pattern again");
+}
+
+/// An exploded mirrored hatch that grip MIRROR reflects back has the pattern's lines, so the next
+/// mirrored reference changes them once more.
+#[test]
+fn a_grip_mirror_between_two_mirrored_references_keeps_the_mark_right() {
+    let (mut s, reference, own) = custom_reference([-1.0, 1.0]);
+    s.execute("explode", &json!({"handles": [reference]})).unwrap();
+    let h = hatch(s.doc().unwrap()).0;
+    grip_mirror(&mut s, h);
+    assert_same_lines(&hatch(s.doc().unwrap()).1.pattern_lines, &own, "mirrored back");
+    assert!(s.doc().unwrap().entity(h).unwrap().common.xdata.is_empty(), "it defines the pattern again");
+    s.execute("block", &json!({"name": "C", "base": [0, 0], "handles": [h.hex()], "keep": "delete"})).unwrap();
+    let outer = s.execute("insert", &json!({"name": "C", "at": [0, 0], "scale": [1, -1]})).unwrap()["handle"].clone();
+    s.execute("explode", &json!({"handles": [outer]})).unwrap();
+    assert_same_lines(&new_hatch_lines(&mut s), &own, "exploded again");
+}
+
+/// An associative array of the object `h`, mirrored.
+fn mirrored_array(s: &mut Session, h: &Value) -> Value {
+    let a = s.execute("arrayrect", &json!({"handles": [h], "cols": 2, "rows": 1, "colSpacing": 40, "base": [0, 0]})).unwrap()["handle"].clone();
+    s.execute("mirror", &json!({"handles": [a], "p1": [0, 0], "p2": [0, 1], "erase": true})).unwrap();
+    a
+}
+
+/// ARRAYEDIT Source shows the objects of a mirrored array mirrored, and ARRAYCLOSE takes them back.
+#[test]
+fn a_new_hatch_does_not_take_the_lines_of_a_mirrored_array_source() {
+    let mut s = hatched(false, &json!({"pattern": "EXPLODE5541", "patternText": CUSTOM, "scale": 2}));
+    let (h, own) = hatch(s.doc().unwrap());
+    let a = mirrored_array(&mut s, &json!(h.hex()));
+    s.execute("arrayedit", &json!({"handle": a, "source": {}})).unwrap();
+    assert_ne!(hatch(s.doc().unwrap()).1.pattern_lines, own.pattern_lines);
+    assert_same_lines(&new_hatch_lines(&mut s), &own.pattern_lines, "during the edit");
+    s.execute("arrayclose", &json!({})).unwrap();
+    assert_same_lines(&new_hatch_lines(&mut s), &own.pattern_lines, "after ARRAYCLOSE");
+    s.execute("explode", &json!({"handles": [a]})).unwrap();
+    assert_same_lines(&new_hatch_lines(&mut s), &own.pattern_lines, "exploded");
+}
+
+#[test]
+fn a_new_hatch_does_not_take_the_lines_of_a_mirrored_array_replacement() {
+    let mut s = hatched(false, &json!({"pattern": "EXPLODE5541", "patternText": CUSTOM, "scale": 2}));
+    let (h, own) = hatch(s.doc().unwrap());
+    let line = s.execute("line", &json!({"points": [[0, 0], [5, 0]]})).unwrap()["handles"][0].clone();
+    let a = mirrored_array(&mut s, &line);
+    s.execute("arrayedit", &json!({"handle": a, "replace": {"handles": [h.hex()], "items": [[1, 0, 0]]}})).unwrap();
+    if s.doc().unwrap().entity(h).is_some() {
+        s.execute("erase", &json!({"handles": [h.hex()]})).unwrap();
+    }
+    assert_same_lines(&new_hatch_lines(&mut s), &own.pattern_lines, "a replaced item");
+}
