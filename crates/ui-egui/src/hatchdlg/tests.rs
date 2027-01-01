@@ -89,6 +89,119 @@ fn hatch_pick_opens_edit_mode_or_nothing() {
     assert_eq!((app.ui.dialog.clone(), app.hatch_dlg.clone()), (None, None));
 }
 
+/// An app with a hatch made by `cmd` in one rectangle, and a second rectangle to fill.
+fn app_with_source(cmd: &str, mut params: serde_json::Value) -> (CadApp, Handle, Handle) {
+    let (mut app, _) = app_with_rect();
+    params["points"] = json!([[5, 5]]);
+    let source = app.session.execute(cmd, &params).unwrap();
+    let target = app.session.execute("rectang", &json!({ "p1": [20, 0], "p2": [30, 10] })).unwrap();
+    let handle = |v: &serde_json::Value| Handle::parse_hex(v["handle"].as_str().unwrap()).unwrap();
+    (app, handle(&source), handle(&target))
+}
+
+#[test]
+fn inherit_properties_fills_like_the_picked_hatch() {
+    let cases = [
+        ("hatch", json!({ "pattern": "ANSI37", "scale": 2.5, "angle": 30, "style": "outer", "origin": [1, 2] })),
+        ("hatch", json!({ "pattern": "SOLID" })),
+        ("gradient", json!({ "name": "INVSPHERICAL", "color1": "Red", "color2": "Green", "angle": 45, "centered": false })),
+    ];
+    for (cmd, params) in cases {
+        let (mut app, source, target) = app_with_source(cmd, params);
+        // Opened on the other tab, with a custom pattern drafted and an origin of its own.
+        open_create(&mut app, cmd == "hatch");
+        let st = app.hatch_dlg.as_mut().unwrap();
+        st.custom = Some(CustomPattern::default());
+        st.handles.push(target);
+        (st.fill.specified, st.fill.origin) = (true, Some([21.0, 3.0]));
+        start_inherit(&mut app);
+        assert_eq!(app.ui.dialog, None, "hidden while picking");
+        app.session.input(cadcraft_engine::Input::Pick(vec![source])).unwrap();
+        resume(&mut app);
+        assert_eq!(app.ui.dialog.as_deref(), Some("hatch"));
+        let st = app.hatch_dlg.as_ref().unwrap();
+        assert!(st.edit.is_empty() && st.error.is_none(), "still a new hatch: {st:?}");
+        assert_eq!(st.handles, vec![target], "the boundary stays");
+        assert!(ok(&mut app));
+
+        let d = app.session.doc().unwrap();
+        let made = d.model.iter().find(|e| e.handle != source && matches!(e.kind, EntityKind::Hatch(_))).unwrap().handle;
+        let (a, b) = (hatch_at(d, source).unwrap(), hatch_at(d, made).unwrap());
+        assert_eq!((&a.pattern, a.solid, a.scale, a.style), (&b.pattern, b.solid, b.scale, b.style));
+        assert!((a.angle - b.angle).abs() < 1e-9, "{} {}", a.angle, b.angle);
+        assert_eq!(b.origin, Vec2::new(21.0, 3.0), "the dialog's own origin");
+        let look = |h: &Hatch| h.gradient.as_ref().map(|g| (g.name.clone(), g.color1, g.color2, g.centered));
+        assert_eq!(look(a), look(b));
+        if let (Some(a), Some(b)) = (&a.gradient, &b.gradient) {
+            assert!((a.angle - b.angle).abs() < 1e-9, "{} {}", a.angle, b.angle);
+        }
+    }
+}
+
+#[test]
+fn inherit_properties_changes_an_edited_hatch() {
+    let (mut app, source, target) = app_with_source("hatch", json!({ "pattern": "ANSI37", "scale": 2.5 }));
+    let edited = app.session.execute("gradient", &json!({ "handles": [target.hex()] })).unwrap();
+    let edited = Handle::parse_hex(edited["handle"].as_str().unwrap()).unwrap();
+    app.session.set_selection(vec![edited]);
+    open_edit(&mut app);
+    start_inherit(&mut app);
+    app.session.input(cadcraft_engine::Input::Pick(vec![source])).unwrap();
+    resume(&mut app);
+    assert_eq!(app.hatch_dlg.as_ref().unwrap().edit, vec![edited], "the picked hatch is not the one edited");
+    assert!(ok(&mut app));
+    let h = hatch_at(app.session.doc().unwrap(), edited).unwrap();
+    assert_eq!((h.pattern.as_str(), h.scale, h.gradient.is_none()), ("ANSI37", 2.5, true));
+}
+
+#[test]
+fn a_cancelled_inherit_pick_brings_the_dialog_back_unchanged() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    let (mut app, _, target) = app_with_source("hatch", json!({ "pattern": "ANSI37", "scale": 2.5 }));
+    open_create(&mut app, false);
+    app.hatch_dlg.as_mut().unwrap().handles.push(target);
+    let mut h = Harness::builder()
+        .with_context_setup(crate::framework::install_headless)
+        .with_size(egui::vec2(900., 700.))
+        .with_accessibility_check(false)
+        .build_ui_state(|ui, app: &mut CadApp| crate::dialogs::show(app, ui.ctx()), app);
+    h.run_steps(3);
+    let before = h.state().hatch_dlg.clone();
+    // Escape, then Enter with nothing picked.
+    for escape in [true, false] {
+        h.get_by_label("Inherit Properties").click();
+        h.run_steps(3);
+        let app = h.state_mut();
+        assert_eq!(app.ui.dialog, None, "hidden while picking");
+        assert!(app.session.prompt_text().contains("Select hatch object"), "{}", app.session.prompt_text());
+        if escape {
+            app.session.cancel();
+        } else {
+            app.session.input(cadcraft_engine::Input::Enter).unwrap();
+        }
+        resume(app);
+        assert_eq!(app.ui.dialog.as_deref(), Some("hatch"));
+        assert_eq!(app.hatch_dlg, before);
+        h.run_steps(3);
+    }
+}
+
+/// HATCH can't make a user-defined pattern by name: the dialog says so at once, not at OK.
+#[test]
+fn a_user_defined_pattern_is_not_inherited() {
+    let (mut app, _) = app_with_rect();
+    app.session.cmdline("(command \"_.hatch\" \"_u\" 45 100 \"_y\" \"_l\" \"\")").unwrap();
+    let source = app.session.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Hatch(_))).unwrap().handle;
+    open_create(&mut app, false);
+    let before = app.hatch_dlg.as_ref().unwrap().fill.clone();
+    start_inherit(&mut app);
+    app.session.input(cadcraft_engine::Input::Pick(vec![source])).unwrap();
+    resume(&mut app);
+    let st = app.hatch_dlg.as_ref().unwrap();
+    assert_eq!(st.fill, before);
+    assert!(st.error.as_deref().is_some_and(|e| e.contains("_USER")), "{:?}", st.error);
+}
+
 #[test]
 fn create_state_reads_the_header_and_survives_bad_values() {
     let (mut s, _) = session_with_rect();
