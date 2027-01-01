@@ -24,6 +24,7 @@ mod hover_details;
 mod list;
 mod pick;
 mod press;
+mod scroll;
 mod viewport;
 mod widgets;
 
@@ -38,12 +39,13 @@ pub(crate) use draw::{Look, draw_highlight, draw_list};
 use dyn_boxes::dynamic_input;
 pub(crate) use dyn_boxes::length_units;
 use grid::draw_grid;
-use grips::{click_grip, draw_selection_grips, grip_at, grip_menu, grip_options};
-pub(crate) use hover_details::path_len;
+use grips::{click_grip, draw_selection_grips, grip_at, grip_menu, grip_options, grip_to_measure};
+pub(crate) use hover_details::{REST_SLOP, path_len};
 use list::{AnnoOthers, OnlyList, PrimIndex, draw_anno_others, ensure_list, rebuilt_preview, weights};
 #[cfg(test)]
 use list::{preview_options, prims_of};
 use pick::{array_at, edit_text_at, hatch_at, image_at, wheel_zoom_points};
+pub(crate) use scroll::note_scroll;
 #[cfg(test)]
 use viewport::viewport_highlight_tolerance;
 use viewport::{HoverPart, VpContent, VpHighlight, draw_vp_content, ensure_vp_content};
@@ -192,14 +194,15 @@ pub struct CanvasState {
     /// drawn (object snaps, tracking and ortho move the rubber band, not the crosshair).
     pub grid: Option<Vec2>,
     pan_last: Option<Pos2>,
-    /// True when the latest scroll came from a trackpad (or other precise-scrolling device):
-    /// scrolling then pans and pinch zooms. A notched mouse wheel clears it so the wheel zooms.
-    scroll_pans: bool,
+    /// What this frame's scroll does, and what it takes over from the frames before.
+    scroll: scroll::Scroll,
     /// Hot grips (object, grip index): the ones Shift+clicked while idle, then the ones the
     /// running GRIP edit works on (the engine's grip modes take them from there).
     pub hot_grips: Vec<(Handle, usize)>,
     /// Grip dimensional input: the value fields of the grip being stretched.
     pub grip_dyn: crate::grip_dyn::GripDyn,
+    /// The lengths shown while the idle cursor rests on a grip.
+    pub(crate) grip_hover: crate::grip_dyn::GripHover,
     /// A GRIP edit was running last frame (its grips go cold when it ends).
     grip_editing: bool,
     /// The grip whose menu (Stretch, Add Vertex, Lengthen…) a right-click opened.
@@ -256,6 +259,11 @@ pub struct CanvasState {
     /// and is placing: a quick right-click at its insertion point cancels it
     /// ([`right_click_cancels_placing`]).
     pub palette_insert: Option<u64>,
+    /// The same number for the INSERT that Insert ▸ Drawing File... started: repeating it asks for
+    /// a file again.
+    pub drawing_insert: Option<u64>,
+    /// The picked drawing file being placed: what became of it is told when its command ends.
+    pub placing: Option<crate::placed::Placing>,
     /// Tab was pressed over a snap marker: show the next candidate ([`SnapCycle`]).
     pub snap_tab: bool,
     pub snap_cycle: Option<SnapCycle>,
@@ -305,6 +313,11 @@ impl CanvasState {
     /// until the cursor has rested on the object and the card is worked out.
     pub fn hover_details(&self) -> Option<(&str, &[(String, String)])> {
         self.hover_details.as_ref().filter(|t| t.described).map(|t| (t.title.as_str(), t.rows.as_slice()))
+    }
+
+    /// The lengths shown beside the grip the cursor rests on: each as written, and its box.
+    pub fn grip_hover_lengths(&self) -> &[(String, Rect)] {
+        &self.grip_hover.shown
     }
 
     /// Open the selection cycling list over `items` at `at`, as a click over them does.
@@ -410,7 +423,6 @@ pub struct SnapCycle {
 #[derive(Clone, Copy)]
 struct PointerInput {
     hover_pos: Option<Pos2>,
-    scroll: egui::Vec2,
     mods: egui::Modifiers,
     middle_down: bool,
     pressed_primary: bool,
@@ -437,13 +449,6 @@ fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) ->
     }
     app.session.ctrl_down = p.mods.ctrl;
     app.session.shift_down = p.mods.shift;
-    ui.input(|i| {
-        for event in &i.raw.events {
-            if let egui::Event::MouseWheel { unit, .. } = event {
-                app.canvas.scroll_pans = cfg!(target_os = "macos") && *unit == egui::MouseWheelUnit::Point;
-            }
-        }
-    });
     handle_scroll_zoom(app, ui, nav, inside);
     handle_button_navigation(app, nav, inside);
     // Shift+left over the drawing area is a zoom modifier, with or without a command running: a
@@ -509,30 +514,29 @@ fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) ->
 
 fn handle_scroll_zoom(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>, inside: bool) {
     let p = nav.pointer;
+    let opts = ui.ctx().options(|o| o.input_options);
+    let (pan, scrolled) = app.canvas.scroll.take();
+    let mut panned = Vec2::default();
     if inside
-        && app.canvas.scroll_pans
-        && p.scroll != egui::Vec2::ZERO
+        && pan != egui::Vec2::ZERO
         && let Ok(st) = app.session.state_mut()
     {
+        panned = nav.xf.screen_delta_to_world(pan);
         let view = st.view();
-        st.set_view_quiet(cadcraft_engine::View {
-            center: view.center - nav.xf.screen_delta_to_world(p.scroll),
-            height: view.height,
-            twist: view.twist,
-        });
+        st.set_view_quiet(cadcraft_engine::View { center: view.center - panned, height: view.height, twist: view.twist });
     }
-    let opts = ui.ctx().options(|o| o.input_options);
-    let wheel = ui.input(|i| wheel_zoom_points(&i.raw.events, &opts, nav.rect.height()));
+    // The point under the pointer once the view has panned: a zoom in the same frame holds it there.
+    let under = p.hover_pos.map(|at| nav.xf.to_world(at) - panned);
+    let wheel = wheel_zoom_points(&scrolled, &opts, nav.rect.height());
     if inside
-        && !app.canvas.scroll_pans
         && wheel != 0.0
-        && let Some(at) = p.hover_pos
+        && let Some(about) = under
     {
         let factor = app.session.wheel_zoom_factor(f64::from(wheel));
-        let about = nav.xf.to_world(at);
         let _ = app.session.zoom_about(factor, about);
         app.canvas.zoomed_at = Some(ui.input(|i| i.time));
     }
+    // A pinch, or a ⌘ or Ctrl scroll: egui decides how long the key holds after it is let go.
     let pinch = ui.input(|i| crate::animation::zoom_delta(i, &opts, app.shows_animations()));
     let fingers = ui.input(egui::InputState::multi_touch);
     // Fingers the virtual mouse has are no pinch here: theirs is [`handle_touch_navigation`]'s, and
@@ -540,9 +544,9 @@ fn handle_scroll_zoom(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>,
     if inside
         && (fingers.is_none() || !app.touch.touching())
         && (pinch - 1.0).abs() > 1e-4
-        && let Some(at) = fingers.map(|t| t.center_pos).filter(|at| nav.rect.contains(*at)).or(p.hover_pos)
+        && let Some(about) = fingers.map(|t| t.center_pos).filter(|at| nav.rect.contains(*at)).map(|at| nav.xf.to_world(at) - panned).or(under)
     {
-        let _ = app.session.zoom_about(f64::from(pinch), nav.xf.to_world(at));
+        let _ = app.session.zoom_about(f64::from(pinch), about);
         app.canvas.zoomed_at = Some(ui.input(|i| i.time));
     }
     handle_touch_navigation(app, nav, fingers);
@@ -884,13 +888,22 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
             }
             let now = ui.input(|i| i.time);
             let world = app.canvas.xf.map(|xf| xf.to_world(hp));
-            hover_details::update(app, now, hp, world);
-            hover_details::draw(app, ui, painter, hp, now);
+            // On a grip with lengths that can show, they take the place of the details card.
+            let surface = AidSurface { model: t.canvas, paper: paper_for_aids };
+            let under = grip_to_measure(app, ui, &xf, hp);
+            if crate::grip_dyn::hover(app, ui, painter, surface, under) {
+                hover_details::clear(app);
+            } else {
+                hover_details::update(app, now, hp, world);
+                hover_details::draw(app, ui, painter, hp, now);
+            }
         } else {
             hover_details::clear(app);
+            app.canvas.grip_hover = Default::default();
         }
     } else {
         hover_details::clear(app);
+        app.canvas.grip_hover = Default::default();
     }
     if inside
         && app.session.settings.dynmode
@@ -1421,11 +1434,12 @@ pub(crate) fn keep_press_on(app: &mut CadApp, shown: Option<(u64, cadcraft_doc::
 }
 
 /// `resp`, of a widget of the drawing area, without the click or drag a touch made on the drawing or
-/// space that was on screen before a command of this same frame changed it.
+/// space that was on screen before a command of this same frame changed it. It is disabled for that
+/// frame, as a context menu also asks egui itself whether its enabled opener was clicked.
 pub(crate) fn of_this_drawing(app: &CadApp, mut resp: egui::Response) -> egui::Response {
     use egui::response::Flags;
     if app.canvas.touch_elsewhere {
-        resp.flags.remove(Flags::CLICKED | Flags::LONG_TOUCHED | Flags::DRAG_STARTED | Flags::DRAGGED | Flags::DRAG_STOPPED);
+        resp.flags.remove(Flags::ENABLED | Flags::CLICKED | Flags::LONG_TOUCHED | Flags::DRAG_STARTED | Flags::DRAGGED | Flags::DRAG_STOPPED);
     }
     resp
 }
@@ -1450,7 +1464,7 @@ pub(crate) fn touch_target(app: &CadApp, ctx: &egui::Context, p: Pos2) -> crate:
     });
     if top.is_some() && top != app.canvas.widget {
         Target::Foreground
-    } else if egui::Popup::is_any_open(ctx) || canvas_menu_open(app) {
+    } else if crate::framework::popup_open(ctx) || canvas_menu_open(app) {
         Target::Dismiss
     } else {
         Target::Canvas
@@ -1487,8 +1501,9 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     app.canvas.widget = Some(resp.id);
     if app.touch.pressing() {
         // The button held at the crosshair is a drag about to start, not egui's long touch (which
-        // counts as a right-click).
-        resp.flags.remove(egui::response::Flags::LONG_TOUCHED);
+        // counts as a right-click). Disabled, as a context menu also asks egui itself whether its
+        // enabled opener was right-clicked.
+        resp.flags.remove(egui::response::Flags::LONG_TOUCHED | egui::response::Flags::ENABLED);
     }
     settle_before_click(app, ui, full);
     let painter = ui.painter_at(rect);
@@ -1509,7 +1524,6 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     // ---------- input ----------
     let pointer = ui.input(|i| PointerInput {
         hover_pos: i.pointer.hover_pos(),
-        scroll: i.smooth_scroll_delta,
         mods: i.modifiers,
         middle_down: i.pointer.middle_down(),
         pressed_primary: !elsewhere && i.pointer.primary_clicked(),
@@ -1650,12 +1664,14 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         app.canvas.snap_menu = mods.shift || mods.ctrl;
     }
     let middle_clicked = inside && !app.session.settings.mbuttonpan && ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Middle));
-    crate::context_menu::middle_snap_menu(app, ui, middle_clicked);
+    crate::context_menu::middle_snap_menu(app, ui, &resp, middle_clicked);
     // Right-click on a grip with options (polyline vertex, line end…) opens the grip menu.
+    let mut grip_menu_opened = false;
     if inside && pressed_secondary && idle && !app.canvas.snap_menu {
         app.canvas.grip_menu = grip_at(app, &xf, hover_pos).filter(|g| !grip_options(app, *g).is_empty());
+        grip_menu_opened = app.canvas.grip_menu.is_some();
     }
-    let enter = crate::context_menu::in_command(app, ui, inside, pressed_secondary);
+    let enter = crate::context_menu::in_command(app, ui, &resp, inside, pressed_secondary);
     if enter {
         if right_click_cancels_placing(app) {
             crate::cmdline::escape(app);
@@ -1666,9 +1682,9 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     }
     crate::dyngrips::menu(app, ui.ctx(), &xf);
     if idle && !app.canvas.snap_menu && app.canvas.grip_menu.is_some() {
-        grip_menu(app, &resp);
+        grip_menu(app, ui, &resp, grip_menu_opened);
     } else if (idle && !enter) || app.canvas.snap_menu {
-        crate::context_menu::show(app, &resp);
+        crate::context_menu::show(app, ui, &resp);
     }
 
     update_hover(app, ui, inside, hover_pos, raw_world, scale);

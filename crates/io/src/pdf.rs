@@ -34,7 +34,7 @@ use kr::paint::{Fill, FillRule, LineCap, LineJoin, Stroke};
 use kr::surface::Surface;
 use kr::text::{GlyphId, KrillaGlyph};
 
-use crate::{IoError, Result};
+use crate::{IoError, PlotLoss, Result};
 
 mod fonts;
 mod outline;
@@ -289,9 +289,9 @@ pub fn plot(d: &Drawing, space: &Space, opts: &Value) -> Result<Vec<u8>> {
     plot_noted(d, space, opts).map(|(bytes, _)| bytes)
 }
 
-/// [`plot`], also returning the dashed runs its pages drew continuous because of a dash limit
-/// ([`cadcraft_render::DisplayList::undashed`]).
-pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
+/// [`plot`], also returning what its pages left out because of a render limit or drew continuous
+/// because of a dash limit (a [`crate::PlotLoss`]).
+pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, PlotLoss)> {
     validate_plot_offset_json(opts)?;
     // `layouts: [name | "Model"] | "all"` plots those sheets into one file, one page each,
     // instead of `space`; "all" = Model if it has objects, then the layouts in tab order.
@@ -430,9 +430,9 @@ pub fn pdf(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<Vec<u8>> {
     pdf_sheets(d, std::slice::from_ref(space), o)
 }
 
-/// [`pdf`], also returning the dashed runs it drew continuous because of a dash limit
-/// ([`cadcraft_render::DisplayList::undashed`]).
-pub fn pdf_noted(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<(Vec<u8>, usize)> {
+/// [`pdf`], also returning what it left out because of a render limit or drew continuous because
+/// of a dash limit (a [`crate::PlotLoss`]).
+pub fn pdf_noted(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<(Vec<u8>, PlotLoss)> {
     pdf_items_noted(d, &sheet_items(std::slice::from_ref(space), o), o)
 }
 
@@ -462,9 +462,9 @@ pub fn pdf_items(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions) -> 
     pdf_items_noted(d, items, o).map(|(bytes, _)| bytes)
 }
 
-/// [`pdf_items`], also returning the dashed runs its pages drew continuous because of a dash
-/// limit ([`cadcraft_render::DisplayList::undashed`]).
-pub fn pdf_items_noted(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions) -> Result<(Vec<u8>, usize)> {
+/// [`pdf_items`], also returning what its pages left out because of a render limit or drew
+/// continuous because of a dash limit (a [`crate::PlotLoss`]).
+pub fn pdf_items_noted(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions) -> Result<(Vec<u8>, PlotLoss)> {
     if items.iter().any(|(_, io)| io.offset.is_some_and(|offset| !valid_plot_offset(offset))) {
         return Err(IoError::Format("plot offset must contain two finite values within ±100000 mm".into()));
     }
@@ -520,9 +520,13 @@ impl Failure {
 }
 
 /// Write the file, one sheet at a time: each sheet's display list is built, written as its page
-/// and dropped before the next. Also the dashed runs the pages drew continuous because of a dash
-/// limit ([`cadcraft_render::DisplayList::undashed`]).
-fn write_pdf(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions, text_as_geometry: bool) -> std::result::Result<(Vec<u8>, usize), Failure> {
+/// and dropped before the next. Also what the pages left out or drew continuous (a [`crate::PlotLoss`]).
+fn write_pdf(
+    d: &Drawing,
+    items: &[(Space, PdfOptions)],
+    o: &PdfOptions,
+    text_as_geometry: bool,
+) -> std::result::Result<(Vec<u8>, PlotLoss), Failure> {
     write::guard(|| {
         // Layers that are off plot on PDF layers that start hidden: draw them from a copy with
         // them on.
@@ -558,7 +562,7 @@ fn write_pdf(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions, text_as
         // Link annotations of the whole file: each page keeps its own copy of the targets, so the
         // pages times the links must not multiply without a bound.
         let mut annotations_left = MAX_FILE_ANNOTATIONS;
-        let mut undashed = 0usize;
+        let mut loss = PlotLoss::default();
         for (s, po) in items {
             let mut page = sheet(drawn, s, po)?;
             // Why: a page with PDF layers off (`po.layers`) in a file that draws its off layers
@@ -626,12 +630,12 @@ fn write_pdf(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions, text_as
                 annotations_left -= page.links.len();
             }
             write_page(doc, &page, &groups, &mut fonts, &mut images, o.portrait_media)?;
-            undashed = undashed.saturating_add(page.list.undashed);
+            loss = loss.plus(PlotLoss::of(&page.list));
         }
         if items.len() == 1 && !groups.ids.is_empty() {
             writer.document_mut().set_optional_content_page_mode(true);
         }
-        Ok((writer.finish()?, undashed))
+        Ok((writer.finish()?, loss))
     })
 }
 
@@ -1476,7 +1480,7 @@ fn krilla_failure(e: KrillaError) -> Failure {
 }
 
 /// The widest lineweight (mm) anything in `d` or `table` can plot with, bounded by the
-/// lineweight representation ([`MAX_PEN_LINEWEIGHT_MM`]). Entities, layers, the lineweights
+/// lineweight representation ([`MAX_PEN_LINEWEIGHT_MM`]). Entities, attributes, layers, the lineweights
 /// layout viewports set for layers, styles and `LWDEFAULT` are all scanned, so the view margin follows the drawing's own lineweights rather
 /// than one fixed width; pen-style fills use this full width even though PDF strokes are clamped
 /// separately by [`stroke_width_pt`] at [`MAX_STROKE_PT`].
@@ -1509,6 +1513,14 @@ fn max_plotted_lineweight_mm(d: &Drawing, lineweights: bool, table: Option<&cadc
         for e in store.iter() {
             if let cadcraft_doc::Lineweight::Mm100(v) = e.common.lineweight {
                 *max = max.max(f64::from(v) / 100.0);
+            }
+            // An attribute can have a lineweight of its own.
+            if let cadcraft_doc::EntityKind::Insert(ins) = &e.kind {
+                for a in &ins.attribs {
+                    if let Some(cadcraft_doc::Lineweight::Mm100(v)) = a.props.lineweight {
+                        *max = max.max(f64::from(v) / 100.0);
+                    }
+                }
             }
         }
     };
@@ -2392,6 +2404,34 @@ mod saved_setup_tests {
         assert!((max_plotted_lineweight_mm(&d, true, None) - 5.0).abs() < 1e-12);
         d.layers[0].lineweight = Lineweight::Mm100(10000);
         assert!((max_plotted_lineweight_mm(&d, true, None) - 100.0).abs() < 1e-12);
+    }
+
+    /// An attribute's own lineweight counts, on a reference in a block too.
+    #[test]
+    fn the_widest_plotted_lineweight_counts_attributes() {
+        let mut d = Drawing::new_metric();
+        let attribute = serde_json::json!({
+            "tag": "A",
+            "text": { "insert": [0.0, 0.0, 0.0], "height": 1.0, "value": "A" },
+        });
+        let mut attribute: cadcraft_doc::Attrib = serde_json::from_value(attribute).unwrap();
+        attribute.props.lineweight = Some(Lineweight::Mm100(211));
+        let reference = cadcraft_doc::Insert {
+            block: "B".into(),
+            insert: Vec3::ZERO,
+            scale: Vec3::new(1.0, 1.0, 1.0),
+            rotation: 0.0,
+            attribs: vec![attribute],
+            cols: 1,
+            rows: 1,
+            col_spacing: 0.0,
+            row_spacing: 0.0,
+            clip: None,
+        };
+        let mut blk = cadcraft_doc::Block::new("OUTER");
+        blk.entities.push(cadcraft_doc::Entity::new(cadcraft_doc::Handle(1), EntityKind::Insert(reference)));
+        d.blocks.insert("OUTER".into(), std::sync::Arc::new(blk));
+        assert!((max_plotted_lineweight_mm(&d, true, None) - 2.11).abs() < 1e-12);
     }
 
     /// A layer lineweight a layout viewport overrides widens the hatch-generation margin too: the

@@ -146,7 +146,6 @@ impl Source {
         let mut src = template_of(&src, names)?;
         let host = s.state()?.path.clone();
         let elsewhere = self.fix_paths(&mut src, host.as_deref());
-        let fields = take_attdef_fields(&mut src);
 
         let mut d = s.doc()?.clone();
         let had = |it: &mut dyn Iterator<Item = &String>| it.map(|n| n.to_ascii_lowercase()).collect::<BTreeSet<String>>();
@@ -158,6 +157,8 @@ impl Source {
         let need = |n: &str| shown.contains(n) || !folded.contains(&n.to_ascii_uppercase());
         let renames = Renames::new(block_renames_of(&d, &src, &[], None, None, need));
         keep_xref_layers(&mut src, &self.drawing, &renames);
+        // After the renames, which the kept data this returns has to follow.
+        let fields = take_attdef_fields(&mut src);
         merge_tables(&mut d, &src);
         rename_style_arrows(&mut d, &own_dim_styles, &renames);
         let copied = copy_blocks(&mut d, &src, &renames, None);
@@ -190,7 +191,7 @@ impl Source {
         }
         relink_blocks(&mut d, &src, &copied, &links);
         roomtag::relink(&mut d, &placed.iter().map(|(from, to)| (*from, *to)).collect::<Vec<_>>());
-        copy_groups(&mut d, &self.drawing, &placed);
+        let groups_left_out = copy_groups(&mut d, &self.drawing, &placed);
         let constraints = copy_constraints(&mut d, &src, &placed);
         let copies: Vec<(Handle, Handle)> = links.iter().map(|(from, to)| (*from, *to)).collect();
         modify::keep_read_records(&mut d, modify::read_records(&src.foreign, &copies));
@@ -208,6 +209,7 @@ impl Source {
         }
         notes.extend(elsewhere.into_iter().filter(|(path, _)| came.contains(path.as_str())).map(|(_, note)| note));
         notes.extend(renames.case_notes(&d));
+        notes.extend(groups::left_out_note(groups_left_out));
         if constraints > 0 {
             notes.push(format!("Dimensional constraints left out: {constraints}."));
         }
@@ -304,6 +306,8 @@ fn keep_xref_layers(src: &mut Drawing, file: &Drawing, renames: &Renames) {
             *n = to;
         }
     };
+    // XDATA names those layers too.
+    src.rename_xdata_layers(|n| here(n));
     for l in &mut src.layers {
         rename(&mut l.name);
         rename(&mut l.linetype);
@@ -427,6 +431,7 @@ fn copy_layout(d: &mut Drawing, src: &Drawing, l: &Layout, name: &str, renames: 
         flags: l.flags,
         block_name: None,
     });
+    super::forget_record_under_new_layout(d, name);
 }
 
 /// The page setup of a layout of `src` for `d`, which gets the plot style table it names if that
@@ -565,14 +570,20 @@ fn relink_tags(tags: &mut [RawTag], links: &BTreeMap<Handle, Handle>) {
 }
 
 /// The groups of `file` all of whose objects were copied. One whose name is taken becomes unnamed.
-fn copy_groups(d: &mut Drawing, file: &Drawing, placed: &BTreeMap<Handle, Handle>) {
+/// Returns how many the drawing's group limit left out.
+fn copy_groups(d: &mut Drawing, file: &Drawing, placed: &BTreeMap<Handle, Handle>) -> usize {
+    let mut left_out = 0;
     let mut used: BTreeSet<String> = d.groups.iter().map(|g| g.name.to_ascii_uppercase()).collect();
     let mut unnamed = 0usize;
     for g in &file.groups {
         // A file can list objects that are gone.
         let there = g.members.iter().filter(|h| file.entity(**h).is_some());
         let Some(members) = there.map(|h| placed.get(h).copied()).collect::<Option<Vec<_>>>() else { continue };
-        if members.is_empty() || d.groups.len() >= groups::MAX_GROUPS {
+        if members.is_empty() {
+            continue;
+        }
+        if d.groups.len() >= groups::MAX_GROUPS {
+            left_out += 1;
             continue;
         }
         let mut name = g.name.clone();
@@ -586,6 +597,7 @@ fn copy_groups(d: &mut Drawing, file: &Drawing, placed: &BTreeMap<Handle, Handle
         used.insert(name.to_ascii_uppercase());
         d.groups.push(Group { name, members, ..g.clone() });
     }
+    left_out
 }
 
 /// The geometric constraints among the copied objects. Dimensional ones are left out, as their
@@ -652,7 +664,12 @@ fn copy_fields(d: &mut Drawing, src: &Foreign, links: &BTreeMap<Handle, Handle>)
         }
         if let Some(tree) = field_tree(&index, src.entities.get(from).and_then(|x| x.xdict)) {
             let xdict = take(d, &tree, *to);
-            Arc::make_mut(&mut d.foreign).entities.entry(*to).or_default().xdict = xdict;
+            let foreign = Arc::make_mut(&mut d.foreign);
+            foreign.entities.entry(*to).or_default().xdict = xdict;
+            // A table's fields are in its content object, which is compared with the table on save.
+            if let Some(table) = src.tables.get(from) {
+                foreign.tables.insert(*to, table.clone());
+            }
         }
     }
     // An attribute is known by its reference's handle, its tag and its place.

@@ -290,7 +290,7 @@ impl Sheet {
         let u = if unit_mm.is_finite() && unit_mm > 0.0 { unit_mm } else { 1.0 };
         let size = Vec2::new(w / u, h / u);
         let m = |i: usize| page.margins_mm.get(i).copied().filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(0.0) / u;
-        // Margins: left, bottom, right, top (DXF group codes 40..43).
+        // Margins: left, bottom, right, top of the sheet as it lies (DXF groups 40..43 turned by 73).
         let (l, b, r, t) = (m(0), m(1), m(2), m(3));
         let printable = if l + r < size.x && b + t < size.y {
             Bounds2::new(Vec2::new(l, b), Vec2::new(size.x - r, size.y - t))

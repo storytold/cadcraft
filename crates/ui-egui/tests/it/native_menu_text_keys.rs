@@ -97,6 +97,6 @@ fn close_closes_the_window_in_front_first() {
     h.get_by_label("New...").click();
     h.run_steps(3);
     menu(&mut h, "close");
-    assert!(h.query_by_label("New plot style table").is_some());
+    assert!(h.query_by_role_and_label(Role::Dialog, "New plot style table").is_some());
     assert!(h.state().ui.dialog.is_some());
 }

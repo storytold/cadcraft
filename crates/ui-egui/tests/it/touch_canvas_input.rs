@@ -91,7 +91,7 @@ impl Touches {
     }
 
     fn menu_open(&self) -> bool {
-        egui::Popup::is_any_open(&self.h.ctx)
+        egui::Popup::is_any_open(&self.h.ctx) || !craft::ui::runtime::overlay::open_popups(&self.h.ctx).is_empty()
     }
 
     fn view(&self) -> cadcraft_engine::View {
