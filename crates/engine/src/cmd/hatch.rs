@@ -1955,7 +1955,7 @@ impl HatchM {
         let made = add_hatches(s, &self.settings, groups)?;
         // Objects were selected but close no boundary: say so rather than end in silence.
         if !self.objects.is_empty() && made.is_empty() {
-            s.echo("No closed boundary objects selected.");
+            s.refuse("No closed boundary objects selected.");
         }
         Ok(Step::Done)
     }
@@ -2187,7 +2187,7 @@ impl Interactive for HatchM {
                         s.echo(format!("Analyzing the selected data... {} loop(s)", l.len()));
                         self.loops.push(l);
                     }
-                    Err(e) => s.echo(e.to_string()),
+                    Err(e) => s.refuse(e.to_string()),
                 }
                 Ok(Step::Continue)
             }
@@ -2197,18 +2197,18 @@ impl Interactive for HatchM {
                 let (taken, left_out) = match self.add_objects(s, &hs) {
                     Ok(counts) => counts,
                     Err(e) => {
-                        s.echo(e.to_string());
+                        s.refuse(e.to_string());
                         return Ok(Step::Continue);
                     }
                 };
                 if left_out > 0 {
                     s.echo(format!("At most {MAX_OPEN_CURVES} open curves trace boundaries together; {left_out} more are left out."));
                 }
-                s.echo(match (taken, self.object_loops.len()) {
-                    (0, _) => "No closed boundary objects selected.".to_string(),
-                    (n, 0) => format!("{n} found; they close no boundary yet"),
-                    (n, l) => format!("{n} found, {l} boundary loop(s)"),
-                });
+                match (taken, self.object_loops.len()) {
+                    (0, _) => s.refuse("No closed boundary objects selected."),
+                    (n, 0) => s.echo(format!("{n} found; they close no boundary yet")),
+                    (n, l) => s.echo(format!("{n} found, {l} boundary loop(s)")),
+                }
                 Ok(Step::Continue)
             }
             Input::Keyword(k) => {
@@ -2321,7 +2321,7 @@ impl Interactive for BoundaryM {
                             let what = if self.region { "region" } else { "polyline" };
                             s.echo(format!("BOUNDARY created {} {what}(s)", hs.len()));
                         }
-                        Err(e) => s.echo(e.to_string()),
+                        Err(e) => s.refuse(e.to_string()),
                     }
                     Ok(Step::Continue)
                 }
@@ -2331,7 +2331,7 @@ impl Interactive for BoundaryM {
                 }
                 Input::Enter => Ok(Step::Done),
                 Input::Text(_) => {
-                    s.echo("Point or option keyword required.");
+                    s.refuse("Point or option keyword required.");
                     Ok(Step::Continue)
                 }
                 _ => Ok(Step::Continue),

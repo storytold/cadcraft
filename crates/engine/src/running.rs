@@ -22,6 +22,8 @@ pub struct Running {
     /// Where the points kept by point modifiers (`M2P`, `TT`) lie. It counts only while one of them
     /// waits: dropped, it leaves the command as it was.
     pub mods_in: Option<PointsIn>,
+    /// The script line that started it, when [`Session::script_report`](crate::Session::script_report) runs.
+    pub line: Option<usize>,
 }
 
 /// The coordinates a point is in: the document, the drawing the Block Editor shows in it, and the

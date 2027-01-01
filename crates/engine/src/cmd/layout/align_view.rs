@@ -220,7 +220,7 @@ impl Interactive for AlignSpaceM {
         let space = target_layout(s, CMD, &Value::Null)?;
         let open = try_layout_viewports(s).unwrap_or_default();
         if open.is_empty() {
-            s.echo("There is no viewport to align in this layout.");
+            s.refuse("There is no viewport to align in this layout.");
             return Ok(Step::Done);
         }
         self.from = s.state()?.active_viewport().map(|(h, _)| h);
@@ -235,7 +235,7 @@ impl Interactive for AlignSpaceM {
         if let Some(h) = one
             && let Err(e) = self.enter(s, h)
         {
-            s.echo(e.to_string());
+            s.refuse(e.to_string());
             // With no other to choose, there is nothing to ask for.
             if open.len() == 1 {
                 return Ok(Step::Done);

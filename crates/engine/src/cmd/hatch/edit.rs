@@ -705,7 +705,7 @@ impl HatchEditM {
                     s.echo(format!("{n} object(s) created."));
                 }
             }
-            Err(e) => s.echo(e.to_string()),
+            Err(e) => s.refuse(e.to_string()),
         }
         Ok(Step::Done)
     }
@@ -754,7 +754,7 @@ impl Interactive for HatchEditM {
                     let d = s.doc()?;
                     self.hatches = hs.into_iter().filter(|h| matches!(d.entity(*h).map(|e| &e.kind), Some(EntityKind::Hatch(_)))).collect();
                     if self.hatches.is_empty() {
-                        s.echo("No hatch selected.");
+                        s.refuse("No hatch selected.");
                     }
                     Step::Continue
                 }
@@ -811,7 +811,7 @@ impl Interactive for HatchEditM {
                         Ok(traced) => traced,
                         Err(e) => {
                             self.added.truncate(before);
-                            s.echo(e.to_string());
+                            s.refuse(e.to_string());
                             return Ok(Step::Continue);
                         }
                     };
@@ -859,9 +859,11 @@ impl Interactive for HatchEditM {
                     return self.apply(s, json!({ "addBoundary": hs }));
                 }
                 let unused = self.added.iter().filter(|h| !used.contains(*h)).count();
-                s.echo(if self.added.is_empty() {
-                    "No closed boundary objects selected.".to_string()
-                } else if closed > 0 {
+                if self.added.is_empty() {
+                    s.refuse("No closed boundary objects selected.");
+                    return Ok(Step::Continue);
+                }
+                s.echo(if closed > 0 {
                     // Some loops close, but objects beside them close none: Enter adds the loops.
                     format!(
                         "{} found, {closed} boundary loop(s); {unused} object(s) close none. Enter adds those loops and leaves those objects out",
@@ -877,7 +879,7 @@ impl Interactive for HatchEditM {
                 // still refuses unused curves when retaining them is necessary to get that shape.
                 let kept = boundary_objects_kept(s.doc()?, &self.added)?;
                 if kept.is_empty() {
-                    s.echo("The selected objects close no boundary.");
+                    s.refuse("The selected objects close no boundary.");
                     return Ok(Step::Done);
                 }
                 let left_out = self.added.len() - kept.len();

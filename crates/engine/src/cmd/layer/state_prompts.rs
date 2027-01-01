@@ -180,7 +180,7 @@ fn pick(s: &mut Session, p: Pick, n: &str, kept: &mut bool) -> Stage {
                         s.echo(note);
                     }
                 }
-                Err(e) => s.echo(message(&e)),
+                Err(e) => s.refuse(message(&e)),
             }
             Stage::Option
         }
@@ -235,7 +235,7 @@ fn run(s: &mut Session, id: &str, p: &Value) -> bool {
     match call(s, id, p) {
         Ok(_) => true,
         Err(e) => {
-            s.echo(message(&e));
+            s.refuse(message(&e));
             false
         }
     }

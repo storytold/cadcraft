@@ -280,7 +280,7 @@ impl Session {
         }
         if let Some(f) = self.parse_modifier(prompt, t) {
             if self.point_mods.len() >= MAX_FRAMES {
-                self.echo("Too many point modifiers.");
+                self.refuse("Too many point modifiers.");
                 return Some(Ok(()));
             }
             match f {
@@ -382,7 +382,7 @@ impl Session {
                 (self.input(Input::Cancel), None)
             }
             Input::Keyword(_) | Input::Text(_) | Input::Pick(_) => {
-                self.echo("Invalid point.");
+                self.refuse("Invalid point.");
                 (Ok(()), None)
             }
         }
@@ -415,7 +415,7 @@ impl Session {
     /// Hands `p` down the pending frames, until one keeps it or the command's point is done.
     fn modifier_point_frames(&mut self, mut p: Vec2) -> Result<Took> {
         if !p.is_finite() {
-            self.echo("Invalid point.");
+            self.refuse("Invalid point.");
             return Ok(Took::Nothing);
         }
         while let Some(top) = self.point_mods.pop() {
@@ -482,7 +482,7 @@ impl Session {
                             p = h.point;
                         }
                         None => {
-                            self.echo(format!("No {} found for specified point.", snap_name(mode)));
+                            self.refuse(format!("No {} found for specified point.", snap_name(mode)));
                             return Ok(Took::Nothing);
                         }
                     }

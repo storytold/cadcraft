@@ -241,7 +241,13 @@ impl Interactive for FitM {
             match self.sel.feed(s, &i)? {
                 SelOutcome::More => {}
                 SelOutcome::Empty => return Ok(Step::Done),
-                SelOutcome::Done(hs) => self.take(s, &hs)?,
+                SelOutcome::Done(hs) => {
+                    let said = s.log_mark();
+                    self.take(s, &hs)?;
+                    if self.picked.is_none() {
+                        s.fail_line(&s.log_since(said).join(" "));
+                    }
+                }
             }
             return Ok(Step::Continue);
         };
@@ -272,7 +278,7 @@ impl Interactive for FitM {
         };
         let why = self.text(s).and_then(|t| fitted(s.doc().ok()?, &t, self.start, reach).err());
         if let Some(why) = why {
-            s.echo(why);
+            s.refuse(why);
             return Ok(Step::Continue);
         }
         apply(s, vec![h], self.start, reach)?;

@@ -407,7 +407,7 @@ fn run_option(s: &mut Session, p: &Value) -> Result<Option<Value>> {
     match run(s, p, "-image") {
         Ok(v) => Ok(Some(v)),
         Err(EngineError::BadParams { msg, .. }) => {
-            s.echo(msg);
+            s.refuse(msg);
             Ok(None)
         }
         Err(e) => Err(e),

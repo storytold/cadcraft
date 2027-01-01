@@ -251,7 +251,11 @@ impl Interactive for ImageAdjustM {
                 SelOutcome::More => Step::Continue,
                 SelOutcome::Empty => Step::Done,
                 SelOutcome::Done(hs) => {
+                    let said = s.log_mark();
                     self.take(s, hs)?;
+                    if self.state.images.is_empty() {
+                        s.fail_line(&s.log_since(said).join(" "));
+                    }
                     Step::Continue
                 }
             });

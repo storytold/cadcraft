@@ -227,7 +227,7 @@ impl Interactive for EditM {
                             Ok(Step::Continue)
                         }
                         None => {
-                            s.echo("Select a multileader.");
+                            s.refuse("Select a multileader.");
                             self.sel = SelectPhase::single();
                             Ok(Step::Continue)
                         }
@@ -567,7 +567,7 @@ impl Interactive for AlignM {
                 match hs.into_iter().find(|h| get_mleader(s, *h).is_some()) {
                     Some(h) => self.to = Some(h),
                     None => {
-                        s.echo("Select a multileader.");
+                        s.refuse("Select a multileader.");
                         self.pick_to = SelectPhase::single();
                     }
                 }

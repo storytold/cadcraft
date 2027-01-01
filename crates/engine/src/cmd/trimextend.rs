@@ -705,7 +705,7 @@ impl Interactive for TrimM {
                         if pts.len() >= 2 {
                             let r = self.step(s, |m, s| fence(s, &pts, extending, m.edges(quick, implied), quick).map(|_| ()));
                             if let Err(e) = r {
-                                s.echo(e.to_string());
+                                s.refuse(e.to_string());
                             }
                         }
                     }
@@ -718,7 +718,7 @@ impl Interactive for TrimM {
                 if let Input::Point(b) = i {
                     let r = self.step(s, |m, s| fence(s, &[a, b], extending, m.edges(quick, implied), quick).map(|_| ()));
                     if let Err(e) = r {
-                        s.echo(e.to_string());
+                        s.refuse(e.to_string());
                     }
                 }
                 Ok(Step::Continue)
@@ -730,7 +730,7 @@ impl Interactive for TrimM {
                         self.stage = Stage::Pick;
                         let r = self.step(s, |m, s| crossing(s, a, b, extending, m.edges(quick, implied), quick).map(|_| ()));
                         if let Err(e) = r {
-                            s.echo(e.to_string());
+                            s.refuse(e.to_string());
                         }
                     }
                     (_, Input::Enter) => self.stage = Stage::Pick,
@@ -750,7 +750,7 @@ impl Interactive for TrimM {
                     };
                     let r = self.step(s, |m, s| apply(s, h, p, extending, m.edges(quick, implied), quick).map(|_| ()));
                     if let Err(e) = r {
-                        s.echo(e.to_string());
+                        s.refuse(e.to_string());
                     }
                     Ok(Step::Continue)
                 }

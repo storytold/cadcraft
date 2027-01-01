@@ -209,7 +209,7 @@ impl Interactive for QLeaderM {
                         self.ask = Ask::Settings;
                     } else {
                         // A script or LISP routine has nobody to answer a dialog.
-                        s.echo("The Leader Settings dialog can't be answered by a script; the qleader.settings command sets QLEADER's settings.");
+                        s.refuse("The Leader Settings dialog can't be answered by a script; the qleader.settings command sets QLEADER's settings.");
                     }
                 }
                 // Enter after one point: no leader.

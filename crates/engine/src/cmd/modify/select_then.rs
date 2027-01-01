@@ -121,7 +121,7 @@ impl SelectThen {
                     s.set_selection(self.objs.clone());
                     // A mixed set reduced to one arc must not turn into a request to close it.
                     if self.objs.len() < 2 {
-                        s.echo("Select at least two objects to join.");
+                        s.refuse("Select at least two objects to join.");
                         return Ok(Step::Done);
                     }
                 }

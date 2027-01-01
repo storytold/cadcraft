@@ -474,7 +474,7 @@ impl RadiusM {
                 Ok(Step::Done)
             }
             Err(_) => {
-                s.echo("Select an arc, circle or polyline arc.");
+                s.refuse("Select an arc, circle or polyline arc.");
                 Ok(Step::Continue)
             }
         }
@@ -668,7 +668,7 @@ impl Interactive for AngleM {
             _ => return Ok(Step::Continue),
         };
         let Some(h) = super::curves::pick_at(s, p) else {
-            s.echo("*Invalid selection*");
+            s.refuse("*Invalid selection*");
             return Ok(Step::Continue);
         };
         let circle = s
@@ -695,7 +695,7 @@ impl Interactive for AngleM {
                 },
             },
             _ => {
-                s.echo(if self.first.is_none() { "Select an arc, circle or line." } else { "Select a line." });
+                s.refuse(if self.first.is_none() { "Select an arc, circle or line." } else { "Select a line." });
                 Ok(Step::Continue)
             }
         }

@@ -620,7 +620,7 @@ impl Interactive for OffsetM {
                         self.picked = Some(h);
                         s.set_selection(vec![h]);
                     }
-                    None => s.echo("*Invalid selection*"),
+                    None => s.refuse("*Invalid selection*"),
                 }
                 Ok(Step::Continue)
             }
@@ -645,7 +645,7 @@ impl Interactive for OffsetM {
                             made = Some(add_offset(s, &e, k, current, erase)?);
                             self.undo.push(before, Some(h));
                         }
-                        None => s.echo("Cannot offset that object."),
+                        None => s.refuse("Cannot offset that object."),
                     }
                 }
                 // Multiple mode carries on from the new copy.
