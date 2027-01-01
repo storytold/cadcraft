@@ -277,19 +277,19 @@ fn modelled_key(key: &str) -> bool {
 /// name, blocks by name, the named object dictionary, its entries, and their entries.
 fn identities(tables: &Recs, blocks: &Recs, entities: &Recs, objects: &Recs) -> HashMap<String, ForeignKey> {
     let mut out: HashMap<String, ForeignKey> = HashMap::new();
-    let mut put = |h: Option<String>, k: ForeignKey| {
+    fn put(out: &mut HashMap<String, ForeignKey>, h: Option<String>, k: ForeignKey) {
         if let Some(h) = h {
             out.entry(h).or_insert(k);
         }
-    };
+    }
     // Attributes (written with new handles each time) by their reference and tag.
     for (t, key) in attrib_keys(blocks.iter().chain(entities).map(|(k, _, t)| (*k, *t, *t))) {
-        put(head(t).handle, ("ATTRIB".into(), key));
+        put(&mut out, head(t).handle, ("ATTRIB".into(), key));
     }
     for (kind, _, t) in tables {
         let name = up(&val(t, 2).unwrap_or_default());
         if *kind == "TABLE" || !name.is_empty() {
-            put(head(t).handle, (if *kind == "TABLE" { "TABLE".into() } else { kind.to_string() }, name));
+            put(&mut out, head(t).handle, (if *kind == "TABLE" { "TABLE".into() } else { kind.to_string() }, name));
         }
     }
     let mut block = String::new();
@@ -297,9 +297,9 @@ fn identities(tables: &Recs, blocks: &Recs, entities: &Recs, objects: &Recs) -> 
         match *kind {
             "BLOCK" => {
                 block = up(&val(t, 2).unwrap_or_default());
-                put(head(t).handle, ("BLOCK".into(), block.clone()));
+                put(&mut out, head(t).handle, ("BLOCK".into(), block.clone()));
             }
-            "ENDBLK" => put(head(t).handle, ("ENDBLK".into(), block.clone())),
+            "ENDBLK" => put(&mut out, head(t).handle, ("ENDBLK".into(), block.clone())),
             _ => {}
         }
     }
@@ -307,14 +307,14 @@ fn identities(tables: &Recs, blocks: &Recs, entities: &Recs, objects: &Recs) -> 
     // annotation scale contexts refer to.
     for (kind, _, t) in objects.iter().filter(|(k, _, _)| k.eq_ignore_ascii_case("SCALE")) {
         if let Some(name) = val(t, 300).filter(|n| !n.trim().is_empty()) {
-            put(head(t).handle, (kind.to_ascii_uppercase(), up(&name)));
+            put(&mut out, head(t).handle, (kind.to_ascii_uppercase(), up(&name)));
         }
     }
     let Some((_, _, root)) = objects.first().filter(|(k, _, _)| is_dictionary(k)) else { return out };
-    put(head(root).handle, ("NOD".into(), String::new()));
+    put(&mut out, head(root).handle, ("NOD".into(), String::new()));
     let by_handle: HashMap<String, (&str, &[Tag])> = objects.iter().filter_map(|(k, _, t)| Some((head(t).handle?, (*k, *t)))).rev().collect();
     for (key, h) in entries(root) {
-        put(Some(h.clone()), ("NOD".into(), up(&key)));
+        put(&mut out, Some(h.clone()), ("NOD".into(), up(&key)));
         if let Some((k, t)) = by_handle.get(&h)
             && is_dictionary(k)
         {
@@ -324,8 +324,12 @@ fn identities(tables: &Recs, blocks: &Recs, entities: &Recs, objects: &Recs) -> 
                 // another file.
                 let image = by_handle.get(&eh).filter(|(k, _)| kind == cadcraft_doc::foreign::IMAGE_ROLE && *k == "IMAGEDEF");
                 match image {
-                    Some((_, body)) => put(Some(eh.clone()), cadcraft_doc::foreign::image_role(&name, &val(body, 1).unwrap_or_default())),
-                    None => put(Some(eh), (kind, up(&name))),
+                    // The first role of a handle wins, so an IMAGEDEF already named is not read
+                    // or copied again: a dictionary may list one definition under any number of
+                    // keys (CWE-400).
+                    Some(_) if out.contains_key(&eh) => {}
+                    Some((_, body)) => put(&mut out, Some(eh), cadcraft_doc::foreign::image_role(&name, &val(body, 1).unwrap_or_default())),
+                    None => put(&mut out, Some(eh), (kind, up(&name))),
                 }
             }
         }
