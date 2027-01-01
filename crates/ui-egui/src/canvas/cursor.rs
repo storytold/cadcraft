@@ -172,11 +172,14 @@ pub(super) fn crosshair_at(app: &CadApp, xf: &Xf, hover: Pos2) -> Pos2 {
 }
 
 /// Where the crosshair is drawn ([`crosshair_at`]) and its ink, taken from the surface under
-/// that centre: the painted sheet `paper` or the `surround`, or the theme's crosshair colour
-/// with no sheet.
+/// that centre: the painted sheet `paper` or the `surround`, as a comparison dims them, or the
+/// theme's crosshair colour with no sheet.
 pub(super) fn crosshair_spot(app: &CadApp, xf: &Xf, hover: Pos2, paper: Option<Rect>, t: &Tokens, surround: Color32) -> (Pos2, Color32) {
     let at = crosshair_at(app, xf, hover);
-    let ink = paper.map_or(t.crosshair, |paper| crate::theme::crosshair_over(if paper.contains(at) { t.paper } else { surround }));
+    let ink = paper.map_or(t.crosshair, |paper| {
+        let surface = if paper.contains(at) { t.paper } else { surround };
+        crate::theme::crosshair_over(super::compare::seen(app, surface, t))
+    });
     (at, ink)
 }
 

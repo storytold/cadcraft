@@ -150,6 +150,40 @@ fn a_chosen_crosshair_colour_is_drawn_wherever_it_shows() {
     c.assert_ink(outside, Color32::WHITE, "white around the sheet");
 }
 
+/// A comparison dims the sheet and the grey around it: the ink is chosen for what is seen there.
+#[test]
+fn the_crosshair_shows_on_the_sheet_a_comparison_dims() {
+    let mut c = Canvas::new(true);
+    let sheet = c.screen(Vec2::new(30.0, 40.0));
+    c.app.run("options", json!({"crosshairColor": "#707070"})).unwrap();
+    c.assert_ink(sheet, Color32::from_gray(0x70), "gray on the white sheet");
+    let (uid, space) = {
+        let st = c.app.session.state().unwrap();
+        (st.uid, st.space.clone())
+    };
+    c.app.session.compare = Some(cadcraft_engine::cmd::file::compare::Comparison {
+        uid,
+        other_uid: None,
+        space,
+        other_name: String::new(),
+        other: std::sync::Arc::new(cadcraft_engine::doc::Drawing::default()),
+        other_path: None,
+        xdata: false,
+        added: Vec::new(),
+        removed: Vec::new(),
+        changed: Vec::new(),
+        common: 0,
+        truncated: false,
+        regions: Vec::new(),
+        at: None,
+    });
+    c.assert_ink(sheet, LIGHT_INK, "gray lost on the dimmed sheet");
+    c.app.run("options", json!({"crosshairColor": "#ffffff"})).unwrap();
+    c.assert_ink(sheet, Color32::WHITE, "white on the dimmed sheet");
+    c.app.session.compare = None;
+    c.assert_ink(sheet, DARK_INK, "white on the white sheet again");
+}
+
 #[test]
 fn paper_and_surround_follow_the_sheet_after_pan_and_zoom() {
     let mut c = Canvas::new(true);

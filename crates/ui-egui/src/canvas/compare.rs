@@ -10,7 +10,7 @@ use cadcraft_engine::doc::{Drawing, Handle};
 use cadcraft_render::DisplayList;
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Props as _, Show as _};
-use egui::{Rect, Stroke, vec2};
+use egui::{Color32, Rect, Stroke, vec2};
 use serde_json::json;
 
 use super::{Xf, draw_highlight};
@@ -58,13 +58,23 @@ pub(super) fn shown(app: &CadApp) -> Option<&Comparison> {
     app.session.compare.as_ref().filter(|c| c.uid == st.uid && c.space == st.space && st.active_viewport().is_none())
 }
 
+/// What dims the view under a comparison.
+fn veil(t: &Tokens) -> Color32 {
+    t.canvas.gamma_multiply(0.75)
+}
+
+/// The colour `surface` has on screen: dimmed while a comparison is shown.
+pub(super) fn seen(app: &CadApp, surface: Color32, t: &Tokens) -> Color32 {
+    if shown(app).is_some() { surface.blend(veil(t)) } else { surface }
+}
+
 /// Draw the comparison over the canvas when it was made for the drawing and tab shown.
 pub(super) fn paint(app: &mut CadApp, ctx: &egui::Context, p: &egui::Painter, xf: &Xf, rect: Rect) {
     let t = Tokens::get();
     let Ok(st) = app.session.state() else { return };
     let Some(c) = shown(app) else { return };
     // Dim everything; the differences are drawn on top.
-    p.rect_filled(rect, 0.0, t.canvas.gamma_multiply(0.75));
+    p.rect_filled(rect, 0.0, veil(&t));
     let band = xf.scale.max(1e-300).log2().round() as i64;
     let key = (st.uid, st.revision, Arc::as_ptr(&c.other) as usize, c.differences(), band);
     let cache = cache_for(ctx, key, &st.doc, c, xf.scale);
