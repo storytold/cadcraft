@@ -49,7 +49,7 @@ xkbcommon-dl = { version = "0.4.2", features = ["x11"] }
 # View ▸ Theme ▸ System: the desktop's light/dark choice from the XDG desktop portal
 # (desktop_theme.rs). Already in Cargo.lock through accesskit; pinned to that version so nothing
 # is built twice.
-zbus = { version = "=5.19.2", default-features = false, features = ["async-io", "blocking-api"] }
+zbus = { version = "=5.19.3", default-features = false, features = ["async-io", "blocking-api"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 craft-update = { workspace = true }
@@ -59,11 +59,9 @@ rfd = { workspace = true }
 sys-locale = "0.3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-muda = { version = "0.22", default-features = false }
-# Quit CADCraft as a close request of the main window, so the unsaved-changes question runs (#2157).
-craft-quit = { git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c", features = ["ui"] }
+craft-menu = { git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c" }
 # View ▸ Accessibility ▸ Animation Effects ▸ Use System Setting: the system's Reduce motion
-# (system_animations.rs). Already in Cargo.lock through muda.
+# (system_animations.rs). Already in Cargo.lock through the shared native menu.
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSAccessibility"] }
 # The same winit eframe uses (the storytold fork, patched in the workspace).
 # `rwh_06`: the window handle a file dialog shown as a sheet attaches to (src/sheet.rs).
