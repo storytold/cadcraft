@@ -227,25 +227,6 @@ impl IconPlace {
         [[o, o + self.x * (ARM + 20.0)], [o, o + self.y * (ARM + 22.0)]]
     }
 
-    /// Rectangles that together lie within [`HIT`] of the arms and cover them from end to end: where a
-    /// press finds the icon with no hover before it. An upright arm is one; along a turned arm squares
-    /// stand close together, as its box is mostly drawing.
-    fn press_zones(&self) -> Vec<Rect> {
-        let mut zones = Vec::new();
-        for [a, b] in self.arms() {
-            let along = (b - a).normalized();
-            if along.x.abs() < 1e-3 || along.y.abs() < 1e-3 {
-                zones.push(Rect::from_two_pos(a, b).expand2(if along.x.abs() < 1e-3 { vec2(HIT, 0.0) } else { vec2(0.0, HIT) }));
-                continue;
-            }
-            // The largest upright square around a point whose corners are still within reach.
-            let side = HIT * std::f32::consts::SQRT_2;
-            let steps = ((b - a).length() / (HIT / 2.0)).ceil().max(1.0);
-            zones.extend((0..=steps as usize).map(|i| Rect::from_center_size(a + (b - a) * (i as f32 / steps), egui::Vec2::splat(side))));
-        }
-        zones
-    }
-
     /// Whether `p` is on the icon: within [`HIT`] of an arm (labels included), not merely in the
     /// box around a turned arm.
     pub fn hit(&self, p: Pos2) -> bool {
@@ -306,15 +287,9 @@ pub fn ucs_icon(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, place: &IconP
         Sense::hover()
     };
     let [x, y] = place.arms().map(|[a, b]| Rect::from_two_pos(a, b).expand(HIT));
-    // A touch presses with no hover before it, and egui gives a press to the widgets of the frame
-    // before. Not focusable: the arms are the Tab stops.
-    let zones = place.press_zones().into_iter().enumerate();
-    let touched = zones.map(|(i, zone)| ui.interact(zone, rx_id.with(("press_zone", i)), Sense::CLICK | Sense::DRAG)).reduce(|a, b| a | b);
     let rx = ui.interact(x, rx_id, sense);
     let ry = ui.interact(y, ry_id, sense);
-    let arms = rx | ry;
-    let arms = touched.map_or(arms.clone(), |touched| arms | touched);
-    let mut resp = crate::canvas::of_this_drawing(app, arms);
+    let mut resp = crate::canvas::of_this_drawing(app, rx | ry);
     if near {
         resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(format!("UCS icon: {}", ucs_label(app)));
     }
@@ -332,10 +307,8 @@ pub fn ucs_icon(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, place: &IconP
     if real {
         // The arms bound a rectangle of drawing as well: pointer clicks count only on an arm, and
         // the right button requires a genuine secondary click rather than a drag ending there.
-        // Where the button came up: a finger's pointer is gone in the same frame.
-        let on_arm = resp.interact_pointer_pos().is_some_and(|p| place.hit(p));
-        let by_left = on_arm && resp.clicked();
-        let by_right = on_arm && resp.secondary_clicked();
+        let by_left = near && resp.clicked() && resp.interact_pointer_pos().is_some();
+        let by_right = near && resp.secondary_clicked();
         let by_key_click = resp.clicked() && resp.interact_pointer_pos().is_none();
         let by_key_activate = resp.has_focus()
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter) || i.consume_key(egui::Modifiers::NONE, egui::Key::Space));

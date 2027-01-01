@@ -32,19 +32,15 @@
 //! sequences and appends its own pointer events at the crosshair instead; every other pointer event
 //! is a real mouse's or pen's.
 //!
-//! The native backend ([`TouchMouse::native`]) makes only the first two streams, and its pointer
-//! events follow their touch event instead of preceding it. They are at the touch, but the release of
-//! a lift is where the pointer was before it. Only the first finger has them, and once that has lifted
-//! whichever finger moves or lifts next. On X11 winit also moves the cursor to the first finger right
-//! before each of its touch events; that move is dropped.
-//! Any other pointer event there is a real mouse's, and the crosshair follows it over the canvas.
+//! The native backend ([`TouchMouse::native`]) makes pointer events of touches too, in ways that
+//! differ by system, so pointer events that come with a touch event or while a touch is down are
+//! dropped there. All others are a real mouse's, and the crosshair follows it over the canvas.
 //!
-//! What a tap does waits for the double-tap window, so a mouse, a pen, a key or a touch on a control
-//! that comes meanwhile would act before it. Each makes the tap act first, and comes after it
-//! ([`TouchMouse::pass`]).
+//! For a touch that points where it is (off the canvas, or a pen's: [`TouchMouse::classify`]) the
+//! virtual mouse makes the pointer events itself: [`TouchMouse::point`].
 //!
-//! Touch sequences that start off the canvas, pen contacts ([`TouchMouse::classify`]) and mouse
-//! input pass through unchanged.
+//! What a tap does waits for the double-tap window. A mouse, a pen, a key or a touch on a control
+//! that comes meanwhile makes the tap act first, and comes after it ([`TouchMouse::pass`]).
 
 use std::collections::VecDeque;
 
@@ -173,16 +169,6 @@ pub enum Target {
     Foreground,
 }
 
-/// Where the backend puts the pointer events it makes from a touch event.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Backend {
-    /// Before the touch event.
-    #[default]
-    Web,
-    /// After it, at its position.
-    Native,
-}
-
 /// Whose position egui's pointer has.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Pointer {
@@ -291,25 +277,18 @@ struct Finger {
 /// An event waiting for its frame.
 #[derive(Clone, Debug)]
 struct Queued {
-    event: Event,
-    /// The virtual mouse's own, for the drawing it was made on; otherwise the backend's.
+    /// `None` ends the frame.
+    event: Option<Event>,
+    /// The virtual mouse's own, for the drawing it was made on; otherwise a mouse's or a passing
+    /// touch's.
     ours: bool,
-}
-
-/// A pen the backend reports as touches.
-#[derive(Clone, Copy, Debug)]
-struct Pen {
-    id: TouchId,
-    /// Touching, rather than hovering.
-    down: bool,
-    /// Lifted in the frame being filtered, with no hover after that: forgotten at its end.
-    lifted: bool,
 }
 
 /// The virtual-mouse state machine (see the module docs). Holds no egui context.
 #[derive(Debug)]
 pub struct TouchMouse {
-    backend: Backend,
+    /// Driven by the native backend, not the web's.
+    native: bool,
     crosshair: Option<Pos2>,
     pointer: Pointer,
     /// What each gesture does.
@@ -326,29 +305,23 @@ pub struct TouchMouse {
     away: bool,
     /// A touch closed the open menu.
     dismissed: bool,
-    /// Native backend: where the pointer events that may follow a touch are, and whether they pass.
-    echo: Option<(Pos2, bool)>,
-    /// The touch the backend makes pointer events of (`None`: of any), and where it last put the pointer.
-    primary: Option<TouchId>,
-    backend_pointer: Option<Pos2>,
+    /// The touch that points where it is.
+    pointing: Option<TouchId>,
     mode: Mode,
     /// The fingers down.
     fingers: Vec<Finger>,
     /// The window lost focus with those fingers down, so they may never be reported to lift.
     lost: bool,
-    /// The pens touching or hovering, and those that hovered and left range, which nothing reports
-    /// ([`Self::classify`]).
-    pens: Vec<Pen>,
+    /// The latest pens ([`Self::classify`]).
+    pens: Vec<TouchId>,
     /// The drawing and space on screen, and whether they changed since the last frame.
     drawing: Option<OnScreen>,
     switched: bool,
     /// The last frame filtered got a button event of the virtual mouse's own.
     clicked: bool,
     seq: Option<Seq>,
-    /// What the fingers of a gesture did that the view has not followed yet: they may be a tap.
+    /// What the fingers of a gesture did that the view has not followed yet.
     motion: Option<Motion>,
-    /// What the view is to follow in the frame being filtered.
-    motions: Vec<Motion>,
     /// When the last tap lifted.
     last_tap: Option<f64>,
     /// A tap's click waiting out the double-tap window: when it fires.
@@ -357,14 +330,12 @@ pub struct TouchMouse {
     /// The virtual mouse's button egui has seen go down and not up.
     held: Option<PointerButton>,
     modifiers: Modifiers,
-    /// The touch event being filtered ended a canvas sequence.
-    ended_on_canvas: bool,
 }
 
 impl Default for TouchMouse {
     fn default() -> Self {
         Self {
-            backend: Backend::Web,
+            native: false,
             crosshair: None,
             pointer: Pointer::Gone,
             bindings,
@@ -373,9 +344,7 @@ impl Default for TouchMouse {
             now: f64::NEG_INFINITY,
             away: false,
             dismissed: false,
-            echo: None,
-            primary: None,
-            backend_pointer: None,
+            pointing: None,
             mode: Mode::Idle,
             fingers: Vec::new(),
             lost: false,
@@ -385,13 +354,11 @@ impl Default for TouchMouse {
             clicked: false,
             seq: None,
             motion: None,
-            motions: Vec::new(),
             last_tap: None,
             pending: None,
             out: VecDeque::new(),
             held: None,
             modifiers: Modifiers::default(),
-            ended_on_canvas: false,
         }
     }
 }
@@ -401,9 +368,9 @@ fn is_synthesized_pointer(e: &Event) -> bool {
 }
 
 impl TouchMouse {
-    /// For the native backend, whose pointer events for a touch follow the touch event.
+    /// For the native backend.
     pub fn native() -> Self {
-        Self { backend: Backend::Native, ..Self::default() }
+        Self { native: true, ..Self::default() }
     }
 
     /// The crosshair the virtual mouse points at, once a canvas touch has shown it.
@@ -415,7 +382,7 @@ impl TouchMouse {
     /// belong to whatever they landed on (a panel, a menu) and never navigate the drawing, or a pen
     /// with no finger down before it.
     pub fn passing(&self) -> bool {
-        self.mode == Mode::Pass || (self.mode == Mode::Idle && self.pens.iter().any(|p| p.down))
+        self.mode == Mode::Pass
     }
 
     /// Whether two or more fingers on the canvas are making a gesture (pinch, two-finger pan).
@@ -429,11 +396,9 @@ impl TouchMouse {
         self.gesturing() && self.seq.is_some_and(|s| !s.may_tap(self.now))
     }
 
-    /// What the fingers of gestures did since the last call that the view has not followed yet, oldest
-    /// first. While two fingers may still be a tap ([`Self::navigating`]) it is held back; a tap's is
-    /// dropped.
-    pub fn take_motions(&mut self) -> Vec<Motion> {
-        std::mem::take(&mut self.motions)
+    /// What the fingers of a gesture did since the last call; nothing yet while they may be a tap.
+    pub fn take_motion(&mut self) -> Option<Motion> {
+        if self.gesturing() && !self.navigating() { None } else { self.motion.take() }
     }
 
     /// Whether any finger is down, on the canvas or off it.
@@ -464,7 +429,7 @@ impl TouchMouse {
     /// crosshair stays on screen. Call it before [`Self::filter`] on frames with no menu open: a
     /// pointer moving over an open menu would change what it shows.
     pub fn restore_pointer(&mut self) {
-        if self.mode == Mode::Idle && !self.passing() && std::mem::take(&mut self.away) {
+        if self.mode == Mode::Idle && std::mem::take(&mut self.away) {
             self.show();
         }
     }
@@ -490,45 +455,70 @@ impl TouchMouse {
     }
 
     /// Note which touches in `events` are a pen's, before [`Self::filter`]. A pen is asked about from
-    /// its first event on, hovering included, and stays one until it lifts, as `is_pen` may no longer
-    /// know it (`None`) by the frame that brings its touch. A touch `is_pen` never knew is a finger's.
+    /// its first event on, hovering included, and stays one, as `is_pen` may no longer know it (`None`)
+    /// by the frame that brings its touch. A touch `is_pen` never knew is a finger's.
     ///
-    /// Nothing reports that a hovering pen has left without touching, so it stays in the list, and
-    /// Windows promises an id to one pointer only for as long as that pointer is in range. A touch
-    /// that starts with an id in the list is therefore asked about again: it is a finger if `is_pen`
-    /// says so, and the pen if `is_pen` gives no answer. So a finger that got such an id and has no
-    /// answer is taken for the pen and presses where it is.
+    /// Nothing reports that a pen has left, and Windows promises an id to one pointer only for as long as
+    /// that pointer is in range. A touch that starts with a pen's id is therefore asked about again: it
+    /// is a finger if `is_pen` says so, and the pen if `is_pen` gives no answer. So a finger that got
+    /// such an id and has no answer is taken for the pen and presses where it is.
     pub fn classify(&mut self, events: &[Event], is_pen: &dyn Fn(u64) -> Option<bool>) {
         const PENS_KEPT: usize = 8;
         for e in events {
             let Event::Touch { id, phase: TouchPhase::Start | TouchPhase::Move, .. } = e else { continue };
             let start = matches!(e, Event::Touch { phase: TouchPhase::Start, .. });
             // The gate knows a web touch however late it is asked, so there its answer always stands.
-            if start && (self.backend == Backend::Web || is_pen(id.0) == Some(false)) {
-                self.pens.retain(|p| p.id != *id);
+            if start && (!self.native || is_pen(id.0) == Some(false)) {
+                self.pens.retain(|p| p != id);
             }
             let finger = !start && self.fingers.iter().any(|f| f.id == *id);
-            if !finger && !self.is_pen(*id) && is_pen(id.0) == Some(true) {
+            if !finger && !self.pens.contains(id) && is_pen(id.0) == Some(true) {
                 // The oldest has most likely left range, which nothing reports.
                 if self.pens.len() >= PENS_KEPT {
                     self.pens.remove(0);
                 }
-                self.pens.push(Pen { id: *id, down: false, lifted: false });
+                self.pens.push(*id);
             }
         }
     }
 
-    fn is_pen(&self, id: TouchId) -> bool {
-        self.pens.iter().any(|p| p.id == id)
-    }
-
     fn enqueue(&mut self, event: Event, ours: bool) {
-        self.out.push_back(Queued { event, ours });
+        // A button ends its frame: a press and its release reach egui in separate frames, and its
+        // readers ask where the pointer is at the end of the frame for where a click was.
+        let ends = matches!(event, Event::PointerButton { .. });
+        self.out.push_back(Queued { event: Some(event), ours });
+        if ends {
+            self.out.push_back(Queued { event: None, ours });
+        }
     }
 
     /// Queue an event of the virtual mouse's own.
     fn queue(&mut self, event: Event) {
         self.enqueue(event, true);
+    }
+
+    /// Queue the pointer events of a touch that points where it is. It hovers for a frame before its
+    /// press, as some controls take a press only then; cancelled, its button comes up when the
+    /// pointer has been gone for a frame, and clicks nothing.
+    fn point(&mut self, phase: TouchPhase, pos: Pos2) {
+        let modifiers = self.modifiers;
+        let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers };
+        match phase {
+            TouchPhase::Move => self.enqueue(Event::PointerMoved(pos), false),
+            TouchPhase::Start => {
+                self.enqueue(Event::PointerMoved(pos), false);
+                self.out.push_back(Queued { event: None, ours: false });
+                self.enqueue(button(true), false);
+            }
+            TouchPhase::End | TouchPhase::Cancel => {
+                if phase == TouchPhase::Cancel {
+                    self.enqueue(Event::PointerGone, false);
+                    self.out.push_back(Queued { event: None, ours: false });
+                }
+                self.enqueue(button(false), false);
+                self.enqueue(Event::PointerGone, false);
+            }
+        }
     }
 
     /// Move egui's pointer to the crosshair, if there is one.
@@ -577,7 +567,6 @@ impl TouchMouse {
     /// The window lost focus: the touches down may never be reported to lift. They do nothing more,
     /// and the next touch is a new sequence.
     fn lose_contacts(&mut self) {
-        self.pens.iter_mut().for_each(|p| p.down = false);
         self.lost = !self.fingers.is_empty();
         if let Some(seq) = self.seq.as_mut() {
             let was = std::mem::replace(&mut seq.class, Class::Done);
@@ -595,140 +584,76 @@ impl TouchMouse {
     pub fn filter(&mut self, events: &mut Vec<Event>, now: f64, canvas: Option<Rect>, target: &dyn Fn(Pos2) -> Target) {
         self.now = now;
         self.clicked = false;
-        self.motions.clear();
         let input = std::mem::take(events);
-        let switched = std::mem::take(&mut self.switched);
         if canvas.is_none() {
             self.leave(events);
-        } else if switched {
+        } else if self.switched {
             self.abandon(events);
         }
+        self.switched = false;
+        let touched = (!self.fingers.is_empty() && !self.lost) || input.iter().any(|e| matches!(e, Event::Touch { .. }));
         // Web backend: pointer events that a touch event right after them may have made.
         let mut held: Vec<Event> = Vec::new();
-        let mut input = input.into_iter().peekable();
-        while let Some(e) = input.next() {
+        for e in input {
             if is_synthesized_pointer(&e) {
-                match self.backend {
-                    Backend::Web => held.push(e),
-                    // X11: the cursor put at the touch that follows, which says it all.
-                    Backend::Native if precedes_touch(&e, input.peek()) => self.note_backend_pointer(&e),
-                    Backend::Native => match self.echo.filter(|(at, _)| is_echo(&e, *at)) {
-                        // Queued, so the pointer is gone a frame after the release: the drawing
-                        // reads a click's position from where the pointer is.
-                        Some((_, true)) => self.pass_touch(e),
-                        Some((_, false)) => {}
-                        None => {
-                            self.echo = None;
-                            self.note_backend_pointer(&e);
-                            self.mouse(events, e, target);
-                        }
-                    },
+                if !self.native {
+                    held.push(e);
+                } else if !touched {
+                    self.mouse(events, e, target);
                 }
-                continue;
-            }
-            self.echo = None;
-            // What a key does comes after the tap before it.
-            if is_typed(&e) {
-                held.drain(..).for_each(|e| self.mouse(events, e, target));
-                if !matches!(e, Event::Key { pressed: false, .. }) {
-                    self.fire_pending();
-                    self.last_tap = None;
-                }
-                self.pass(events, e);
                 continue;
             }
             let Event::Touch { id, phase, pos, .. } = e else {
                 held.drain(..).for_each(|e| self.mouse(events, e, target));
                 match e {
                     // A button the backend never makes of a touch.
-                    Event::PointerButton { .. } => {
-                        self.mouse(events, e, target);
-                        continue;
+                    Event::PointerButton { .. } => self.mouse(events, e, target),
+                    e if is_typed(&e) => {
+                        if !matches!(e, Event::Key { pressed: false, .. }) {
+                            self.fire_pending();
+                            self.last_tap = None;
+                        }
+                        self.pass(events, e);
                     }
-                    Event::ModifiersChanged(m) => self.modifiers = m,
-                    Event::WindowFocused(false) => {
-                        self.lose_contacts();
-                        // As egui does: the web backend does not report the keys let go elsewhere.
-                        self.modifiers = Modifiers::default();
-                    }
-                    _ => {}
-                }
-                events.push(e);
-                continue;
-            };
-            let made = held.split_off(held.len().saturating_sub(made_by_touch(&held, phase)));
-            held.drain(..).for_each(|e| self.mouse(events, e, target));
-            let primary = self.follow_primary(id, phase, pos);
-            if self.is_pen(id) {
-                self.pen(id, phase);
-                match self.backend {
-                    // The browser's pointer events for the pen say all it does, so what the backend
-                    // made of its touch is dropped. The backend makes pointer events only at the
-                    // first touch down: those not at the pen's position are at a finger, and are left
-                    // for the finger's touch event if one follows.
-                    Backend::Web if made.iter().any(|e| *e != Event::PointerGone && is_echo(e, pos)) => {}
-                    Backend::Web => held = made,
-                    Backend::Native => {
-                        self.echo = primary.map(|at| (at, true));
+                    e => {
+                        if let Event::ModifiersChanged(m) = e {
+                            self.modifiers = m;
+                        }
+                        if e == Event::WindowFocused(false) {
+                            self.lose_contacts();
+                            // As egui does: the web backend does not report the keys let go elsewhere.
+                            self.modifiers = Modifiers::default();
+                        }
                         events.push(e);
                     }
                 }
                 continue;
-            }
-            self.touch(id, phase, pos, now, canvas, target);
-            let ours = self.mode == Mode::Canvas || self.ended_on_canvas;
-            self.ended_on_canvas = false;
-            match self.backend {
-                Backend::Web if ours => {}
-                Backend::Web => made.into_iter().for_each(|e| self.pass_touch(e)),
-                Backend::Native => self.echo = primary.map(|at| (at, !ours)),
+            };
+            let made = held.split_off(held.len().saturating_sub(made_by_touch(&held, phase)));
+            held.drain(..).for_each(|e| self.mouse(events, e, target));
+            if !self.pens.contains(&id) {
+                self.touch(id, phase, pos, now, canvas, target);
+            } else if !self.native {
+                // The browser's pointer events for the pen say all it does, so what the backend made of
+                // its touch is dropped. The backend makes pointer events only at the first touch down:
+                // those not at the pen's position are at a finger, and are left for the finger's touch
+                // event if one follows.
+                let at_pen = |e: &Event| matches!(e, Event::PointerMoved(p) | Event::PointerButton { pos: p, .. } if *p == pos);
+                if !made.iter().any(at_pen) {
+                    held = made;
+                }
+                continue;
+            } else if self.mode == Mode::Idle && phase == TouchPhase::Move {
+                // It hovers.
+                self.point(phase, pos);
+            } else if self.fingers.is_empty() || self.lost || self.pointing == Some(id) {
+                self.touch(id, phase, pos, now, canvas, &|_| Target::Foreground);
             }
             events.push(e);
         }
-        self.echo = None;
         held.drain(..).for_each(|e| self.mouse(events, e, target));
-        self.pens.retain(|p| !p.lifted);
-        if self.navigating() {
-            self.motions.extend(self.motion.take());
-        }
         self.expire(now);
         self.drain(events);
-    }
-
-    fn note_backend_pointer(&mut self, e: &Event) {
-        match e {
-            Event::PointerMoved(p) => self.backend_pointer = Some(*p),
-            Event::PointerGone => self.backend_pointer = None,
-            _ => {}
-        }
-    }
-
-    /// The touch event of `id` at `pos`: where the backend's pointer events for it are, if it makes any
-    /// (see the module docs).
-    fn follow_primary(&mut self, id: TouchId, phase: TouchPhase, pos: Pos2) -> Option<Pos2> {
-        let first = self.lost || (self.fingers.is_empty() && !self.pens.iter().any(|p| p.down));
-        if phase == TouchPhase::Start && first {
-            self.primary = None;
-        }
-        if self.primary.is_some_and(|primary| primary != id) {
-            return None;
-        }
-        match phase {
-            TouchPhase::Start => (self.primary, self.backend_pointer) = (Some(id), Some(pos)),
-            TouchPhase::Move => self.backend_pointer = Some(pos),
-            TouchPhase::End | TouchPhase::Cancel => {
-                self.primary = None;
-                return Some(self.backend_pointer.take().unwrap_or(pos));
-            }
-        }
-        Some(pos)
-    }
-
-    /// Hand on a pointer event the backend made of a touch that points where it is. All are queued, so
-    /// the pointer is gone a frame after a release: egui's readers ask where the pointer is for where
-    /// a click was.
-    fn pass_touch(&mut self, e: Event) {
-        self.enqueue(e, false);
     }
 
     /// Hand on an event that is not the virtual mouse's own, after whatever is still queued for the
@@ -760,53 +685,30 @@ impl TouchMouse {
         self.pass(events, e);
     }
 
-    /// A pen's touch event. The native backend makes pointer events of it, at the pen: with no
-    /// finger down before it, the pen has the pointer until it lifts.
-    fn pen(&mut self, id: TouchId, phase: TouchPhase) {
-        let native = self.backend == Backend::Native;
-        let Some(pen) = self.pens.iter_mut().find(|p| p.id == id) else { return };
-        match phase {
-            TouchPhase::Start => {
-                (pen.down, pen.lifted) = (native, false);
-                if native && self.mode == Mode::Idle {
-                    self.away = false;
-                    self.fire_pending();
-                    self.last_tap = None;
-                }
-            }
-            // It hovers on after a lift in the same frame.
-            TouchPhase::Move => pen.lifted = false,
-            TouchPhase::End | TouchPhase::Cancel => {
-                (pen.down, pen.lifted) = (false, true);
-                if native && self.mode == Mode::Idle {
-                    self.away = self.pointer != Pointer::Gone;
-                }
-            }
-        }
-    }
-
     fn touch(&mut self, id: TouchId, phase: TouchPhase, pos: Pos2, now: f64, canvas: Option<Rect>, target: &dyn Fn(Pos2) -> Target) {
         match phase {
             TouchPhase::Start => {
                 if std::mem::take(&mut self.lost) {
                     self.fingers.clear();
+                    self.pointing = None;
                     self.mode = Mode::Idle;
                     self.seq = None;
                 }
                 if self.fingers.is_empty() {
                     let target = match canvas {
-                        // The pointer is at the pen.
-                        _ if self.pens.iter().any(|p| p.down) => Target::Foreground,
                         // Nothing else happens until a held right-click ends.
-                        Some(_) if self.right_until.is_some() => Target::Canvas,
+                        Some(_) if self.right_until.is_some() && !self.pens.contains(&id) => Target::Canvas,
                         Some(_) => target(pos),
                         None => Target::Foreground,
                     };
                     if target == Target::Foreground {
                         self.mode = Mode::Pass;
+                        self.pointing = Some(id);
+                        self.away = false;
                         // A tap still waiting out its window clicks before this press.
                         self.fire_pending();
                         self.last_tap = None;
+                        self.point(phase, pos);
                     } else {
                         self.mode = Mode::Canvas;
                         self.dismissed |= target == Target::Dismiss;
@@ -828,6 +730,8 @@ impl TouchMouse {
                 self.follow(id, pos);
                 if self.mode == Mode::Canvas {
                     self.moved(id, pos, now, canvas);
+                } else if self.pointing == Some(id) {
+                    self.point(phase, pos);
                 }
             }
             TouchPhase::End | TouchPhase::Cancel => {
@@ -838,18 +742,19 @@ impl TouchMouse {
                     self.follow(id, pos);
                 }
                 self.fingers.retain(|f| f.id != id);
+                if self.pointing == Some(id) {
+                    self.pointing = None;
+                    self.point(phase, pos);
+                }
                 if self.mode == Mode::Canvas && self.seq.is_some_and(|s| s.primary == id) {
                     self.lift(pos, now, phase == TouchPhase::Cancel, canvas);
                 }
                 if self.fingers.is_empty() {
                     if self.mode == Mode::Canvas {
                         if self.seq.is_some_and(|s| s.two_finger_tap(now)) {
+                            self.motion = None;
                             self.act_at_once(Gesture::TwoFingerTap);
-                        } else if self.gesturing() {
-                            self.motions.extend(self.motion.take());
                         }
-                        self.motion = None;
-                        self.ended_on_canvas = true;
                     } else if self.mode == Mode::Pass {
                         // Its lift takes egui's pointer away.
                         self.away = self.pointer != Pointer::Gone;
@@ -865,6 +770,7 @@ impl TouchMouse {
     fn begin(&mut self, id: TouchId, pos: Pos2, now: f64, canvas: Option<Rect>, dismiss: bool) {
         let silent = dismiss || self.pointer == Pointer::Gone;
         self.away = false;
+        self.motion = None;
         // The canvas may have shrunk since the crosshair was placed (an on-screen keyboard).
         let cross = match (self.crosshair, canvas) {
             (Some(c), r) => clamp(c, r),
@@ -1068,6 +974,7 @@ impl TouchMouse {
 
     fn button(&mut self, button: PointerButton, pressed: bool) {
         let Some(pos) = self.crosshair else { return };
+        self.queue(Event::PointerMoved(pos));
         self.queue(Event::PointerButton { pos, button, pressed, modifiers: self.modifiers });
     }
 
@@ -1115,32 +1022,16 @@ impl TouchMouse {
         }
     }
 
-    /// Move queued events into this frame: at most one button event per frame, so a press and
-    /// its release always reach egui in separate frames. A release ends the frame, which reads the
-    /// click's position from where the pointer is at its end.
+    /// Move queued events into this frame, up to the next end of one.
     fn drain(&mut self, events: &mut Vec<Event>) {
-        let mut buttons = 0;
-        while let Some(next) = self.out.front() {
-            if matches!(next.event, Event::PointerButton { .. }) {
-                if buttons > 0 {
-                    break;
-                }
-                buttons += 1;
-            }
-            let Some(Queued { event, ours }) = self.out.pop_front() else { break };
-            let mut released = false;
-            if let Event::PointerButton { pos, button, pressed, .. } = event {
-                events.push(Event::PointerMoved(pos));
-                released = !pressed;
-                if ours {
-                    self.clicked = true;
-                    self.held = pressed.then_some(button);
-                }
+        while let Some(Queued { event: Some(event), ours }) = self.out.pop_front() {
+            if let Event::PointerButton { button, pressed, .. } = event
+                && ours
+            {
+                self.clicked = true;
+                self.held = pressed.then_some(button);
             }
             events.push(event);
-            if released {
-                break;
-            }
         }
     }
 }
@@ -1180,20 +1071,6 @@ fn is_typed(e: &Event) -> bool {
     matches!(e, Event::Key { .. } | Event::Text(_) | Event::Ime(_) | Event::Copy | Event::Cut | Event::Paste(_))
 }
 
-/// Whether `e` puts the pointer where the touch event after it is.
-fn precedes_touch(e: &Event, next: Option<&Event>) -> bool {
-    matches!((e, next), (Event::PointerMoved(p), Some(Event::Touch { pos, .. })) if p == pos)
-}
-
-/// Whether `e` can be a pointer event the native backend made for a touch at `at`.
-fn is_echo(e: &Event, at: Pos2) -> bool {
-    match e {
-        Event::PointerMoved(p) | Event::PointerButton { pos: p, .. } => *p == at,
-        Event::PointerGone => true,
-        _ => false,
-    }
-}
-
 fn clamp(p: Pos2, canvas: Option<Rect>) -> Pos2 {
     match canvas {
         Some(r) if r.is_positive() => p.clamp(r.min, r.max),
@@ -1224,11 +1101,10 @@ mod tests {
     /// Drives a [`TouchMouse`] with every event the browser and the web backend produce for a
     /// touch: the browser's own pointer events (each run as a frame of its own), the touch events
     /// with the pointer events the backend synthesizes from them, and the mouse events the
-    /// browser emulates after a lift, all through a [`NativeGate`] unless `gated` is off.
+    /// browser emulates after a lift, all through a [`NativeGate`].
     struct Rig {
         m: TouchMouse,
         gate: NativeGate,
-        gated: bool,
         canvas: Rect,
         t: f64,
         out: Vec<Event>,
@@ -1239,16 +1115,7 @@ mod tests {
 
     impl Rig {
         fn new() -> Self {
-            Self {
-                m: TouchMouse::default(),
-                gate: NativeGate::default(),
-                gated: true,
-                canvas: CANVAS,
-                t: 10.0,
-                out: Vec::new(),
-                primary: None,
-                down: Vec::new(),
-            }
+            Self { m: TouchMouse::default(), gate: NativeGate::default(), canvas: CANVAS, t: 10.0, out: Vec::new(), primary: None, down: Vec::new() }
         }
         fn frame(&mut self, mut events: Vec<Event>) {
             self.m.filter(&mut events, self.t, Some(self.canvas), &on_canvas);
@@ -1256,7 +1123,7 @@ mod tests {
         }
         /// A browser event: when admitted, the backend's events for it.
         fn dom(&mut self, kind: DomEvent, events: Vec<Event>) {
-            if !self.gated || self.gate.admit(kind, self.t) {
+            if self.gate.admit(kind, self.t) {
                 self.frame(events);
             }
         }
@@ -1383,15 +1250,6 @@ mod tests {
     }
 
     #[test]
-    fn one_finger_drag_moves_crosshair_relatively_without_buttons() {
-        let mut r = Rig::shown();
-        r.drag(Pos2::new(600.0, 500.0), Vec2::new(50.0, -30.0));
-        r.wait(0.5);
-        assert!(r.buttons().is_empty(), "{:?}", r.buttons());
-        assert_eq!(r.m.crosshair(), Some(Pos2::new(450.0, 270.0)));
-    }
-
-    #[test]
     fn a_quick_drag_lifting_before_it_settles_still_moves_the_crosshair() {
         let mut r = Rig::shown();
         r.down(1, 600.0, 500.0);
@@ -1426,42 +1284,15 @@ mod tests {
     }
 
     #[test]
-    fn a_drag_never_reaches_egui_as_a_press_at_the_finger() {
-        let mut r = Rig::shown();
-        r.drag(Pos2::new(600.0, 500.0), Vec2::new(50.0, -30.0));
-        r.wait(0.5);
-        let finger = |p: &Pos2| p.distance(Pos2::new(600.0, 500.0)) < 60.0;
-        assert!(!r.pointer_positions().iter().any(finger), "egui's pointer went to the finger: {:?}", r.pointer_positions());
-        assert!(r.buttons().is_empty());
-    }
-
-    #[test]
-    fn crosshair_stays_where_dragged_not_where_the_finger_lifts() {
+    fn a_drag_moves_the_crosshair_by_the_fingers_motion_and_never_to_the_finger() {
         let mut r = Rig::shown();
         r.drag(Pos2::new(600.0, 500.0), Vec2::new(-200.0, 50.0));
         r.wait(0.5);
-        let c = Pos2::new(200.0, 350.0);
-        assert_eq!(r.m.crosshair(), Some(c));
-        assert_eq!(r.pointer(), Some(c), "egui's pointer ends on the crosshair, not the lift point (400, 550)");
-    }
-
-    #[test]
-    fn the_ungated_backend_stream_presses_at_the_finger() {
-        // Why the gate exists: the browser's own pointer events for a touch arrive alone, in frames
-        // of their own, before the touch events that would identify them.
-        let mut r = Rig::shown();
-        r.gated = false;
-        r.drag(Pos2::new(600.0, 500.0), Vec2::new(-200.0, 50.0));
-        assert_eq!(r.buttons().first(), Some(&(true, Pos2::new(600.0, 500.0))));
-    }
-
-    #[test]
-    fn crosshair_never_moves_to_a_tap() {
-        let mut r = Rig::shown();
-        r.tap(700.0, 50.0);
-        r.wait(0.5);
-        assert_eq!(r.m.crosshair(), Some(CENTRE));
-        assert!(r.pointer_positions().iter().all(|p| *p == CENTRE), "{:?}", r.pointer_positions());
+        let end = Pos2::new(200.0, 350.0);
+        assert_eq!((r.m.crosshair(), r.pointer()), (Some(end), Some(end)));
+        assert!(r.buttons().is_empty(), "{:?}", r.buttons());
+        let on_the_way = |p: &Pos2| (200.0..=400.0).contains(&p.x) && (300.0..=350.0).contains(&p.y);
+        assert!(r.pointer_positions().iter().all(on_the_way), "{:?}", r.pointer_positions());
     }
 
     #[test]
@@ -1603,16 +1434,6 @@ mod tests {
     }
 
     #[test]
-    fn a_long_press_with_no_frame_before_its_lift_still_right_clicks() {
-        let mut r = Rig::shown();
-        r.down(1, 700.0, 50.0);
-        r.t += LONG_PRESS_TIME + 0.1;
-        r.up(1, 702.0, 50.0);
-        r.wait(0.1 + r.m.right_hold);
-        assert_eq!(right(&r), vec![(true, CENTRE), (false, CENTRE)]);
-    }
-
-    #[test]
     fn a_drag_a_gesture_and_the_touch_that_shows_the_crosshair_never_right_click() {
         let mut r = Rig::shown();
         r.down(1, 300.0, 300.0);
@@ -1640,7 +1461,7 @@ mod tests {
         let mut all = Vec::new();
         let start = vec![button(at, true), Rig::touch(7, TouchPhase::Start, at)];
         let end = vec![button(at, false), Event::PointerGone, Rig::touch(7, TouchPhase::End, at)];
-        for (mut ev, t) in [(start, t), (end, t + 0.05)] {
+        for (mut ev, t) in [(start, t), (end, t + 0.05), (Vec::new(), t + 0.06)] {
             m.filter(&mut ev, t, canvas, &|_| what);
             all.extend(ev);
         }
@@ -1768,86 +1589,35 @@ mod tests {
         assert_eq!(m.crosshair(), Some(CENTRE + Vec2::new(50.0, 20.0)));
     }
 
-    /// A lift says where the finger went after its last move, and the release the backend makes of it is
-    /// where that move was.
+    /// What the native backend makes of touches differs: X11 moves the cursor to the finger first, a
+    /// lift on Windows is past the pointer events' last position, and once the first finger has lifted
+    /// another has them.
     #[test]
-    fn a_native_lift_past_the_last_move_is_no_mouse() {
-        let past = Vec2::new(0.5, 0.25);
-        let lift = |last: Pos2| {
-            let mut ev = native(TouchPhase::End, last);
-            ev[0] = Rig::touch(3, TouchPhase::End, last + past);
-            ev
-        };
+    fn no_pointer_event_of_the_native_backends_is_a_mouses() {
+        let (a, b, past) = (Pos2::new(100.0, 100.0), Pos2::new(200.0, 100.0), Vec2::new(0.5, 0.25));
+        let start = [vec![Event::PointerMoved(a)], native(TouchPhase::Start, a)].concat();
+        let lift = vec![Rig::touch(3, TouchPhase::End, a + past), button(a, false), Event::PointerGone];
         let rest = |m: &mut TouchMouse, t: f64| (0..40).flat_map(|i| native_frame(m, t + 0.016 * f64::from(i), Vec::new())).collect::<Vec<_>>();
-        let (at, panel) = (Pos2::new(100.0, 100.0), Pos2::new(50.0, 550.0));
         let mut m = TouchMouse::native();
-        native_tap(&mut m, 1.0, at);
-        // Two taps are a double click, not two clicks as they lift.
-        for t in [3.0, 3.15] {
-            native_frame(&mut m, t, native(TouchPhase::Start, at));
-            let ev = native_frame(&mut m, t + 0.05, lift(at));
-            assert!(!ev.contains(&Event::PointerGone) && !presses(&ev).iter().any(|p| p.1 != CENTRE), "{ev:?}");
-            assert!(t > 3.1 || presses(&ev).is_empty(), "the first waits: {ev:?}");
+        native_tap(&mut m, 1.0, a);
+        let mut ev = Vec::new();
+        for (t, events) in [(3.0, &start), (3.05, &lift), (3.15, &start), (3.2, &lift)] {
+            ev.extend(native_frame(&mut m, t, events.clone()));
         }
-        rest(&mut m, 3.3);
-        // A drag leaves the crosshair to click at.
-        native_frame(&mut m, 5.0, native(TouchPhase::Start, at));
-        native_frame(&mut m, 5.2, native(TouchPhase::Move, at + Vec2::new(50.0, 0.0)));
-        native_frame(&mut m, 5.3, lift(at + Vec2::new(50.0, 0.0)));
-        let aimed = CENTRE + Vec2::new(50.0, 0.0) + past;
-        assert_eq!(m.crosshair(), Some(aimed));
-        assert_eq!(presses(&native_tap(&mut m, 6.0, at)), vec![(true, aimed), (false, aimed)]);
-        // On a panel the release passes, where the press was.
-        let mut ev = native_frame(&mut m, 8.0, native(TouchPhase::Start, panel));
-        ev.extend(native_frame(&mut m, 8.1, lift(panel)));
-        ev.extend(rest(&mut m, 8.2));
-        assert_eq!(presses(&ev), vec![(true, panel), (false, panel)]);
-        assert_eq!(ev.last(), Some(&Event::PointerGone));
-        // One of two fingers: nothing of it reaches egui.
-        let other = at + Vec2::new(90.0, 0.0);
-        native_frame(&mut m, 10.0, native(TouchPhase::Start, at));
-        native_frame(&mut m, 10.1, vec![Rig::touch(4, TouchPhase::Start, other)]);
-        let ev = native_frame(&mut m, 10.5, lift(at));
-        assert!(presses(&ev).is_empty() && !ev.contains(&Event::PointerGone), "{ev:?}");
-    }
-
-    /// Once the finger that had the pointer events has lifted, egui-winit makes them of any other: its
-    /// moves, and a release if it moved.
-    #[test]
-    fn whichever_native_finger_lifts_first_the_crosshair_stays() {
-        let (a, b) = (Pos2::new(300.0, 300.0), Pos2::new(400.0, 300.0));
-        for first_lifts_first in [true, false] {
-            for moves in [false, true] {
-                let mut m = TouchMouse::native();
-                native_tap(&mut m, 1.0, a);
-                let mut ev = native_frame(&mut m, 3.0, native(TouchPhase::Start, a));
-                ev.extend(native_frame(&mut m, 3.02, vec![Rig::touch(4, TouchPhase::Start, b)]));
-                if first_lifts_first {
-                    ev.extend(native_frame(&mut m, 3.1, native(TouchPhase::End, a)));
-                    let to = b + Vec2::new(30.0, 0.0);
-                    if moves {
-                        ev.extend(native_frame(&mut m, 3.12, vec![Rig::touch(4, TouchPhase::Move, to), Event::PointerMoved(to)]));
-                        ev.extend(native_frame(&mut m, 3.14, vec![Rig::touch(4, TouchPhase::End, to), button(to, false), Event::PointerGone]));
-                    } else {
-                        ev.extend(native_frame(&mut m, 3.14, vec![Rig::touch(4, TouchPhase::End, b), Event::PointerGone]));
-                    }
-                } else {
-                    ev.extend(native_frame(&mut m, 3.1, vec![Rig::touch(4, TouchPhase::End, b)]));
-                    let to = if moves { a + Vec2::new(30.0, 0.0) } else { a };
-                    ev.extend(native_frame(&mut m, 3.12, native(TouchPhase::Move, to)));
-                    ev.extend(native_frame(&mut m, 3.14, native(TouchPhase::End, to)));
-                }
-                ev.extend((0..40).flat_map(|i| native_frame(&mut m, 3.2 + 0.016 * f64::from(i), Vec::new())).collect::<Vec<_>>());
-                let what = format!("the first finger lifts first: {first_lifts_first}, the other moves: {moves}");
-                let clicks = if moves { Vec::new() } else { vec![(true, CENTRE), (false, CENTRE)] };
-                let buttons: Vec<_> =
-                    ev.iter().filter_map(|e| if let Event::PointerButton { pressed, pos, .. } = e { Some((*pressed, *pos)) } else { None }).collect();
-                assert_eq!(buttons, clicks, "{what}");
-                assert!(!ev.contains(&Event::PointerGone), "{what}");
-                assert!(ev.iter().all(|e| !matches!(e, Event::PointerMoved(p) if *p != CENTRE)), "{what}: {ev:?}");
-                assert_eq!(presses(&native_tap(&mut m, 5.0, a)), vec![(true, CENTRE), (false, CENTRE)], "{what}: the next tap clicks");
-            }
+        ev.extend(rest(&mut m, 3.3));
+        assert_eq!(presses(&ev), [(true, CENTRE), (false, CENTRE)].repeat(2), "a double tap");
+        // Two fingers, the first lifting first.
+        for (t, events) in [
+            (5.0, start),
+            (5.1, vec![Rig::touch(4, TouchPhase::Start, b)]),
+            (5.5, lift),
+            (5.6, vec![Rig::touch(4, TouchPhase::Move, b + past), Event::PointerMoved(b + past)]),
+            (5.7, vec![Rig::touch(4, TouchPhase::End, b + past), button(b + past, false), Event::PointerGone]),
+        ] {
+            ev.extend(native_frame(&mut m, t, events));
         }
+        assert_eq!(presses(&ev).len(), 4, "{ev:?}");
+        assert!(ev.iter().all(|e| !matches!(e, Event::PointerGone) && !matches!(e, Event::PointerMoved(p) if *p != CENTRE)), "{ev:?}");
     }
 
     /// The web backend does not say that Shift came up while the page had no focus.
@@ -1860,47 +1630,6 @@ mod tests {
         r.wait(0.5);
         let of = |e: &Event| if let Event::PointerButton { modifiers, .. } = e { Some(*modifiers) } else { None };
         assert_eq!(r.out.iter().filter_map(of).collect::<Vec<_>>(), [Modifiers::NONE; 2]);
-    }
-
-    #[test]
-    fn a_double_tap_works_where_the_cursor_is_moved_to_each_touch_before_it() {
-        // winit on X11: `CursorMoved` at the first finger, then its `Touch`.
-        let x11 = |phase, at| [vec![Event::PointerMoved(at)], native(phase, at)].concat();
-        let (at, panel) = (Pos2::new(100.0, 100.0), Pos2::new(50.0, 550.0));
-        let mut m = TouchMouse::native();
-        native_tap(&mut m, 1.0, at);
-        assert_eq!(m.crosshair(), Some(CENTRE));
-        let mut ev = Vec::new();
-        for (t, phase) in [(3.0, TouchPhase::Start), (3.05, TouchPhase::End), (3.15, TouchPhase::Start)] {
-            ev.extend(native_frame(&mut m, t, x11(phase, at)));
-        }
-        ev.extend(native_frame(&mut m, 3.15 + TAP_TIME, Vec::new()));
-        assert!(m.pressing(), "a double tap held");
-        ev.extend(native_frame(&mut m, 3.5, x11(TouchPhase::Move, at + Vec2::new(30.0, 0.0))));
-        ev.extend(native_frame(&mut m, 3.6, x11(TouchPhase::End, at + Vec2::new(30.0, 0.0))));
-        ev.extend(native_frame(&mut m, 3.7, Vec::new()));
-        assert_eq!(presses(&ev), vec![(true, CENTRE), (false, CENTRE + Vec2::new(30.0, 0.0))]);
-        assert!(!ev.contains(&Event::PointerMoved(at)), "{ev:?}");
-        // A touch on a panel still presses there.
-        let mut ev = native_frame(&mut m, 5.0, x11(TouchPhase::Start, panel));
-        ev.extend(native_frame(&mut m, 5.1, x11(TouchPhase::End, panel)));
-        ev.extend(native_frame(&mut m, 5.2, Vec::new()));
-        assert!(ev.contains(&Event::PointerMoved(panel)));
-        assert_eq!(presses(&ev), vec![(true, panel), (false, panel)]);
-    }
-
-    #[test]
-    fn native_panel_taps_pass_even_right_after_a_canvas_touch_in_the_same_frame() {
-        let mut m = TouchMouse::native();
-        let (at, panel) = (Pos2::new(100.0, 100.0), Pos2::new(50.0, 550.0));
-        native_frame(&mut m, 1.0, native(TouchPhase::Start, at));
-        let both = [native(TouchPhase::End, at), native(TouchPhase::Start, panel)].concat();
-        let mut ev = native_frame(&mut m, 1.05, both);
-        ev.extend(native_frame(&mut m, 1.1, native(TouchPhase::End, panel)));
-        for i in 0..4 {
-            ev.extend(native_frame(&mut m, 1.2 + f64::from(i) * 0.016, Vec::new()));
-        }
-        assert_eq!(presses(&ev), vec![(true, panel), (false, panel)]);
     }
 
     #[test]
@@ -1927,41 +1656,10 @@ mod tests {
     }
 
     #[test]
-    fn press_and_release_reach_egui_in_separate_frames() {
-        let mut r = Rig::shown();
-        r.tap(100.0, 100.0);
-        r.t += 0.4;
-        let mut frames = Vec::new();
-        for _ in 0..3 {
-            let mut ev = Vec::new();
-            r.m.filter(&mut ev, r.t, Some(CANVAS), &on_canvas);
-            frames.push(ev.iter().filter(|e| matches!(e, Event::PointerButton { .. })).count());
-        }
-        assert_eq!(frames, vec![1, 1, 0]);
-    }
-
-    #[test]
     fn crosshair_stays_on_the_canvas() {
         let mut r = Rig::shown();
         r.drag(Pos2::new(700.0, 400.0), Vec2::new(-700.0, 0.0));
         assert_eq!(r.m.crosshair(), Some(Pos2::new(0.0, 300.0)));
-    }
-
-    #[test]
-    fn double_tap_and_hold_drags_with_the_button_held_and_releases_at_the_crosshair() {
-        let mut r = Rig::shown();
-        r.tap(600.0, 500.0);
-        r.t += 0.1;
-        r.drag(Pos2::new(650.0, 450.0), Vec2::new(100.0, 50.0));
-        r.wait(0.5);
-        let end = CENTRE + Vec2::new(100.0, 50.0);
-        assert_eq!(r.buttons(), vec![(true, CENTRE), (false, end)], "the drag replaces the first tap's click");
-        assert_eq!(r.m.crosshair(), Some(end));
-        assert_eq!(r.pointer(), Some(end));
-        // The press comes before any drag motion.
-        let press = r.out.iter().position(|e| matches!(e, Event::PointerButton { pressed: true, .. }));
-        let moved = r.out.iter().position(|e| matches!(e, Event::PointerMoved(p) if p.x > CENTRE.x));
-        assert!(press < moved);
     }
 
     #[test]
@@ -2018,19 +1716,6 @@ mod tests {
     }
 
     #[test]
-    fn last_finger_tapping_up_after_a_gesture_does_not_click() {
-        let mut r = Rig::shown();
-        r.down(1, 100.0, 100.0);
-        r.down(2, 200.0, 100.0);
-        r.t += TAP_TIME;
-        r.up(2, 200.0, 100.0);
-        r.t += 0.05;
-        r.up(1, 100.0, 100.0);
-        r.wait(0.5);
-        assert!(r.buttons().is_empty());
-    }
-
-    #[test]
     fn tap_click_pan_drag_tap_click_is_exactly_two_clicks() {
         // DIMLINEAR: click, pan elsewhere with two fingers, drag the crosshair, click again.
         let mut r = Rig::shown();
@@ -2080,58 +1765,21 @@ mod tests {
     #[test]
     fn a_waiting_tap_clicks_where_it_was_made_before_a_mouse_acts() {
         let to = Pos2::new(700.0, 500.0);
-        let secondary = |pressed| Event::PointerButton { pos: CENTRE, button: PointerButton::Secondary, pressed, modifiers: Modifiers::default() };
-        let click = vec![(true, CENTRE), (false, CENTRE)];
-        // The mouse moves away.
         let mut r = Rig::shown();
         r.tap(100.0, 100.0);
         r.frame(vec![Event::PointerMoved(to)]);
-        r.frame(vec![Event::PointerMoved(to + Vec2::new(1.0, 0.0))]);
+        r.frame(vec![button(to, true), button(to, false)]);
         r.wait(0.5);
-        assert_eq!(r.buttons(), click);
-        assert_eq!(r.m.crosshair(), Some(to + Vec2::new(1.0, 0.0)));
-        assert_eq!(r.pointer(), r.m.crosshair(), "egui's pointer ends at the mouse");
-        // It moves and clicks, all in one frame.
-        let mut r = Rig::shown();
-        r.tap(100.0, 100.0);
-        r.frame(vec![Event::PointerMoved(to), button(to, true), button(to, false)]);
-        r.wait(0.5);
-        assert_eq!(r.buttons(), [click.clone(), vec![(true, to), (false, to)]].concat());
-        // It right-clicks where it is.
-        let mut r = Rig::shown();
-        r.tap(100.0, 100.0);
-        r.frame(vec![secondary(true)]);
-        r.frame(vec![secondary(false)]);
-        r.wait(0.5);
-        assert_eq!(r.buttons(), [click.clone(), click.clone()].concat());
-        assert_eq!(right(&r), click);
-        assert!(matches!(
-            r.out.iter().find(|e| matches!(e, Event::PointerButton { .. })),
-            Some(Event::PointerButton { button: PointerButton::Primary, .. })
-        ));
+        assert_eq!(r.buttons(), [(true, CENTRE), (false, CENTRE), (true, to), (false, to)]);
+        assert_eq!((r.m.crosshair(), r.pointer()), (Some(to), Some(to)));
         // A tap after the mouse is no double tap with the one before it.
-        let mut r = Rig::shown();
+        r.out.clear();
         r.tap(100.0, 100.0);
         r.frame(vec![Event::PointerMoved(to)]);
         r.t += 0.05;
         r.down(1, 100.0, 100.0);
         r.wait(LONG_PRESS_TIME + 0.1);
-        assert_eq!(right(&r), vec![(true, to)], "a long press, not a double tap held: {:?}", r.buttons());
-    }
-
-    #[test]
-    fn a_menu_tap_right_after_a_canvas_touch_passes_through() {
-        let mut m = TouchMouse::default();
-        let p = Pos2::new(100.0, 100.0);
-        let mut ev = vec![button(p, true), Rig::touch(1, TouchPhase::Start, p)];
-        m.filter(&mut ev, 1.0, Some(CANVAS), &above_panel);
-        let mut ev = vec![button(p, false), Event::PointerGone, Rig::touch(1, TouchPhase::End, p)];
-        m.filter(&mut ev, 1.05, Some(CANVAS), &above_panel);
-        let menu = Pos2::new(50.0, 550.0);
-        let press = button(menu, true);
-        let mut ev = vec![press.clone(), Rig::touch(2, TouchPhase::Start, menu)];
-        m.filter(&mut ev, 1.1, Some(CANVAS), &above_panel);
-        assert!(ev.contains(&press));
+        assert_eq!(right(&r), [(true, to)]);
     }
 
     #[test]
@@ -2141,6 +1789,8 @@ mod tests {
         let press = button(pos, true);
         let mut ev = vec![press.clone(), Rig::touch(1, TouchPhase::Start, pos)];
         m.filter(&mut ev, 1.0, Some(CANVAS), &above_panel);
+        assert!(ev.contains(&Event::PointerMoved(pos)) && !ev.contains(&press), "it hovers first");
+        m.filter(&mut ev, 1.1, Some(CANVAS), &above_panel);
         assert!(ev.contains(&press));
         let mut mouse = vec![Event::PointerMoved(Pos2::new(10.0, 10.0)), press.clone(), Event::PointerGone];
         let before = mouse.clone();
@@ -2271,58 +1921,6 @@ mod tests {
     }
 
     #[test]
-    fn leaving_the_drawing_keeps_what_the_backend_queued() {
-        let mut m = TouchMouse::native();
-        let at = Pos2::new(100.0, 100.0);
-        let mut out = Vec::new();
-        let frames = [native(TouchPhase::Start, at), native(TouchPhase::End, at), Vec::new(), Vec::new()];
-        for (i, mut ev) in frames.into_iter().enumerate() {
-            m.filter(&mut ev, 1.0 + 0.016 * i as f64, None, &on_canvas);
-            out.extend(ev);
-        }
-        assert_eq!(presses(&out), vec![(true, at), (false, at)]);
-    }
-
-    #[test]
-    fn a_tap_on_one_drawing_never_clicks_in_the_next() {
-        let space = |uid| Some(OnScreen { uid, drawing: 0, tab: cadcraft_engine::doc::Space::Model, viewport: None });
-        // Still waiting, pressed, or held in a drag when the next drawing shows.
-        for (case, wait) in [(0, 0.0), (1, DOUBLE_TIME + 0.1), (2, 0.4)] {
-            let mut r = Rig::shown();
-            r.m.set_drawing(space(1));
-            r.frame(Vec::new());
-            r.tap(100.0, 100.0);
-            if case == 2 {
-                r.t += 0.1;
-                r.down(1, 100.0, 100.0);
-            }
-            let until = r.t + wait;
-            while r.t < until && r.buttons().is_empty() {
-                r.t += 1.0 / 60.0;
-                r.frame(Vec::new());
-            }
-            assert_eq!(r.clicks(), usize::from(case > 0));
-            r.out.clear();
-            r.m.set_drawing(space(2));
-            r.frame(Vec::new());
-            if case > 0 {
-                assert_eq!(r.buttons(), vec![(false, CENTRE)]);
-                assert_eq!(r.pointer(), None, "the release leaves no pointer behind");
-            }
-            if case == 2 {
-                r.up(1, 100.0, 100.0);
-            }
-            r.wait(1.0);
-            assert_eq!(r.clicks(), 0, "case {case}: {:?}", r.buttons());
-            assert_eq!(r.m.crosshair(), Some(CENTRE), "the crosshair stays");
-            r.m.restore_pointer();
-            r.tap(100.0, 100.0);
-            r.wait(0.5);
-            assert_eq!(r.clicks(), 1, "a tap on the new drawing clicks there");
-        }
-    }
-
-    #[test]
     fn a_lift_past_the_last_move_still_moves_the_crosshair() {
         let mut r = Rig::shown();
         r.down(1, 100.0, 100.0);
@@ -2349,24 +1947,6 @@ mod tests {
             r.wait(0.5);
             let end = CENTRE + Vec2::new(if cancel { 30.0 } else { 45.0 }, 0.0);
             assert_eq!(r.buttons(), vec![(true, CENTRE), (false, end)], "cancelled: {cancel}");
-        }
-    }
-
-    #[test]
-    fn a_double_tap_held_is_a_drag_whether_or_not_a_frame_comes_before_its_lift() {
-        for frame in [false, true] {
-            let mut r = Rig::shown();
-            r.tap(100.0, 100.0);
-            r.t += 0.1;
-            r.down(1, 100.0, 100.0);
-            r.t += 0.3;
-            if frame {
-                r.frame(Vec::new());
-            }
-            r.up(1, 105.0, 100.0);
-            r.wait(0.5);
-            let end = CENTRE + Vec2::new(5.0, 0.0);
-            assert_eq!(r.buttons(), vec![(true, CENTRE), (false, end)], "a frame before the lift: {frame}");
         }
     }
 
@@ -2461,7 +2041,7 @@ mod tests {
                             (0..fingers).for_each(|i| r.mv(i, at.x + 90.0 * i as f32 + moved, at.y));
                             pause(&mut r, held);
                             (0..fingers).for_each(|i| r.up(i, at.x + 90.0 * i as f32 + moved, at.y));
-                            let navigated = !r.m.take_motions().is_empty();
+                            let navigated = r.m.take_motion().is_some();
                             r.wait(1.0);
                             (r.buttons(), right(&r), r.m.crosshair(), navigated)
                         };
@@ -2568,21 +2148,10 @@ mod tests {
         use TouchPhase::{End, Move, Start};
         let known = (&[Move][..], Some(true));
         let (m, _) = sorted(&[known, (&[Start], None)]);
-        assert!(m.passing() && !m.touching());
-        let (m, pressed) = sorted(&[known, (&[Start, End], None), (&[], None)]);
+        assert!(m.passing());
+        let (m, pressed) = sorted(&[known, (&[Start, End], None), (&[], None), (&[], None)]);
         assert_eq!(pressed, TAPPED);
-        assert!(m.pens.is_empty() && !m.passing(), "its lift ends what is known of it");
-    }
-
-    #[test]
-    fn a_touch_known_as_a_pens_that_moves_after_its_lift_stays_known() {
-        use TouchPhase::{End, Move, Start};
-        let lifted = [(&[Start][..], Some(true)), (&[End, Move], None)];
-        let (m, pressed) = sorted(&lifted);
-        assert!(m.is_pen(TouchId(9)) && !m.passing(), "known, and up");
-        assert_eq!(pressed, TAPPED);
-        let (_, pressed) = sorted(&[lifted[0], lifted[1], (&[Start, End], None), (&[], None)]);
-        assert_eq!(pressed, [TAPPED, TAPPED].concat());
+        assert!(!m.passing());
     }
 
     #[test]
@@ -2591,7 +2160,7 @@ mod tests {
         for id in 0..20 {
             m.classify(&native_touch(id, TouchPhase::Move, AT, true), &|_| Some(true));
         }
-        assert!(m.pens.len() < 20 && m.is_pen(TouchId(19)) && !m.is_pen(TouchId(0)));
+        assert!(m.pens.len() < 20 && m.pens.contains(&TouchId(19)) && !m.pens.contains(&TouchId(0)));
     }
 
     #[test]

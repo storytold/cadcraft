@@ -239,6 +239,9 @@ pub struct CanvasState {
     pub param: crate::parametric::Cache,
     /// The primary-button press being held, when it was acted on (see [`press`]).
     press: Option<press::Press>,
+    /// Where the UCS icon is, while it takes clicks. It senses them only under the pointer, so
+    /// [`touch_target`] asks here.
+    ucs_icon: Option<crate::viewcube::IconPlace>,
     /// A touch holds a button at the crosshair that went down on the drawing area's widget. Egui lets go
     /// of a button held still for long on a touch screen: it is no drag then, whatever it does next,
     /// and hovers nothing.
@@ -560,25 +563,18 @@ fn handle_scroll_zoom(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>,
 /// one finger drives the crosshair ([`crate::touch`]). Only under the virtual mouse: elsewhere the
 /// first finger is already a left drag.
 fn handle_touch_navigation(app: &mut CadApp, nav: &Navigation<'_>) {
-    let motions = app.touch.take_motions();
-    if !app.touch.is_on(app.on_screen().as_ref()) {
-        return;
+    let motion = app.touch.take_motion().filter(|_| app.touch.is_on(app.on_screen().as_ref()));
+    // Not while they are off the drawing.
+    let Some(crate::touch::Motion { from, pan, zoom }) = motion.filter(|m| nav.rect.contains(m.from + m.pan)) else { return };
+    if (zoom - 1.0).abs() > 1e-4 {
+        let _ = app.session.zoom_about(f64::from(zoom), nav.xf.to_world(from));
+        app.canvas.zoomed_at = Some(nav.response.ctx.input(|i| i.time));
     }
-    for crate::touch::Motion { from, pan, zoom } in motions {
-        // Not while they are off the drawing.
-        if !nav.rect.contains(from + pan) {
-            continue;
-        }
-        if (zoom - 1.0).abs() > 1e-4 {
-            let _ = app.session.zoom_about(f64::from(zoom), nav.xf.to_world(from));
-            app.canvas.zoomed_at = Some(nav.response.ctx.input(|i| i.time));
-        }
-        if pan != egui::Vec2::ZERO
-            && let Ok(st) = app.session.state_mut()
-        {
-            let view = st.view();
-            st.set_view_quiet(cadcraft_engine::View { center: view.center - nav.xf.screen_delta_to_world(pan / zoom), ..view });
-        }
+    if pan != egui::Vec2::ZERO
+        && let Ok(st) = app.session.state_mut()
+    {
+        let view = st.view();
+        st.set_view_quiet(cadcraft_engine::View { center: view.center - nav.xf.screen_delta_to_world(pan / zoom), ..view });
     }
 }
 
@@ -850,12 +846,14 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
     }
     draw_tiles(app, ui, tiles);
     // UCS icon, ViewCube and viewport label.
+    app.canvas.ucs_icon = None;
     if app.session.ucsicon_bits() & 1 != 0 {
         let place = crate::viewcube::IconPlace::of(app, rect, xf.twist, |p| xf.to_screen(p));
         draw_ucs_icon(painter, &place);
         // Clickable only at the Command prompt: while a command runs, a pick or a snap at the UCS
         // origin (where the icon may sit) reaches the drawing.
         if app.session.running.is_none() && app.session.pending_window.is_none() {
+            app.canvas.ucs_icon = Some(place);
             crate::viewcube::ucs_icon(app, ui, rect, &place);
         }
     }
@@ -1265,7 +1263,7 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
         match step {
             press::Step::Down(pos, m) => {
                 app.canvas.press = None;
-                if !inside || !rect.contains(pos) || middle_down || layout_mode || app.canvas.ownership.foreign_press() {
+                if !inside || !rect.contains(pos) || middle_down || layout_mode || app.canvas.ownership.foreign() {
                     continue;
                 }
                 // A press on the Dynamic Input options menu is the menu's (picked on release);
@@ -1424,7 +1422,8 @@ pub(crate) fn focus_opened(app: &mut CadApp, ctx: &egui::Context) {
 /// itself ([`over_canvas_menu`]).
 pub(crate) fn touch_target(app: &CadApp, ctx: &egui::Context, p: Pos2) -> crate::touch::Target {
     use crate::touch::Target;
-    let on_canvas = app.canvas.rect.is_some_and(|r| r.contains(p)) && !over_canvas_menu(app, p);
+    let on_icon = app.canvas.ucs_icon.is_some_and(|icon| icon.hit(p));
+    let on_canvas = app.canvas.rect.is_some_and(|r| r.contains(p)) && !over_canvas_menu(app, p) && !on_icon;
     let layer = ctx.layer_id_at(p);
     if !on_canvas || layer.is_some_and(|l| l.order != egui::Order::Background) {
         return Target::Foreground;
