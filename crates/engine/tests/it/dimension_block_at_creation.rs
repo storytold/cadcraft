@@ -551,3 +551,30 @@ fn an_associated_dimension_reports_the_length_after_trim() {
     assert!((reported - now).abs() < 1e-9, "the dimension reports {reported}, the line is {now} long");
     current_block(&mut s, &dm);
 }
+
+/// DIMLFAC, which in paper space applies as its absolute value when negative and in model space
+/// not at all, is in the measurement and the block of a new dimension, and in both again when the
+/// factor changes afterwards.
+#[test]
+fn the_measurement_and_the_block_follow_dimlfac() {
+    for (paper, factor, applied) in [(false, 3.0, 3.0), (false, -3.0, 1.0), (true, -3.0, 3.0)] {
+        let mut s = Session::new();
+        if paper {
+            s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+        }
+        s.execute("dimstyle", &json!({ "name": "Factored", "DIMLFAC": factor, "current": true })).unwrap();
+        let h = linear(&mut s, 25.0);
+        let check = |s: &mut Session, applied: f64| {
+            let what = format!("paper {paper}, applied {applied}");
+            let reported = reported_measurement(s, &h);
+            assert!((reported - 25.0 * applied).abs() < 1e-9, "{what}: {reported}");
+            let name = reported_block(s, &h).expect("no block");
+            let shown = texts(s.doc().unwrap(), &name);
+            let number = format!("{}", 25.0 * applied);
+            assert!(shown.iter().any(|t| t.contains(&number)), "{what}: {shown:?}");
+        };
+        check(&mut s, applied);
+        s.execute("dimstyle", &json!({ "name": "Factored", "DIMLFAC": factor * 2.0 })).unwrap();
+        check(&mut s, if applied == 1.0 { 1.0 } else { applied * 2.0 });
+    }
+}
