@@ -148,15 +148,22 @@ fn runs_along(a: &[Vec2], b: &[Vec2], eps: f64) -> bool {
     })
 }
 
-/// Whether two closed loops follow the same outline within `eps`, wherever each one starts, whichever
-/// way it runs and however its edges are split.
+/// Whether the closed outlines `a` and `b` are equally long, with `eps` to spare for each vertex. An
+/// outline that goes over some of its edges again is longer, and those parts fill otherwise.
+fn same_length(a: &[Vec2], b: &[Vec2], eps: f64) -> bool {
+    let length = |poly: &[Vec2]| -> f64 { poly.iter().zip(poly.iter().cycle().skip(1)).map(|(p, q)| p.dist(*q)).sum() };
+    (length(a) - length(b)).abs() <= eps * a.len().min(b.len()) as f64
+}
+
+/// Whether two closed loops follow the same outline once within `eps`, wherever each one starts,
+/// whichever way it runs and however its edges are split.
 fn same_outline(a: &[PolyVertex], b: &[PolyVertex], eps: f64) -> bool {
     if same_joined(a, b) {
         return true;
     }
     let flat = |vs: &[PolyVertex]| Polyline { vertices: vs.to_vec(), closed: true }.tessellate(eps * 0.1);
     let (pa, pb) = (flat(a), flat(b));
-    pa.len().saturating_mul(pb.len()) <= MAX_OUTLINE_WORK && runs_along(&pa, &pb, eps) && runs_along(&pb, &pa, eps)
+    pa.len().saturating_mul(pb.len()) <= MAX_OUTLINE_WORK && same_length(&pa, &pb, eps) && runs_along(&pa, &pb, eps) && runs_along(&pb, &pa, eps)
 }
 
 /// How far the chords [`closed_loop`] gives for `e` may lie from its curve.

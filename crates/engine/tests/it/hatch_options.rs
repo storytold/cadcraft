@@ -133,6 +133,16 @@ fn hatchedit_refuses_a_boundary_with_other_edges() {
     assert_eq!(v["messages"].as_array().unwrap().len(), 1, "{v}");
 }
 
+/// An outline traced twice has the same edges, but the next edit would empty the hatch: two
+/// turns cancel out.
+#[test]
+fn hatchedit_refuses_a_boundary_traced_twice() {
+    let mut s = Session::new();
+    let twice = pline(&mut s, json!([[0, 0], [10, 0], [10, 10], [0, 10], [0, 0], [10, 0], [10, 10], [0, 10]]));
+    let (h, v) = relink(&mut s, json!([[0, 0], [10, 0], [10, 10], [0, 10]]), &twice);
+    assert!(!h.associative && h.loops[0].sources.is_empty(), "{v}");
+}
+
 #[test]
 fn hatchedit_links_a_boundary_drawn_another_way() {
     let eighth = (std::f64::consts::PI / 8.0).tan();
