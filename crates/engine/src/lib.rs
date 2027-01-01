@@ -372,6 +372,8 @@ pub struct Session {
     /// The Attribute Definition dialog's answers for the ATTDEF it starts to pick the start point
     /// on screen (everything but the point); the command takes them when it begins.
     pub attdef_answers: Option<Value>,
+    /// The save written on a worker thread ([`Session::save_behind`]).
+    pub(crate) behind: cmd::file::Behind,
 }
 
 impl Default for Session {
@@ -468,6 +470,7 @@ impl Session {
             no_file_system: false,
             pick_hint: None,
             attdef_answers: None,
+            behind: Default::default(),
         }
     }
 

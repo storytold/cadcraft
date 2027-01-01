@@ -170,13 +170,15 @@ pub fn save(app: &mut CadApp) -> Option<bool> {
     let flag = saved.clone();
     let name = st.suggested_name(&title);
     let r = app.pick_then(crate::Pick::Save(name), move |app, path| {
+        // A file being written now counts as there when names are checked.
+        app.wait_for_save();
         let r = destination(&path, st.file_type.ext()).and_then(|p| {
             let params = st.params(&p);
             // Onto the drawing's own file, which another program changed: ask first.
             if app.hold_changed_save(&p, crate::save_changed::Save::SaveAs(params.clone())) {
                 return Ok(Value::Null);
             }
-            app.run("saveas", params)
+            app.start_user_save("saveas", &params)
         });
         if let Err(e) = &r {
             app.session.echo(e.clone());

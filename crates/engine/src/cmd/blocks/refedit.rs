@@ -770,6 +770,10 @@ fn keeps_new(s: &Session, r: &RefEdit, d: &Drawing) -> Option<&'static str> {
 /// unless [`keeps_new`] says why not.
 fn close(s: &mut Session, save: bool) -> Result<Value> {
     let mut r = active(s, "refclose")?;
+    if save {
+        // The edit may go back into the file being written.
+        s.finish_save();
+    }
     // Neither Save nor Discard can remove working copies or unhide the reference while it sits in
     // the parked model space or inside another named block definition.
     if s.doc()?.entity(r.insert).is_none() {

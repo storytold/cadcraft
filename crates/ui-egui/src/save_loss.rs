@@ -127,7 +127,7 @@ impl CadApp {
                 }
                 // A file another program changed meanwhile is asked about next.
                 if !self.hold_changed_save(&path, crate::save_changed::Save::Qsave) {
-                    let _ = self.run("qsave", json!({}));
+                    let _ = self.user_save_now(false);
                 }
             }
         }

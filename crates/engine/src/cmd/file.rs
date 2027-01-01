@@ -2,6 +2,7 @@
 //! registered by the host (desktop/CLI) via [`crate::cmd::file::set_io`]. On the web, where there is
 //! no file system, saved files reach the user through the host's [`crate::cmd::file::set_deliver`].
 
+mod behind;
 mod pgp;
 mod template;
 
@@ -16,6 +17,8 @@ use super::{CommandSpec, EngineError, Interactive, always, bad, bool_or, find_co
 
 use crate::{Accept, Input, Prompt, Result, Session, Step};
 
+pub use behind::{BEHIND_FROM, Finished};
+pub(crate) use behind::{Behind, before_command};
 /// The rules the Command Aliases dialog checks before it sends an alias to ALIASEDIT.
 pub use pgp::{
     MAX_ALIAS_PROFILE_BYTES, MAX_ALIASES, alias_name, alias_profile, command_id, restore_aliases, user_alias_command, user_aliases_starting_with,
@@ -1040,8 +1043,13 @@ fn run_closeall(s: &mut Session, _p: &Value) -> Result<Value> {
     ok()
 }
 
+/// How a save that asks for nothing special writes the active drawing: binary DXF stays binary.
+fn own_options(s: &Session, path: &str) -> Result<SaveAs> {
+    Ok(SaveAs { binary: s.state()?.binary_dxf && is_dxf(path), ..SaveAs::default() })
+}
+
 pub(crate) fn save_to(s: &mut Session, path: &str, overwrite: bool) -> Result<(usize, Vec<String>)> {
-    let opts = SaveAs { binary: s.state()?.binary_dxf && is_dxf(path), ..SaveAs::default() };
+    let opts = own_options(s, path)?;
     save_as(s, "save", path, &opts, overwrite)
 }
 
@@ -1070,6 +1078,19 @@ fn same_file(a: &str, b: &str) -> bool {
     a == b || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
+/// What the file at `path` held when it was opened or last saved here, if it is the active
+/// drawing's own file and a save there has to find it unchanged ([`on_disk`]).
+#[cfg(not(target_arch = "wasm32"))]
+fn own_stamp(s: &Session, path: &str) -> Option<crate::disk_stamp::DiskStamp> {
+    let st = s.try_state()?;
+    let stamp = st.disk?;
+    if !is_drawing_file(path) || crate::file_access::check_write(path).is_err() {
+        return None;
+    }
+    let own = st.path.as_deref()?;
+    (own == path || (crate::file_access::check_read(own).is_ok() && same_file(own, path))).then_some(stamp)
+}
+
 /// What saving the active drawing to `path` would replace, before anything is written: whether the
 /// drawing's own file still holds what was opened or last saved here. [`OnDisk::Same`] when there is
 /// nothing to compare: another file, a file that is gone, not a drawing file, or a target the
@@ -1081,15 +1102,7 @@ pub fn on_disk(s: &Session, path: &str) -> crate::disk_stamp::OnDisk {
     use crate::disk_stamp::OnDisk;
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let Ok(st) = s.state() else { return OnDisk::Same };
-        let Some(stamp) = st.disk else { return OnDisk::Same };
-        if !is_drawing_file(path) || crate::file_access::check_write(path).is_err() {
-            return OnDisk::Same;
-        }
-        let own = st.path.as_deref().filter(|own| *own == path || (crate::file_access::check_read(own).is_ok() && same_file(own, path)));
-        if own.is_none() {
-            return OnDisk::Same;
-        }
+        let Some(stamp) = own_stamp(s, path) else { return OnDisk::Same };
         crate::disk_stamp::compare(std::path::Path::new(path), stamp, MAX_DRAWING_BYTES)
     }
     #[cfg(target_arch = "wasm32")]
@@ -1112,9 +1125,14 @@ fn check_disk(s: &Session, cmd: &str, path: &str, overwrite: bool) -> Result<()>
     }
     #[cfg(not(target_arch = "wasm32"))]
     crate::file_access::check_write(path).map_err(|e| bad(cmd, e))?;
+    unchanged(cmd, path, on_disk(s, path))
+}
+
+/// Refuse to replace the drawing's own file at `path` unless it is `found` as it was.
+fn unchanged(cmd: &str, path: &str, found: crate::disk_stamp::OnDisk) -> Result<()> {
     let keep = "Nothing was saved. Save under another name (saveas), or reopen the file to see what it holds; \
                 `overwrite: true` replaces it anyway.";
-    match on_disk(s, path) {
+    match found {
         crate::disk_stamp::OnDisk::Same => Ok(()),
         crate::disk_stamp::OnDisk::Changed => {
             Err(bad(cmd, format!("{path} changed on disk after it was opened: another program or person saved it. {keep}")))
@@ -1141,17 +1159,7 @@ pub(super) fn check_save_refedit(state: &crate::DocState, writing_drawing: bool)
 /// version goes into the drawing's `$ACADVER`, so later saves (QSAVE) write it again. Also an
 /// image's notes ([`write_noted`]).
 fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: bool) -> Result<(usize, Vec<String>)> {
-    check_save_refedit(s.state()?, is_drawing_file(path)).map_err(|why| bad(cmd, why))?;
-    check_disk(s, cmd, path, overwrite)?;
-    // A saved drawing carries the folder's plot style tables its layouts use.
-    if is_drawing_file(path) {
-        let st = s.state_mut()?;
-        let mut d = st.drawing().clone();
-        if super::layout::keep_used_folder_copies(std::sync::Arc::make_mut(&mut d)) {
-            *st.drawing_arc_mut() = d;
-        }
-    }
-    refresh_output(s, path)?;
+    prepare(s, cmd, path, overwrite)?;
     let (bytes, notes) = if is_drawing_file(path) {
         let d = drawing_to_save(s)?;
         write_bytes(&d, cmd, path, opts)?
@@ -1176,6 +1184,23 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
         }
     }
     Ok((n, notes))
+}
+
+/// What a save to `path` does before it writes: refuse where it must not go, and bring the
+/// drawing up to date with what the file is to hold.
+fn prepare(s: &mut Session, cmd: &str, path: &str, overwrite: bool) -> Result<()> {
+    s.finish_save();
+    check_save_refedit(s.state()?, is_drawing_file(path)).map_err(|why| bad(cmd, why))?;
+    check_disk(s, cmd, path, overwrite)?;
+    // A saved drawing carries the folder's plot style tables its layouts use.
+    if is_drawing_file(path) {
+        let st = s.state_mut()?;
+        let mut d = st.drawing().clone();
+        if super::layout::keep_used_folder_copies(std::sync::Arc::make_mut(&mut d)) {
+            *st.drawing_arc_mut() = d;
+        }
+    }
+    refresh_output(s, path)
 }
 
 fn refresh_output(s: &mut Session, path: &str) -> Result<()> {
@@ -1499,13 +1524,19 @@ fn commit_save(s: &mut Session, path: &str, bytes: &[u8], store: impl FnOnce(&st
         return Ok(bytes.len());
     }
     let st = s.state_mut()?;
-    st.saved = st.drawing().clone();
-    st.path = Some(path.to_string());
-    st.title = file_name(path);
-    st.disk = Some(crate::disk_stamp::DiskStamp::of(bytes));
+    let now = st.drawing().clone();
+    mark_saved(st, path, now, crate::disk_stamp::DiskStamp::of(bytes));
     // A BEgin group still open when the drawing is saved ends there.
     st.end_undo_group();
     Ok(bytes.len())
+}
+
+/// `st` is saved at `path`, whose file holds `drawing`.
+fn mark_saved(st: &mut crate::DocState, path: &str, drawing: std::sync::Arc<Drawing>, stamp: crate::disk_stamp::DiskStamp) {
+    st.saved = drawing;
+    st.path = Some(path.to_string());
+    st.title = file_name(path);
+    st.disk = Some(stamp);
 }
 
 /// The save result; on the web it also names the file the browser downloaded.
@@ -1523,7 +1554,11 @@ fn run_save(s: &mut Session, p: &Value) -> Result<Value> {
         Some(p) => p.to_string(),
         None => s.state()?.path.clone().ok_or_else(|| bad("qsave", "drawing has no file name yet; use saveas {path}"))?,
     };
-    let (n, notes) = save_to(s, &path, overwrite_param("qsave", p)?)?;
+    let overwrite = overwrite_param("qsave", p)?;
+    if let Some(started) = behind::start(s, "qsave", &path, &own_options(s, &path)?, overwrite)? {
+        return Ok(started);
+    }
+    let (n, notes) = save_to(s, &path, overwrite)?;
     let mut r = saved(&path, n);
     report_notes(s, &mut r, notes);
     Ok(r)
@@ -1533,15 +1568,24 @@ fn run_saveas(s: &mut Session, p: &Value) -> Result<Value> {
     refuse_background("saveas", p)?;
     let path = str_param(p, "path").ok_or_else(|| bad("saveas", "`path` is required"))?.to_string();
     let opts = save_options("saveas", p)?;
-    let (n, notes) = save_as(s, "saveas", &path, &opts, overwrite_param("saveas", p)?)?;
+    let overwrite = overwrite_param("saveas", p)?;
+    if let Some(started) = behind::start(s, "saveas", &path, &opts, overwrite)? {
+        return Ok(started);
+    }
+    let (n, notes) = save_as(s, "saveas", &path, &opts, overwrite)?;
     let mut r = saved(&path, n);
     report_notes(s, &mut r, notes);
     if is_drawing_file(&path) {
-        r["version"] = json!(opts.version.unwrap_or_else(|| drawing_version(s, &path)).year());
-        r["binary"] = json!(opts.binary);
-        r["portableFonts"] = json!(opts.portable_fonts);
+        describe(&mut r, opts.version.unwrap_or_else(|| drawing_version(s, &path)), &opts);
     }
     Ok(r)
+}
+
+/// How SAVEAS wrote the file, in its result.
+fn describe(r: &mut Value, version: Version, opts: &SaveAs) {
+    r["version"] = json!(version.year());
+    r["binary"] = json!(opts.binary);
+    r["portableFonts"] = json!(opts.portable_fonts);
 }
 
 /// The version a drawing is saved in at `path` when none is asked for: its `$ACADVER` (2018 by
@@ -1907,6 +1951,10 @@ fn save_reporting(s: &mut Session, p: &Value, run: fn(&mut Session, &Value) -> R
     let lost = host_dwg_lost(s, version);
     let folder = new_folder(&path);
     let mut r = run(s, p)?;
+    // Still being written: reported when it is done ([`Session::take_finished_save`]).
+    if r.get("saving").is_some() {
+        return Ok(r);
+    }
     report_new_folder(s, &mut r, folder);
     if r.get("path").and_then(Value::as_str).is_some_and(drops_unknown) {
         report_not_saved(s, &mut r, &lost);
@@ -1917,18 +1965,20 @@ fn save_reporting(s: &mut Session, p: &Value, run: fn(&mut Session, &Value) -> R
         report_lost(s, &mut r, "drawing.dxf", version, &lost);
     }
     if r.get("path").and_then(Value::as_str).is_some_and(is_drawing_file) {
-        report_fonts(s, &mut r);
+        let (uid, d) = (s.state()?.uid, s.state()?.drawing().clone());
+        report_fonts(s, &mut r, uid, &d);
     }
     Ok(r)
 }
 
 /// Name the text styles whose font in the saved file AutoCAD on Windows doesn't have: in the
 /// result, and at the command line when the list changed since the last save. Styles from an xref
-/// (`XREF|name`) aren't saved: AutoCAD takes them from the xref.
-fn report_fonts(s: &mut Session, r: &mut Value) {
+/// (`XREF|name`) aren't saved: AutoCAD takes them from the xref. `d`: what the file holds of the
+/// drawing `uid`.
+fn report_fonts(s: &mut Session, r: &mut Value, uid: u64, d: &Drawing) {
     use cadcraft_fonts::windows::{missing_on_windows, windows_font, written_font};
     let portable = r.get("portableFonts").and_then(Value::as_bool).unwrap_or(false);
-    let Some(d) = s.try_state().map(|st| st.drawing()) else { return };
+    let Some(st) = s.docs.iter_mut().find(|st| st.uid == uid) else { return };
     let fonts: Vec<(String, String)> = d
         .text_styles
         .iter()
@@ -1936,7 +1986,7 @@ fn report_fonts(s: &mut Session, r: &mut Value) {
         .map(|t| (t.name.clone(), t.font.clone()))
         .collect();
     let list = fonts.iter().map(|(style, font)| format!("{style} ({font})")).collect::<Vec<_>>().join(", ");
-    let changed = s.try_state_mut().map(|st| std::mem::replace(&mut st.fonts_noted, list.clone()) != list).unwrap_or(true);
+    let changed = std::mem::replace(&mut st.fonts_noted, list.clone()) != list;
     if fonts.is_empty() {
         return;
     }

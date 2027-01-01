@@ -85,6 +85,7 @@ pub mod palettes;
 pub mod parametric;
 pub mod plotstyles;
 pub mod quick;
+mod save_behind;
 pub mod save_changed;
 pub mod save_loss;
 pub mod saveas;
@@ -391,6 +392,8 @@ pub struct CadApp {
     pub(crate) preview_generation: u32,
     /// Drawings being read on worker threads ([`opening`]).
     pub opening: opening::Opening,
+    /// What waits for the file being written on a worker thread ([`save_behind`]).
+    pub(crate) after_save: save_behind::After,
     /// The Save As dialog's choices while it is open ([`saveas`]).
     pub saveas: Option<saveas::SaveAsState>,
     /// LISP files named at launch that wait for the drawings being read ([`Self::open_lisp_files_after_reads`]).
@@ -587,6 +590,7 @@ impl CadApp {
             plot_generation: 0,
             preview_generation: 0,
             opening: opening::Opening::default(),
+            after_save: Default::default(),
             saveas: None,
             launch_lisp: LaunchLisp::default(),
             stand_in: None,
@@ -949,8 +953,11 @@ impl CadApp {
         }
         // The app's own names answer in any case here, as they do typed.
         let ui_name = if own { lower.as_str() } else { name };
-        if !lisp_wins && menus::run_ui_command(self, ui_name, &Value::Null).is_some() {
-            return None;
+        if !lisp_wins {
+            self.note_qsave(ui_name);
+            if let Some(r) = menus::run_ui_command(self, ui_name, &Value::Null) {
+                return r.err().filter(|_| save_behind::is_qsave(ui_name));
+            }
         }
         if unknown_app_name(&lower) {
             let error = cadcraft_engine::EngineError::UnknownCommand(name.to_string()).to_string();
@@ -979,7 +986,8 @@ impl CadApp {
     /// The command to repeat when repeating it opens a window or a file dialog again rather than
     /// asking at the command line: the array, Layer Walk and Adjust Image windows, and a drawing
     /// file picked for INSERT (its menu item) or XATTACH, which would ask for a block or file name
-    /// to type. A routine of the drawing opens none.
+    /// to type. QSAVE too, which is repeated as the user's save it was. A routine of the drawing
+    /// opens none.
     pub(crate) fn repeat_with_window(&self) -> Option<&str> {
         if self.session.repeat_routine().is_some() {
             return None;
@@ -989,7 +997,7 @@ impl CadApp {
             return Some(blocks_palette::INSERT_DRAWING);
         }
         let window = arraydlg::owns_repeat(name) || name == laywalkdlg::DIALOG || (name == "imageadjust" && imagedlg::owns_repeat(self));
-        (window || name == "xattach").then_some(name)
+        (window || name == "xattach" || name == "qsave").then_some(name)
     }
 
     /// Submit a line of command-line text. A refused line is echoed to the history; the error is
@@ -1045,7 +1053,22 @@ impl CadApp {
                 name
             };
             let rename_with_inputs = !alone && matches!(name.as_str(), "rename" | "ren");
-            if !first.is_empty() && !lisp_wins && !json_form && !rename_with_inputs && menus::run_ui_command(self, &name, &Value::Null).is_some() {
+            if !lisp_wins && !json_form {
+                self.note_qsave(&name);
+            }
+            let taken = if !first.is_empty() && !lisp_wins && !json_form && !rename_with_inputs {
+                menus::run_ui_command(self, &name, &Value::Null)
+            } else {
+                None
+            };
+            if let Some(r) = taken {
+                // A typed save that was refused or failed says so to its caller, as when the
+                // engine runs it (it is in the history already).
+                if save_behind::is_qsave(&name)
+                    && let Err(e) = r
+                {
+                    return Some(e);
+                }
                 // With no file system (the web) a typed `OPEN plan.dxf` can only show the picker:
                 // say the name was not used rather than drop it unseen. `name` is the command as it
                 // dispatched, so `ΟΠΕΝ plan.dxf` (the Greek layout) is reported too.
@@ -1446,7 +1469,11 @@ impl CadApp {
             self.opening.unattended = unattended;
             // Asked before anything below changes what is active.
             let spare = self.unused_stand_in(&path);
-            // A drawing may have been opened or saved at this path while the read was pending.
+            // A drawing may have been opened or saved at this path while the read was pending. One
+            // whose save there is under way belongs to it once that is done.
+            if self.session.saving().is_some_and(|(_, saving)| opening::same_path(&path, Path::new(saving))) {
+                self.wait_for_save();
+            }
             if self.select_open_drawing(&path) {
                 if let Some(uid) = spare {
                     self.close_stand_in(uid);
@@ -1662,6 +1689,7 @@ impl CadApp {
             ctx.request_repaint();
         }
         self.finish_opening();
+        self.save_tick(ctx);
         // Finishing an open switches to the new drawing.
         capture::note_identity(self, ctx);
         capture::drain(self, ctx);
@@ -1694,7 +1722,7 @@ impl CadApp {
         if !self.synthetic.is_empty() || self.synthetic_injected {
             request_paint_while_hidden(ctx);
         }
-        if self.session.lisp_busy() || self.opening.busy() {
+        if self.session.lisp_busy() || self.opening.busy() || self.session.saving().is_some() {
             request_paint_while_hidden(ctx);
         }
         capture::request_hidden_paint(self, ctx);

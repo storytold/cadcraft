@@ -54,6 +54,20 @@ impl Session {
         })
     }
 
+    /// Record the command `id` a user gave by a route of the host's own as [`Session::start`]
+    /// records one: in the history, and for Enter to repeat. One given while another command runs
+    /// leaves that as it is.
+    pub fn note_user_command(&mut self, id: &str) {
+        if self.running.is_some() || self.lisp_busy() {
+            return;
+        }
+        self.commands_started = self.commands_started.wrapping_add(1);
+        self.last_command = Some(id.to_string());
+        self.repeat_lisp = None;
+        self.last_command_number = self.commands_started;
+        self.echo(format!("Command: {}", id.to_ascii_uppercase()));
+    }
+
     /// Launch a non-nested interactive state machine through the standard command-start checks
     /// (`enabled`, `refused_in_editor`, `commands_started`, `last_command`, `Guarded`, `feed`).
     /// As in [`Session::start`], the value of an expression the frames are working out answers
@@ -412,6 +426,7 @@ impl Session {
         }
         match spec.interactive {
             Some(factory) => {
+                cmd::file::before_command(self, spec.id);
                 // A command can refuse here too (VERTEXEDIT with nothing selected).
                 let machine = guard::Guarded::create(spec.id, factory, self)?;
                 if counts {
@@ -919,6 +934,8 @@ impl Session {
                 Ok(Step::Cancel)
             }
             Some(i) => {
+                // A save can have started since the command did.
+                cmd::file::before_command(self, &run.id);
                 if let Input::Point(p) = &i {
                     // A typed displacement is a vector: LASTPOINT stays the point the typed text
                     // names, as before.
