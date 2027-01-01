@@ -75,7 +75,7 @@ field. `engine.commands` returns a separate command catalog, not a list of addit
 
 | Method | Params | What it does |
 |---|---|---|
-| `cmdline.input` | `{text}` | Type a line at the command line exactly like a user. Starts commands by name/alias and answers prompts (points `x,y`, `@dx,dy`, `@d<a`, distances, keywords, empty = Enter). Spaces act as Enter except at text prompts. Put a name with spaces in double quotes (`"Wall Exit",Doors`; wildcards work inside them too; quotes that hold no name, a comma, or a space at either end, or are followed by text other than a comma, are read as typed, as one input, unless they hold a comma or are not closed: then a space inside them ends the input) where these commands ask for one: `-LAYER`, `LAYMCH`, `LAYMRG`, `LAYDEL`, `COPYTOLAYER`, `VPLAYER`, `-PURGE`, `-RENAME` and `SETVAR CLAYER`. |
+| `cmdline.input` | `{text}` | Type a line at the command line exactly like a user. Starts commands by name/alias and answers prompts (points `x,y`, `@dx,dy`, `@d<a`, distances, keywords, empty = Enter). Spaces act as Enter except at text prompts, where the whole line is one input; the exception is a prompt for one name (block, file, layout, style and similar): a closed double-quoted name followed by a space and more text there ends at its closing quote, and the rest answers the next prompts (`"two words" 0,0 1 1 0` at `-INSERT`'s block name). Put a name with spaces in double quotes (`"Wall Exit",Doors`; wildcards work inside them too; quotes that hold no name, a comma, or a space at either end, or are followed by text other than a comma, are read as typed, as one input, unless they hold a comma or are not closed: then a space inside them ends the input) where these commands ask for one: `-LAYER`, `LAYMCH`, `LAYMRG`, `LAYDEL`, `COPYTOLAYER`, `VPLAYER`, `-PURGE`, `-RENAME` and `SETVAR CLAYER`. |
 | `cmdline.script` | `{text}` | Run a multi-line script (like `.scr` files). |
 | `cmdline.key` | `{key: "enter"\|"escape"}` | Press Enter or Escape. Replies like `cmdline.input`: the state, `output`, and `error` when Enter was refused. |
 | `cmdline.state` | | Current prompt, keywords, accepted input kinds, history tail. |
@@ -97,6 +97,10 @@ field. `engine.commands` returns a separate command catalog, not a list of addit
 | `app.open` / `app.save` / `app.quit` | `app.open {path}`, `app.save {path?, version?, binary?, portableFonts?, overwrite?}` | Omit `path` to save in place. A null or empty path is refused. Save As options (`version`, `binary`, `portableFonts`) require a file path. `app.open` warns when another instance holds a fresh drawing lock. `app.save` refuses to overwrite a locked drawing without `overwrite: true`, even through a symbolic link. |
 | `control.methods` | | Every method this server answers: `{method, params, description}`. Headless (`cadcraft-cli mcp`) lists only the methods it serves. |
 | `ping` | | Replies `"pong"`. A cheap health check. |
+
+When `ui.set` discards a shortcut reserved for Restore Interface, the command history names the first
+command that would have kept that chord. Loading preferences uses the same notice. Retries of the
+last reported binding for that chord are silent in the same window.
 
 To fit the entire model when opening drawings, call `engine.execute` with
 `{"command":"options","params":{"ZOOMONOPEN":1}}` before opening the file.

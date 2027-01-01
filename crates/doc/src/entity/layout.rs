@@ -175,6 +175,16 @@ pub struct Image {
     pub resolution_units: u8,
 }
 
+impl Image {
+    /// The corners of the picture: lower left (the insertion point), lower right, upper right, upper left.
+    pub fn corners(&self) -> [Vec2; 4] {
+        let o = self.insert.xy();
+        let u = self.u.xy() * self.size.x;
+        let v = self.v.xy() * self.size.y;
+        [o, o + u, o + u + v, o + v]
+    }
+}
+
 fn image_display() -> u16 {
     7
 }
@@ -256,6 +266,18 @@ pub struct Table {
     /// unchanged ([`Table::kept_for`]) so that saving writes it back as read (#4178).
     #[serde(skip)]
     pub kept: Option<std::sync::Arc<KeptTable>>,
+    /// Where the rows and columns were when the table was read or made; `None`: where they are
+    /// now. Part of the table, so that each copy of it, one in a block editor too, has its own.
+    #[serde(skip)]
+    pub origin: Option<std::sync::Arc<GridOrigin>>,
+}
+
+/// Which row and column of a table each one was before; `None`: put in since. With one row taken
+/// out and another put in, their number doesn't say that the ones between have moved.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GridOrigin {
+    pub rows: Vec<Option<usize>>,
+    pub columns: Vec<Option<usize>>,
 }
 
 /// A table of another program's file as it was read: its own groups and its `*T` display block,
@@ -284,16 +306,39 @@ pub struct KeptTable {
     pub rows_in_xdict: bool,
 }
 
-/// Tables are equal when their models are: `kept` is what the file held beyond the model, so two
-/// tables that differ only in it compare equal (undo snapshots and document comparisons see the
-/// same table). It is not serialized either.
+/// Tables are equal when their models are and the same rows and columns have moved: `kept` is what
+/// the file held beyond the model, so two tables that differ only in it compare equal (undo
+/// snapshots and document comparisons see the same table). It is not serialized either.
 impl PartialEq for Table {
     fn eq(&self, other: &Self) -> bool {
-        self.same_model(other)
+        let moved = |t: &Table| t.origin.clone().filter(|_| !t.in_place());
+        self.same_model(other) && moved(self) == moved(other)
     }
 }
 
 impl Table {
+    /// Where the rows and columns were, to change it along with them: before they are.
+    pub fn origin_mut(&mut self) -> &mut GridOrigin {
+        let (rows, columns) = (self.row_heights.len(), self.col_widths.len());
+        let whole = || std::sync::Arc::new(GridOrigin { rows: (0..rows).map(Some).collect(), columns: (0..columns).map(Some).collect() });
+        std::sync::Arc::make_mut(self.origin.get_or_insert_with(whole))
+    }
+
+    /// Whether every row and column is where it was. Some can be missing at the end.
+    pub fn in_place(&self) -> bool {
+        (0..self.row_heights.len()).all(|r| self.row_in_place(r)) && (0..self.col_widths.len()).all(|c| self.column_in_place(c))
+    }
+
+    /// Whether row `r` is the one that was there, not one that moved or was put in since.
+    pub fn row_in_place(&self, r: usize) -> bool {
+        self.origin.as_ref().and_then(|o| o.rows.get(r)).is_none_or(|was| *was == Some(r))
+    }
+
+    /// Whether column `c` is the one that was there.
+    pub fn column_in_place(&self, c: usize) -> bool {
+        self.origin.as_ref().and_then(|o| o.columns.get(c)).is_none_or(|was| *was == Some(c))
+    }
+
     /// Whether `self` and `other` agree in everything the model holds (not what was kept).
     pub fn same_model(&self, other: &Table) -> bool {
         self.insert == other.insert
@@ -309,10 +354,11 @@ impl Table {
             && self.data_link == other.data_link
     }
 
-    /// What was kept of this table's file, while the table is unchanged since it was read, lies on
-    /// the layer it was read on and its table style (`style`, the one the table names) is as it was.
+    /// What was kept of this table's file, while the table is unchanged since it was read, with the
+    /// rows and columns it had, lies on the layer it was read on and its table style (`style`, the
+    /// one the table names) is as it was.
     pub fn kept_for(&self, layer: &str, style: Option<&crate::TableStyle>) -> Option<&KeptTable> {
-        self.kept.as_deref().filter(|k| k.layer == layer && k.style.as_ref() == style && k.model.same_model(self))
+        self.kept.as_deref().filter(|k| k.layer == layer && k.style.as_ref() == style && self.in_place() && k.model.same_model(self))
     }
 }
 

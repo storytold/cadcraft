@@ -112,6 +112,18 @@ fn units(s: &str) -> Option<f64> {
 }
 
 impl ParaProps {
+    /// Without a paragraph override, the attachment column sets the line alignment.
+    fn alignment(&self, attachment_column: u8) -> ParaAlign {
+        match self.align {
+            ParaAlign::Default => match attachment_column {
+                1 => ParaAlign::Center,
+                2 => ParaAlign::Right,
+                _ => ParaAlign::Left,
+            },
+            alignment => alignment,
+        }
+    }
+
     /// Apply one `\p` argument (`xi-3,l3,t3`, `qc`, `t2,c4,r6`, `tz` …) on top of these
     /// properties. Unknown items are ignored.
     pub fn apply(&mut self, arg: &str) {
@@ -846,10 +858,7 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt, shape: bo
         let col_x = box_x0 + slot as f64 * (col_w + gutter);
         let right_edge = col_w - pp.right;
         let free = right_edge - line.width;
-        let align = match pp.align {
-            ParaAlign::Default => [ParaAlign::Left, ParaAlign::Center, ParaAlign::Right].get(usize::from(acol)).copied().unwrap_or_default(),
-            alignment => alignment,
-        };
+        let align = pp.alignment(acol);
         let spread =
             width > 0.0 && line.gaps > 0 && free > 0.0 && (align == ParaAlign::Distributed || (align == ParaAlign::Justify && !line.para_end));
         let (shift, per_gap) = match align {
@@ -858,8 +867,12 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt, shape: bo
             _ if spread => (0.0, free / line.gaps as f64),
             _ => (0.0, 0.0),
         };
-        let first_x = line.items.first().map_or(0.0, |item| item.x);
-        out.line_starts.push(xf(Vec2::new(col_x + shift + first_x, top + base_y)));
+        let offset = |gap: usize| Vec2::new(col_x + shift + per_gap * gap as f64, top + base_y);
+        let (gap, x) = line.items.first().map_or((0, line.width), |item| (item.gap, item.x));
+        if out.line_starts.is_empty() {
+            out.first_line_width = (line.width - x + per_gap * line.gaps.saturating_sub(gap) as f64).max(0.0);
+        }
+        out.line_starts.push(xf(offset(gap) + Vec2::new(x, 0.0)));
         // Nothing is shaped for a layout of rows only.
         for item in line.items.iter().filter(|_| shape) {
             let fm = fmt(item.fmt);
@@ -872,7 +885,7 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt, shape: bo
                 out.truncated = true;
                 continue;
             }
-            let off = Vec2::new(col_x + shift + per_gap * item.gap as f64, top + base_y);
+            let off = offset(item.gap);
             sh.map(|point| xf(point + off));
             match out.pieces.last_mut() {
                 Some(pc) if pc.color == fm.color => pc.shaped.extend(sh),
@@ -895,12 +908,20 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt, shape: bo
             Bounds2::from_points([Vec2::new(x0, top), Vec2::new(x0 + col_w, top), Vec2::new(x0 + col_w, top - h), Vec2::new(x0, top - h)].map(xf))
         })
         .collect();
+    out.first_line_height = lines.first().map_or(height, |line| if line.max_h > 0.0 { line.max_h } else { height });
     out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_right_aligned_first_line_starts_at_the_right_edge() {
+        let p = MTextParams { width: 30.0, attach: 7, ..MTextParams::new(Vec2::new(10.0, 9.0), 1.0) };
+        let start = super::super::layout_mtext_with(r"\pxl35;\pqr;\Psecond", &p).line_starts[0];
+        assert!((start.x - (p.insert.x + p.width)).abs() < 1e-9, "{start:?}");
+    }
 
     #[test]
     fn plain_contents_lay_out_as_the_plain_path() {
@@ -921,6 +942,7 @@ mod tests {
             for (x, y) in plain.strokes.iter().flatten().zip(para.strokes.iter().flatten()) {
                 assert!(x.dist(*y) < 1e-9, "{s}: {x:?} vs {y:?}");
             }
+            assert!((plain.first_line_height - para.first_line_height).abs() < 1e-9, "{s}");
             assert!(plain.bounds.min.dist(para.bounds.min) < 1e-9 && plain.bounds.max.dist(para.bounds.max) < 1e-9, "{s}");
         }
     }

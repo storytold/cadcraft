@@ -21,7 +21,8 @@ fn users(store: &EntityStore, uses: &dyn Fn(&Entity) -> bool) -> Vec<Handle> {
     store.iter().filter(|e| uses(e)).map(|e| e.handle).collect()
 }
 
-/// Apply `fix` to every entity that `uses` the old name: model space, layouts and block definitions.
+/// Apply `fix` to every entity that `uses` the old name: model space, layouts, block definitions and
+/// the objects REFSET Remove took out of a block's REFEDIT.
 fn repoint_entities(d: &mut Drawing, uses: &dyn Fn(&Entity) -> bool, fix: &dyn Fn(&mut Entity)) -> Result<()> {
     repoint_entities_in(d, uses, fix, false)
 }
@@ -49,6 +50,7 @@ fn repoint_entities_in(d: &mut Drawing, uses: &dyn Fn(&Entity) -> bool, fix: &dy
             }
         }
     }
+    released(d).iter_mut().filter(|e| uses(e)).for_each(fix);
     Ok(())
 }
 
@@ -125,7 +127,7 @@ pub(super) fn linetype_uses(d: &mut Drawing, from: &str, to: &str) -> Result<()>
 /// The objects REFSET Remove took out of the working set of a block's REFEDIT: copies apart from
 /// the drawing, which REFCLOSE Save writes into the block. None for an xref's edit: the names in
 /// them can be its file's own.
-fn released(d: &mut Drawing) -> &mut [Entity] {
+pub(super) fn released(d: &mut Drawing) -> &mut [Entity] {
     match &mut d.refedit {
         Some(r) if r.xref.is_none() => &mut r.released,
         _ => &mut [],
@@ -178,7 +180,6 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
         _ => {}
     };
     repoint(d, &uses, &fix)?;
-    released(d).iter_mut().filter(|e| uses(&e.kind)).for_each(|e| fix(&mut e.kind));
     // Built-in heads are rendering instructions too. A user block named _DOT can
     // be renamed, but its arrow uses still need the dot symbol.
     let builtin = cadcraft_render::Arrowhead::parse(key) != cadcraft_render::Arrowhead::ClosedFilled;
@@ -206,7 +207,6 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
         }
     };
     repoint_entities_in(d, &uses, &fix, true)?;
-    released(d).iter_mut().filter(|e| uses(e)).for_each(fix);
     for b in d.blocks.values_mut() {
         let named = |a: &ArrayParams| belongs(&a.source) || a.replaced.iter().any(|r| belongs(&r.block));
         if b.array.as_ref().is_some_and(named)
@@ -327,6 +327,13 @@ pub(super) fn simple(s: &mut Session, table: &str, from: &str, to: &str) -> Resu
         EntityKind::Table(t) => t.style = to.clone(),
         _ => {}
     };
+    // The tables as they were read have the style under its new name too: they are no edited ones.
+    let named = |t: &cadcraft_doc::foreign::KeptTable| table == "tablestyle" && t.table.style.eq_ignore_ascii_case(&old);
+    if d.foreign.tables.values().any(|t| named(t)) {
+        for t in Arc::make_mut(&mut d.foreign).tables.values_mut().filter(|t| named(t)) {
+            Arc::make_mut(t).table.style.clone_from(&to);
+        }
+    }
     repoint(d, &uses, &fix)
 }
 

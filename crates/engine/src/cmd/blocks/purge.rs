@@ -380,10 +380,12 @@ pub(in crate::cmd) fn delete_linetype(s: &mut Session, name: &str) -> Result<Val
 
 /// Purge one named object. `false` when it is in use after all (or gone).
 fn purge_one(s: &mut Session, kind: Kind, name: &str) -> Result<bool> {
+    if kind == Kind::Layers {
+        return Ok(s.doc()?.layer(name).is_some() && call(s, "layer.delete", &json!({ "name": name })).is_ok());
+    }
     let d = s.doc_mut()?;
     let n = name.to_string();
     let gone = match kind {
-        Kind::Layers => return Ok(call(s, "layer.delete", &json!({ "name": n })).is_ok()),
         Kind::TextStyles => return Ok(call(s, "style.delete", &json!({ "name": n })).is_ok()),
         Kind::Blocks => d.blocks.remove(name).is_some(),
         Kind::Linetypes => remove_linetype(d, name),
@@ -392,7 +394,7 @@ fn purge_one(s: &mut Session, kind: Kind, name: &str) -> Result<bool> {
         Kind::MlineStyles => retain(&mut d.mline_styles, |t| &t.name, name),
         Kind::TableStyles => retain(&mut d.table_styles, |t| &t.name, name),
         Kind::Groups => retain(&mut d.groups, |g| &g.name, name),
-        Kind::ZeroLength | Kind::EmptyText | Kind::Absent | Kind::All => false,
+        Kind::Layers | Kind::ZeroLength | Kind::EmptyText | Kind::Absent | Kind::All => false,
     };
     Ok(gone)
 }
@@ -534,7 +536,7 @@ fn purge_kind(s: &mut Session, kind: Kind, names: &str, r: &mut Report) -> Resul
         Kind::Layers => {
             let mut gone = HashSet::new();
             for n in matching(s.doc()?, kind, names) {
-                if layer::delete(s, &n).is_ok() {
+                if s.doc()?.layer(&n).is_some() && layer::delete(s, &n).is_ok() {
                     r.add(kind, &n);
                     gone.insert(n.to_ascii_lowercase());
                 }

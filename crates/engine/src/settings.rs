@@ -2,7 +2,7 @@ use super::{Deserialize, Serialize, Vec2, snap};
 
 /// Session-level drafting settings. [`Session::drafting_settings`] supplies the active drawing's
 /// snap/grid spacing in the corresponding fields for UI and JSON consumers.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     pub osmode: u32,
@@ -60,6 +60,7 @@ pub struct Settings {
     /// DYNPROMPT: Dynamic Input shows the prompt beside the cursor, and Down Arrow opens the
     /// prompt's options there (on by default).
     pub dynprompt: bool,
+    /// LWDISPLAY in a drafting settings snapshot; stored in the drawing header.
     pub lwdisplay: bool,
     /// TRANSPARENCYDISPLAY: draw objects with their transparency on screen (on by default).
     pub transparency_display: bool,

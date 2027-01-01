@@ -140,7 +140,7 @@ fn delete_follows_a_rename_made_in_the_same_pass() {
     // A name that is taken, and one that is refused: the row goes either way.
     for typed in ["width", "1x"] {
         let mut h = harness();
-        let name = h.get(By::new().role(Role::Label).label("user1").include_labels()).rect().center();
+        let name = h.get(By::new().role(Role::Button).label("user1").include_labels()).rect().center();
         h.event(Event::PointerMoved(name));
         h.run_steps(2);
         for pressed in [true, false, true, false] {

@@ -698,7 +698,7 @@ fn a_file_type_the_device_does_not_write_is_refused_at_the_file_question() {
     s.script("-PLOT Y\nModel\nCADCraft PDF\nA4\nM L N E F C Y\n.\nY A\n").unwrap();
     let question = asked(&s);
     assert!(question.to_lowercase().contains("file name"), "{question}");
-    for wrong in ["sheet.svg", "sheet.PNG"] {
+    for wrong in ["sheet.svg", "sheet.PNG", "sheet.dwg"] {
         let said = s.log.len();
         s.cmdline(&out(&dir, wrong)).unwrap();
         assert_eq!(asked(&s), question, "`{wrong}` is not a file the PDF device writes");
