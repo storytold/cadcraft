@@ -18,6 +18,8 @@ pub(crate) struct Reach<'d> {
     /// any box known of it, and while the block is being worked out, which a block that leads back
     /// to itself meets.
     contents: HashMap<&'d str, Option<Bounds2>>,
+    /// The same of the blocks of dimensions, whose texts and points are measured another way.
+    dimension_blocks: HashMap<&'d str, Option<Bounds2>>,
     /// The linetypes with text or shapes, which are drawn beside the line, by their name in lower case.
     decorated: HashSet<String>,
 }
@@ -25,7 +27,7 @@ pub(crate) struct Reach<'d> {
 impl<'d> Reach<'d> {
     pub(crate) fn new(d: &'d Drawing) -> Self {
         let decorated = d.linetypes.iter().filter(|lt| super::decorated(lt)).map(|lt| lt.name.to_ascii_lowercase()).collect();
-        Reach { d, boxes: BlockBoundsCache::default(), contents: HashMap::new(), decorated }
+        Reach { d, boxes: BlockBoundsCache::default(), contents: HashMap::new(), dimension_blocks: HashMap::new(), decorated }
     }
 
     /// The document's box of `e` at nesting depth `depth`, and whether it is only an estimate:
@@ -60,9 +62,10 @@ impl<'d> Reach<'d> {
                 if let Some(blk) = dm.block.as_ref().and_then(|n| d.block(n)) {
                     let parts = self.dimension_block(blk, depth)?;
                     let off = dm.insertion_point.xy();
-                    // DIMTFILL: a background around each text of the block, by the gap of the style.
+                    // DIMTFILL: a background around each text of the block, by the gap of the style. It
+                    // turns with the text, so a corner can be the gap's diagonal away.
                     let gap = if style.text_fill == 0 { 0.0 } else { style.text_gap.abs() * style.effective_scale(d.header.f64("DIMSCALE", 1.0)) };
-                    return Some(own.union(&Bounds2 { min: parts.min + off, max: parts.max + off }.expand(gap)));
+                    return Some(own.union(&Bounds2 { min: parts.min + off, max: parts.max + off }.expand(gap * std::f64::consts::SQRT_2)));
                 }
                 if style.linear_factor < 0.0
                     || [&style.dim_linetype, &style.ext_linetype1, &style.ext_linetype2].into_iter().any(|n| self.decorated_name(n))
@@ -130,8 +133,12 @@ impl<'d> Reach<'d> {
     /// indents and tabs are codes that start with `\p`): then it is drawn to measure it, which
     /// for each of thousands of dimensions would take longer than the build.
     fn dimension_block(&mut self, blk: &'d cadcraft_doc::Block, depth: usize) -> Option<Bounds2> {
+        if let Some(known) = self.dimension_blocks.get(blk.name.as_str()) {
+            return *known;
+        }
+        self.dimension_blocks.insert(&blk.name, None);
         let d = self.d;
-        blk.entities.iter().try_fold(Bounds2::EMPTY, |b, be| {
+        let b = blk.entities.iter().try_fold(Bounds2::EMPTY, |b, be| {
             let part = match &be.kind {
                 _ if self.hidden(be) => Bounds2::EMPTY,
                 EntityKind::MText(t) if t.contents.contains("\\p") || t.background.is_some() || t.columns.is_some() => Cull::drawn_text_box(d, be)?,
@@ -140,7 +147,9 @@ impl<'d> Reach<'d> {
                 _ => self.drawn(be, depth + 1)?,
             };
             Some(b.union(&part))
-        })
+        });
+        self.dimension_blocks.insert(&blk.name, b);
+        b
     }
 
     /// The box of what the objects of `blk` draw, in its coordinates; `None`: not known.
