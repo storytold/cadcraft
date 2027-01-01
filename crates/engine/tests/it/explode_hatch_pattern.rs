@@ -388,3 +388,37 @@ fn a_new_hatch_does_not_take_the_lines_of_a_mirrored_array_replacement() {
     }
     assert_same_lines(&new_hatch_lines(&mut s), &own.pattern_lines, "a replaced item");
 }
+
+/// ARRAYCLOSE of a stretched array whose source kept its lines leaves the hatch the definition of its
+/// pattern, here against another one loaded since. Lines changed during the edit stay marked.
+#[test]
+fn a_hatch_of_a_stretched_array_source_still_defines_its_pattern() {
+    for (changed, name) in [(false, "ARRAY5546A"), (true, "ARRAY5546B")] {
+        let mut s = hatched(false, &json!({"pattern": name, "patternText": CUSTOM.replace("EXPLODE5541", name), "scale": 2}));
+        let (h, own) = hatch(s.doc().unwrap());
+        let a = s.execute("arrayrect", &json!({"handles": [h.hex()], "cols": 2, "rows": 1, "colSpacing": 40, "base": [0, 0]})).unwrap();
+        let a = Handle::parse_hex(a["handle"].as_str().unwrap()).unwrap();
+        let stretch = |k: &mut EntityKind| {
+            if let EntityKind::Insert(i) = k {
+                i.scale.x = 2.0;
+            }
+        };
+        s.doc_mut().unwrap().modify_entity(a, |e| stretch(&mut e.kind)).unwrap();
+        s.execute("arrayedit", &json!({"handle": a.hex(), "source": {}})).unwrap();
+        let (shown, lines) = hatch(s.doc().unwrap());
+        assert_ne!(lines.pattern_lines, own.pattern_lines);
+        if changed {
+            s.execute("grip.mirror", &json!({"handles": [shown.hex()], "base": [0, 0], "to": [3, 10]})).unwrap();
+        } else {
+            s.execute("move", &json!({"handles": [shown.hex()], "delta": [3, 0]})).unwrap();
+        }
+        s.execute("arrayclose", &json!({})).unwrap();
+        hatched(false, &json!({"pattern": name, "patternText": format!("*{name},Other\n0,0,0,0,3\n"), "scale": 2}));
+        let lines = new_lines_of(&mut s, name);
+        if changed {
+            assert_eq!(lines.len(), 1, "the one loaded since");
+        } else {
+            assert_same_lines(&lines, &own.pattern_lines, "the source's own");
+        }
+    }
+}

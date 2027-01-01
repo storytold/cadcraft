@@ -107,6 +107,36 @@ pub(crate) fn end_left_mark(e: &mut Entity) {
     }
 }
 
+/// Give `e` the lines and the mark of the hatch among `source` whose lines it has again but for
+/// rounding, after it was shown stretched and moved back.
+pub(crate) fn take_back_lines<'a>(e: &mut Entity, source: impl Iterator<Item = &'a Entity>) {
+    let EntityKind::Hatch(h) = &mut e.kind else { return };
+    if h.pattern_lines.is_empty() {
+        return;
+    }
+    let original = source.filter_map(|o| if let EntityKind::Hatch(was) = &o.kind { Some((o, was)) } else { None });
+    for (o, was) in original {
+        if was.pattern.eq_ignore_ascii_case(&h.pattern) && near_lines(&h.pattern_lines, &was.pattern_lines) {
+            h.pattern_lines.clone_from(&was.pattern_lines);
+            copy_changed_mark(&o.common.xdata, &mut e.common.xdata);
+            return;
+        }
+    }
+}
+
+/// Whether two patterns have the same line families but for the rounding of a transform and back.
+fn near_lines(a: &[PatternLine], b: &[PatternLine]) -> bool {
+    const T: f64 = 1e-9;
+    let near = |a: &PatternLine, b: &PatternLine| {
+        let lengths = |l: &PatternLine| [&[l.origin.0, l.origin.1, l.delta.0, l.delta.1], l.dashes.as_slice()].concat();
+        let (x, y) = (lengths(a), lengths(b));
+        let size = x.iter().chain(&y).fold(0.0, |m: f64, v| m.max(v.abs()));
+        let turn = (a.angle - b.angle).rem_euclid(360.0);
+        turn.min(360.0 - turn) <= T * 360.0 && x.len() == y.len() && x.iter().zip(&y).all(|(p, q)| (p - q).abs() <= T * size)
+    };
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| near(a, b))
+}
+
 /// Give `to` the mark of `from`, whose pattern and lines it takes.
 pub(crate) fn copy_changed_mark(from: &[RawTag], to: &mut Vec<RawTag>) {
     set_xdata_app(to, CHANGED_APP, xdata_of(from, CHANGED_APP));

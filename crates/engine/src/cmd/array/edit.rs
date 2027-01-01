@@ -362,6 +362,7 @@ fn close_source(s: &mut Session, save: bool) -> Result<Value> {
     if nesting(d, &er, &mut Default::default(), 0) + 2 > MAX_BLOCK_DEPTH {
         return Err(other(format!("The objects nest block references too deeply (more than {MAX_BLOCK_DEPTH} levels).")));
     }
+    let source = d.block(&p.source).cloned();
     let d = s.doc_mut()?;
     let name = d.anonymous_block_name("*U");
     let mut nb = Block::new(&name);
@@ -369,6 +370,7 @@ fn close_source(s: &mut Session, save: bool) -> Result<Value> {
         e.handle = d.new_handle();
         e.kind.transform(&inv);
         crate::cmd::hatch::mark_changed_lines(&mut e, &inv);
+        crate::cmd::hatch::take_back_lines(&mut e, source.iter().flat_map(|b| b.entities.iter()).map(|o| &**o));
         nb.entities.push(e);
     }
     d.blocks.insert(name.clone(), Arc::new(nb));
