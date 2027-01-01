@@ -844,8 +844,10 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
         }
         // PDF strokes keep their paper-point width independent of the plot mapping, and layout
         // pens are laid out at the same plot scale (`Options::plot_scale`, #3944): both reach
-        // `max_lineweight_mm * PT_PER_MM / pt_per_unit` into the generation view.
-        let reach = max_lineweight_mm * PT_PER_MM / pt_per_unit + STROKE_MARGIN_PT / pt_per_unit;
+        // `max_lineweight_mm * PT_PER_MM / pt_per_unit` into the generation view. Lineweights
+        // scaled with the plot are the width they have at 1:1.
+        let stroke_scale = if scales_lineweights(space, &page, o) { k } else { pt_per_unit };
+        let reach = max_lineweight_mm * PT_PER_MM / stroke_scale + STROKE_MARGIN_PT / pt_per_unit;
         gen_window.expand(reach)
     });
     let mut ropts = cadcraft_render::Options {
@@ -882,7 +884,8 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
     // Relative point sizes follow the plotted window (else the extents).
     let view_height = window.map(|w| w.height()).unwrap_or(0.0);
     // Fitted to the extents, the scale is only known once the list is built: a layout's pens stay 1:1.
-    let pen_scale = if fit && window.is_none() { 1.0 } else { est };
+    // So they do when lineweights scale with the plot, as its plain lines do.
+    let pen_scale = if (fit && window.is_none()) || scales_lineweights(space, &page, o) { 1.0 } else { est };
     let ropts = cadcraft_render::Options { tolerance, view_height, plot_scale: pen_scale, ..ropts };
     let scale_of = |plotted: &Bounds2| plot_scale(&window_bounds.unwrap_or(*plotted), &sheet, fit, o.scale);
     let list = build_to_scale(d, space, ropts, |plotted| tolerance_at(scale_of(plotted)));

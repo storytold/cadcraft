@@ -176,8 +176,8 @@ fn image(d: &Drawing, space: &Space, opts: &Value, jpeg: bool, of_svg: bool) -> 
         lineweights,
         plot_style_table: table,
         // Fitted to the extents, the scale is only known once the list is built: pens stay 1:1,
-        // as they do in an SVG.
-        plot_scale: if of_svg || (fit && window.is_none()) { 1.0 } else { est },
+        // as they do in an SVG, and when lineweights scale with the plot.
+        plot_scale: if of_svg || (fit && window.is_none()) || pdf::scales_lineweights(space, &page, &o) { 1.0 } else { est },
         // Relative point sizes follow the window in an SVG.
         view_height: window.filter(|_| of_svg).map_or(0.0, |w| w.height()),
         transparency,
@@ -1074,17 +1074,18 @@ mod tests {
 
     /// A plot style's pen keeps its width on paper whatever scale the layout's window is plotted
     /// at, for a line drawn on the layout and one seen through a viewport: both square-ended 1 mm
-    /// lines are as thick at 2:1 as at 1:1, not twice as thick.
+    /// lines are as thick at 2:1 as at 1:1, and twice as thick only with lineweights scaled.
     #[test]
     fn a_layouts_pens_keep_their_paper_width_at_any_plot_scale() {
         use cadcraft_doc::{EndStyle, PlotStyle, PlotStyleTable, Viewport};
-        let thickness_px = |scale: f64| {
+        let thickness_px = |scale: f64, scaled: bool| {
             let mut d = saved_drawing([0.0, 0.0, 100.0, 60.0], scale, false);
             let pens = |i| (i == 1).then(|| PlotStyle { lineweight: Some(100), end: EndStyle::Square, ..PlotStyle::default() });
             d.plot_style_tables.push(PlotStyleTable::color_dependent("pens.ctb", "", pens));
             let page = &mut d.layouts.iter_mut().find(|l| l.name == "L1").unwrap().page;
             page.plot_style_table = "pens.ctb".into();
             page.lineweights = true;
+            page.scale_lineweights = scaled;
             let sp = Space::Paper("L1".into());
             let red = || Common { color: cadcraft_color::Color::Index(1), ..Default::default() };
             let line = |y| EntityKind::Line(Line { a: Vec3::new(20.0, y, 0.0), b: Vec3::new(60.0, y, 0.0) });
@@ -1108,9 +1109,11 @@ mod tests {
             let rows = |from: u32, to: u32| (from..to).filter(|&r| (0..pm.width()).any(|c| is_red(c, r))).count();
             (rows(0, pm.height() / 2), rows(pm.height() / 2, pm.height()))
         };
-        let (one, two) = (thickness_px(1.0), thickness_px(2.0));
+        let (one, two) = (thickness_px(1.0, false), thickness_px(2.0, false));
         assert!(one.0 > 0 && one.1 > 0, "both lines are plotted: {one:?}");
         assert!(one.0.abs_diff(two.0) <= 2 && one.1.abs_diff(two.1) <= 2, "{one:?} px at 1:1, {two:?} px at 2:1");
+        let scaled = thickness_px(2.0, true);
+        assert!(scaled.0.abs_diff(2 * one.0) <= 2 && scaled.1.abs_diff(2 * one.1) <= 2, "{one:?} px at 1:1, {scaled:?} px scaled to 2:1");
     }
 
     #[test]

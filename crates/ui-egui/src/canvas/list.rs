@@ -61,8 +61,12 @@ pub(super) fn rebuilt_preview<'a>(doc: &cadcraft_doc::Drawing, ents: impl IntoIt
 
 /// Paper units per drawing unit `space` plots at with its saved page setup; 1 in model space. It
 /// sizes the drawing on the paper but not its lineweights, plain or drawn with a plot style's pen.
+/// Where the page setup scales those with the plot they keep their size against the drawing, as at 1:1.
 pub(super) fn saved_scale(doc: &cadcraft_doc::Drawing, space: &cadcraft_doc::Space) -> f64 {
     let Some(page) = space.layout().and_then(|name| doc.layout(name)).map(|l| &l.page) else { return 1.0 };
+    if page.scale_lineweights {
+        return 1.0;
+    }
     paper::saved_plot(page).scale_on(&paper::Sheet::from_page(page, paper::page_unit_mm(doc, page)))
 }
 

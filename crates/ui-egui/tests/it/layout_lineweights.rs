@@ -224,6 +224,7 @@ fn a_transparent_line_on_a_layout_has_one_colour() {
 
 /// The saved plot scale sizes what is drawn on the sheet, not its lineweights, so a layout plotted
 /// at 2:1 shows its lines half as wide against the drawing. So does one fitted to the same scale.
+/// Lineweights scaled with the plot keep their width against the drawing.
 #[test]
 fn lineweights_allow_for_the_paper_units_and_the_saved_plot_scale() {
     let mut h = harness(None);
@@ -245,7 +246,9 @@ fn lineweights_allow_for_the_paper_units_and_the_saved_plot_scale() {
     // Zoomed in so far that rounding a width to whole pixels does not matter.
     let full = wide_line(json!({"scale": 1}), false, 1.0);
     let double = wide_line(json!({"scale": 2}), false, 1.0);
-    let fitted = wide_line(json!({"scale": 1}), true, 1.0);
+    let scaled = wide_line(json!({"scale": 2, "scaleLineweights": true}), false, 1.0);
+    assert!((full / scaled - 1.0).abs() < 0.02, "{full}, {scaled}");
+    let fitted = wide_line(json!({"scale": 1, "scaleLineweights": false}), true, 1.0);
     assert!((full / double - 2.0).abs() < 0.02 && (full / fitted - 2.0).abs() < 0.02, "{full}, {double}, {fitted}");
     // In inches a unit is 25.4 times as long, and the line that much narrower against it.
     let inches = wide_line(json!({"scale": 1, "scaleToFit": false, "paperUnits": "inches"}), false, 1.0 / 25.4);

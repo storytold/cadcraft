@@ -277,7 +277,10 @@ half size can have its lines half as wide too, so it looks like the full-size on
 - `plot {scaleLineweights?: bool}` (and `exportpdf`, `preview`) overrides it for one plot.
   Model-space plots have it off unless asked.
 
+With LWDISPLAY on, the layout on screen shows the widths it plots with.
+
 An SVG plot of a layout is always the sheet at 1:1, so there the setting changes nothing.
+
 ## The scale in the dialogs
 
 With Fit to paper off, the Page Setup Manager and, for Model, the Plot and Export to PDF dialogs
