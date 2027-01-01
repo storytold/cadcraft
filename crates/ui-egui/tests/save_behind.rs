@@ -389,6 +389,48 @@ fn a_typed_save_over_the_control_channel_returns_when_the_file_is_there_or_why_i
     }
 }
 
+/// Whichever request starts a user's save, its reply comes once the file is there, or says why not.
+#[test]
+fn every_request_that_saves_replies_when_the_file_is_there_or_why_it_is_not() {
+    let call = |c: &mut Case, method: &str, params: Value| {
+        let (req, _reply) = control::ControlRequest::new(method, params);
+        let control::Outcome::Done(v) = control::handle(&mut c.app, &egui::Context::default(), &req) else { panic!("no answer") };
+        v
+    };
+    let routes = [
+        ("cmdline.key", json!({ "key": "enter" })),
+        ("ui.menu.invoke", json!({ "command": "qsave" })),
+        ("ui.menu.invoke", json!({ "command": "ui.saveas.pick" })),
+        ("engine.execute", json!({ "command": "ui.saveas.pick" })),
+        ("app.save", Value::Null),
+    ];
+    for (method, params) in &routes {
+        for n in [10, LARGE] {
+            let what = format!("{method} {params} {n}");
+            let mut c = Case::new("routes", n, &[]);
+            let picked = c.path.to_string_lossy().into_owned();
+            c.app.services.pick_save = Some(Box::new(move |_| Some(picked.clone())));
+            // The first QSAVE, for Enter to repeat.
+            call(&mut c, "cmdline.input", json!({ "text": "qsave" }));
+            c.draw();
+            let r = call(&mut c, method, params.clone());
+            assert!(r["ok"] == true && r["result"].get("error").is_none(), "{what}: {r}");
+            assert!(c.app.session.saving().is_none() && !c.dirty(), "{what}");
+            assert_eq!(c.on_disk(), format!("objects {}", n + 1), "{what}");
+            c.app.session.execute("layer.new", &json!({ "name": "FAIL" })).unwrap();
+            // That command is the last one now.
+            c.app.session.note_user_command("qsave");
+            let r = call(&mut c, method, params.clone());
+            let error = r["error"].as_str().or(r["result"]["error"].as_str());
+            assert!(error.is_some_and(|e| e.contains("the disk is full")), "{what}: {r}");
+            assert!(c.dirty(), "{what}");
+            // The failure is that request's alone.
+            let r = call(&mut c, "ui.menu.invoke", json!({ "command": "ui.toggle.grid" }));
+            assert!(r["result"].get("error").is_none(), "{what}: {r}");
+        }
+    }
+}
+
 #[test]
 fn each_drawing_saved_meanwhile_is_saved_when_it_is_the_active_one_again() {
     let mut c = Case::new("several", LARGE, &["HOLD"]);
