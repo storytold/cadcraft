@@ -91,7 +91,7 @@ fn edit(s: &mut Session, name: &str, tag: &str, c: &Change, sync: bool) -> Resul
     if let Some(editor) = &s.state()?.block_edit
         && !editor.current
         && new_tag.as_ref().is_some_and(|new| !new.eq_ignore_ascii_case(tag))
-        && super::roomtag::has_protected_labels(&editor.host.doc, name)
+        && super::roomtag::has_labels_outside_editor(s.doc()?, name)
     {
         return Err(bad("battman", "close the Block Editor (BCLOSE) before renaming attributes of this drawing's room labels"));
     }
@@ -436,7 +436,7 @@ impl Interactive for BattmanM {
     fn prompt(&self, s: &Session) -> Prompt {
         let yes_no = |v: bool| if v { "Yes" } else { "No" };
         match self.stage {
-            Stage::Block => Prompt::new("Enter name of block to manage", Accept::TEXT).kw(&["?"]),
+            Stage::Block => Prompt::new("Enter name of block to manage", Accept::TEXT).quoted_name().kw(&["?"]),
             Stage::Option => Prompt::new(format!("Block {}: enter an option", self.block), KW).kw(OPTIONS).default("eXit"),
             Stage::Tag(_) => Prompt::new("Enter attribute tag", Accept::TEXT),
             Stage::Prop => Prompt::new(format!("Attribute {}: enter property to change", self.tag), KW).kw(PROPS).default("eXit"),
@@ -450,7 +450,7 @@ impl Interactive for BattmanM {
                     Prop::Invisible => Prompt::new("Invisible?", KW).kw(&["Yes", "No"]).default(yes_no(a.as_ref().is_some_and(|a| a.invisible))),
                     Prop::Constant => Prompt::new("Constant?", KW).kw(&["Yes", "No"]).default(yes_no(a.as_ref().is_some_and(|a| a.constant))),
                     Prop::Height => Prompt::new("Specify text height", Accept::NUMBER).default(num(a.as_ref().map_or(0.0, |a| a.text.height))),
-                    Prop::Layer => Prompt::new("Enter layer name", Accept::TEXT).default(self.current_layer(s)),
+                    Prop::Layer => Prompt::new("Enter layer name", Accept::TEXT).quoted_name().default(self.current_layer(s)),
                 }
             }
         }

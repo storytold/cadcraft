@@ -276,6 +276,7 @@ fn write_dimstyles(w: &mut W, d: &Drawing, cx: &mut Ctx, version: Version) {
         w.i(71, 0);
         h
     };
+    let current = d.dim_style(&d.header.str("DIMSTYLE", "Standard"));
     for s in &d.dim_styles {
         record_head(w, "DIMSTYLE", &th, "AcDbDimStyleTableRecord");
         w.s(2, &s.name);
@@ -283,6 +284,7 @@ fn write_dimstyles(w: &mut W, d: &Drawing, cx: &mut Ctx, version: Version) {
         let v = serde_json::to_value(s).unwrap_or_default();
         let defaults = serde_json::to_value(DimStyle::default()).unwrap_or_default();
         let mut newer = W {
+            dwg_text: None,
             t: Vec::new(),
             next: 0,
             used: HashSet::new(),
@@ -334,18 +336,25 @@ fn write_dimstyles(w: &mut W, d: &Drawing, cx: &mut Ctx, version: Version) {
         if s.annotative {
             annotative_xdata(w);
         }
-        if !newer.t.is_empty() {
+        let mut colors = v.as_object().map(dxf_ext::true_colors_xdata).unwrap_or_default();
+        if current.is_some_and(|c| std::ptr::eq(c, s)) {
+            colors.extend(dxf_ext::set_dim_colors_xdata(d, s));
+        }
+        if !newer.t.is_empty() || !colors.is_empty() {
             w.s(1001, dxf_ext::APP);
+        }
+        if !newer.t.is_empty() {
             w.s(1000, dxf_ext::DIMVARS_LIST);
             w.s(1002, "{");
             w.xdata(newer.t);
             w.s(1002, "}");
         }
+        w.xdata(colors);
     }
     w.s(0, "ENDTAB");
 }
 
-fn write_header(w: &mut W, d: &Drawing, version: Version, bridge: bool) -> usize {
+fn write_header(w: &mut W, d: &Drawing, version: Version, bridge: bool, arrows: &HashMap<String, String>) -> usize {
     w.s(0, "SECTION");
     w.s(2, "HEADER");
     w.s(9, "$ACADVER");
@@ -359,7 +368,7 @@ fn write_header(w: &mut W, d: &Drawing, version: Version, bridge: bool) -> usize
         w.s(9, "$EXTMAX");
         w.p(10, ext.max.to3(0.0));
     }
-    header_vars(w, d, version, bridge);
+    header_vars(w, d, version, bridge, arrows);
     let seed_pos = w.t.len();
     w.s(9, "$HANDSEED");
     w.s(5, "0");
@@ -554,11 +563,14 @@ fn write_plot_settings(w: &mut W, d: &Drawing, page: &PageSetup, model: bool, na
     w.s(4, page.paper.replace(' ', "_"));
     w.s(6, "");
     let (paper_w, paper_h, rotation) = cadcraft_render::paper::plot_paper(page);
+    // The page has the margins on the sheet as it lies, the file on the unturned media.
+    let mut margins = page.margins_mm;
+    margins.rotate_left(rotation.clamp(0, 3) as usize);
     for (c, v) in [
-        (40, page.margins_mm[0]),
-        (41, page.margins_mm[1]),
-        (42, page.margins_mm[2]),
-        (43, page.margins_mm[3]),
+        (40, margins[0]),
+        (41, margins[1]),
+        (42, margins[2]),
+        (43, margins[3]),
         (44, paper_w),
         (45, paper_h),
         (46, page.plot_offset[0]),
@@ -609,8 +621,18 @@ fn write_plot_settings(w: &mut W, d: &Drawing, page: &PageSetup, model: bool, na
         };
         let kept_75 = kept.tags.iter().find(|tag| tag.code == 75).map(Tag::i64).filter(|_| written);
         let stale_75 = (kept_75 == Some(0), kept_75.filter(|c| (1..=32).contains(c))) != (page.scale_to_fit, file_standard);
+        let differs = |code| current.iter().find(|tag| tag.code == code) != baseline.iter().find(|tag| tag.code == code);
+        // The margins are written for the generated rotation. Where the file's own was read as
+        // another one (it had no paper size to go with it), a change to either writes the margins,
+        // paper size and rotation together; kept in part, they would turn the margins wrongly.
+        let rotation = |groups: &[Tag]| groups.iter().find(|tag| tag.code == 73).map(Tag::i64);
+        let file_rotation = rotation(&kept.tags);
+        let read_rotation = file_rotation.filter(|r| (0..=3).contains(r)).unwrap_or(0);
+        let new_turn = rotation(&baseline) != Some(read_rotation)
+            && (file_rotation.is_some_and(|r| r != read_rotation) || [40, 41, 42, 43, 73].into_iter().any(differs));
         let changed = |code| {
             (code == 1 && name.is_some())
+                || (matches!(code, 40..=45 | 73) && new_turn)
                 || (code == 70 && no_flags)
                 || (code == 75 && stale_75)
                 || (matches!(code, 142 | 143 | 147) && page.scale != kept.page.scale)
@@ -626,7 +648,7 @@ fn write_plot_settings(w: &mut W, d: &Drawing, page: &PageSetup, model: bool, na
                                 .find(|tag| tag.code == 72)
                                 .zip(current.iter().find(|tag| tag.code == 72))
                                 .is_some_and(|(old, now)| matches!(old.i64(), 0 | 1) && old.i64() != now.i64()))))
-                || current.iter().find(|tag| tag.code == code) != baseline.iter().find(|tag| tag.code == code)
+                || differs(code)
         };
         // A group 70 written without a kept one (a named setup's, or any changed one) goes where
         // the written order has it: before the first kept group that comes after it there.
@@ -1001,6 +1023,7 @@ fn kept_page_setup_dictionary(d: &Drawing) -> Option<usize> {
 /// The AcDbPlotSettings groups of a named page setup, as kept groups.
 fn plot_settings_groups(d: &Drawing, s: &NamedPageSetup, page: &PageSetup, name: Option<&str>) -> Vec<RawTag> {
     let mut w = W {
+        dwg_text: None,
         t: Vec::new(),
         next: 0,
         used: HashSet::new(),
@@ -1581,13 +1604,15 @@ fn arrow_block_definitions(
     for s in &d.dim_styles {
         arrow_names.extend([s.arrow_block.clone(), s.arrow_block1.clone(), s.arrow_block2.clone(), s.leader_arrow_block.clone()]);
     }
-    for e in every {
-        // The arrowheads a dimension's or a leader's own overrides name.
-        let overrides = match &e.kind {
-            EntityKind::Dimension(dm) => &dm.overrides,
-            EntityKind::Leader(l) => &l.overrides,
-            _ => continue,
-        };
+    // The arrowheads a dimension's or a leader's own overrides name, and those set for new
+    // dimensions beside the current style: a DWG header holds them as handles of their blocks.
+    let set = d.dim_overrides();
+    let own = every.iter().filter_map(|e| match &e.kind {
+        EntityKind::Dimension(dm) => Some(&dm.overrides),
+        EntityKind::Leader(l) => Some(&l.overrides),
+        _ => None,
+    });
+    for overrides in std::iter::once(&set).chain(own) {
         for (k, v) in overrides {
             let Some(f) = DimStyle::field_name(k).filter(|f| f.starts_with("arrowBlock") || *f == "leaderArrowBlock") else { continue };
             if let Some(s) = dxf_ext::canonical(f, v).as_ref().and_then(|v| v.as_str()) {
@@ -1806,6 +1831,7 @@ fn renamed_user_blocks(d: &Drawing, layout_names: &HashSet<String>, dim_plan: &s
 /// R2000 DWG is bridged from R2000 text. The bridge's linetypes keep at most
 /// [`super::DWG_MAX_LINETYPE_ELEMENTS`] elements; the last value counts those cut.
 /// `old_visual_styles`: whether visual styles in the older layout from files before 2013 are written.
+/// `dwg_text` is where the DWG save gets the first text a DWG can't place ([`W::dwg_text`]).
 pub(super) fn tags_kept_for(
     d: &Drawing,
     version: Version,
@@ -1813,6 +1839,7 @@ pub(super) fn tags_kept_for(
     frozen_341: bool,
     bridge: bool,
     old_visual_styles: bool,
+    dwg_text: Option<&mut crate::Result<()>>,
 ) -> (Vec<Tag>, std::collections::HashSet<Handle>, usize) {
     // An in-place block edit in progress is not written: the drawing as before it.
     let committed = d.committed();
@@ -1820,8 +1847,12 @@ pub(super) fn tags_kept_for(
     // XCLIP boundaries go into the foreign data the raw writer places on the references.
     let clipped = crate::dxf_clip::prepare(d);
     let d: &Drawing = clipped.as_ref().unwrap_or(d);
+    // So does what an edited table's content object says.
+    let tables = crate::dxf_table_content::prepare(d);
+    let d: &Drawing = tables.as_ref().unwrap_or(d);
     // Structural handles start above every entity handle.
     let mut w = W {
+        dwg_text,
         t: Vec::new(),
         next: structural_start(d),
         used: entity_handles(d).collect(),
@@ -1899,12 +1930,23 @@ pub(super) fn tags_kept_for(
     // arrow walk's reuse of user blocks is unaffected).
     let arrow_taken: HashSet<String> = layout_names.iter().cloned().chain(dim_defs.iter().map(|(n, _, _)| n.to_ascii_uppercase())).collect();
     let mut arrow_defs = arrow_block_definitions(d, &every, &user_blocks, &arrow_taken, &mut w, &mut cx);
+    let arrow_blocks: HashMap<&str, &str> =
+        user_blocks.iter().map(|(n, h, _)| (h.as_str(), n.as_str())).chain(arrow_defs.iter().map(|(n, h, _)| (h.as_str(), n.as_str()))).collect();
+    let mut arrow_names: HashMap<String, String> =
+        cx.arrows.iter().filter_map(|(key, h)| Some((key.clone(), (*arrow_blocks.get(h.as_str())?).to_string()))).collect();
+    // Blocks can differ only in the case of their names: a block of the exact name comes first.
+    let exact = user_blocks.iter().map(|(n, _, _)| n).filter(|n| {
+        let key = n.to_ascii_uppercase();
+        cx.arrows.contains_key(&key) && !arrow_taken.contains(&key)
+    });
+    arrow_names.extend(exact.map(|n| (n.clone(), n.clone())));
     let mut table_defs = table_block_definitions(d, &every, &ps_brs, &mut w, &mut cx);
     // Image definitions (IMAGEDEF objects) of raster images anywhere in the drawing, and the
     // drawing's IMAGEFRAME, which the RASTERVARIABLES object holds.
     let image_frame = d.header.get("IMAGEFRAME").map(|value| value.as_i64().unwrap_or(1));
     cx.images = crate::dxf_image::plan(every.iter().copied(), image_frame, || w.h());
     cx.mlines = crate::dxf_mline::plan(d, every.iter().copied(), || w.h());
+    cx.edge_fit_counts = bridge || target >= Version::R2010;
     cx.linked_texts = crate::dxf_read::mtext_dxf::linked_texts(every.iter().copied());
     plan_dimension_associations(d, &all_spaces, &mut w, &mut cx);
     // GROUP members name their group as a persistent reactor, as AutoCAD writes it (#4578).
@@ -2023,7 +2065,7 @@ pub(super) fn tags_kept_for(
     let model_layout = w.h();
     let layout_handles: Vec<String> = ps_brs.iter().map(|_| w.h()).collect();
 
-    let seed_pos = write_header(&mut w, d, version, bridge);
+    let seed_pos = write_header(&mut w, d, version, bridge, &arrow_names);
 
     write_classes(&mut w, d, &cx, &every, wipeout_frame.is_some());
 
@@ -2032,6 +2074,12 @@ pub(super) fn tags_kept_for(
 
     // BLOCK_RECORD
     let th = table_head(&mut w, "BLOCK_RECORD", 1 + ps_brs.len() + user_blocks.len() + dim_defs.len() + arrow_defs.len() + table_defs.len());
+    let array_records: HashMap<String, &str> = user_blocks
+        .iter()
+        .map(|(n, h, _)| (n, h))
+        .chain(dim_defs.iter().map(|(n, h, _)| (n, h)))
+        .map(|(n, h)| (n.to_ascii_uppercase(), h.as_str()))
+        .collect();
     let br_rec = |w: &mut W, h: &str, name: &str, layout: Option<&str>, blk: Option<&Block>| {
         w.s(0, "BLOCK_RECORD");
         w.s(5, h);
@@ -2049,6 +2097,17 @@ pub(super) fn tags_kept_for(
             w.i(70, i64::from(b.units));
             w.i(280, i64::from(b.explodable));
             w.i(281, i64::from(b.scale_uniformly));
+            // Before R2007 readers take the units from the `ACAD` `DesignCenter Data` list (a
+            // version, then the units), not from group 70 (#5533). A DWG bridge to such a version needs
+            // it too: beside other `ACAD` data the DWG writer doesn't add its own.
+            if b.units != 0 && version < Version::R2007 && target < Version::R2007 {
+                w.s(1001, "ACAD");
+                w.s(1000, "DesignCenter Data");
+                w.s(1002, "{");
+                w.i(1070, 1);
+                w.i(1070, i64::from(b.units));
+                w.s(1002, "}");
+            }
             if b.annotative && !bridge {
                 annotative_xdata(w);
             }
@@ -2066,7 +2125,7 @@ pub(super) fn tags_kept_for(
                 for item in &mut a2.replaced {
                     item.block = remap(&item.block);
                 }
-                w.xdata(dxf_ext::array_xdata(&a2));
+                w.xdata(dxf_ext::array_xdata(&a2, |n| array_records.get(&n.to_ascii_uppercase()).map(|h| h.to_string())));
             }
         }
     };
@@ -2349,12 +2408,13 @@ fn add_class_instance_counts(tags: &mut Vec<Tag>, target: Version) {
 fn mark_xrefs(tags: &mut [Tag], d: &Drawing, block_renames: &HashMap<String, String>) {
     // Overlays add bit 8. Keys are the names blocks are written under (after
     // any layout-collision rename), so the path lands on the renamed record,
-    // not on a layout holding the original name.
+    // not on a layout holding the original name, and as spelled there, so it does
+    // not land on a block whose name differs only in case (#5134).
     let xrefs: HashMap<String, (&str, i64)> = d
         .blocks
         .values()
         .filter_map(|b| {
-            let out = block_renames.get(&b.name.to_ascii_uppercase()).map(|n| n.to_ascii_uppercase()).unwrap_or_else(|| b.name.to_ascii_uppercase());
+            let out = block_renames.get(&b.name.to_ascii_uppercase()).cloned().unwrap_or_else(|| b.name.clone());
             Some((out, (b.xref_path.as_deref()?, if b.xref_overlay { 12 } else { 4 })))
         })
         .collect();
@@ -2366,7 +2426,7 @@ fn mark_xrefs(tags: &mut [Tag], d: &Drawing, block_renames: &HashMap<String, Str
     for t in tags.iter_mut() {
         match (t.code, block) {
             (0, _) => block = (t.str() == "BLOCK").then_some(None),
-            (2, Some(None)) => block = Some(xrefs.get(&t.str().to_ascii_uppercase()).copied()),
+            (2, Some(None)) => block = Some(xrefs.get(&t.str()).copied()),
             (70, Some(Some((_, flags)))) => *t = Tag::i(70, t.i64() | flags),
             (1, Some(Some((p, _)))) => *t = Tag::s(1, p),
             _ => {}

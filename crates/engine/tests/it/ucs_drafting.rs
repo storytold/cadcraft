@@ -222,6 +222,83 @@ fn dimlinear_horizontal_and_vertical_follow_the_ucs() {
     assert!(ang_eq(last_dim_rotation(&s), 90.0 * DEG));
 }
 
+/// The value of the last ordinate dimension, as drawn.
+fn last_ordinate_value(s: &Session) -> String {
+    let d = s.doc().unwrap();
+    match d.model.iter().filter_map(|e| if let EntityKind::Dimension(dm) = &e.kind { Some(dm) } else { None }).last() {
+        Some(dm) if matches!(dm.kind, DimKind::Ordinate { .. }) => cadcraft_engine::render::dimension_in(d, dm).value,
+        other => panic!("not an ordinate dimension: {other:?}"),
+    }
+}
+
+/// DIMORDINATE measures from the current UCS origin (#3848): after the origin moves, the
+/// datum moves with it and the ordinates are the feature's UCS coordinates.
+#[test]
+fn dimordinate_measures_from_the_ucs_origin() {
+    let mut s = session();
+    s.cmdline("dimordinate 30,20 30,40").unwrap();
+    let world = last_ordinate_value(&s);
+    s.execute("ucs", &json!({"option": "origin", "origin": [100, 50]})).unwrap();
+    // Typed points are UCS coordinates: the same typed feature is at (130, 70) in the world.
+    s.cmdline("dimordinate 30,20 30,40").unwrap();
+    assert_eq!(last_ordinate_value(&s), world, "X datum: the feature's UCS X");
+    s.cmdline("dimordinate 30,20 50,20").unwrap();
+    let y = last_ordinate_value(&s);
+    s.execute("ucs", &json!({"option": "world"})).unwrap();
+    s.cmdline("dimordinate 30,20 50,20").unwrap();
+    assert_eq!(y, last_ordinate_value(&s), "Y datum: the feature's UCS Y");
+}
+
+/// The value and the X or Y type of the last ordinate dimension.
+fn last_ordinate(s: &Session) -> (String, bool) {
+    let d = s.doc().unwrap();
+    match d.model.iter().last().map(|e| &e.kind) {
+        Some(EntityKind::Dimension(dm)) => match dm.kind {
+            DimKind::Ordinate { x_type, .. } => (cadcraft_engine::render::dimension_in(d, dm).value, x_type),
+            other => panic!("not an ordinate dimension: {other:?}"),
+        },
+        other => panic!("not a dimension: {other:?}"),
+    }
+}
+
+/// In a UCS moved and turned, ordinates are the feature's coordinates in it (#5265), as typed:
+/// the same values and types as in the World UCS. Also after saving and opening the drawing, and
+/// after the dimension is turned or mirrored.
+#[test]
+fn dimordinate_measures_along_the_axes_of_a_turned_ucs() {
+    let typed = ["30,20 33,40", "30,20 50,23", "30,20 x 50,23", "30,20 y 33,40"];
+    let mut s = session();
+    let world = typed.map(|t| {
+        s.cmdline(&format!("dimordinate {t}")).unwrap();
+        last_ordinate(&s)
+    });
+    assert_eq!(world.each_ref().map(|w| w.1), [true, false, true, false]);
+    assert_ne!(world[0].0, world[1].0);
+    cadcraft_io::dwg_worker::allow_in_process();
+    // DWG is not in every build.
+    let dwg = !cfg!(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")));
+    for deg in [30.0, 90.0, 180.0, 250.0] {
+        let mut s = session();
+        s.execute("ucs", &json!({"option": "origin", "origin": [100, 50]})).unwrap();
+        s.execute("ucs", &json!({"option": "z", "angle": deg})).unwrap();
+        for (t, want) in typed.iter().zip(&world) {
+            s.cmdline(&format!("dimordinate {t}")).unwrap();
+            assert_eq!(&last_ordinate(&s), want, "{t} at {deg} degrees");
+            for name in ["a.dxf", "a.dwg"].into_iter().take(if dwg { 2 } else { 1 }) {
+                let bytes = cadcraft_io::write(s.doc().unwrap(), name).unwrap();
+                let mut read = Session::new();
+                read.open_drawing(cadcraft_io::read(&bytes, name).unwrap(), name, None);
+                assert_eq!(&last_ordinate(&read), want, "{t} at {deg} degrees, from {name}");
+            }
+            let h = s.doc().unwrap().model.iter().last().unwrap().handle.hex();
+            s.execute("rotate", &json!({"handles": [h], "base": [7, 3], "angle": 40})).unwrap();
+            assert_eq!(&last_ordinate(&s), want, "{t} at {deg} degrees, rotated");
+            s.execute("mirror", &json!({"handles": [h], "p1": [0, 0], "p2": [10, 4], "erase": true})).unwrap();
+            assert_eq!(&last_ordinate(&s), want, "{t} at {deg} degrees, mirrored");
+        }
+    }
+}
+
 /// DIMLINEAR on a selected circle measures its diameter along the dimension line, also when the
 /// UCS is turned and Horizontal runs along world Y.
 #[test]

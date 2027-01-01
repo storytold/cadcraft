@@ -126,6 +126,21 @@ pub fn make_table(
     t
 }
 
+/// The width of a cell holding `chars` characters `height` high between margins of `margin`.
+pub(crate) fn text_col_width(chars: usize, height: f64, margin: f64) -> f64 {
+    chars as f64 * height * 0.9 + 2.0 * margin + height
+}
+
+/// Make every column as wide as its longest text, header included; the title spans them all and is
+/// left out.
+pub(crate) fn fit_columns(t: &mut Table, st: &cadcraft_doc::TableStyle) {
+    let title = usize::from(t.title);
+    for (c, w) in t.col_widths.iter_mut().enumerate() {
+        let chars = t.cells.iter().skip(title).filter_map(|r| r.get(c)).map(|v| v.text.chars().count()).max().unwrap_or(0).clamp(1, 80);
+        *w = text_col_width(chars, st.text_height, st.margin);
+    }
+}
+
 enum ColWidth {
     Uniform(f64),
     PerCol(Vec<f64>),
@@ -363,6 +378,7 @@ fn run_insert_row(s: &mut Session, p: &Value) -> Result<Value> {
             })
             .collect();
         let mut styles = row_style_names(t);
+        t.origin_mut().rows.insert(r, None);
         t.row_heights.insert(r, h);
         t.cells.insert(r, vec![TableCell::default(); t.col_widths.len()]);
         if r < t.row_styles.len() {
@@ -405,6 +421,7 @@ fn run_delete_row(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let mut styles = row_style_names(t);
         styles.remove(r);
+        t.origin_mut().rows.remove(r);
         t.row_heights.remove(r);
         t.cells.remove(r);
         if r < t.row_styles.len() {
@@ -439,6 +456,7 @@ fn run_insert_col(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             })
             .collect();
+        t.origin_mut().columns.insert(c, None);
         t.col_widths.insert(c, w);
         for row in &mut t.cells {
             row.insert(c.min(row.len()), TableCell::default());
@@ -476,6 +494,7 @@ fn run_delete_col(s: &mut Session, p: &Value) -> Result<Value> {
                 a.push((ar, ac, rs, cs));
             }
         }
+        t.origin_mut().columns.remove(c);
         t.col_widths.remove(c);
         for row in &mut t.cells {
             if c < row.len() {

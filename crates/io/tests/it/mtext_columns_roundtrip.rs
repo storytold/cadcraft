@@ -247,6 +247,58 @@ fn markers_inside_an_application_group_do_not_end_the_entity_groups() {
     assert_eq!(common.color, cadcraft_color::Color::from_aci(3));
 }
 
+/// An MTEXT list as `entget` gives it, with `extra` groups after its text and column groups.
+fn marked_mtext_with(width_groups: Vec<Tag>, extra: Vec<Tag>) -> Vec<Tag> {
+    let mut tags = vec![
+        Tag::s(100, "AcDbEntity"),
+        Tag::s(8, "0"),
+        Tag::s(100, "AcDbMText"),
+        Tag::f(10, 0.0),
+        Tag::f(20, 0.0),
+        Tag::f(40, 1.0),
+        Tag::f(41, 24.0),
+    ];
+    tags.extend(width_groups);
+    tags.extend(extra);
+    tags
+}
+
+#[test]
+fn a_repeated_column_type_does_not_turn_the_column_width_into_linetype_scale() {
+    // The reader takes the first column type and the first 48 after it as the column width,
+    // whatever column types follow it.
+    let tags = marked_mtext_with(vec![Tag::i(75, 1), Tag::i(76, 2), Tag::i(75, 0), Tag::f(48, 12.0)], vec![]);
+    let (common, t) = mtext_from_groups(&tags);
+    assert_eq!(t.width, 12.0);
+    assert_eq!(common.ltscale, 1.0);
+    // A repeated valid column type after the width does not hide an appended scale.
+    let tags = marked_mtext_with(vec![Tag::i(75, 1), Tag::i(76, 2), Tag::f(48, 12.0), Tag::i(75, 2)], vec![Tag::f(48, 2.5)]);
+    let (common, t) = mtext_from_groups(&tags);
+    assert_eq!(t.width, 12.0);
+    assert_eq!(common.ltscale, 2.5);
+    // An application's group 101 ahead of the columns does not hide them.
+    let app = vec![Tag::s(102, "{APP"), Tag::s(101, "AppObject"), Tag::s(102, "}"), Tag::i(75, 1), Tag::i(76, 2), Tag::f(48, 12.0)];
+    assert_eq!(mtext_from_groups(&marked_mtext_with(app, vec![])).0.ltscale, 1.0);
+    // With no valid first column type, a 48 is the scale.
+    let tags = marked_mtext_with(vec![Tag::i(75, 0), Tag::i(75, 1), Tag::f(48, 3.0)], vec![]);
+    assert_eq!(mtext_from_groups(&tags).0.ltscale, 3.0);
+}
+
+#[test]
+fn many_repeated_late_groups_are_placed_in_one_pass() {
+    // A late group replaces the earlier one of its property, and of a code given again the
+    // last counts, however many there are.
+    const N: usize = 100_000;
+    let mut tags = vec![Tag::s(100, "AcDbEntity"), Tag::s(8, "0")];
+    tags.extend((0..N).map(|_| Tag::i(60, 0)));
+    tags.extend([Tag::s(100, "AcDbLine"), Tag::f(10, 0.0), Tag::f(20, 0.0), Tag::f(11, 1.0), Tag::f(21, 0.0)]);
+    tags.extend((0..N).map(|i| Tag::f(48, 1.0 + i as f64)));
+    tags.extend((0..N).map(|i| Tag::i(60, (i % 2) as i64)));
+    let Some((common, _)) = entity_from_groups("LINE", &tags) else { panic!("LINE was not read") };
+    assert_eq!(common.ltscale, N as f64);
+    assert!(!common.visible, "the last of the appended 60 hides it");
+}
+
 // ---- #2248: R2018 embedded column object ----
 
 fn embedded_tags(count: i64, width: f64, gutter: f64, heights: &[f64]) -> Vec<craft_dxf::Tag> {

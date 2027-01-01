@@ -94,6 +94,8 @@ pub fn rebuild_changed(list: &mut DisplayList, before: &Drawing, after: &Drawing
     }
     list.expanded = expanded;
     list.dash_elements = dash_elements;
+    // Only a list already cut at a limit takes on changed objects that were (`fits`).
+    list.left_out |= fresh.left_out;
     Updated::Yes
 }
 
@@ -163,10 +165,21 @@ fn same_surroundings(a: &Drawing, b: &Drawing) -> bool {
 }
 
 /// The drawing variables the canvas shows nothing of: the properties of objects drawn from now on,
-/// the next handle, and the copies of the layers that LAYERP and LAYUNISO put back. Making another
-/// layer current sets two of them.
-const NOT_DRAWN: [&str; 9] =
-    ["CADCRAFT_LAYERP", "CADCRAFT_LAYISO", "CECOLOR", "CELTSCALE", "CELTYPE", "CELWEIGHT", "CETRANSPARENCY", "CLAYER", "HANDSEED"];
+/// the next handle, and the copies of the layers that LAYERP and LAYUNISO put back, with the layer
+/// that was current and whether LAYERP keeps it on. Making another layer current sets four of them.
+const NOT_DRAWN: [&str; 11] = [
+    "CADCRAFT_LAYERP",
+    "CADCRAFT_LAYERPCURRENT",
+    "CADCRAFT_LAYERPKEEP",
+    "CADCRAFT_LAYISO",
+    "CECOLOR",
+    "CELTSCALE",
+    "CELTYPE",
+    "CELWEIGHT",
+    "CETRANSPARENCY",
+    "CLAYER",
+    "HANDSEED",
+];
 
 /// Whether the variables an object may be drawn with are the same in both headers.
 fn draws_alike(a: &Header, b: &Header) -> bool {
@@ -405,6 +418,7 @@ fn copied(list: &DisplayList, fresh: &DisplayList, splices: &[Splice]) -> Displa
         tris: Vec::with_capacity(list.tris.len() + fresh.tris.len()),
         bounds: list.bounds,
         truncated: list.truncated,
+        left_out: list.left_out,
         ..DisplayList::default()
     };
     let mut from = 0;

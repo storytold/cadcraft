@@ -528,6 +528,12 @@ pub(crate) fn sample_within(seg: &Segment, tol: f64, budget: &mut usize, pts: &m
     }
 }
 
+/// The width drawn for the stored width `w`: a negative or non-finite one, which only a file holds,
+/// is no width, as in the extents.
+pub(crate) fn drawn_width(w: f64) -> f64 {
+    if w.is_finite() { w.max(0.0) } else { 0.0 }
+}
+
 /// The start and end width of each segment of [`Polyline::segments`], which leaves out a segment of no
 /// length (a repeated vertex): the others keep the widths of the vertex they start at (#4280).
 pub(crate) fn segment_widths(p: &LwPolyline) -> Vec<(f64, f64)> {
@@ -535,7 +541,11 @@ pub(crate) fn segment_widths(p: &LwPolyline) -> Vec<(f64, f64)> {
     let next = p.vertices.iter().cycle().skip(1);
     let width = |(v, w): (&PolyVertex, &PolyVertex)| {
         let left_out = v.p.near(w.p, cadcraft_geom::EPS) && v.bulge.abs() < 1e-12;
-        (!left_out).then_some(if p.const_width > 0.0 { (p.const_width, p.const_width) } else { (v.start_width, v.end_width) })
+        (!left_out).then_some(if p.const_width > 0.0 {
+            (p.const_width, p.const_width)
+        } else {
+            (drawn_width(v.start_width), drawn_width(v.end_width))
+        })
     };
     p.vertices.iter().zip(next).take(count).filter_map(width).collect()
 }

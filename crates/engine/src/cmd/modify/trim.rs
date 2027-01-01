@@ -1,4 +1,4 @@
-use cadcraft_doc::Drawing;
+use cadcraft_doc::{Drawing, RayLine};
 use cadcraft_geom::Bounds2;
 
 use super::{
@@ -475,14 +475,24 @@ pub(super) fn replace_with_pieces(s: &mut Session, h: Handle, pieces: Vec<Entity
     Ok(out)
 }
 
+/// The signed distance along the ray in plan gives the height, even behind its base
+/// (EXTEND, or the other half of an xline). A vertical ray has no run in plan.
+fn ray_height(r: &RayLine, at: Vec2) -> f64 {
+    let dir = r.dir.xy();
+    let run = dir.len();
+    if run <= cadcraft_geom::EPS || r.dir.z == 0.0 {
+        return r.base.z;
+    }
+    r.base.z + (at - r.base.xy()).dot(dir / run) * (r.dir.z / run)
+}
+
 /// `piece`, cut from `source` (or extended or lengthened from it), with what it keeps of it: a
 /// line's Z along it, an arc's (or a circle's) centre Z, and a polyline's elevation, constant width
 /// and linetype generation. That is how AutoCAD 2024's BREAK and TRIM were observed to leave pieces
 /// (measured by 2ez4gcx for #2548; not from a published source).
 ///
 /// The rest follows the same rule without having been compared with AutoCAD: an elliptical arc's
-/// centre Z (LENGTHEN's too), a ray's base Z (and that of the line a ray or xline cut at both ends
-/// leaves), and every EXTEND, a sloped line's included.
+/// centre Z (LENGTHEN's too), the slope of a ray or xline, and every EXTEND, a sloped line's included.
 pub(crate) fn inherit(source: &EntityKind, mut piece: EntityKind) -> EntityKind {
     match (source, &mut piece) {
         (EntityKind::Line(s), EntityKind::Line(p)) => {
@@ -496,11 +506,14 @@ pub(crate) fn inherit(source: &EntityKind, mut piece: EntityKind) -> EntityKind 
         (EntityKind::Arc(s), EntityKind::Arc(p)) => p.center.z = s.center.z,
         (EntityKind::Circle(s), EntityKind::Arc(p)) => p.center.z = s.center.z,
         (EntityKind::Ellipse(s), EntityKind::Ellipse(p)) => p.center.z = s.center.z,
-        (EntityKind::Ray(s) | EntityKind::XLine(s), EntityKind::Ray(p)) => p.base.z = s.base.z,
-        // A ray or xline cut at both ends leaves a line; its pieces are as level as the ray's base.
+        (EntityKind::Ray(s) | EntityKind::XLine(s), EntityKind::Ray(p)) => {
+            p.base.z = ray_height(s, p.base.xy());
+            // The backward half of an xline reverses the whole direction, including Z.
+            p.dir = if p.dir.xy().dot(s.dir.xy()) < 0.0 { -s.dir } else { s.dir };
+        }
         (EntityKind::Ray(s) | EntityKind::XLine(s), EntityKind::Line(p)) => {
-            p.a.z = s.base.z;
-            p.b.z = s.base.z;
+            p.a.z = ray_height(s, p.a.xy());
+            p.b.z = ray_height(s, p.b.xy());
         }
         (EntityKind::LwPolyline(s), EntityKind::LwPolyline(p)) => {
             p.elevation = s.elevation;
@@ -512,11 +525,13 @@ pub(crate) fn inherit(source: &EntityKind, mut piece: EntityKind) -> EntityKind 
     piece
 }
 
-/// Sub-polyline between length parameters `a` and `b` (open polylines).
-pub(super) fn sub_polyline(segs: &[Segment], a: f64, b: f64) -> Vec<PolyVertex> {
+/// Sub-polyline between length parameters `a` and `b` (open polylines). `widths` holds the start
+/// and end width of each segment, repeated when `segs` goes round a closed polyline again; a
+/// segment that is cut takes the widths its taper has at the cuts.
+pub(super) fn sub_polyline(segs: &[Segment], widths: &[(f64, f64)], a: f64, b: f64) -> Vec<PolyVertex> {
     let mut out: Vec<PolyVertex> = Vec::new();
     let mut acc = 0.0;
-    for s in segs {
+    for (s, &(w0, w1)) in segs.iter().zip(widths.iter().cycle()) {
         let len = s.len();
         let s0 = acc;
         let s1 = acc + len;
@@ -534,10 +549,11 @@ pub(super) fn sub_polyline(segs: &[Segment], a: f64, b: f64) -> Vec<PolyVertex> 
                 cadcraft_geom::arc_to_bulge(if *ccw { sw } else { -sw })
             }
         };
-        if out.last().is_none_or(|l| !l.p.near(p0, 1e-9)) {
-            out.push(PolyVertex { p: p0, bulge, ..Default::default() });
-        } else if let Some(l) = out.last_mut() {
-            l.bulge = bulge;
+        let width = |t: f64| w0 * (1.0 - t) + w1 * t;
+        let start = PolyVertex { p: p0, bulge, start_width: width(t0), end_width: width(t1) };
+        match out.last_mut() {
+            Some(l) if l.p.near(p0, 1e-9) => *l = PolyVertex { p: l.p, ..start },
+            _ => out.push(start),
         }
         out.push(PolyVertex::new(s.at(t1)));
     }
@@ -663,6 +679,7 @@ fn self_cuts(segs: &[Segment], closed: bool, k: usize) -> Result<Vec<f64>> {
 fn trim_polyline(p: &cadcraft_doc::LwPolyline, cut: &[Segment], pick: Vec2, itself: bool) -> Result<Option<Vec<EntityKind>>> {
     let pl = Polyline { vertices: p.vertices.clone(), closed: p.closed };
     let segs = pl.segments();
+    let widths = pl.segment_widths();
     let total: f64 = segs.iter().map(Segment::len).sum();
     let mut ts: Vec<f64> = Vec::new();
     let mut acc = 0.0;
@@ -721,7 +738,7 @@ fn trim_polyline(p: &cadcraft_doc::LwPolyline, cut: &[Segment], pick: Vec2, itse
         );
         let doubled: Vec<Segment> = segs.iter().chain(segs.iter()).copied().collect();
         let (a, b) = if hi > total { (hi - total, lo) } else { (hi, lo + total) };
-        out.push(mk(sub_polyline(&doubled, a, b)));
+        out.push(mk(sub_polyline(&doubled, &widths, a, b)));
     } else {
         // A piece whose ends meet (the polyline touched itself there) is closed, without its
         // repeated vertex, as AutoCAD leaves it.
@@ -737,10 +754,10 @@ fn trim_polyline(p: &cadcraft_doc::LwPolyline, cut: &[Segment], pick: Vec2, itse
             lwpoly(vs, meets)
         };
         if lo.is_finite() {
-            out.push(piece(sub_polyline(&segs, 0.0, lo)));
+            out.push(piece(sub_polyline(&segs, &widths, 0.0, lo)));
         }
         if hi.is_finite() {
-            out.push(piece(sub_polyline(&segs, hi, total)));
+            out.push(piece(sub_polyline(&segs, &widths, hi, total)));
         }
     }
     Ok(Some(out.into_iter().filter(|k| matches!(k, EntityKind::LwPolyline(l) if l.vertices.len() >= 2)).collect()))
