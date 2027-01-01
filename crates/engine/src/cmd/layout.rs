@@ -274,7 +274,7 @@ impl Interactive for NewLayoutM {
     }
     fn prompt(&self, s: &Session) -> Prompt {
         let next = s.try_doc().map(next_layout_name).unwrap_or_else(|| "Layout1".into());
-        Prompt::new("Enter name of new layout", Accept::TEXT).default(next)
+        Prompt::new("Enter name of new layout", Accept::TEXT).quoted_name().default(next)
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         let p = match i {
@@ -319,7 +319,7 @@ impl Interactive for NewLayoutAreaM {
         match (&self.name, self.first) {
             (None, _) => {
                 let next = s.try_doc().map(next_layout_name).unwrap_or_else(|| "Layout1".into());
-                Prompt::new("Enter name of new layout", Accept::TEXT).default(next)
+                Prompt::new("Enter name of new layout", Accept::TEXT).quoted_name().default(next)
             }
             (Some(_), None) => {
                 Prompt::new("Specify first corner of the model area to show in the layout, or press ENTER for the whole drawing", Accept::POINT)

@@ -20,6 +20,14 @@ pub fn place_text_entity(d: &Drawing, t: &cadcraft_doc::Text, value: &str) -> (c
     cadcraft_fonts::place(&font, value, &params)
 }
 
+/// [`place_text_entity`] for a text of proxy graphics: a matrix may lean it further than ordinary text leans, and the
+/// lean beyond the shapers' limit is applied to the shaped glyphs ([`cadcraft_fonts::place_leaning`]).
+pub(crate) fn place_proxy_text_entity(d: &Drawing, t: &cadcraft_doc::Text, value: &str) -> (cadcraft_fonts::Shaped, Bounds2) {
+    let (font, mut params) = text_params(d, t);
+    params.height = d.text_height(t);
+    cadcraft_fonts::place_leaning(&font, value, &params)
+}
+
 /// The dimensions used to display a two-point TEXT, ATTRIB or ATTDEF, for file writers.
 pub fn fitted_text_entity(d: &Drawing, t: &cadcraft_doc::Text, value: &str) -> cadcraft_doc::Text {
     let (font, params) = text_params(d, t);

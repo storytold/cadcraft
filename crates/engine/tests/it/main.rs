@@ -333,6 +333,7 @@ mod snap_z;
 mod snaps_more;
 mod solid_command;
 mod space_is_enter;
+mod spline_chain_joins;
 mod spline_degree;
 mod spline_options;
 mod spline_pick_short_span;
