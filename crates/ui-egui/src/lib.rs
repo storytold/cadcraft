@@ -26,6 +26,9 @@ pub mod attedit;
 pub mod attentry;
 pub mod autosave;
 pub mod bedit;
+pub mod blookup;
+pub mod bparameter;
+pub mod bvstate;
 pub mod canvas;
 pub mod capture;
 pub mod chrome;
@@ -521,6 +524,10 @@ pub struct CadApp {
     pub updates_rt: updates_ui::Runtime,
     /// The Attribute Definition dialog ([`attdefdlg`]).
     pub attdef: attdefdlg::State,
+    /// The Visibility States dialog ([`bvstate`]).
+    pub bvstate: bvstate::State,
+    /// The Property Lookup Table dialog ([`blookup`]).
+    pub blookup: blookup::State,
 }
 
 /// The numeric keypad's decimal key types a point at the command line, whatever the system's
@@ -650,6 +657,8 @@ impl CadApp {
             wblock: wblock::State::default(),
             #[cfg(not(target_arch = "wasm32"))]
             updates_rt: updates_ui::Runtime::default(),
+            bvstate: bvstate::State::default(),
+            blookup: blookup::State::default(),
             pending_pick: None,
             attdef: attdefdlg::State::default(),
         }

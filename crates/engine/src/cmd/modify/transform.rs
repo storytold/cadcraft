@@ -561,17 +561,25 @@ pub(crate) fn keep_read_records(d: &mut cadcraft_doc::Drawing, picked: ReadRecor
     f.text_fit_tags.extend(picked.tags);
 }
 
-pub(super) fn erase(s: &mut Session, hs: &[Handle]) -> Result<usize> {
+/// Whether a JSON call acts on the selection (no `handles` or `handle` given): only then do the
+/// Block Editor's picked parameters and actions come along.
+fn default_selection(p: &Value) -> bool {
+    p.get("handles").is_none_or(Value::is_null) && p.get("handle").is_none_or(Value::is_null)
+}
+
+/// Erase the accepted geometry and block elements together.
+pub(super) fn erase(s: &mut Session, hs: &[Handle], nodes: &[i32]) -> Result<usize> {
     let d = s.doc()?;
     let free: Vec<Handle> = hs.iter().copied().filter(|h| !d.entity(*h).and_then(|e| d.layer(&e.common.layer)).is_some_and(|l| l.locked)).collect();
-    let n = erase_kept(s, &free)?;
+    let n = if nodes.is_empty() { erase_kept(s, &free)? } else { super::erase_with_elements(s, &free, nodes)? };
     s.set_selection(Vec::new());
     Ok(n)
 }
 
 pub(super) fn run_erase(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
-    let n = erase(s, &hs)?;
+    let nodes = if default_selection(p) { s.picked_elements() } else { Vec::new() };
+    let n = erase(s, &hs, &nodes)?;
     Ok(json!({ "erased": n }))
 }
 
@@ -588,7 +596,8 @@ pub(super) fn run_move(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
     let d = delta_of("move", p)?;
     let moved = transform_entities(s, &hs, &Mat3::translate(d), false)?;
-    Ok(json!({ "moved": moved.len(), "skipped": skipped_json(s, &hs) }))
+    let marks = if default_selection(p) { s.move_block_elements(&s.picked_elements(), d)? } else { 0 };
+    Ok(json!({ "moved": moved.len() + marks, "skipped": skipped_json(s, &hs) }))
 }
 
 pub(super) fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {

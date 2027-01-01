@@ -52,6 +52,7 @@ const SESSION_VARS: &[&str] = &[
     "PLOTTRANSPARENCYOVERRIDE",
     "SELECTIONCYCLING",
     "SELECTSIMILARMODE",
+    "BVMODE",
     "OBJECTISOLATIONMODE",
     // Computed from the three frame variables, so the header never holds it.
     "FRAME",
@@ -227,6 +228,7 @@ pub fn get(s: &Session, name: &str) -> Option<Value> {
         "FILEDIA" => json!(i32::from(st.filedia)),
         "PICKADD" => json!(i32::from(st.pickadd)),
         "COPYMODE" => json!(i32::from(st.copymode)),
+        "BVMODE" => json!(i32::from(st.bvmode)),
         "PROXYOBJECTSIMPORT" => json!(i32::from(st.proxy_objects_import)),
         "PICKDRAG" => json!(i32::from(st.pickdrag) * 2),
         "MBUTTONPAN" => json!(i32::from(st.mbuttonpan)),
@@ -564,6 +566,13 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
         "FILEDIA" => st.filedia = small(v, 1).ok_or_else(bad)? == 1,
         "PICKADD" => st.pickadd = as_bool(v).ok_or_else(bad)?,
         "COPYMODE" => st.copymode = small(v, 1).ok_or_else(bad)? == 1,
+        "BVMODE" => {
+            st.bvmode = as_bool(v).ok_or_else(bad)?;
+            let mode = st.bvmode;
+            for doc in &mut s.docs {
+                doc.update_block_mask(mode);
+            }
+        }
         "PROXYOBJECTSIMPORT" => st.proxy_objects_import = small(v, 2).ok_or_else(bad)?,
         "PICKDRAG" => st.pickdrag = as_i(v).filter(|b| matches!(b, 0 | 2)).map(|b| b == 2).ok_or_else(bad)?,
         "MBUTTONPAN" => st.mbuttonpan = small(v, 1).ok_or_else(bad)? == 1,

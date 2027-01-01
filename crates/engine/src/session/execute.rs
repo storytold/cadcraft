@@ -330,6 +330,7 @@ impl Session {
         }
         let pre = self.state().ok().map(|st| Arc::clone(&st.doc));
         if let Some(label) = self.lisp_take_back(false) {
+            self.refresh_block_visibility()?;
             if let Some(pre) = pre {
                 self.follow_live_baseline(&pre);
             }
@@ -347,6 +348,7 @@ impl Session {
             st.redo.push(cur);
             (label, pre)
         };
+        self.refresh_block_visibility()?;
         self.follow_live_baseline(&pre);
         self.lisp_rebase();
         Ok(Some(label))
@@ -364,6 +366,7 @@ impl Session {
         self.require_history_target(target, "redo")?;
         let pre = self.state().ok().map(|st| Arc::clone(&st.doc));
         if let Some(label) = self.lisp_take_back(true) {
+            self.refresh_block_visibility()?;
             if let Some(pre) = pre {
                 self.follow_live_baseline(&pre);
             }
@@ -378,6 +381,7 @@ impl Session {
             st.undo.push(cur);
             (label, pre)
         };
+        self.refresh_block_visibility()?;
         self.follow_live_baseline(&pre);
         self.lisp_rebase();
         Ok(Some(label))

@@ -4,8 +4,8 @@
 //! Like AutoCAD's, it holds the copied objects together with what they refer to in their drawing:
 //! layers, linetypes, text, dimension, multileader, table and multiline styles, and the blocks they
 //! reference (nested ones too). Pasting adds the ones the target drawing doesn't have; a name the
-//! target already has keeps the target's definition, and a generated (anonymous `*…`) block whose
-//! name is taken gets a fresh one. Pasted objects get new handles.
+//! target already has keeps the target's definition, except that a different dynamic definition
+//! or a generated (anonymous `*…`) block whose name is taken gets a fresh name. Pasted objects get new handles.
 //!
 //! The clipboard can also travel as DXF text ([`system_text`], [`load_system_text`]), so a front
 //! end can put it on the system clipboard and paste it into another CADCraft window.
@@ -46,6 +46,7 @@ pub(crate) fn copy(s: &mut Session, ents: Vec<Entity>, base: Vec2) -> Result<()>
     let uid = s.state()?.uid;
     let src = s.doc()?;
     let mut defs = defs_for(src, &ents);
+    cadcraft_doc::dynblock::validate_transfer(&defs, ents.iter().map(|e| e.handle)).map_err(crate::EngineError::Other)?;
     // The read-time text records of the objects, as they are now: where a paste lands their
     // handles may name other objects (another drawing has handles of its own). Those of the texts in
     // the blocks they use go along, for a drawing that gets these blocks with the paste.
@@ -123,11 +124,13 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     super::blocks::roomtag::relink(&mut d, &copies);
     let mut links = in_blocks.clone();
     links.extend(copies);
+    let complete = transfer_links(defs.map(AsRef::as_ref), &mut d, &renames, &links)?;
     let stays = still_named(s, &in_blocks, &links)?;
+    let keep = |h| stays(h) && (links.contains_key(&h) || !complete.contains_key(&h));
     if let Some(st) = d.space_mut(&space) {
-        follow(st, &links, &stays);
+        follow(st, &complete, keep);
     }
-    follow_in_blocks(&mut d, renames.exact.values(), &links, |h| !in_blocks.contains_key(&h) && stays(h));
+    follow_in_blocks(&mut d, renames.exact.values(), &complete, |h| !in_blocks.contains_key(&h) && keep(h));
     drop(stays);
     let notes = renames.case_notes(&d);
     let had = std::mem::replace(s.doc_mut()?, d).groups.len();
@@ -136,6 +139,20 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     notes.into_iter().for_each(|n| s.echo(n));
     s.set_selection(out.clone());
     Ok(out)
+}
+
+/// Move dictionaries and collect both entity and dictionary handle mappings before following
+/// XDATA. This lets the ordinary clipboard path apply its same-drawing rules to entity links.
+fn transfer_links(
+    source: Option<&Drawing>,
+    d: &mut Drawing,
+    renames: &Renames,
+    links: &BTreeMap<Handle, Handle>,
+) -> Result<BTreeMap<Handle, Handle>> {
+    let Some(source) = source else { return Ok(links.clone()) };
+    let complete = cadcraft_doc::dynblock::transfer_for_clipboard(source, d, &renames.exact, links.iter().map(|(h, n)| (*h, *n)).collect())
+        .map_err(crate::EngineError::Other)?;
+    Ok(complete.into_iter().collect())
 }
 
 /// Whether an xdata handle of a pasted object keeps naming what it does (`links`: old and new handle
@@ -182,11 +199,16 @@ pub(crate) fn paste_block(s: &mut Session, at: Vec2) -> Result<Handle> {
         d.ensure_layer(&e.common.layer);
         b.entities.push(e);
     }
-    let stays = still_named(s, &in_blocks, &links)?;
-    follow(&mut b.entities, &links, &stays);
-    follow_in_blocks(&mut d, renames.exact.values(), &links, |h| !in_blocks.contains_key(&h) && stays(h));
-    drop(stays);
     d.blocks.insert(name.clone(), Arc::new(b));
+    let defs = s.clipboard_source.as_ref().map(|c| c.defs.as_ref());
+    let complete = transfer_links(defs, &mut d, &renames, &links)?;
+    let stays = still_named(s, &in_blocks, &links)?;
+    let keep = |h| stays(h) && (links.contains_key(&h) || !complete.contains_key(&h));
+    if let Some(b) = d.blocks.get_mut(&name) {
+        follow(&mut Arc::make_mut(b).entities, &complete, keep);
+    }
+    follow_in_blocks(&mut d, renames.exact.values(), &complete, |h| !in_blocks.contains_key(&h) && keep(h));
+    drop(stays);
     let notes = renames.case_notes(&d);
     *s.doc_mut()? = d;
     notes.into_iter().for_each(|n| s.echo(n));
@@ -206,10 +228,12 @@ pub fn system_text(s: &Session) -> Option<String> {
     let (renames, mut links) = match &s.clipboard_source {
         Some(c) => {
             d.header = c.defs.header.clone();
-            merge(&mut d, &c.defs, &s.clipboard)
+            merge(&mut d, &c.defs, &s.clipboard, false).ok()?
         }
         None => Default::default(),
     };
+    let defs = s.clipboard_source.as_ref().map(|c| c.defs.as_ref());
+    adopt_pictures(&mut d, &s.clipboard, defs);
     d.header.set("INSBASE", HVal::Point(s.clipboard_base.to3(0.0)));
     // Its objects are all in model space, whatever tab the source drawing was saved on.
     d.header.set_i64("TILEMODE", 1);
@@ -228,8 +252,9 @@ pub fn system_text(s: &Session) -> Option<String> {
     }
     super::blocks::roomtag::relink(&mut d, &copies);
     links.extend(copies);
-    follow(&mut d.model, &links, |_| false);
-    follow_in_blocks(&mut d, renames.exact.values(), &links, |_| false);
+    let complete = transfer_links(defs, &mut d, &renames, &links).ok()?;
+    follow(&mut d.model, &complete, |_| false);
+    follow_in_blocks(&mut d, renames.exact.values(), &complete, |_| false);
     // Labels as a paste here shows them: one copied without its outline shows no area for another program.
     let mut d = Arc::new(d);
     super::blocks::roomtag::refresh(&mut d);
@@ -278,6 +303,9 @@ pub fn load_system_text(s: &mut Session, text: &str) -> bool {
     let ents: Vec<Entity> = src.model.iter().map(|e| (**e).clone()).collect();
     let base = src.header.point("INSBASE").map(|p| p.xy()).filter(|p| p.is_finite()).unwrap_or(Vec2::ZERO);
     let defs = defs_for(&src, &ents);
+    if cadcraft_doc::dynblock::validate_transfer(&defs, ents.iter().map(|e| e.handle)).is_err() {
+        return false;
+    }
     set(s, ents, base, defs, None);
     true
 }
@@ -338,6 +366,9 @@ impl Used {
 fn defs_for(src: &Drawing, ents: &[Entity]) -> Drawing {
     let mut used = Used::default();
     let mut frontier: Vec<String> = ents.iter().flat_map(|e| used.note(src, e)).collect();
+    let objects = cadcraft_doc::dynblock::ObjectIndex::new(src);
+    let definition = |e: &Entity| cadcraft_doc::dynblock::representation_definition_in(src, &objects, e);
+    frontier.extend(ents.iter().filter_map(definition));
     let mut visited = HashSet::new();
     let mut walked = 0usize;
     while let Some(name) = frontier.pop() {
@@ -353,6 +384,7 @@ fn defs_for(src: &Drawing, ents: &[Entity]) -> Drawing {
                 break;
             }
             frontier.extend(used.note(src, e));
+            frontier.extend(definition(e));
         }
         frontier.extend(purge::array_blocks(b));
     }
@@ -381,6 +413,7 @@ fn defs_for(src: &Drawing, ents: &[Entity]) -> Drawing {
     }
     let mut d = Drawing::new_imperial();
     d.header = src.header.clone();
+    d.foreign = src.foreign.clone();
     d.layers = pick(&src.layers, &used.layers, |l| &l.name).into();
     d.linetypes = pick(&src.linetypes, &used.linetypes, |l| &l.name).into();
     d.text_styles = pick(&src.text_styles, &used.text_styles, |t| &t.name).into();
@@ -426,10 +459,9 @@ fn adopt_pictures(d: &mut Drawing, ents: &[Entity], defs: Option<&Drawing>) {
     }
 }
 
-/// Add `defs`' table records and blocks that `d` doesn't have, for the objects `ents`. Returns
-/// the blocks copied, from their name in `defs` to their name in `d`, and the old and new handle of
-/// each object in them.
-fn merge(d: &mut Drawing, defs: &Drawing, ents: &[Entity]) -> (Renames, BTreeMap<Handle, Handle>) {
+/// Add `defs`' table records and blocks that `d` doesn't have, including independent copies
+/// of colliding dynamic definitions. Returns the copied blocks and their destination handles.
+fn merge(d: &mut Drawing, defs: &Drawing, ents: &[Entity], same_drawing: bool) -> Result<(Renames, BTreeMap<Handle, Handle>)> {
     use crate::cmd::merge::merge_named as add;
     let own_dim_styles: BTreeSet<String> = d.dim_styles.iter().map(|t| t.name.to_ascii_lowercase()).collect();
     add(&mut d.layers, &defs.layers, |l| &l.name);
@@ -439,28 +471,21 @@ fn merge(d: &mut Drawing, defs: &Drawing, ents: &[Entity]) -> (Renames, BTreeMap
     add(&mut d.mleader_styles, &defs.mleader_styles, |t| &t.name);
     add(&mut d.table_styles, &defs.table_styles, |t| &t.name);
     add(&mut d.mline_styles, &defs.mline_styles, |t| &t.name);
-    let mut copies = Vec::new();
-    // `defs` holds every spelling of a name `ents` use ([`defs_for`]): copy only those they need.
     let need = super::blocks::insert_file::needed_blocks(defs, ents.iter());
-    let renames = Renames::new(crate::cmd::merge::block_renames_of(d, defs, ents, None, None, |n| need.contains(n)));
+    let exact = crate::cmd::merge::transfer_block_renames_of(d, defs, ents, None, None, same_drawing, |n| need.contains(n))
+        .map_err(crate::EngineError::Other)?;
+    let renames = Renames::new(exact);
     crate::cmd::merge::rename_style_arrows(d, &own_dim_styles, &renames);
-    for (from, to) in &renames.exact {
-        let Some(b) = defs.blocks.get(from) else { continue };
-        let mut nb = (**b).clone();
-        nb.name = to.clone();
-        crate::cmd::merge::remap_array_refs(&mut nb, &renames);
-        nb.entities = Default::default();
-        let (ents, handles) = adopt_all(d, b.entities.iter().map(AsRef::as_ref), &renames);
-        copies.extend(handles);
-        for e in ents {
-            d.ensure_layer(&e.common.layer);
-            nb.entities.push(e);
-        }
-        d.blocks.insert(to.clone(), Arc::new(nb));
+    let copied = super::blocks::insert_file::copy_blocks_for_transfer(d, defs, &renames, None);
+    let layers: HashSet<_> =
+        copied.iter().filter_map(|b| d.blocks.get(&b.to)).flat_map(|b| b.entities.iter().map(|e| e.common.layer.clone())).collect();
+    for layer in layers {
+        d.ensure_layer(&layer);
     }
+    let copies: Vec<_> = copied.iter().flat_map(|b| b.objects.iter().map(|(old, new)| (*old, *new))).collect();
     // The texts in the copied blocks keep the records the clipboard took for them ([`copy`]).
     super::modify::keep_read_records(d, super::modify::read_records(&defs.foreign, &copies));
-    (renames, copies.into_iter().collect())
+    Ok((renames, copies.into_iter().collect()))
 }
 
 /// `defs`, what the objects `ents` need, for a paste into `d`: without the dimension styles that `d`
@@ -482,7 +507,7 @@ fn paste_definitions(s: &Session, cmd: &str) -> Result<(Drawing, Renames, BTreeM
     let mut d = s.doc()?.clone();
     let Some(source) = &s.clipboard_source else { return Ok((d, Renames::default(), BTreeMap::new())) };
     let defs = without_own_arrows(&d, &source.defs, &s.clipboard);
-    let (renames, links) = merge(&mut d, &defs, &s.clipboard);
+    let (renames, links) = merge(&mut d, &defs, &s.clipboard, from_active(s))?;
     adopt_pictures(&mut d, &s.clipboard, Some(&defs));
     roomtag::check_reused_definitions(&d, &source.defs, cmd, s.clipboard.iter(), &renames)?;
     roomtag::check_transferred_blocks(&d, cmd, renames.exact.values())?;
@@ -539,4 +564,145 @@ fn adopt(d: &mut Drawing, e: &Entity, renames: &Renames) -> Entity {
     super::blocks::roomtag::cut(&mut e);
     crate::cmd::merge::rename_object_blocks(&mut e, renames);
     e
+}
+
+#[cfg(test)]
+mod dynamic_collision_tests {
+    use super::*;
+    use cadcraft_doc::dynblock::{custom_properties, reference, representation_definition};
+    use serde_json::json;
+
+    fn box_with_parameter(s: &mut Session, label: &str, distance: &str) -> Handle {
+        let r = s.execute("rectang", &json!({"p1":[0,0],"p2":[10,5]})).unwrap();
+        let r = if r["handle"].is_null() { r["handles"][0].clone() } else { r["handle"].clone() };
+        s.execute("block", &json!({"name":"Box","base":[0,0],"handles":[r],"keep":"delete"})).unwrap();
+        let i = s.execute("insert", &json!({"name":"Box","at":[100,0]})).unwrap()["handle"].clone();
+        let r = s.doc().unwrap().block("Box").unwrap().entities.iter().next().unwrap().handle.hex();
+        s.execute("bedit", &json!({"name":"Box"})).unwrap();
+        s.execute("bparameter", &json!({"type":"linear","start":[0,0],"end":[10,0],"label":label})).unwrap();
+        s.execute("baction", &json!({"parameter":label,"type":"stretch","frame":[[8,-1],[12,6]],"handles":[r],"at":[12,-2]})).unwrap();
+        s.execute("bclose", &json!({"save":true})).unwrap();
+        s.execute("blocks.reference.set", &json!({"handle":i,"name":label,"value":distance})).unwrap();
+        crate::cmd::curves::handle_value(&i).unwrap()
+    }
+
+    #[test]
+    fn cutclip_keeps_objects_and_previous_clipboard_if_transfer_is_refused() {
+        let mut s = Session::new();
+        let made = |v: serde_json::Value| if v["handle"].is_null() { v["handles"][0].clone() } else { v["handle"].clone() };
+        let a = made(s.execute("circle", &json!({"center":[0,0],"radius":1})).unwrap());
+        let b = made(s.execute("circle", &json!({"center":[10,0],"radius":1})).unwrap());
+        s.execute("copyclip", &json!({"handles":[a]})).unwrap();
+        let original = s.clipboard.clone();
+        let h = crate::cmd::curves::handle_value(&b).unwrap();
+        let d = s.doc_mut().unwrap();
+        let missing = d.new_handle();
+        Arc::make_mut(&mut d.foreign).entities.entry(h).or_default().xdict = Some(missing);
+        assert!(s.execute("cutclip", &json!({"handles":[b]})).is_err());
+        assert!(s.doc().unwrap().entity(h).is_some());
+        assert_eq!(s.clipboard, original);
+    }
+
+    #[test]
+    fn mleader_clipboard_collision_preserves_dynamic_block_reference() {
+        let mut s = Session::new();
+        box_with_parameter(&mut s, "Width", "20");
+
+        let leader = s.execute("mleader", &json!({"points": [[0, 0], [10, 5]], "block": "Box"})).unwrap()["handle"].clone();
+
+        s.execute("copyclip", &json!({"handles": [leader]})).unwrap();
+
+        let mut other = Session::new();
+        let existing = box_with_parameter(&mut other, "Height", "17");
+        let existing_values = reference(other.doc().unwrap(), existing).unwrap().values;
+
+        s.open_drawing(other.doc().unwrap().clone(), "destination", None);
+
+        let copied = paste(&mut s, &Mat3::IDENTITY).unwrap()[0];
+        let d = s.doc().unwrap();
+
+        let EntityKind::MLeader(m) = &d.entity(copied).unwrap().kind else {
+            panic!("expected a multileader");
+        };
+
+        let imported = &m.block.as_ref().unwrap().block;
+        assert!(!imported.eq_ignore_ascii_case("Box"));
+
+        let model = cadcraft_doc::dynblock::dynamic_block(d, imported).unwrap();
+        assert!(model.parameters.iter().any(|p| p.kind.label() == Some("Width")));
+        assert!(!model.parameters.iter().any(|p| p.kind.label() == Some("Height")));
+
+        let original = reference(d, existing).unwrap();
+        assert_eq!(original.definition, "Box");
+        assert_eq!(original.values, existing_values);
+    }
+
+    #[test]
+    fn dynamic_transfer_clipboard_preserves_changed_label_offset() {
+        use cadcraft_doc::dynblock::{ElementPoint, dynamic_block, element_points, set_element_point};
+        use cadcraft_doc::geom::Vec3;
+
+        let mut s = Session::new();
+        let source = box_with_parameter(&mut s, "Width", "20");
+        let node = dynamic_block(s.doc().unwrap(), "Box").unwrap().parameters[0].node;
+        let label = |d: &Drawing, name: &str| element_points(d, name, node).into_iter().find(|(p, _)| *p == ElementPoint::Label).unwrap().1;
+        let before = label(s.doc().unwrap(), "Box");
+        s.execute("copyclip", &json!({"handles":[source.hex()]})).unwrap();
+        let changed = Vec3::new(before.x, before.y + 30.0, before.z);
+        set_element_point(s.doc_mut().unwrap(), "Box", node, ElementPoint::Label, changed).unwrap();
+        assert_ne!(label(s.doc().unwrap(), "Box"), before);
+        let pasted = paste(&mut s, &Mat3::IDENTITY).unwrap()[0];
+        let d = s.doc().unwrap();
+        let definition = reference(d, pasted).unwrap().definition;
+        assert_ne!(definition.to_ascii_uppercase(), "BOX");
+        assert_eq!(label(d, &definition), before);
+        assert_eq!(label(d, "Box"), changed);
+    }
+
+    #[test]
+    fn dynamic_transfer_clipboard_collisions_keep_the_source_graph_and_values() {
+        let mut s = Session::new();
+        let source = box_with_parameter(&mut s, "Width", "20");
+        let source_values = reference(s.doc().unwrap(), source).unwrap().values;
+        s.execute("copyclip", &json!({"handles":[source.hex()]})).unwrap();
+
+        // Ordinary copying inside the same drawing must still share the original definition.
+        let same = paste(&mut s, &Mat3::IDENTITY).unwrap()[0];
+        let same = reference(s.doc().unwrap(), same).unwrap();
+        assert_eq!(same.definition, "Box");
+        assert_eq!(same.values, source_values);
+
+        let mut other = Session::new();
+        let existing = box_with_parameter(&mut other, "Height", "17");
+        let existing_values = reference(other.doc().unwrap(), existing).unwrap().values;
+        s.open_drawing(other.doc().unwrap().clone(), "destination", None);
+        let copied = paste(&mut s, &Mat3::IDENTITY).unwrap()[0];
+        let d = s.doc().unwrap();
+        let r = reference(d, copied).unwrap();
+        assert_ne!(r.definition.to_ascii_uppercase(), "BOX");
+        assert_eq!(r.values, source_values);
+        assert!(custom_properties(d, copied).unwrap().1.iter().any(|p| p.name == "Width"));
+        assert!(!custom_properties(d, copied).unwrap().1.iter().any(|p| p.name == "Height"));
+        let original = reference(d, existing).unwrap();
+        assert_eq!(original.definition, "Box");
+        assert_eq!(original.values, existing_values);
+
+        // PASTEBLOCK nests the evaluated INSERT in a wrapper; its representation must
+        // also refer to the imported graph, not to the already present Box.
+        let wrapper = paste_block(&mut s, Vec2::ZERO).unwrap();
+        let d = s.doc().unwrap();
+        let EntityKind::Insert(i) = &d.entity(wrapper).unwrap().kind else { panic!("expected a block reference") };
+        let block = d.block(&i.block).unwrap();
+        let nested = block.entities.iter().next().unwrap();
+        let definition = representation_definition(d, nested).unwrap();
+        assert_ne!(definition.to_ascii_uppercase(), "BOX");
+        let model = cadcraft_doc::dynblock::dynamic_block(d, &definition).unwrap();
+        assert!(model.parameters.iter().any(|p| p.kind.label() == Some("Width")));
+        // Read the nested reference's values with the same reader used for model space.
+        let mut view = d.clone();
+        let nested = Arc::make_mut(view.blocks.get_mut(&i.block).unwrap()).entities.remove(nested.handle).unwrap();
+        view.model.push((*nested).clone());
+        assert_eq!(reference(&view, nested.handle).unwrap().values, source_values);
+        assert_eq!(reference(d, existing).unwrap().values, existing_values);
+    }
 }

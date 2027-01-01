@@ -199,10 +199,12 @@ pub(in crate::cmd) fn array_blocks(b: &Block) -> impl Iterator<Item = String> + 
 /// arrowhead blocks dimension styles and dimension or leader overrides name, and the source and
 /// replacement blocks an associative array's parameters name.
 pub(in crate::cmd) fn used_definitions(d: &Drawing) -> HashSet<*const Arc<Block>> {
+    let objects = cadcraft_doc::dynblock::ObjectIndex::new(d);
     let mut used = HashSet::new();
     let mut frontier: Vec<String> = crate::blockedit::needed(d);
     frontier.extend(d.dim_styles.iter().flat_map(style_arrows));
     for e in d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())) {
+        frontier.extend(cadcraft_doc::dynblock::representation_definition_in(d, &objects, e));
         frontier.extend(object_blocks(e));
     }
     // Each block is walked once, so this ends, cycles included.
@@ -210,7 +212,10 @@ pub(in crate::cmd) fn used_definitions(d: &Drawing) -> HashSet<*const Arc<Block>
         if let Some(b) = d.block(&n)
             && used.insert(std::ptr::from_ref(b))
         {
-            frontier.extend(b.entities.iter().flat_map(|e| object_blocks(e)));
+            for e in b.entities.iter() {
+                frontier.extend(cadcraft_doc::dynblock::representation_definition_in(d, &objects, e));
+                frontier.extend(object_blocks(e));
+            }
             frontier.extend(array_blocks(b));
         }
     }

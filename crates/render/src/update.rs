@@ -137,6 +137,7 @@ fn same_surroundings(a: &Drawing, b: &Drawing) -> bool {
         passed_over: _,
         reserved_handles: _,
         hidden_objects,
+        block_editor_visibility: _,
         ucs_previous: _,
         read_notes: _,
         refedit,

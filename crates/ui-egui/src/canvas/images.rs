@@ -350,6 +350,17 @@ fn axis_rect(outline: &[Vec2]) -> Option<Bounds2> {
     outline.iter().all(on_a_corner).then_some(bounds)
 }
 
+type Dimmed = Option<Arc<std::collections::HashSet<cadcraft_doc::Handle>>>;
+
+fn dimmed_id() -> egui::Id {
+    egui::Id::unique("cadcraft-block-dimmed-images")
+}
+
+/// Set every frame, including when leaving BEDIT. Only the mesh tint changes.
+pub(super) fn set_dimmed(ctx: &egui::Context, hidden: Dimmed) {
+    ctx.data_mut(|d| d.insert_temp(dimmed_id(), hidden));
+}
+
 /// Set (or with `None` clear) the running IMAGEADJUST: until the next call its images are drawn
 /// with its values instead of the drawing's.
 pub(super) fn set_preview(ctx: &egui::Context, adjust: Option<ImageAdjust>) {
@@ -403,13 +414,15 @@ pub(super) fn draw(p: &egui::Painter, xf: &Xf, list: &DisplayList) {
     if list.images.is_empty() {
         return;
     }
+    let dimmed = p.ctx().data(|d| d.get_temp::<Dimmed>(dimmed_id())).flatten();
     let vis = xf.world_bounds();
     for prim in &list.prims {
         if let Kind::Image { index } = prim.kind
             && let Some(img) = shown.get(index as usize)
             && Bounds2::from_points(img.corners()).intersects(&vis)
         {
-            draw_one(p, xf, img, prim.alpha());
+            let alpha = if dimmed.as_ref().is_some_and(|ids| ids.contains(&img.object)) { prim.alpha() / 3 } else { prim.alpha() };
+            draw_one(p, xf, img, alpha);
         }
     }
 }
@@ -568,7 +581,22 @@ mod tests {
 
     /// A 100 x 100 point canvas showing the 10 x 10 square, and what `draw` painted on it.
     fn painted(list: &DisplayList) -> (egui::Context, Vec<ClippedShape>) {
+        paint_in(egui::Context::default(), list)
+    }
+
+    #[test]
+    fn block_visibility_dims_raster_pixels_and_clears_on_exit() {
+        let l = list(|_| {});
         let ctx = egui::Context::default();
+        set_dimmed(&ctx, Some(Arc::new([l.images[0].object].into_iter().collect())));
+        let (ctx, dim) = paint_in(ctx, &l);
+        set_dimmed(&ctx, None);
+        let (_, normal) = paint_in(ctx, &l);
+        let faded = meshes(&dim)[0].1.vertices[0].color.a();
+        assert!(faded > 0 && faded < meshes(&normal)[0].1.vertices[0].color.a());
+    }
+
+    fn paint_in(ctx: egui::Context, list: &DisplayList) -> (egui::Context, Vec<ClippedShape>) {
         let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
         let xf = Xf { rect, center: v(5.0, 5.0), scale: 10.0, twist: 0.0 };
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {

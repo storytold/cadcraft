@@ -374,6 +374,9 @@ impl Session {
             }
         }
         if !nested {
+            if self.running.is_some() && matches!(spec.id, "bparameter" | "baction" | "bvstate" | "blookuptable") {
+                (spec.enabled)(self).map_err(|m| EngineError::Disabled(spec.id.into(), m))?;
+            }
             // The command this one replaces is cancelled first: its cancellation can run a paused
             // LISP routine's `*error*` handler, and a handler that starts a command records that
             // command's Program origin. Origin and number go in after it, so they describe this
@@ -1216,6 +1219,8 @@ impl Session {
         } else {
             self.pending_window = None;
             self.set_selection(Vec::new());
+            // The Block Editor's picked parameters and actions too.
+            let _ = self.pick_elements(&[], false);
         }
     }
 

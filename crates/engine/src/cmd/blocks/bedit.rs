@@ -180,7 +180,8 @@ fn open(s: &mut Session, name: &str, create: bool, save: Option<bool>) -> Result
 /// [`open`] with the Block Editor closed.
 fn open_closed(s: &mut Session, name: &str, create: bool) -> Result<Value> {
     let new = create && !name.eq_ignore_ascii_case(crate::blockedit::CURRENT_DRAWING) && s.doc()?.block(name).is_none();
-    s.state_mut()?.open_block_editor(name, create)?;
+    let bvmode = s.settings.bvmode;
+    s.state_mut()?.open_block_editor_with(name, create, bvmode)?;
     let name = s.state()?.block_editor().unwrap_or(name).to_string();
     // The block's objects with room around them (and the editor's bar above them). Objects too
     // large for a view keep the editor's start view (no fit was made, as the command line
@@ -200,8 +201,13 @@ fn open_closed(s: &mut Session, name: &str, create: bool) -> Result<Value> {
     });
     let dynamic =
         |be: &crate::blockedit::BlockEdit| crate::blockedit::has_dynamic_data(&be.host.doc, if be.current { "*Model_Space" } else { &be.name });
-    if s.state().is_ok_and(|st| st.block_edit.as_ref().is_some_and(dynamic)) {
-        s.echo("This is a dynamic block: its parameters and actions are kept but can't be edited in CADCraft yet.");
+    if let Some(be) = s.state()?.block_edit.as_ref().filter(|be| dynamic(be)) {
+        let message = if be.current {
+            "This drawing contains dynamic block data. Open a named block to edit parameters, actions and visibility states."
+        } else {
+            "This is a dynamic block. BPARAMETER adds linear, rotation, point, visibility and lookup parameters. BACTION adds stretch, move, scale, rotate, array and lookup actions. BVSTATE, BVHIDE and BVSHOW edit visibility states. BLOOKUPTABLE fills lookup tables. Other parameters and actions are preserved."
+        };
+        s.echo(message);
     }
     Ok(json!({ "block": name, "new": new }))
 }

@@ -113,6 +113,11 @@ pub struct BlockEdit {
     base: Vec2,
     /// The editor is open on the drawing itself ([`CURRENT_DRAWING`]).
     pub current: bool,
+    /// The visibility state the editor shows (BVSTATE Set); `None` for the block's first.
+    pub visibility: Option<String>,
+    /// The parameters and actions picked in the editor (graph ids): MOVE, ERASE and Delete act on
+    /// them with the selected objects, and their points have grips.
+    pub picked: Vec<i32>,
     /// Each BSAVEAS that made a new block, in order: it gave the objects other handles, and an undo
     /// step from before it still has the old ones.
     copies: Vec<copies::NewBlock>,
@@ -139,6 +144,8 @@ struct Save {
     spellings: Vec<String>,
     /// The handles BSAVEAS gave the objects.
     moved: copies::Moved,
+    /// Static BSAVEAS replaced a dynamic definition; keep it removed in older steps too.
+    replaced_dynamic: Option<Arc<Drawing>>,
 }
 
 impl Save {
@@ -169,6 +176,9 @@ impl Save {
             editor.blocks.insert(edited.clone(), source);
         }
         editor.blocks.insert(key.clone(), Arc::new(Block { name: key.clone(), entities, ..(*self.saved).clone() }));
+        if let Some(saved) = &self.replaced_dynamic {
+            cadcraft_doc::dynblock::restore_definition(editor, saved, name);
+        }
         renamed(editor, &edited, &key);
     }
 }
@@ -244,6 +254,80 @@ impl BlockEdit {
         d.blocks.get(OUTSIDE).map_or(&self.name, |b| &b.description)
     }
 
+    /// The block's base point, which is the editor's origin.
+    pub fn base(&self) -> Vec2 {
+        self.base
+    }
+
+    /// The edited block's parameters and actions as the editor draws them, in the editor's
+    /// coordinates (`editor` is the editor's drawing).
+    pub fn marks(&self, editor: &Drawing) -> Vec<cadcraft_doc::dynblock::Mark> {
+        // Parameters the visibility state shown leaves out aren't drawn, as in AutoCAD.
+        let inactive = self.inactive_parameters(editor);
+        self.all_marks(editor).into_iter().filter(|m| m.parameter_node().is_none_or(|n| !inactive.contains(&n))).collect()
+    }
+
+    /// [`BlockEdit::marks`] with the parameters the visibility state shown leaves out too (BVMODE 1
+    /// draws them dimmed; [`BlockEdit::inactive_parameters`] names them).
+    pub fn all_marks(&self, editor: &Drawing) -> Vec<cadcraft_doc::dynblock::Mark> {
+        use cadcraft_doc::dynblock::Mark;
+        let off = self.base.to3(0.0);
+        let mut out = cadcraft_doc::dynblock::marks(editor, self.key_in(editor));
+        for m in &mut out {
+            match m {
+                Mark::Linear { base, end, .. } | Mark::Rotation { base, end, .. } => (*base, *end) = (*base - off, *end - off),
+                Mark::Point { at, label_at, .. } => (*at, *label_at) = (*at - off, *label_at - off),
+                Mark::List { at, .. } | Mark::Parameter { at, .. } | Mark::Action { at, .. } => *at = *at - off,
+            }
+        }
+        out
+    }
+
+    /// The visibility state the editor shows: its name, the objects it hides (none without a
+    /// visibility parameter). `editor` is the editor's drawing.
+    pub fn visibility_state(&self, editor: &Drawing) -> Option<(String, Vec<cadcraft_doc::Handle>)> {
+        use cadcraft_doc::dynblock::ParameterKind;
+        let m = cadcraft_doc::dynblock::dynamic_block(editor, self.key_in(editor))?;
+        let (controlled, states) = m.parameters.into_iter().find_map(|p| match p.kind {
+            ParameterKind::Visibility { controlled, states, .. } => Some((controlled, states)),
+            _ => None,
+        })?;
+        let state = self.visibility.as_deref().and_then(|v| states.iter().find(|s| s.name.eq_ignore_ascii_case(v))).or(states.first())?;
+        let shown: std::collections::HashSet<_> = state.visible.iter().copied().collect();
+        Some((state.name.clone(), controlled.into_iter().filter(|h| !shown.contains(h)).collect()))
+    }
+
+    /// Graph ids of the parameters the visibility state the editor shows doesn't list as active
+    /// (the visibility parameter itself always shows).
+    pub fn inactive_parameters(&self, editor: &Drawing) -> Vec<i32> {
+        use cadcraft_doc::dynblock::ParameterKind;
+        let Some(m) = cadcraft_doc::dynblock::dynamic_block(editor, self.key_in(editor)) else { return Vec::new() };
+        let Some(states) = m.parameters.iter().find_map(|p| match &p.kind {
+            ParameterKind::Visibility { states, .. } => Some(states),
+            _ => None,
+        }) else {
+            return Vec::new();
+        };
+        let Some(state) = self.visibility.as_deref().and_then(|v| states.iter().find(|s| s.name.eq_ignore_ascii_case(v))).or(states.first()) else {
+            return Vec::new();
+        };
+        m.parameters
+            .iter()
+            .filter(|p| !matches!(p.kind, ParameterKind::Visibility { .. }) && !state.active.contains(&p.handle))
+            .map(|p| p.node)
+            .collect()
+    }
+
+    /// Hide in `editor` (the editor's drawing) what the visibility state it shows hides, and show
+    /// the rest, as AutoCAD's Block Editor does with BVMODE 0; with `bvmode` (1) hide nothing.
+    pub fn show_visibility_state(&self, editor: &mut Drawing, bvmode: bool) {
+        let hidden = if bvmode { Vec::new() } else { self.visibility_state(editor).map(|(_, h)| h).unwrap_or_default() };
+        let hidden: std::collections::BTreeSet<_> = hidden.into_iter().filter(|h| editor.model.get(*h).is_some()).collect();
+        if editor.hidden_objects != hidden {
+            editor.hidden_objects = hidden;
+        }
+    }
+
     /// The handle that the object which had `h` has now: BSAVEAS gives the objects others.
     pub(crate) fn handle_now(&self, h: Handle) -> Handle {
         self.copies.iter().fold(h, |h, c| c.moved.get(&h).copied().unwrap_or(h))
@@ -302,12 +386,22 @@ impl BlockEdit {
     /// The drawing with the editor's objects saved into block `name` (the edited block, or a new
     /// name for BSAVEAS), from `editor`, the editor's drawing.
     pub fn compose(&self, editor: &Drawing, name: &str) -> Result<Drawing> {
+        self.compose_mapped(editor, name).map(|(d, _)| d)
+    }
+
+    /// [`BlockEdit::compose`], and the handles the saved objects got when a dynamic block is saved
+    /// under another name (they are a copy's, with a graph of their own), by their old ones.
+    pub fn compose_mapped(
+        &self,
+        editor: &Drawing,
+        name: &str,
+    ) -> Result<(Drawing, std::collections::HashMap<cadcraft_doc::Handle, cadcraft_doc::Handle>)> {
         // The drawing itself: the editor's drawing is the drawing.
         if self.current {
             if !name.eq_ignore_ascii_case(CURRENT_DRAWING) {
                 return Err(EngineError::Other("The current drawing can't be saved as a block from the Block Editor; use WBLOCK or BLOCK.".into()));
             }
-            return Ok(editor.clone());
+            return Ok((editor.clone(), std::collections::HashMap::new()));
         }
         let host = &self.host.doc;
         let mut d = editor.clone();
@@ -334,6 +428,7 @@ impl BlockEdit {
         d.constraints = host.constraints.clone();
         d.vports = host.vports.clone();
         d.hidden_objects = host.hidden_objects.clone();
+        d.block_editor_visibility.clone_from(&host.block_editor_visibility);
         let entities = self.block_objects(editor);
         // Saving a block definition keeps the entities it cloned, so the editor's lock state (a
         // deliberate lock or unlock there) is what the definition gets. This reports a writer that
@@ -356,15 +451,50 @@ impl BlockEdit {
         let key = crate::cmd::blocks::block_entry(&d, name).map(|(key, _)| key.clone()).unwrap_or_else(|| name.to_string());
         b.base.x = self.base.x;
         b.base.y = self.base.y;
+        let mut entities = entities;
+        // Saved under another name, a dynamic block's copy has its own graph and objects; the
+        // edited block stays as the drawing has it (the editor's changes to its graph are the
+        // copy's).
+        let mut remap = std::collections::HashMap::new();
+        if key != source {
+            // Kept dynamic records are keyed without case. Two distinct spellings cannot
+            // safely own independent evaluation graphs until one block is renamed.
+            if key.eq_ignore_ascii_case(source) && (has_dynamic_data(&d, source) || has_dynamic_data(&d, &key)) {
+                return Err(EngineError::Other("Rename the dynamic block before saving over another spelling of its name.".into()));
+            }
+            remap = cadcraft_doc::dynblock::copy_definition(&mut d, source, &key, &mut entities).map_err(EngineError::Other)?;
+            cadcraft_doc::dynblock::restore_definition(&mut d, host, source);
+        }
+        // Objects drawn in the editor show in the visibility state it shows only, as in AutoCAD.
+        let handles: Vec<cadcraft_doc::Handle> = entities.iter().map(|e| e.handle).collect();
+        cadcraft_doc::dynblock::adopt_objects(&mut d, &key, &handles, self.visibility.as_deref()).map_err(EngineError::Other)?;
+        // A dynamic block's objects carry element tags, which its references' copies are paired
+        // with; objects added in the editor get theirs here.
+        cadcraft_doc::dynblock::tag_elements(&mut d, &key, &mut entities);
         b.entities = entities;
         // Also when only the case differs: the edited block saved over the other spelling.
         b.name.clone_from(&key);
         d.blocks.insert(key, Arc::new(b));
-        Ok(d)
+        Ok((d, remap))
     }
 }
 
 impl DocState {
+    /// Visibility is a view setting. A clean block stays clean when the mask changes.
+    pub(crate) fn update_block_mask(&mut self, bvmode: bool) {
+        let Some(be) = &mut self.block_edit else { return };
+        let hidden = if bvmode { Vec::new() } else { be.visibility_state(&self.doc).map(|(_, h)| h).unwrap_or_default() };
+        let hidden: std::collections::BTreeSet<_> = hidden.into_iter().filter(|h| self.doc.model.get(*h).is_some()).collect();
+        if self.doc.hidden_objects != hidden {
+            let clean = Arc::ptr_eq(&be.saved, &self.doc);
+            Arc::make_mut(&mut self.doc).hidden_objects = hidden;
+            self.revision += 1;
+            if clean {
+                be.saved = self.doc.clone();
+            }
+        }
+    }
+
     /// The drawing as a file saves it: outside the Block Editor's changes while it is open.
     pub fn drawing(&self) -> &Arc<Drawing> {
         match &self.block_edit {
@@ -453,6 +583,12 @@ impl DocState {
     /// Open the Block Editor on block `name` (BEDIT).
     /// With `create`, a name no block has yet starts a new, empty block, which BSAVE creates.
     pub fn open_block_editor(&mut self, name: &str, create: bool) -> Result<()> {
+        self.open_block_editor_with(name, create, false)
+    }
+
+    /// [`DocState::open_block_editor`] with BVMODE `bvmode`: objects the first visibility state
+    /// hides are hidden (false) or left shown for the canvas to dim (true).
+    pub fn open_block_editor_with(&mut self, name: &str, create: bool, bvmode: bool) -> Result<()> {
         if let Some(open) = self.block_editor() {
             return Err(EngineError::Other(format!("The Block Editor is already open on \"{open}\"; close it first (BCLOSE).")));
         }
@@ -466,6 +602,8 @@ impl DocState {
                 original: EntityStore::new(),
                 base: Vec2::ZERO,
                 current: true,
+                visibility: None,
+                picked: Vec::new(),
                 copies: Vec::new(),
                 saves: Vec::new(),
             });
@@ -490,18 +628,23 @@ impl DocState {
         let outside = Block { entities: self.doc.model.clone(), description: key.clone(), anonymous: true, ..Block::new(OUTSIDE) };
         d.blocks.insert(OUTSIDE.to_string(), Arc::new(outside));
         let host = Box::new(self.clone());
-        let editor = Arc::new(d);
-        self.doc = editor.clone();
-        self.enter_block_editor(BlockEdit {
+        let mut be = BlockEdit {
             name: key,
             host,
-            saved: editor,
+            saved: self.doc.clone(),
             original: block.entities.clone(),
             base,
             current: false,
+            visibility: None,
+            picked: Vec::new(),
             copies: Vec::new(),
             saves: Vec::new(),
-        });
+        };
+        // The editor shows the block's first visibility state (its other objects hidden).
+        be.show_visibility_state(&mut d, bvmode);
+        be.saved = Arc::new(d);
+        self.doc = be.saved.clone();
+        self.enter_block_editor(be);
         Ok(())
     }
 
@@ -536,9 +679,15 @@ impl DocState {
         // A routine can bring back a drawing or an object from before a BSAVEAS too.
         self.follow_block_copies();
         let Some(be) = &self.block_edit else { return Err(EngineError::Other("The Block Editor is not open.".into())) };
-        let was = be.key_in(&self.doc).to_string();
-        let name = as_name.unwrap_or(&was).to_string();
-        let mut d = be.compose(&self.doc, &name)?;
+        // Objects drawn in the editor join its visibility states here too, so the editor and the
+        // block agree.
+        let handles: Vec<cadcraft_doc::Handle> = self.doc.model.iter().map(|e| e.handle).collect();
+        let mut staged = (*self.doc).clone();
+        let source = be.key_in(&self.doc).to_string();
+        cadcraft_doc::dynblock::adopt_objects(&mut staged, &source, &handles, be.visibility.as_deref()).map_err(EngineError::Other)?;
+        let name = as_name.unwrap_or(&source).to_string();
+        let first = staged.next_handle();
+        let (mut d, remap) = be.compose_mapped(&staged, &name)?;
         if !be.current
             && let Some(why) = crate::cmd::blocks::roomtag::invalid_host_redefinition(&be.host.doc, &d, None)
         {
@@ -547,22 +696,43 @@ impl DocState {
         let name = d.block(&name).map(|b| b.name.clone()).unwrap_or(name);
         // The edited block stays beside the one BSAVEAS makes, with its objects' handles.
         let objects = d.block(&name).map(|b| b.entities.clone()).unwrap_or_default();
-        let new = if name == was { None } else { copies::NewBlock::of(&mut d, &was, &name) };
+        let dynamic_copy = !remap.is_empty();
+        let new = if dynamic_copy {
+            Some(copies::NewBlock::from_dynamic(&mut d, &source, &name, remap.into_iter().collect(), first))
+        } else if name == source {
+            None
+        } else {
+            copies::NewBlock::of(&mut d, &source, &name)
+        };
+        // Do not change the live graph if the save was refused.
+        if !Arc::ptr_eq(&staged.foreign, &self.doc.foreign) {
+            self.doc = Arc::new(staged);
+        }
         let original = d.block(&name).map(|b| b.entities.clone()).unwrap_or_default();
+        let replaced_dynamic =
+            !dynamic_copy && !source.eq_ignore_ascii_case(&name) && (has_dynamic_data(&self.doc, &name) || has_dynamic_data(&be.host.doc, &name));
         let host = &be.host.doc.blocks;
         let save = d.blocks.get(&name).filter(|_| !be.current).map(|saved| Save {
-            before: self.doc.blocks.get(&was).cloned(),
+            before: self.doc.blocks.get(&source).cloned(),
             source: host.get(&be.name).cloned(),
             saved: saved.clone(),
             objects,
-            renames: name != was,
+            renames: name != source,
             replaces: self.doc.block(&name).is_some(),
             spellings: {
                 let theirs = host.keys().filter(|_| host.contains_key(&name));
                 d.blocks.keys().chain(theirs).filter(|k| k.eq_ignore_ascii_case(&name)).cloned().collect()
             },
-            moved: new.as_ref().map(|n| n.moved.clone()).unwrap_or_default(),
+            // Dynamic copies already have their new handles.
+            moved: if dynamic_copy { Default::default() } else { new.as_ref().map(|n| n.moved.clone()).unwrap_or_default() },
+            replaced_dynamic: replaced_dynamic.then(|| Arc::new(d.clone())),
         });
+        if dynamic_copy {
+            // Older steps hold the handles and graph from before the copy; they can't be
+            // remapped consistently, so the copy starts a new history.
+            self.undo.clear();
+            self.redo.clear();
+        }
         if let Some(be) = &mut self.block_edit {
             be.saves.extend(save);
         }
@@ -660,5 +830,118 @@ impl DocState {
         // to a host record (or the other way round) after the drawing comes back.
         self.expire_names();
         Ok(())
+    }
+}
+
+impl crate::Session {
+    /// Show in the Block Editor what the visibility state it shows shows (BVSTATE): the other
+    /// objects hidden, or with BVMODE 1 left for the canvas to dim. Nothing outside the editor.
+    pub(crate) fn refresh_block_visibility(&mut self) -> Result<()> {
+        let bvmode = self.settings.bvmode;
+        if let Ok(st) = self.state_mut() {
+            st.update_block_mask(bvmode);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn hidden_parameters(&self) -> Vec<i32> {
+        if self.settings.bvmode {
+            return Vec::new();
+        }
+        let Ok(st) = self.state() else {
+            return Vec::new();
+        };
+        st.block_edit.as_ref().map(|be| be.inactive_parameters(&st.doc)).unwrap_or_default()
+    }
+
+    /// The drawing and the editor's active state form one transaction.
+    pub(crate) fn graph_edit<T>(&mut self, edit: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let st = self.state()?;
+        let before = st.doc.clone();
+        let revision = st.revision;
+        let editor = st.block_edit.as_ref().map(|be| (be.visibility.clone(), be.saved.clone()));
+        let result = edit(self);
+        if result.is_err() {
+            let st = self.state_mut()?;
+            st.doc = before;
+            st.revision = revision;
+            if let (Some(be), Some((visibility, saved))) = (&mut st.block_edit, editor) {
+                be.visibility = visibility;
+                be.saved = saved;
+            }
+        }
+        result
+    }
+
+    /// The parameters and actions picked in the Block Editor (graph ids), those still there.
+    pub fn picked_elements(&self) -> Vec<i32> {
+        let Ok(st) = self.state() else { return Vec::new() };
+        let Some(be) = &st.block_edit else { return Vec::new() };
+        if be.picked.is_empty() {
+            return Vec::new();
+        }
+        let Some(m) = cadcraft_doc::dynblock::dynamic_block(&st.doc, &be.name) else { return Vec::new() };
+        be.picked.iter().copied().filter(|n| m.parameters.iter().any(|p| p.node == *n) || m.actions.iter().any(|a| a.node == *n)).collect()
+    }
+
+    /// Pick parameters and actions `nodes` in the Block Editor (added to those picked with
+    /// `add`; none and not `add` picks nothing).
+    pub fn pick_elements(&mut self, nodes: &[i32], add: bool) -> Result<()> {
+        let st = self.state_mut()?;
+        let Some(be) = st.block_edit.as_mut() else { return Ok(()) };
+        if !add {
+            be.picked.clear();
+        }
+        for n in nodes {
+            if !be.picked.contains(n) {
+                be.picked.push(*n);
+            }
+        }
+        Ok(())
+    }
+
+    /// Move the picked parameters and actions by `d` (MOVE with them picked); they stay picked.
+    /// One that can't be moved yet (a kind from another file, such as a polar parameter) stays
+    /// where it is and is reported, so MOVE never stops after the objects have moved.
+    pub(crate) fn move_block_elements(&mut self, nodes: &[i32], d: Vec2) -> Result<usize> {
+        if nodes.is_empty() || d == Vec2::ZERO {
+            return Ok(0);
+        }
+        let name = self.state()?.block_edit.as_ref().map(|b| b.name.clone()).unwrap_or_default();
+        let mut doc = self.doc()?.clone();
+        let (mut moved, mut stayed) = (0, 0);
+        for n in nodes {
+            // Each on a copy: a refused one leaves the others' moves alone.
+            let mut trial = doc.clone();
+            match cadcraft_doc::dynblock::move_element(&mut trial, &name, *n, d.to3(0.0)) {
+                Ok(()) => {
+                    doc = trial;
+                    moved += 1;
+                }
+                Err(_) => stayed += 1,
+            }
+        }
+        if stayed > 0 {
+            self.echo(format!("{stayed} parameter(s) of a kind that can't be moved yet stayed where they were."));
+        }
+        if moved > 0 {
+            *self.doc_mut()? = doc;
+        }
+        Ok(moved)
+    }
+
+    /// Erase the picked parameters and actions (ERASE, Delete), as AutoCAD erases them: a
+    /// parameter takes its actions along. Nothing is picked afterwards.
+    pub(crate) fn erase_block_elements(&mut self, nodes: &[i32]) -> Result<usize> {
+        if nodes.is_empty() {
+            return Ok(0);
+        }
+        let name = self.state()?.block_edit.as_ref().map(|b| b.name.clone()).unwrap_or_default();
+        let mut doc = self.doc()?.clone();
+        let erased = cadcraft_doc::dynblock::erase_elements(&mut doc, &name, nodes).map_err(EngineError::Other)?;
+        *self.doc_mut()? = doc;
+        self.pick_elements(&[], false)?;
+        self.refresh_block_visibility()?;
+        Ok(erased.len())
     }
 }

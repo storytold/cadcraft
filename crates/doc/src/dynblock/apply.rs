@@ -529,6 +529,9 @@ pub fn set_property(d: &mut Drawing, insert: Handle, name: &str, value: &str) ->
             plan.chain(&m, &r.values, p.node)?;
         }
         (ParameterKind::Lookup { label, .. }, _) => {
+            if !super::reference::lookup_sets_what_changes(&m, p.node) {
+                return Err(format!("{label} is read-only."));
+            }
             plan.set.insert(p.node, Val::Text(value.trim().to_string()));
             if !plan.lookup(&m, &r.values, p.node, value, None)? {
                 return Err(format!("\"{value}\" is not a value of {label}."));

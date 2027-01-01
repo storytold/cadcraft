@@ -175,6 +175,9 @@ pub(super) struct NewBlock {
     given: Range<u64>,
     /// The last kept data as it was and with the new objects': undo steps mostly share one.
     kept: Option<(Arc<Foreign>, Arc<Foreign>)>,
+    /// A dynamic copy already has all of its objects and graph mapped. Its graph and definitions
+    /// must travel together when a routine restores an older drawing.
+    dynamic: Option<(String, String)>,
 }
 
 impl NewBlock {
@@ -185,7 +188,7 @@ impl NewBlock {
         let mut seeds = d.clone();
         let first = seeds.next_handle().0;
         let moved: Moved = left.into_iter().map(|h| (h, seeds.new_handle())).collect();
-        let mut new = NewBlock { moved, seeds, given: first..first, kept: None };
+        let mut new = NewBlock { moved, seeds, given: first..first, kept: None, dynamic: None };
         // First, because what is kept for the objects is in `moved` after it.
         new.keep(d);
         if let Some(b) = d.blocks.get_mut(name)
@@ -196,6 +199,18 @@ impl NewBlock {
         // The new block has the objects of an edit that goes on, also when it is opened again.
         rename_edits(d, &new.moved);
         Some(new)
+    }
+
+    /// Use the handles already allocated by the dynamic graph copy, rather than giving the
+    /// same entities another set of handles. Apply the general CAD links with that same map.
+    pub fn from_dynamic(d: &mut Drawing, source: &str, name: &str, moved: Moved, first: Handle) -> NewBlock {
+        if let Some(b) = d.blocks.get_mut(name)
+            && let Some(entities) = renamed_store(&b.entities, &moved)
+        {
+            Arc::make_mut(b).entities = entities;
+        }
+        rename_edits(d, &moved);
+        NewBlock { moved, seeds: d.clone(), given: first.0..d.handseed, kept: None, dynamic: Some((source.to_string(), name.to_string())) }
     }
 
     /// Bring `doc`, a drawing of the editor, up to this BSAVEAS when it is from before it (an undo
@@ -210,12 +225,23 @@ impl NewBlock {
     /// Keep in `doc`, a copy of the drawing, for the new block's objects what it keeps for the
     /// source block's.
     fn keep(&mut self, doc: &mut Drawing) {
-        let was = doc.foreign.clone();
-        match &self.kept {
-            Some((from, kept)) if Arc::ptr_eq(from, &was) => doc.foreign.clone_from(kept),
-            _ => {
-                Arc::make_mut(&mut doc.foreign).keep_for_copies(&mut self.moved, || self.seeds.new_handle());
-                self.kept = Some((was, doc.foreign.clone()));
+        if let Some((source, name)) = &self.dynamic {
+            doc.foreign.clone_from(&self.seeds.foreign);
+            for key in [source, name] {
+                if let Some(block) = self.seeds.blocks.get(key) {
+                    doc.blocks.insert(key.clone(), block.clone());
+                } else {
+                    doc.blocks.remove(key);
+                }
+            }
+        } else {
+            let was = doc.foreign.clone();
+            match &self.kept {
+                Some((from, kept)) if Arc::ptr_eq(from, &was) => doc.foreign.clone_from(kept),
+                _ => {
+                    Arc::make_mut(&mut doc.foreign).keep_for_copies(&mut self.moved, || self.seeds.new_handle());
+                    self.kept = Some((was, doc.foreign.clone()));
+                }
             }
         }
         let end = self.seeds.handseed;

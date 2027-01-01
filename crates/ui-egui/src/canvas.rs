@@ -992,6 +992,7 @@ fn unit_circle_shapes(xf: &Xf, clip: Rect, base: Vec2, r: f64, stroke: Stroke) -
 const UNIT_CIRCLE_MIN_PX: f64 = 2.0;
 
 struct DoubleClickContext<'a> {
+    ctx: &'a egui::Context,
     inside: bool,
     double: bool,
     hover: Option<Pos2>,
@@ -1002,8 +1003,8 @@ struct DoubleClickContext<'a> {
     active_clip: &'a Option<cadcraft_render::clip::PolyClip>,
 }
 
-fn handle_double_click(app: &mut CadApp, ctx: DoubleClickContext<'_>) -> Option<bool> {
-    let DoubleClickContext { inside, double, hover, xf, xf_paper, scale, active_viewport, active_clip } = ctx;
+fn handle_double_click(app: &mut CadApp, context: DoubleClickContext<'_>) -> Option<bool> {
+    let DoubleClickContext { ctx, inside, double, hover, xf, xf_paper, scale, active_viewport, active_clip } = context;
     if inside
         && double
         && !app.session.prompting()
@@ -1043,6 +1044,10 @@ fn handle_double_click(app: &mut CadApp, ctx: DoubleClickContext<'_>) -> Option<
             return None;
         }
     }
+    // A Block Editor lookup mark wins over drawing objects beneath it, including text.
+    if inside && double && blockedit::double_click(app, ctx, &xf, hover) {
+        return Some(true);
+    }
     // Double-click text to edit it, as in AutoCAD: TEXTEDIT with that object already picked.
     if inside
         && double
@@ -1053,9 +1058,9 @@ fn handle_double_click(app: &mut CadApp, ctx: DoubleClickContext<'_>) -> Option<
         return None;
     }
 
-    let mut hatch_dialog = false;
     // Double-click a hatch (no command running) to edit it in the Hatch Edit dialog. The click is
     // used up: it must not also start a grip edit on the hatch's centre grip below.
+    let mut hatch_dialog = false;
     if inside
         && double
         && app.session.running.is_none()
@@ -1237,17 +1242,17 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                     // An open cycling list, or a Shift+Space highlight, takes the click before a
                     // grip under it.
                     let cycling = app.canvas.cycle.is_some() || app.canvas.hover_cycle.is_some();
-                    let grip = !prompting && !cycling && !press_takes(app, &xf, pos);
+                    let grip = !prompting && !cycling && !press_takes(app, &xf, ui.ctx(), pos);
                     app.canvas.press = Some(if grip { press::Press::on_grip(pos, m) } else { press::Press::shift_click(pos, m, prompting) });
                     continue;
                 }
                 // Selection cycling: the press picks a row of the open list, or opens the list over
                 // overlapping objects (#1149). Its release must not count again.
-                if cycle_click(app, &xf, Some(pos), Some(xf.to_world(pos)), m.shift) {
+                if app.session.pending_window.is_none() && cycle_click(app, ui.ctx(), &xf, Some(pos), Some(xf.to_world(pos)), m.shift) {
                     app.canvas.press = Some(press::Press::new(pos, false));
                     continue;
                 }
-                if press_takes(app, &xf, pos) {
+                if press_takes(app, &xf, ui.ctx(), pos) {
                     let opened = press_at(app, &xf, ui.ctx(), pos, m);
                     app.canvas.press = Some(press::Press::new(pos, opened));
                 } else if !app.session.realtime_zoom_active() && !app.session.realtime_pan_active() {
@@ -1289,7 +1294,7 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                             // `press_at`.
                             app.session.shift_down = modifiers.shift;
                             press_at(app, &xf, ui.ctx(), at, modifiers);
-                        } else if !cycle_click(app, &xf, Some(at), Some(xf.to_world(at)), modifiers.shift) {
+                        } else if !cycle_click(app, ui.ctx(), &xf, Some(at), Some(xf.to_world(at)), modifiers.shift) {
                             press_at(app, &xf, ui.ctx(), at, modifiers);
                         }
                     }
@@ -1298,7 +1303,10 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                 click_used = true;
                 if p.is_on_grip() {
                     if grip_clicks && let Some((at, m)) = p.grip_click(pos) {
-                        if let Some(g) = crate::dyngrips::at(app, &xf, Some(at)) {
+                        if let Some(t) = blockedit::target(app, ui.ctx(), &xf, Some(at)) {
+                            // The Block Editor's parameters and actions, and their grips, before objects.
+                            blockedit::click(app, t, m.shift);
+                        } else if let Some(g) = crate::dyngrips::at(app, &xf, Some(at)) {
                             crate::dyngrips::click(app, g);
                         } else if let Some(g) = grip_at(app, &xf, Some(at)) {
                             click_grip(app, g, m.shift);
@@ -1397,6 +1405,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     }
     // A running IMAGEADJUST shows on its images before it is kept.
     images::set_preview(ui.ctx(), app.session.image_adjust());
+    images::set_dimmed(ui.ctx(), blockedit::dimmed_images(app, ui.ctx()));
     let Ok(st) = app.session.state() else { return };
     let view = st.view();
     let scale = f64::from(rect.height()) / view.height.max(1e-12);
@@ -1451,6 +1460,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     let Some(hatch_dialog) = handle_double_click(
         app,
         DoubleClickContext {
+            ctx: ui.ctx(),
             inside,
             double: dbl_primary && !layout_on,
             hover: hover_pos,
@@ -1509,7 +1519,11 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         app.canvas.press = None;
     }
     let pressed_primary = pressed_primary && !picked && !hatch_dialog && !idle_dbl && !layout_mode;
-    let cycled = pressed_primary && !click_used && !middle_down && cycle_click(app, &xf, hover_pos, raw_world.filter(|_| inside), mods.shift);
+    let cycled = pressed_primary
+        && !click_used
+        && !middle_down
+        && app.session.pending_window.is_none()
+        && cycle_click(app, ui.ctx(), &xf, hover_pos, raw_world.filter(|_| inside), mods.shift);
     // Clicks the presses above left alone: on grips, and during ZOOM Realtime.
     if inside
         && pressed_primary
@@ -1527,6 +1541,13 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
             if let Err(e) = result {
                 app.session.echo(e.to_string());
             }
+        } else if app.session.pending_window.is_some() {
+            if let Err(e) = app.session.idle_click(raw_world.unwrap_or(p), mods.shift) {
+                app.session.echo(e.to_string());
+            }
+        } else if let Some(t) = blockedit::target(app, ui.ctx(), &xf, hover_pos) {
+            // The Block Editor's parameters and actions, and their grips, before objects.
+            blockedit::click(app, t, mods.shift);
         } else if let Some(g) = crate::dyngrips::at(app, &xf, hover_pos) {
             crate::dyngrips::click(app, g);
         } else if let Some(g) = grip_at(app, &xf, hover_pos) {
@@ -1672,16 +1693,19 @@ fn settle_before_click(app: &mut CadApp, ui: &egui::Ui, full: Rect) {
 }
 
 /// Whether the press at `pos` is acted on when the button goes down ([`press_at`]): at any prompt
-/// and on the drawing with no command running. Grips (with no command running), ZOOM Realtime and
-/// PAN keep their clicks.
-fn press_takes(app: &mut CadApp, xf: &Xf, pos: Pos2) -> bool {
+/// and on the drawing with no command running. Grips and the Block Editor's parameters and actions
+/// (with no command running), ZOOM Realtime and PAN keep their clicks.
+fn press_takes(app: &mut CadApp, xf: &Xf, ctx: &egui::Context, pos: Pos2) -> bool {
     if app.session.realtime_zoom_active() || app.session.realtime_pan_active() {
         return false;
     }
-    if app.session.prompting() {
+    if app.session.prompting() || app.session.pending_window.is_some() {
         return true;
     }
-    crate::dyngrips::at(app, xf, Some(pos)).is_none() && crate::clipgrips::at(app, xf, Some(pos)).is_none() && grip_at(app, xf, Some(pos)).is_none()
+    crate::dyngrips::at(app, xf, Some(pos)).is_none()
+        && crate::clipgrips::at(app, xf, Some(pos)).is_none()
+        && grip_at(app, xf, Some(pos)).is_none()
+        && blockedit::target(app, ctx, xf, Some(pos)).is_none()
 }
 
 /// Whether the running command is VERTEXEDIT at a prompt that offers its `Toggle` option: a

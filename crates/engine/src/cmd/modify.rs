@@ -39,7 +39,7 @@ pub(crate) use explode::{
 use fillet::{FilletM, run_chamfer, run_fillet};
 use offset::{OffsetM, run_offset};
 use oops::run_oops;
-pub(crate) use oops::{Erased, erase_kept};
+pub(crate) use oops::{Erased, erase_kept, erase_with_elements};
 pub use select_then::applied_scale_factor;
 use select_then::{DisplaceM, Op, SelectThen};
 pub(crate) use select_then::{extents_size, scale_drag_factor, scale_point_unit, scale_preview_factor, selection_extents};

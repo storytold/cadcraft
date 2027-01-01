@@ -197,6 +197,7 @@ impl DocState {
     pub(crate) fn swap_in(&mut self, snap: Snapshot) -> Snapshot {
         let cur = Snapshot { label: snap.label, doc: std::mem::replace(&mut self.doc, snap.doc), selection: std::mem::take(&mut self.selection) };
         self.forget_windows();
+        self.restore_block_context();
         self.follow_block_copies();
         self.follow_layout(&cur.doc);
         self.reconcile_untiled_twist();
@@ -264,9 +265,19 @@ impl DocState {
             return;
         }
         self.doc = doc;
+        self.restore_block_context();
         self.follow_block_copies();
         self.expire_names();
     }
+
+    fn restore_block_context(&mut self) {
+        if let Some(be) = &mut self.block_edit {
+            be.visibility.clone_from(&self.doc.block_editor_visibility);
+            // A new node can reuse the id of one removed by Undo.
+            be.picked.clear();
+        }
+    }
+
     /// A first-frame fit belongs to the same tab as the view it will replace.
     pub(crate) fn rename_layout_view(&mut self, from: &Space, to: Space) {
         let cached = self.views.iter_mut().map(|(sp, _)| sp);
