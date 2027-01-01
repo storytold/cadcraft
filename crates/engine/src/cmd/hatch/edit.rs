@@ -148,11 +148,19 @@ fn runs_along(a: &[Vec2], b: &[Vec2], eps: f64) -> bool {
     })
 }
 
-/// Whether the closed outlines `a` and `b` are equally long, with `eps` to spare for each vertex. An
-/// outline that goes over some of its edges again is longer, and those parts fill otherwise.
-fn same_length(a: &[Vec2], b: &[Vec2], eps: f64) -> bool {
-    let length = |poly: &[Vec2]| -> f64 { poly.iter().zip(poly.iter().cycle().skip(1)).map(|(p, q)| p.dist(*q)).sum() };
-    (length(a) - length(b)).abs() <= eps * a.len().min(b.len()) as f64
+/// Whether the closed outlines `a` and `b` are equally long and enclose the same area, as far as
+/// moving their points by `eps` can tell. An outline that goes over some of its edges again fills
+/// otherwise. Both are needed: many short edges leave the lengths a wide margin, and turns in
+/// opposite directions can cancel out in the area.
+fn same_measure(a: &[Vec2], b: &[Vec2], eps: f64) -> bool {
+    let from = a.first().copied().unwrap_or_default();
+    let measure = |poly: &[Vec2]| {
+        poly.iter()
+            .zip(poly.iter().cycle().skip(1))
+            .fold((0.0, 0.0), |(len, area), (p, q)| (len + p.dist(*q), area + (*p - from).cross(*q - from) / 2.0))
+    };
+    let ((la, aa), (lb, ab)) = (measure(a), measure(b));
+    (la - lb).abs() <= eps * a.len().min(b.len()) as f64 && (aa.abs() - ab.abs()).abs() <= eps * la.min(lb)
 }
 
 /// Whether two closed loops follow the same outline once within `eps`, wherever each one starts,
@@ -163,7 +171,7 @@ fn same_outline(a: &[PolyVertex], b: &[PolyVertex], eps: f64) -> bool {
     }
     let flat = |vs: &[PolyVertex]| Polyline { vertices: vs.to_vec(), closed: true }.tessellate(eps * 0.1);
     let (pa, pb) = (flat(a), flat(b));
-    pa.len().saturating_mul(pb.len()) <= MAX_OUTLINE_WORK && same_length(&pa, &pb, eps) && runs_along(&pa, &pb, eps) && runs_along(&pb, &pa, eps)
+    pa.len().saturating_mul(pb.len()) <= MAX_OUTLINE_WORK && same_measure(&pa, &pb, eps) && runs_along(&pa, &pb, eps) && runs_along(&pb, &pa, eps)
 }
 
 /// How far the chords [`closed_loop`] gives for `e` may lie from its curve.

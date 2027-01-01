@@ -141,6 +141,22 @@ fn hatchedit_refuses_a_boundary_traced_twice() {
     let twice = pline(&mut s, json!([[0, 0], [10, 0], [10, 10], [0, 10], [0, 0], [10, 0], [10, 10], [0, 10]]));
     let (h, v) = relink(&mut s, json!([[0, 0], [10, 0], [10, 10], [0, 10]]), &twice);
     assert!(!h.associative && h.loops[0].sources.is_empty(), "{v}");
+    // A small square with many short edges, where the lengths alone can't tell.
+    let split = |per_side: usize, turns: usize| -> Value {
+        let side = |i: usize| i as f64 / per_side as f64 * 0.01;
+        let turn: Vec<[f64; 2]> = [[0.0, 0.0], [0.01, 0.0], [0.01, 0.01], [0.0, 0.01]]
+            .into_iter()
+            .zip([[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]])
+            .flat_map(|([x, y], [dx, dy])| (0..per_side).map(move |i| [x + dx * side(i), y + dy * side(i)]))
+            .collect();
+        json!(turn.repeat(turns))
+    };
+    for (turns, linked) in [(2, false), (1, true)] {
+        let mut s = Session::new();
+        let to = pline(&mut s, split(32, turns));
+        let (h, v) = relink(&mut s, split(64, 1), &to);
+        assert_eq!(h.associative, linked, "{turns} turns: {v}");
+    }
 }
 
 #[test]
