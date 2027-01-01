@@ -114,3 +114,35 @@ fn autoconstrain_leaves_objects_on_locked_layers() {
     assert_eq!(kind(&s, a), before);
     assert!(s.doc().unwrap().constraints.iter().all(|c| c.refs.iter().all(|x| x.handle != a)), "{r}");
 }
+
+/// B's start is tied to locked A's end; fixing B's start moves nothing, so it is accepted, not
+/// refused as locked or as redundant because A is held.
+#[test]
+fn fix_beside_a_locked_object_is_accepted() {
+    let mut s = Session::new();
+    let a = line(&mut s, [0.0, 0.0], [10.0, 0.0]);
+    let b = line(&mut s, [10.0, 0.0], [20.0, 3.0]);
+    s.execute("gccoincident", &json!({"h1": a.hex(), "p1": "end", "h2": b.hex(), "p2": "start"})).unwrap();
+    lock(&mut s, a);
+    let before = kind(&s, a);
+    s.execute("gcfix", &json!({"h1": b.hex(), "p1": "start"})).unwrap();
+    assert_eq!(kind(&s, a), before);
+    assert_eq!(s.doc().unwrap().constraints.len(), 2);
+}
+
+/// B is tied to locked A at both ends; making B horizontal needs only A's ends on one level, so it
+/// is accepted with A where it is.
+#[test]
+fn constraint_on_an_object_tied_to_a_locked_one_at_both_ends_is_accepted() {
+    let mut s = Session::new();
+    let a = line(&mut s, [0.0, 0.0], [10.0, 0.0]);
+    let b = line(&mut s, [0.0, 0.0], [10.0, 0.0]);
+    for p in ["start", "end"] {
+        s.execute("gccoincident", &json!({"h1": a.hex(), "p1": p, "h2": b.hex(), "p2": p})).unwrap();
+    }
+    lock(&mut s, a);
+    let before = kind(&s, a);
+    s.execute("gchorizontal", &json!({"h1": b.hex()})).unwrap();
+    assert_eq!(kind(&s, a), before);
+    assert_eq!(s.doc().unwrap().constraints.len(), 3);
+}
