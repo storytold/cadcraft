@@ -502,30 +502,70 @@ pub fn proxy_has_string_stream<S: AsRef<str>>(groups: impl IntoIterator<Item = (
 /// preset read from a DXF without its render module. The DWG writer (acadrust 0.6.9) keeps the
 /// format flag and writes none of those groups, and AutoCAD 2027 refuses the DWG (#4601).
 pub fn proxy_has_dxf_data<S: AsRef<str>>(groups: impl IntoIterator<Item = (i32, S)>) -> bool {
-    let (mut own, mut in_group) = (false, false);
+    let groups: Vec<(i32, S)> = groups.into_iter().collect();
+    proxy_dxf_data(&groups).is_some_and(|d| !(d.sizes && d.bytes))
+}
+
+/// What follows the data format (70) of a proxy whose format is DXF ([`proxy_dxf_data`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProxyDxfData {
+    /// Where the groups after the 70 start, and after the graphics of an entity that has them there.
+    pub start: usize,
+    /// Whether they start with a size or a 310, as in the binary layout. The object's own groups
+    /// start with a 100.
+    pub sizes: bool,
+    /// Whether a 310 is among them.
+    pub bytes: bool,
+}
+
+/// Where the data of a proxy with these `groups` (after its type) is, when group 70 gives its format
+/// as DXF. `None` for another format, and for sizes or binary data before the 70, which are the
+/// binary layout too. The graphics of a proxy entity, a size (92 or 160) and its 310 groups on either
+/// side of the 70, are not its data.
+pub fn proxy_dxf_data<S: AsRef<str>>(groups: &[(i32, S)]) -> Option<ProxyDxfData> {
+    let (mut own, mut entity, mut in_group) = (false, false, false);
     // The groups after the marker, without the applications' `102 {NAME` … `102 }` groups.
-    let mut data = groups
-        .into_iter()
-        .filter(|(code, value)| {
-            let v = value.as_ref().trim();
-            if *code == 102 {
-                in_group = v.starts_with('{');
-                return false;
-            }
-            let was_own = own;
-            own |= !in_group && *code == 100 && v.to_ascii_lowercase().starts_with("acdbproxy");
-            was_own && !in_group
-        })
-        .peekable();
-    let binary = |code: i32| matches!(code, 92 | 93 | 96 | 160..=162 | 310);
-    // Sizes or binary data before the 70 are the binary layout too.
-    let format = data.find(|(code, _)| *code == 70 || binary(*code)).filter(|(code, _)| *code == 70);
-    if format.and_then(|(_, value)| value.as_ref().trim().parse::<i64>().ok()).unwrap_or(0) == 0 {
-        return false;
+    let mut free: Vec<(usize, i32, &str)> = Vec::new();
+    for (i, (code, value)) in groups.iter().enumerate() {
+        let v = value.as_ref().trim();
+        if *code == 102 {
+            in_group = v.starts_with('{');
+        } else if own && !in_group {
+            free.push((i, *code, v));
+        } else if !in_group && *code == 100 && v.to_ascii_lowercase().starts_with("acdbproxy") {
+            own = true;
+            entity = v.eq_ignore_ascii_case("AcDbProxyEntity");
+        }
     }
-    // A size or a 310 right after the 70 opens the binary layout; the object's own groups start with a 100.
-    let opens = data.peek().is_some_and(|(code, _)| binary(*code));
-    !(opens && data.any(|(code, _)| code == 310))
+    let binary = |code: i32| matches!(code, 92 | 93 | 96 | 160..=162 | 310);
+    let mut rest = free.iter().peekable();
+    let mut graphics = !entity;
+    let mut start = None;
+    while let Some(&&(i, code, value)) = rest.peek() {
+        if !graphics && matches!(code, 92 | 160) {
+            graphics = true;
+            rest.next();
+            let mut end = i;
+            while let Some((i, ..)) = rest.next_if(|(_, code, _)| *code == 310) {
+                end = *i;
+            }
+            start = start.map(|_| end.saturating_add(1));
+        } else if start.is_some() {
+            break;
+        } else if code == 70 {
+            if value.parse::<i64>().unwrap_or(0) == 0 {
+                return None;
+            }
+            start = Some(i.saturating_add(1));
+            rest.next();
+        } else if binary(code) {
+            return None;
+        } else {
+            rest.next();
+        }
+    }
+    let sizes = rest.peek().is_some_and(|(_, code, _)| binary(*code));
+    Some(ProxyDxfData { start: start?, sizes, bytes: rest.any(|(_, code, _)| *code == 310) })
 }
 
 /// The proxies a DXF earlier than 2007 leaves out because they have a separate string stream
@@ -894,6 +934,23 @@ mod tests {
         assert!(!has(&[(161, "16"), (310, "00FF"), (70, "1")]) && !has(&[(310, "00FF"), (70, "1")]));
         assert!(has(&[(102, "{ACME"), (161, "16"), (310, "00FF"), (102, "}"), (70, "1")]));
         assert!(!has(&[(102, "{ACME"), (70, "1"), (102, "}"), (70, "0"), (161, "16"), (310, "00FF")]));
+    }
+
+    /// The graphics of a proxy entity, on either side of the 70, are not its data.
+    #[test]
+    fn the_graphics_of_a_proxy_entity_are_not_its_data() {
+        let data = |groups: &[(i32, &'static str)]| proxy_dxf_data(&[&[(100, "AcDbProxyEntity"), (91, "500")], groups].concat());
+        let own = [(100, "AcDbWidget"), (92, "7"), (310, "AA")];
+        for graphics in [&[(92, "3"), (310, "00FF"), (310, "11")][..], &[(160, "0")]] {
+            let n = graphics.len();
+            let dxf = |bytes: bool| Some(ProxyDxfData { start: 3 + n, sizes: false, bytes });
+            assert_eq!(data(&[graphics, &[(70, "1")], &own].concat()), dxf(true));
+            assert_eq!(data(&[&[(70, "1")], graphics, &own].concat()), dxf(true));
+            assert_eq!(data(&[graphics, &[(70, "1")]].concat()), dxf(false));
+            // With a size of its own, the data is binary.
+            assert_eq!(data(&[graphics, &[(93, "16"), (310, "AABB"), (70, "1")]].concat()), None);
+            assert!(data(&[&[(70, "1")], graphics, &[(161, "16"), (310, "AABB")]].concat()).is_some_and(|d| d.sizes && d.bytes));
+        }
     }
 
     /// A style keeps the version of the file it was read from through every copy, in a drawing of

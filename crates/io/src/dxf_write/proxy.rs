@@ -22,7 +22,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use cadcraft_doc::foreign::{ForeignObject, is_proxy, proxy_has_dxf_data};
+use cadcraft_doc::foreign::{ForeignObject, is_proxy, proxy_dxf_data, proxy_has_dxf_data};
 use cadcraft_doc::{Drawing, EntityKind, Handle};
 use craft_dxf::{Tag, Version};
 
@@ -179,10 +179,11 @@ fn convert(body: &[Tag], version: Version, out: &mut Vec<Tag>) {
         out.extend_from_slice(body);
         return;
     };
-    let (common, own) = body.split_at(marker.saturating_add(1));
+    let first = marker.saturating_add(1);
+    let (common, own) = body.split_at(first);
     out.extend_from_slice(common);
-    let own_grouped = grouped.get(marker.saturating_add(1)..).unwrap_or(&[]);
-    let dxf_data = dxf_data_start(body, own, own_grouped);
+    let own_grouped = grouped.get(first..).unwrap_or(&[]);
+    let dxf_data = dxf_data_start(body).and_then(|start| start.checked_sub(first));
     let (own, data) = own.split_at(dxf_data.unwrap_or(own.len()));
     // The proxy's own groups, without the application's.
     let free: Vec<Tag> = own.iter().zip(own_grouped).filter(|(_, g)| !**g).map(|(t, _)| t.clone()).collect();
@@ -229,18 +230,14 @@ fn convert(body: &[Tag], version: Version, out: &mut Vec<Tag>) {
     out.extend_from_slice(data);
 }
 
-/// Where the object's own DXF groups start in `own`, the groups after the proxy marker of `body`:
-/// after the data format (70) when that is DXF and no size or binary data follows it. `grouped` says
-/// which of `own` are in an application's group ([`in_app_groups`]).
-fn dxf_data_start(body: &[Tag], own: &[Tag], grouped: &[bool]) -> Option<usize> {
-    if !proxy_has_dxf_data(body.iter().map(|t| (t.code, t.str()))) {
+/// Where the object's own DXF groups start in the record `body`: after the data format (70) when that
+/// is DXF and no size or binary data follows it, and after an entity's graphics.
+fn dxf_data_start(body: &[Tag]) -> Option<usize> {
+    if !body.iter().any(|t| t.code == 70) {
         return None;
     }
-    let start = own.iter().zip(grouped).position(|(t, g)| !g && t.code == 70)?.saturating_add(1);
-    // An application's group between the 70 and the sizes doesn't hide them.
-    let next = own.iter().zip(grouped).skip(start).find(|(t, g)| !**g && t.code != 102);
-    let binary = next.is_some_and(|(t, _)| t.code == 310 || field(t.code).is_some());
-    (!binary).then_some(start)
+    let groups: Vec<_> = body.iter().map(|t| (t.code, t.str())).collect();
+    proxy_dxf_data(&groups).filter(|d| !d.sizes).map(|d| d.start)
 }
 
 /// Bytes of the 310 groups that precede the data-size field. Those are the graphics stream; the
@@ -418,6 +415,37 @@ mod tests {
             proxy_layout(&mut t, Version::R2000);
             let expected: Vec<_> = app.iter().chain(written).map(|(c, v)| s(*c, v)).collect();
             assert_eq!(codes(&t).split_off(5), expected);
+        }
+    }
+
+    /// A proxy entity can have its graphics on either side of the 70. They take the version's layout,
+    /// and its own DXF groups are written as read.
+    #[test]
+    fn an_entitys_own_dxf_groups_are_written_as_read_next_to_its_graphics() {
+        let marker = [(0, "ACAD_PROXY_ENTITY"), (100, "AcDbProxyEntity"), (91, "500")];
+        let data =
+            [(100, "AcDbX"), (71, "5"), (92, "7"), (93, "7"), (95, "8"), (96, "1"), (97, "9"), (160, "3"), (161, "4"), (162, "5"), (310, "AA")];
+        for (version, format, size) in [
+            (Version::R2000, vec![(95, "131105")], 92),
+            (Version::R2007, vec![(95, "131105")], 92),
+            (Version::R2013, vec![(95, "131105")], 160),
+            (Version::R2018, vec![(71, "33"), (97, "2")], 160),
+        ] {
+            for code in [92, 160] {
+                let read = [(code, "3"), (310, "00FF"), (310, "11")];
+                let written = [(size, "3"), (310, "00FF"), (310, "11")];
+                for before in [true, false] {
+                    let place = |format: &[(i32, &'static str)], graphics: &[(i32, &'static str)]| {
+                        let kind = [(70, "1")];
+                        let around = if before { [graphics, format, &kind].concat() } else { [format, &kind, graphics].concat() };
+                        [&marker[..], &around, &data].concat()
+                    };
+                    let mut t = record(&place(&[(71, "33"), (97, "2")], &read));
+                    proxy_layout(&mut t, version);
+                    let expected: Vec<_> = place(&format, &written).into_iter().map(|(c, v)| s(c, v)).collect();
+                    assert_eq!(codes(&t), expected, "{version:?}, {code}, before the 70: {before}");
+                }
+            }
         }
     }
 
