@@ -3,7 +3,7 @@ use super::explode::explode;
 use super::transform::{at_elevation, erase, say_skipped, scale_entities, transform_entities, transform_entities_quiet};
 use super::{
     Accept, EngineError, EntityKind, Handle, Input, Interactive, Mat3, Prompt, Result, SelOutcome, SelectPhase, Session, Step, Vec2, line,
-    mirror_entities, mirror_kind, mirror_size, number,
+    mirror_entities, mirror_kind, mirror_size, number, previewed_kind,
 };
 
 // ---------------- interactive ----------------
@@ -163,14 +163,16 @@ impl SelectThen {
             .take(500)
             .filter_map(|h| d.entity(*h))
             .map(|e| {
-                let mut k = e.kind.clone();
                 if self.op == Op::Mirror {
                     // A degenerate line (Mat3::mirror's identity) reflects nothing, so it lays nothing out.
-                    mirror_kind(&mut k, &m, mirror_size(d, &e.kind, &m).as_ref());
+                    let mut k = previewed_kind(d, e, s.anno_view());
+                    mirror_kind(&mut k, &m, mirror_size(d, e, &m).as_ref());
+                    k
                 } else {
+                    let mut k = e.kind.clone();
                     k.transform(&m);
+                    k
                 }
-                k
             })
             .collect();
         if !self.ask_erase {
@@ -209,9 +211,9 @@ impl SelectThen {
                 handles.push(*h);
             } else if individual < MAX_MIRROR_OBJECT_PREVIEW {
                 individual += 1;
-                let mut k = e.kind.clone();
+                let mut k = previewed_kind(d, e, s.anno_view());
                 // A degenerate line (Mat3::mirror's identity) reflects nothing, so it lays nothing out.
-                mirror_kind(&mut k, &matrix, mirror_size(d, &e.kind, &matrix).as_ref());
+                mirror_kind(&mut k, &matrix, mirror_size(d, e, &matrix).as_ref());
                 extra.push(k);
             }
         }

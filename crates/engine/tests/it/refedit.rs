@@ -1739,3 +1739,128 @@ fn document_bytes_stays_blocked_when_a_second_refedit_starts_before_bsave() {
     let reopened = cadcraft_io::read(&bytes, "drawing.dxf").unwrap();
     assert_eq!(block_lines(&reopened, "B"), moved);
 }
+
+#[test]
+fn refset_add_refuses_locked_cross_space_and_viewports() {
+    let (mut s, a, _) = setup();
+    s.execute("layer.new", &json!({ "name": "L_LOCK", "locked": true })).unwrap();
+    let locked = h(&s.execute("line", &json!({ "points": [[0, 20], [10, 20]] })).unwrap());
+    s.execute("properties.set", &json!({ "handles": [locked], "layer": "L_LOCK" })).unwrap();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let paper_line = h(&s.execute("line", &json!({ "points": [[5, 5], [15, 5]] })).unwrap());
+    let paper_vp = s.execute("mview", &json!({ "p1": [10, 10], "p2": [100, 80] })).unwrap()["viewports"][0].as_str().unwrap().to_string();
+    s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
+
+    s.execute("refedit", &json!({ "handle": a })).unwrap();
+    assert!(s.execute("refset", &json!({ "add": [locked] })).is_err());
+    assert!(s.execute("refset", &json!({ "add": [paper_line] })).is_err());
+    assert!(s.execute("refset", &json!({ "add": [paper_vp] })).is_err());
+
+    // A line and a viewport drawn on Layout1 during a Model-space REFEDIT must stay on Layout1
+    // when saving and not enter the block.
+    let block_count = s.doc().unwrap().block("B").unwrap().entities.len();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let drawn_line = h(&s.execute("line", &json!({ "points": [[20, 10], [80, 10]] })).unwrap());
+    let drawn_vp = s.execute("mview", &json!({ "p1": [20, 20], "p2": [80, 60] })).unwrap()["viewports"][0].as_str().unwrap().to_string();
+    s.execute("refclose", &json!({ "save": true })).unwrap();
+
+    let d = s.doc().unwrap();
+    assert_eq!(d.block("B").unwrap().entities.len(), block_count);
+    assert!(d.block("B").unwrap().entities.iter().all(|e| !matches!(e.kind, EntityKind::Viewport(_))));
+    assert!(d.entity(Handle::parse_hex(&locked).unwrap()).is_some());
+    assert!(d.entity(Handle::parse_hex(&paper_line).unwrap()).is_some());
+    assert!(d.entity(Handle::parse_hex(&paper_vp).unwrap()).is_some());
+    assert_eq!(d.space_of(Handle::parse_hex(&drawn_line).unwrap()), Some(cadcraft_doc::Space::Paper("Layout1".into())));
+    assert!(d.entity(Handle::parse_hex(&drawn_vp).unwrap()).is_some());
+
+    // Also refuse adding a viewport in a Paper-space REFEDIT (same space as the viewport), and
+    // leave objects drawn in Model space in Model space on Save.
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let paper_ins = s.execute("insert", &json!({ "name": "B", "at": [0, 0] })).unwrap()["handle"].as_str().unwrap().to_string();
+    s.execute("refedit", &json!({ "handle": paper_ins })).unwrap();
+    assert!(s.execute("refset", &json!({ "add": [paper_vp] })).is_err());
+    s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
+    let model_line = h(&s.execute("line", &json!({ "points": [[50, 50], [60, 50]] })).unwrap());
+    s.execute("refclose", &json!({ "save": true })).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(d.block("B").unwrap().entities.len(), block_count);
+    assert_eq!(d.space_of(Handle::parse_hex(&model_line).unwrap()), Some(cadcraft_doc::Space::Model));
+}
+
+#[test]
+fn refclose_save_follows_a_renamed_layout_and_keeps_viewports_whole() {
+    let (mut s, _, _) = setup();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let old = h(&s.execute("line", &json!({ "points": [[5, 5], [15, 5]] })).unwrap());
+    let ins = h(&s.execute("insert", &json!({ "name": "B", "at": [0, 0] })).unwrap());
+    let edit = s.execute("refedit", &json!({ "handle": ins })).unwrap();
+    let count = s.doc().unwrap().block("B").unwrap().entities.len();
+    let drawn = h(&s.execute("line", &json!({ "points": [[1, 1], [2, 2]] })).unwrap());
+    let made = s.execute("mview", &json!({ "option": "polygonal", "points": [[10, 10], [60, 10], [60, 50], [10, 60]] })).unwrap();
+    let there = |s: &Session, h: &str| s.doc().unwrap().entity(Handle::parse_hex(h).unwrap()).is_some();
+
+    // A viewport made during the edit can still be changed in it.
+    s.execute("move", &json!({ "handles": [made["viewport"]], "from": [0, 0], "to": [5, 5] })).unwrap();
+
+    s.execute("layout.rename", &json!({ "from": "Layout1", "to": "Sheet" })).unwrap();
+    s.execute("refset", &json!({ "add": [old] })).unwrap();
+    s.execute("refset", &json!({ "remove": [handles(&edit)[0]] })).unwrap();
+    s.execute("refclose", &json!({ "save": true })).unwrap();
+
+    assert_eq!(s.doc().unwrap().block("B").unwrap().entities.len(), count + 2, "the line drawn and the line added");
+    assert!(!there(&s, &drawn) && !there(&s, &old));
+    assert!(there(&s, made["viewport"].as_str().unwrap()));
+    assert!(there(&s, made["boundary"].as_str().unwrap()), "the viewport keeps its clip boundary");
+
+    // Discard takes a viewport made during the edit away with its boundary.
+    s.execute("refedit", &json!({ "handle": ins })).unwrap();
+    let made = s.execute("mview", &json!({ "option": "polygonal", "points": [[10, 10], [60, 10], [60, 50], [10, 60]] })).unwrap();
+    s.execute("refclose", &json!({ "save": false })).unwrap();
+    assert!(!there(&s, made["viewport"].as_str().unwrap()) && !there(&s, made["boundary"].as_str().unwrap()));
+}
+
+#[test]
+fn a_viewport_clipped_by_an_edited_object_keeps_its_boundary_on_save() {
+    let (mut s, _, _) = setup();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let ins = h(&s.execute("insert", &json!({ "name": "B", "at": [50, 50] })).unwrap());
+    let edit = s.execute("refedit", &json!({ "handle": ins })).unwrap();
+    let kind = |s: &Session, h: &str| s.doc().unwrap().entity(Handle::parse_hex(h).unwrap()).map(|e| e.kind.clone());
+    let circle = handles(&edit).into_iter().find(|h| matches!(kind(&s, h), Some(EntityKind::Circle(_)))).unwrap();
+    let vp = s.execute("mview", &json!({ "option": "object", "object": circle })).unwrap()["viewport"].as_str().unwrap().to_string();
+
+    // An object that clips a viewport can't be added to the block.
+    let own = s.execute("mview", &json!({ "option": "polygonal", "points": [[10, 10], [60, 10], [60, 50], [10, 60]] })).unwrap();
+    s.execute("refset", &json!({ "remove": [own["boundary"]] })).unwrap();
+    assert!(s.execute("refset", &json!({ "add": [own["boundary"]] })).is_err());
+
+    let shown = kind(&s, &circle);
+    s.execute("refclose", &json!({ "save": true })).unwrap();
+    let Some(EntityKind::Viewport(v)) = kind(&s, &vp) else { panic!("the viewport stays") };
+    assert_eq!(kind(&s, &v.clip.unwrap().hex()), shown, "clipped by a circle on the layout");
+    let b = s.doc().unwrap().block("B").unwrap().clone();
+    assert!(b.entities.iter().any(|e| matches!(e.kind, EntityKind::Circle(_))), "the block keeps its circle");
+}
+
+#[test]
+fn a_viewport_clipped_by_a_faded_circle_keeps_its_boundary_on_save() {
+    let (mut s, _, _) = setup();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let ins = h(&s.execute("insert", &json!({ "name": "B", "at": [50, 50] })).unwrap());
+    let block = s.doc().unwrap().block("B").unwrap();
+    let line = block.entities.iter().find(|e| matches!(e.kind, EntityKind::Line(_))).unwrap().handle;
+    s.execute("refedit", &json!({ "handle": ins, "objects": [line.hex()] })).unwrap();
+    let ghost = s.doc().unwrap().refedit.as_ref().unwrap().ghosts[0].0;
+    let shown = s.doc().unwrap().entity(ghost).unwrap().kind.clone();
+    assert!(matches!(shown, EntityKind::Circle(_)));
+    let made = s.execute("mview", &json!({ "option": "object", "object": ghost.hex() })).unwrap();
+    let vp = Handle::parse_hex(made["viewport"].as_str().unwrap()).unwrap();
+
+    s.execute("refclose", &json!({ "save": true })).unwrap();
+    let d = s.doc().unwrap();
+    assert!(d.entity(ghost).is_none());
+    let EntityKind::Viewport(v) = &d.entity(vp).unwrap().kind else { panic!("the viewport stays") };
+    let clip = v.clip.unwrap();
+    assert_eq!(d.space_of(clip), d.space_of(vp));
+    assert_eq!(d.entity(clip).unwrap().kind, shown);
+}

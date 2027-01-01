@@ -49,6 +49,8 @@ pub(crate) fn sub_ctx<'a>(ctx: &Ctx<'a>, e: &Entity, m: Mat3) -> Ctx<'a> {
         block: ctx.block,
         // A block inside a dimension's block (an arrowhead) is an ordinary block.
         dim_block: false,
+        // Proxy graphics are plain entities; what they draw inside is drawn as they are.
+        proxy: ctx.proxy,
     }
 }
 
@@ -60,7 +62,7 @@ pub(crate) fn proxy(b: &mut Builder, ctx: &Ctx, e: &Entity, u: &cadcraft_doc::Un
     if u.graphics.is_empty() || ctx.depth >= cadcraft_doc::MAX_BLOCK_DEPTH {
         return;
     }
-    let sub = Ctx { block_pstyle: b.named, block_transparency: own, ..sub_ctx(ctx, e, Mat3::IDENTITY) };
+    let sub = Ctx { block_pstyle: b.named, block_transparency: own, proxy: true, ..sub_ctx(ctx, e, Mat3::IDENTITY) };
     for g in &u.graphics {
         if !b.expand() {
             break;

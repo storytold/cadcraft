@@ -251,3 +251,25 @@ fn plot_display_uses_the_visible_rectangle_in_a_turned_view() {
     assert_eq!(colors("window", json!([[-40, -30], [60, 70]])), (false, true), "an explicit window still uses world coordinates");
     assert_eq!(colors("display", Value::Null), (true, false), "Display must plot the red mark visible in the turned view, not the blue mark");
 }
+
+#[test]
+fn a_plot_never_replaces_a_drawing_with_plot_bytes() {
+    let mut s = session();
+    let dir = std::env::temp_dir().join(format!("cadcraft-plot-drawing-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (cmd, name, mut params) in [
+        ("plot", "plan.DwG", json!({ "output": "pdf" })),
+        ("-plot", "plan.dxf", json!({ "device": "CADCraft PNG" })),
+        ("exportpdf", "plan.dwt", json!({})),
+        ("publish", "plan.dwg", json!({ "singlePdf": true, "layouts": ["Model"] })),
+    ] {
+        let path = dir.join(name);
+        std::fs::write(&path, b"original").unwrap();
+        params["path"] = json!(path);
+        let result = s.execute(cmd, &params);
+        assert_eq!(std::fs::read(&path).unwrap(), b"original", "{cmd}: {result:?}");
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("drawing") && error.contains(name), "{error}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
