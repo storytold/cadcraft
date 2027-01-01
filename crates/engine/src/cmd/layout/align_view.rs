@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::super::{bad, points_param, targets};
 use super::new_viewport::{decimal, scale_name};
-use super::viewports::{viewport_at, viewports_in};
+use super::viewports::{any_viewport_at, viewport_at, viewports_in};
 use super::{MIN_VIEW, run_mspace, run_pspace, space_viewports, target_layout, try_layout_viewports, viewport_json};
 use crate::cmd::helpers::line;
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
@@ -26,6 +26,12 @@ fn apart(a: Vec2, b: Vec2) -> bool {
     let size = [a.x, a.y, b.x, b.y].into_iter().fold(1.0, |m: f64, v| m.max(v.abs()));
     let d = (b - a).len();
     d.is_finite() && d > size * 1e-12
+}
+
+/// How far, in radians, the rounding of their coordinates can turn the line from `a` to `b`.
+fn turn_error(a: Vec2, b: Vec2) -> f64 {
+    let size = [a.x, a.y, b.x, b.y].into_iter().fold(0.0, |m: f64, v| m.max(v.abs()));
+    2.0 * f64::EPSILON * size / (b - a).len()
 }
 
 /// `v` with its view moved so that `model[i]` is seen at `paper[i]`: panned for one pair, also
@@ -50,7 +56,10 @@ fn aligned(v: &Viewport, model: &[Vec2], paper: &[Vec2]) -> Result<Viewport> {
             v.view_height = v.height * (model_delta.len() / paper_delta.len());
             let turn = paper_delta.angle() - model_delta.angle();
             let turn = turn.sin().atan2(turn.cos());
-            v.twist = if turn.abs() < 1e-12 { 0.0 } else { turn };
+            // Two lines that run the same way differ by the rounding of the points they are drawn
+            // through, which grows with the coordinates and shrinks with the distance between them.
+            let error = 1e-12 + turn_error(*m, *m2) + turn_error(*p, *p2);
+            v.twist = if turn.abs() <= error { 0.0 } else { turn };
             (*m, *p)
         }
         _ => return Err(bad(CMD, "`model` and `paper` must hold the same number of points: one or two each")),
@@ -89,6 +98,12 @@ fn unlocked(s: &Session, h: Handle) -> Result<Viewport> {
         Some(EntityKind::Viewport(_)) => Err(other(format!("Viewport {} has no usable view.", h.hex()))),
         _ => Err(bad(CMD, "no such viewport")),
     }
+}
+
+/// Refuses viewport `h` when its view can't be changed, or when it is turned off: it shows nothing
+/// then, so no point can be picked in it.
+fn pickable(s: &Session, h: Handle) -> Result<()> {
+    if unlocked(s, h)?.on { Ok(()) } else { Err(other(format!("Viewport {} is turned off. Turn it on first.", h.hex()))) }
 }
 
 /// The viewport of layout `space` that is meant when none is given or selected: the one being
@@ -155,9 +170,9 @@ pub(super) struct AlignSpaceM {
 }
 
 impl AlignSpaceM {
-    /// Goes into viewport `h` for the points in the model, unless its view can't be changed.
+    /// Goes into viewport `h` for the points in the model, unless it is [not for it](pickable).
     fn enter(&mut self, s: &mut Session, h: Handle) -> Result<()> {
-        unlocked(s, h)?;
+        pickable(s, h)?;
         if s.state()?.active_viewport().is_none_or(|(a, _)| a != h) {
             run_mspace(s, &json!({ "handle": h.hex() }))?;
         }
@@ -200,8 +215,9 @@ impl AlignSpaceM {
     fn finish(&self, s: &mut Session, h: Handle, model: &[Vec2], paper: &[Vec2]) -> Result<Step> {
         let points = |ps: &[Vec2]| ps.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>();
         let r = run(s, &json!({ "handle": h.hex(), "model": points(model), "paper": points(paper) }))?;
-        let twist = r["twist"].as_f64().unwrap_or_default();
-        let turned = if twist == 0.0 { String::new() } else { format!(", turned {}°", decimal(twist)) };
+        // A turn too small to read is left out.
+        let twist = decimal(r["twist"].as_f64().unwrap_or_default());
+        let turned = if matches!(twist.as_str(), "0" | "-0") { String::new() } else { format!(", turned {twist}°") };
         s.echo(format!("Viewport scale {}{turned}.", r["scaleName"].as_str().unwrap_or_default()));
         self.back(s);
         Ok(Step::Done)
@@ -219,10 +235,6 @@ impl Interactive for AlignSpaceM {
         // In the Model tab, or in the Block Editor, this says why not.
         let space = target_layout(s, CMD, &Value::Null)?;
         let open = try_layout_viewports(s).unwrap_or_default();
-        if open.is_empty() {
-            s.echo("There is no viewport to align in this layout.");
-            return Ok(Step::Done);
-        }
         self.from = s.state()?.active_viewport().map(|(h, _)| h);
         self.shown = s.pick_space();
         // Inside a viewport the selection is of the model.
@@ -232,12 +244,16 @@ impl Interactive for AlignSpaceM {
             [h] => Some(*h),
             _ => None,
         };
+        if open.is_empty() && one.is_none() {
+            s.echo("There is no viewport to align in this layout.");
+            return Ok(Step::Done);
+        }
         if let Some(h) = one
             && let Err(e) = self.enter(s, h)
         {
             s.echo(e.to_string());
             // With no other to choose, there is nothing to ask for.
-            if open.len() == 1 {
+            if open.iter().all(|(o, _)| *o == h) {
                 return Ok(Step::Done);
             }
             self.leave(s, Stage::Viewport)?;
@@ -269,7 +285,7 @@ impl Interactive for AlignSpaceM {
             }
             (Stage::Viewport, i @ (Input::Point(_) | Input::Pick(_))) => {
                 let found = match &i {
-                    Input::Point(p) => viewport_at(s, *p),
+                    Input::Point(p) => viewport_at(s, *p).or_else(|| any_viewport_at(s, *p)),
                     Input::Pick(hs) => viewports_in(s.doc()?, &s.layout_space(), hs).first().copied(),
                     _ => None,
                 };
