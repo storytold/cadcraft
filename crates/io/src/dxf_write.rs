@@ -378,19 +378,20 @@ fn legacy_visual_style(object: &cadcraft_doc::foreign::ForeignObject) -> bool {
 /// What a DWG of `version` keeps of `d` otherwise than `d` has it, as notes for the user: one on the
 /// blocks it saves under another name ([`block_names`]), one counting the linetypes with more dash
 /// elements than a DWG counts, which it saves with their first [`DWG_MAX_LINETYPE_ELEMENTS`], and
-/// one naming the tables whose formulas and styles it leaves out. Empty when the DWG keeps every
-/// block name, every linetype and every table whole.
+/// one naming the tables whose formulas and styles it leaves out, and one counting the open splines
+/// it keeps without their fit points. Empty when the DWG keeps every block name, every linetype,
+/// every table and every spline's fit points whole.
 pub fn dwg_notes(d: &Drawing, version: Version) -> Vec<String> {
     block_names::note(d).into_iter().chain(cut_data_notes(d, version)).collect()
 }
 
-/// The notes of [`dwg_notes`] on the linetypes and tables a DWG of `version` cuts.
+/// The notes of [`dwg_notes`] on the linetypes, tables and spline fit points a DWG of `version` cuts.
 fn cut_data_notes(d: &Drawing, version: Version) -> Vec<String> {
     let max = DWG_MAX_LINETYPE_ELEMENTS;
     let long_linetypes = d.linetypes.iter().any(|l| l.pattern.len() > max);
     let large_tables = crate::dxf_raw::all_entities(d).any(|e| matches!(&e.kind, EntityKind::Table(t) if crate::dxf_table::may_exceed_dwg(t)));
     if !long_linetypes && !large_tables {
-        return Vec::new();
+        return entity::dwg_fit_note(d).into_iter().collect();
     }
     // The writer decides which linetypes the file holds (an xref's own only when a layer uses
     // them) and which tables, so it does the counting.
@@ -401,6 +402,7 @@ fn cut_data_notes(d: &Drawing, version: Version) -> Vec<String> {
         1 => vec![format!("DWG: 1 linetype has more than {max} dash elements; only its first {max} were saved.")],
         n => vec![format!("DWG: {n} linetypes have more than {max} dash elements; only the first {max} of each were saved.")],
     };
+    notes.extend(entity::dwg_fit_note(d));
     let tables = if large_tables { crate::dxf_table::tables_exceeding_dwg(&tags, version, &code_page(d, Version::R2000)) } else { Vec::new() };
     if !tables.is_empty() {
         let named = tables.iter().take(NAMED_TABLES).map(String::as_str).collect::<Vec<_>>().join(", ");
