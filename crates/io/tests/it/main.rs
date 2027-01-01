@@ -117,6 +117,7 @@ mod named_page_setups;
 mod ole2frame_roundtrip;
 #[cfg(not(target_arch = "wasm32"))]
 mod ole_frame;
+mod ordinate_direction;
 mod paperview_marker;
 mod passthrough_image_roundtrip;
 mod pdf_fill_outline;
