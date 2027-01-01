@@ -1,8 +1,13 @@
 //! The Edit Block Definition dialog: BEDIT typed or started from a menu or the Tool Sets with no
 //! block reference selected. It lists the drawing's blocks with a preview and description; a name
 //! no block has yet starts a new block. OK runs BEDIT with that name; the dialog itself never
-//! changes the drawing. JSON calls (`bedit {name}`) and a selected block reference skip it.
+//! changes the drawing. In the Block Editor it switches to the block chosen, first asking whether
+//! to save the changes not saved yet. JSON calls (`bedit {name}`) and a selected block reference
+//! skip it.
 
+use craft::theme::variant::Tone;
+use craft::ui::contract::{Bind, Props as _, Show, ShowContainer as _};
+use craft::ui::layout_components::Row;
 use std::sync::Arc;
 
 use cadcraft_color::Rgb;
@@ -10,7 +15,11 @@ use cadcraft_engine::blockedit::CURRENT_DRAWING;
 use cadcraft_engine::doc::{Drawing, EntityKind};
 use cadcraft_geom::Vec2;
 use cadcraft_render::DisplayList;
-use egui::{RichText, Stroke, vec2};
+use craft::ui::buttons::Button;
+use craft::ui::dialog::Dialog;
+use craft::ui::display::{Shade, Text};
+use craft::ui::text::TextField;
+use egui::{Stroke, vec2};
 use serde_json::{Value, json};
 
 use crate::CadApp;
@@ -24,6 +33,8 @@ pub struct State {
     pub name: String,
     /// Why the last OK failed, shown until the name changes.
     pub error: Option<String>,
+    /// OK in the Block Editor with changes not saved: asking whether to save them first.
+    pub ask_save: bool,
     /// The preview of the block named, for (drawing uid, revision, block name).
     preview: Option<((u64, u64, String), Arc<DisplayList>)>,
 }
@@ -50,29 +61,27 @@ pub fn authoring_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) 
         .and_then(|p| std::path::Path::new(&p).file_name().map(|f| f.to_string_lossy().into_owned()))
         .unwrap_or_else(|| crate::i18n::t("This drawing").to_string());
     let mut choice: Option<&str> = None;
-    egui::Window::new(crate::tl!("Open in Block Editor"))
-        .id(egui::Id::new("Open in Block Editor"))
-        .open(open)
-        .collapsible(false)
-        .resizable(false)
-        .pivot(egui::Align2::CENTER_CENTER)
-        .default_pos(ctx.content_rect().center())
-        .show(ctx, |ui| {
+    crate::dialogs::placed_tool(
+        ctx,
+        egui::Id::unique("Open in Block Editor"),
+        Dialog::new(crate::tl!("Open in Block Editor")).opened(Bind::bound(open)),
+        |ui| {
             ui.set_max_width(420.0);
-            ui.label(format!("{name} {}", crate::i18n::t("contains authoring elements. Open in Block Editor?")));
+            Text::new(format!("{name} {}", crate::i18n::t("contains authoring elements. Open in Block Editor?"))).show(ui);
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.button(crate::tl!("Yes")).clicked() {
+            Row::new().show(ui, |ui, _| {
+                if Button::new(crate::tl!("Yes")).show(ui).clicked() {
                     choice = Some("yes");
                 }
-                if ui.button(crate::tl!("No")).clicked() {
+                if Button::new(crate::tl!("No")).show(ui).clicked() {
                     choice = Some("no");
                 }
-                if ui.button(crate::tl!("Cancel")).clicked() {
+                if Button::new(crate::tl!("Cancel")).show(ui).clicked() {
                     choice = Some("cancel");
                 }
             });
-        });
+        },
+    );
     let Some(c) = choice else { return };
     *open = false;
     let r = match c {
@@ -86,22 +95,20 @@ pub fn authoring_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) 
 }
 
 /// BEDIT typed or from a menu without parameters opens the dialog, unless exactly one block
-/// reference is selected (it opens at once) or the Block Editor is open (BEDIT says why not).
+/// reference is selected (it opens at once). In the Block Editor it starts on the block edited.
 pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     if !matches!(id, "bedit" | "be") || !params.is_null() {
         return None;
     }
     let st = app.session.state().ok()?;
-    if st.block_edit.is_some() {
-        return None;
-    }
-    let refs = st.selection.iter().filter(|h| st.doc.entity(**h).is_some_and(|e| matches!(e.kind, EntityKind::Insert(_)))).count();
-    if refs == 1 && st.selection.len() == 1 {
+    let selection = st.shown_selection();
+    let refs = selection.iter().filter(|h| st.doc.entity(**h).is_some_and(|e| matches!(e.kind, EntityKind::Insert(_)))).count();
+    if refs == 1 && selection.len() == 1 {
         return None;
     }
     // Start on the block last edited if it is still there, else the first one.
     let names = editable_blocks(&st.doc);
-    let last = app.bedit.name.clone();
+    let last = st.block_editor().map(str::to_string).unwrap_or_else(|| app.bedit.name.clone());
     let name = if names.iter().any(|n| n.eq_ignore_ascii_case(&last)) { last } else { names.first().cloned().unwrap_or_default() };
     app.bedit = State { name, ..State::default() };
     app.ui.dialog = Some("bedit".into());
@@ -111,7 +118,7 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
 /// The preview of block `name` in `d`, built once per drawing revision.
 fn preview(app: &mut CadApp, name: &str) -> Option<Arc<DisplayList>> {
     let st = app.session.state().ok()?;
-    let key = (st.uid, st.revision, name.to_ascii_uppercase());
+    let key = (st.uid, st.revision, name.to_string());
     if let Some((k, list)) = &app.bedit.preview
         && *k == key
     {
@@ -129,7 +136,8 @@ fn preview(app: &mut CadApp, name: &str) -> Option<Arc<DisplayList>> {
     Some(list)
 }
 
-/// Draw `list` fitted into `rect`, or `note` when there is nothing to draw.
+/// Draw `list` fitted into `rect`, or `note` when there is nothing to draw. The note is in
+/// `canvas_ink`, which follows the model background it sits on (`text_dim` follows the panels).
 fn draw_preview(ui: &mut egui::Ui, list: Option<&DisplayList>, note: &str) {
     let t = Tokens::get();
     let (rect, _) = ui.allocate_exact_size(vec2(220.0, 170.0), egui::Sense::hover());
@@ -142,11 +150,11 @@ fn draw_preview(ui: &mut egui::Ui, list: Option<&DisplayList>, note: &str) {
             let inner = rect.shrink(12.0);
             let (w, h) = (b.width().max(1e-9), b.height().max(1e-9));
             let scale = (f64::from(inner.width()) / w).min(f64::from(inner.height()) / h);
-            let xf = Xf { rect, center: Vec2::new((b.min.x + b.max.x) / 2.0, (b.min.y + b.max.y) / 2.0), scale };
-            crate::canvas::draw_list(&p, &xf, l, Rgb(t.canvas.r(), t.canvas.g(), t.canvas.b()), false);
+            let xf = Xf { rect, center: Vec2::new((b.min.x + b.max.x) / 2.0, (b.min.y + b.max.y) / 2.0), scale, twist: 0.0 };
+            crate::canvas::draw_list(&p, &xf, l, Rgb(t.canvas.r(), t.canvas.g(), t.canvas.b()), crate::gpu::Weights::Off);
         }
         None => {
-            p.text(rect.center(), egui::Align2::CENTER_CENTER, note, crate::theme::small(), t.text_dim);
+            p.text(rect.center(), egui::Align2::CENTER_CENTER, note, crate::theme::small(), t.canvas_ink);
         }
     }
 }
@@ -160,24 +168,31 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     };
     let names = editable_blocks(&d);
     let typed = app.bedit.name.trim().to_string();
-    let existing = names.iter().find(|n| n.eq_ignore_ascii_case(&typed)).cloned();
+    let existing = names.iter().find(|n| **n == typed).or_else(|| names.iter().find(|n| n.eq_ignore_ascii_case(&typed))).cloned();
     let list = existing.as_deref().and_then(|n| preview(app, n));
     let description = existing.as_deref().and_then(|n| d.block(n)).map(|b| b.description.clone()).unwrap_or_default();
     let (mut ok, mut cancel) = (false, false);
-    egui::Window::new(crate::tl!("Edit Block Definition"))
-        .id(egui::Id::new("Edit Block Definition"))
-        .open(open)
-        .collapsible(false)
-        .resizable(false)
-        .pivot(egui::Align2::CENTER_CENTER)
-        .default_pos(ctx.content_rect().center())
-        .show(ctx, |ui| {
-            ui.label(crate::tl!("Block to create or edit"));
-            let edit = ui.add(egui::TextEdit::singleline(&mut app.bedit.name).desired_width(460.0));
-            if edit.changed() {
+    if app.bedit.ask_save {
+        save_question(app, ctx, open);
+        return;
+    }
+    crate::dialogs::placed_tool(
+        ctx,
+        egui::Id::unique("Edit Block Definition"),
+        Dialog::new(crate::tl!("Edit Block Definition")).opened(Bind::bound(open)),
+        |ui| {
+            let name_label = Text::new(crate::tl!("Block to create or edit")).show(ui);
+            let edit = TextField::new(crate::tl!("Block to create or edit"), Bind::bound(&mut app.bedit.name))
+                .limit(None)
+                .width_chars(54)
+                .keeps_on_escape()
+                .submits()
+                .show(ui);
+            edit.response.labelled_by(name_label.id);
+            if edit.events.value().is_some() {
                 app.bedit.error = None;
             }
-            if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            if edit.submitted {
                 ok = true;
             }
             ui.add_space(4.0);
@@ -188,12 +203,12 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                         ui.set_width(222.0);
                         ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
                             for n in &names {
-                                let row = ui.selectable_label(existing.as_deref() == Some(n.as_str()), n);
-                                if row.clicked() {
+                                let row = crate::dialogs::choice(ui, n, existing.as_deref() == Some(n.as_str()), false);
+                                if row.clicks > 0 {
                                     app.bedit.name = n.clone();
                                     app.bedit.error = None;
                                 }
-                                if row.double_clicked() {
+                                if row.clicks == 2 {
                                     ok = true;
                                 }
                             }
@@ -201,7 +216,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     });
                 });
                 ui.vertical(|ui| {
-                    ui.label(RichText::new(crate::tl!("Preview")).color(t.text_dim));
+                    Text::new(crate::tl!("Preview")).shade(Shade::Muted).show(ui);
                     let note = if typed.is_empty() {
                         String::new()
                     } else if existing.is_none() {
@@ -211,39 +226,102 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     };
                     draw_preview(ui, list.as_deref(), &note);
                     ui.add_space(4.0);
-                    ui.label(RichText::new(crate::tl!("Description")).color(t.text_dim));
+                    Text::new(crate::tl!("Description")).shade(Shade::Muted).show(ui);
                     let text = if description.is_empty() { "—".to_string() } else { description.clone() };
-                    ui.add(egui::Label::new(text).wrap());
+                    Text::new(text).show(ui);
                 });
             });
             if let Some(e) = &app.bedit.error {
-                ui.colored_label(t.warn, e);
+                Text::new(e.to_string()).tone(Tone::Warn).show(ui);
             }
-            ui.separator();
+            crate::dialogs::rule(ui);
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(crate::tl!("Cancel")).clicked() {
+                    if Button::new(crate::tl!("Cancel")).show(ui).clicked() {
                         cancel = true;
                     }
-                    if ui.add_enabled(!typed.is_empty(), egui::Button::new(crate::tl!("OK"))).clicked() {
+                    if Button::new(crate::tl!("OK")).enabled(!typed.is_empty()).show(ui).clicked() {
                         ok = true;
                     }
                 });
             });
-        });
+        },
+    );
     if cancel || (ok && confirm(app)) {
         *open = false;
     }
 }
 
-/// OK: open the Block Editor on the name given (a new name starts a new block). Returns whether
-/// it opened; if not, the dialog shows why and stays open.
+/// In the Block Editor with changes not saved: whether to save them before switching to the
+/// block chosen. Yes saves, No discards, Cancel goes back to the list.
+fn save_question(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
+    let current = app.session.state().ok().and_then(|st| st.block_editor().map(str::to_string)).unwrap_or_default();
+    let mut answer: Option<Option<bool>> = None;
+    crate::dialogs::placed_tool(
+        ctx,
+        egui::Id::unique("Edit Block Definition"),
+        Dialog::new(crate::tl!("Edit Block Definition")).opened(Bind::given(true)).closable(false),
+        |ui| {
+            ui.set_max_width(420.0);
+            Text::new(crate::tf!("Save changes to block \"{name}\"?", name = current)).show(ui);
+            ui.add_space(8.0);
+            Row::new().show(ui, |ui, _| {
+                if Button::new(crate::tl!("Yes")).show(ui).clicked() {
+                    answer = Some(Some(true));
+                }
+                if Button::new(crate::tl!("No")).show(ui).clicked() {
+                    answer = Some(Some(false));
+                }
+                if Button::new(crate::tl!("Cancel")).show(ui).clicked() {
+                    answer = Some(None);
+                }
+            });
+        },
+    );
+    // Closing the question (⌘W) is its Cancel: back to the list.
+    if !*open {
+        *open = true;
+        answer = Some(None);
+    }
+    let Some(answer) = answer else { return };
+    app.bedit.ask_save = false;
+    if let Some(save) = answer
+        && run(app, Some(save))
+    {
+        *open = false;
+    }
+}
+
+/// OK: open the Block Editor on the name given (a new name starts a new block). In the Block
+/// Editor with changes not saved, it asks first whether to save them. Returns whether it opened;
+/// if not, the dialog shows why (or asks) and stays open.
 pub fn confirm(app: &mut CadApp) -> bool {
     let name = app.bedit.name.trim().to_string();
     if name.is_empty() {
         return false;
     }
-    match app.run("bedit", json!({ "name": name, "create": true })) {
+    let ask = app.session.state().is_ok_and(|st| st.block_unsaved() && !st.edits_block(&name));
+    if ask {
+        // A block it can't switch to is refused before the question, which would trap the user.
+        if let Err(e) = app.run("bedit", json!({ "name": name, "create": true, "check": true })) {
+            app.bedit.error = Some(e);
+            return false;
+        }
+        app.bedit.ask_save = true;
+        return false;
+    }
+    run(app, None)
+}
+
+/// Run BEDIT on the name given, saving (`Some(true)`) or discarding (`Some(false)`) the Block
+/// Editor's changes not saved yet. Returns whether it went through; if not, the dialog shows why.
+fn run(app: &mut CadApp, save: Option<bool>) -> bool {
+    let name = app.bedit.name.trim().to_string();
+    let mut p = json!({ "name": name, "create": true });
+    if let (Some(save), Some(o)) = (save, p.as_object_mut()) {
+        o.insert("save".into(), json!(save));
+    }
+    match app.run("bedit", p) {
         Ok(_) => true,
         Err(e) => {
             app.bedit.error = Some(e);

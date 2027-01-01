@@ -7,7 +7,8 @@ use serde_json::{Value, json};
 
 use super::super::machines::{SelOutcome, SelectPhase, number};
 use super::super::qselect::wildcard;
-use super::super::*;
+use super::super::{CommandSpec, bad, bool_or, str_param, targets};
+
 use super::{add_members, create, echo_list, find, remove_members, rename, ungroup, valid_name};
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -166,7 +167,8 @@ impl DashGroupM {
         find(s.doc()?, &n).ok_or_else(|| bad("-group", format!("no group named \"{n}\"")))
     }
     fn members(&self, s: &Session) -> usize {
-        self.index(s).ok().and_then(|i| s.doc().ok()?.groups.get(i).map(|g| g.members.len())).unwrap_or(0)
+        let n = self.name.as_deref().unwrap_or_default();
+        s.try_doc().and_then(|d| find(d, n).and_then(|i| d.groups.get(i))).map_or(0, |g| g.members.len())
     }
     /// The group was named: go on with the option.
     fn named(&mut self, s: &mut Session) -> Result<Step> {
@@ -241,7 +243,7 @@ impl Interactive for DashGroupM {
             ),
             Stage::NewName => Prompt::new("Enter new group name", Accept::TEXT).kw(&["?"]),
             Stage::Selectable => {
-                let on = s.doc().ok().and_then(|d| d.groups.iter().find(|x| x.name.eq_ignore_ascii_case(&g))).is_some_and(|x| x.selectable);
+                let on = s.try_doc().and_then(|d| d.groups.iter().find(|x| x.name.eq_ignore_ascii_case(&g))).is_some_and(|x| x.selectable);
                 let msg = if on {
                     format!("Group {g} is selectable. Make it unselectable?")
                 } else {

@@ -2,7 +2,8 @@
 
 use serde_json::{Value, json};
 
-use super::*;
+use super::{CommandSpec, always, bad, has_doc, point_param, str_param};
+
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
 pub(super) mod iso;
@@ -13,6 +14,14 @@ fn toggle(s: &mut Session, p: &Value, get: fn(&mut crate::Settings) -> &mut bool
     let on = *v;
     s.touch();
     Ok(json!({ "on": on, "message": format!("<{name} {}>", if on { "on" } else { "off" }) }))
+}
+
+/// LWDISPLAY is saved in the drawing, so turning it is an edit of the drawing.
+fn run_lwdisplay(s: &mut Session, p: &Value) -> Result<Value> {
+    let on = p.get("on").and_then(Value::as_bool).unwrap_or(!s.lwdisplay());
+    crate::sysvars::set(s, "LWDISPLAY", &json!(on))?;
+    s.touch();
+    Ok(json!({ "on": on, "message": format!("<Lineweight {}>", if on { "on" } else { "off" }) }))
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -53,11 +62,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .enabled(always)
             .noundo()
             .transparent(),
-        CommandSpec::new("lwdisplay", "Show/Hide Lineweight", |s, p| toggle(s, p, |st| &mut st.lwdisplay, "Lineweight"))
-            .params("{on?: bool}")
-            .enabled(always)
-            .noundo()
-            .transparent(),
+        CommandSpec::new("lwdisplay", "Show/Hide Lineweight", run_lwdisplay).params("{on?: bool}").enabled(has_doc).transparent(),
         CommandSpec::new("isodraft", "Isometric Drafting", iso::run_isodraft)
             .params("{on?: bool, plane?: \"left\"|\"top\"|\"right\"|\"orthographic\"} (neither: toggle)")
             .enabled(always)
@@ -99,10 +104,15 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("setvar", "Set Variable", run_setvar)
             .menu(&["Tools", "Inquiry", "Set Variable"])
             .alias(&["set"])
-            .params("{name, value}")
+            .params("{name, value} → {name, value, warnings?: a value that is kept but has no effect}")
             .transparent()
             .interactive(|_| Ok(Box::new(SetvarM::default()))),
-        CommandSpec::new("getvar", "Get Variable", run_getvar).params("{name}").enabled(always).noundo(),
+        CommandSpec::new("getvar", "Get Variable", run_getvar)
+            .params("{name}")
+            .enabled(always)
+            .noundo()
+            .transparent()
+            .interactive(|_| Ok(Box::new(GetvarM))),
         CommandSpec::new("sysvars", "List System Variables", |s, _| Ok(crate::sysvars::list(s))).enabled(always).noundo(),
     ]
 }
@@ -170,9 +180,25 @@ fn run_dsettings(s: &mut Session, p: &Value) -> Result<Value> {
 fn run_setvar(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("setvar", "`name` is required"))?;
     let v = p.get("value").ok_or_else(|| bad("setvar", "`value` is required"))?;
+    set_and_redraw(s, name, v)?;
+    let mut result = json!({ "name": name.to_ascii_uppercase(), "value": crate::sysvars::get(s, name) });
+    if let Some(warning) = crate::sysvars::warning(name) {
+        result["warnings"] = json!([warning]);
+    }
+    Ok(result)
+}
+
+/// SETVAR's change, from JSON or the command line: set the variable and redraw the drawing.
+/// FONTALT and FONTFALLBACK are process-wide font settings: set to the value they have, they
+/// change nothing, so the drawing is not redrawn for them.
+fn set_and_redraw(s: &mut Session, name: &str, v: &Value) -> Result<()> {
+    let font = matches!(name.trim().to_ascii_uppercase().as_str(), "FONTALT" | "FONTFALLBACK");
+    let was = font.then(|| crate::sysvars::get(s, name));
     crate::sysvars::set(s, name, v)?;
-    s.touch();
-    Ok(json!({ "name": name.to_ascii_uppercase(), "value": crate::sysvars::get(s, name) }))
+    if was.is_none_or(|was| was != crate::sysvars::get(s, name)) {
+        s.touch();
+    }
+    Ok(())
 }
 
 /// A system variable value as the command line shows it.
@@ -201,6 +227,8 @@ impl Interactive for SetvarM {
             None => Prompt::new("Enter variable name", accept).kw(&["?"]),
             Some(n) => {
                 let p = Prompt::new(format!("Enter new value for {n}"), accept);
+                // Only a layer's name: a quote is a value of its own elsewhere (`"` for inches in DIMPOST).
+                let p = if n == "CLAYER" { p.quoted_names() } else { p };
                 match crate::sysvars::get(s, n) {
                     Some(v) => p.default(show_value(&v)),
                     None => p,
@@ -236,9 +264,17 @@ impl Interactive for SetvarM {
                     }
                 }
             }
-            (Some(n), Input::Text(t)) => match crate::sysvars::set(s, &n, &Value::String(t)) {
+            // Quotes that hold no name (`""`) arrive as typed. The variable would take them as the
+            // current layer's name.
+            (Some(n), Input::Text(t)) if n == "CLAYER" && t.contains('"') => {
+                s.echo("A layer name cannot contain a quotation mark.");
+                Ok(Step::Continue)
+            }
+            (Some(n), Input::Text(t)) => match set_and_redraw(s, &n, &crate::sysvars::typed_value(&n, t)) {
                 Ok(()) => {
-                    s.touch();
+                    if let Some(warning) = crate::sysvars::warning(&n) {
+                        s.echo(warning);
+                    }
                     Ok(Step::Done)
                 }
                 Err(e) => {
@@ -248,6 +284,31 @@ impl Interactive for SetvarM {
             },
             _ => Ok(Step::Continue),
         }
+    }
+}
+
+/// GETVAR at the command line: "Enter variable name", then the value is echoed, so a drawing's
+/// settings (`GETVAR DIMSCALE`) can be read without changing them (#3273). Run without a name it
+/// said only that `name` was required.
+struct GetvarM;
+
+impl Interactive for GetvarM {
+    fn name(&self) -> &'static str {
+        "GETVAR"
+    }
+    fn prompt(&self, _s: &Session) -> Prompt {
+        // Space ends the name, as for SETVAR.
+        Prompt::new("Enter variable name", Accept { number: true, ..Accept::TEXT })
+    }
+    fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        if let Input::Text(t) = i {
+            let n = t.trim().to_ascii_uppercase();
+            match crate::sysvars::get(s, &n) {
+                Some(v) => s.echo(format!("{n} = {}", show_value(&v))),
+                None => s.echo(format!("Unknown variable {n}. Type SETVAR ? to list variables.")),
+            }
+        }
+        Ok(Step::Done)
     }
 }
 

@@ -8,11 +8,15 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+pub mod args;
 mod backend;
+pub mod control_token;
+pub mod live;
 mod server;
 mod tools;
 
 pub use backend::{Backend, Headless, Remote};
+pub use live::{Live, LiveConfig};
 pub use server::{PROTOCOL_VERSION, Server};
 
 #[cfg(test)]

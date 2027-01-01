@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use super::super::find_command;
 use super::super::qselect::wildcard;
+use super::template::Source;
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 const OPTIONS: &[&str] = &["Copy", "Delete", "New", "Template", "Rename", "SAveas", "Set", "?"];
@@ -25,6 +26,10 @@ enum Stage {
     RenameFrom,
     RenameTo(String),
     Set,
+    SaveasLayout,
+    SaveasFile(String),
+    TemplateFile,
+    TemplateLayouts(Source),
     List,
 }
 
@@ -34,11 +39,11 @@ pub struct LayoutM {
 }
 
 /// The layout the name prompts default to: the current one, else the first tab.
-fn current_layout(s: &Session) -> Option<String> {
+pub(super) fn current_layout(s: &Session) -> Option<String> {
     if let Space::Paper(n) = s.layout_space() {
         return Some(n);
     }
-    let d = s.doc().ok()?;
+    let d = s.try_doc()?;
     d.layouts.iter().min_by_key(|l| l.tab_order).map(|l| l.name.clone())
 }
 
@@ -63,19 +68,22 @@ fn need(name: Option<String>) -> Result<String> {
 }
 
 impl LayoutM {
-    fn option(&mut self, s: &mut Session, k: &str) -> Result<Step> {
+    /// LAYOUT.TEMPLATE: as LAYOUT once Template is chosen.
+    pub(super) fn from_template() -> Self {
+        LayoutM { stage: Stage::TemplateFile }
+    }
+
+    fn option(&mut self, k: &str) -> Result<Step> {
         self.stage = match k {
             "Copy" => Stage::CopyFrom,
             "Delete" => Stage::Delete,
             "New" => Stage::New,
             "Rename" => Stage::RenameFrom,
             "Set" => Stage::Set,
+            "SAveas" => Stage::SaveasLayout,
+            "Template" => Stage::TemplateFile,
             "?" => Stage::List,
-            other => {
-                // Template, SAveas: report and end, leaving the next input to the command line.
-                s.echo(format!("LAYOUT {other} is not available yet."));
-                return Ok(Step::Done);
-            }
+            _ => return Err(EngineError::Other("Invalid option keyword.".into())),
         };
         Ok(Step::Continue)
     }
@@ -113,7 +121,7 @@ impl Interactive for LayoutM {
             Stage::Option => Prompt::new("Enter layout option", KW).kw(OPTIONS).default("set"),
             Stage::CopyFrom => with_cur(Prompt::new("Enter name of layout to copy", Accept::TEXT)),
             Stage::CopyTo(from) => {
-                let next = s.doc().ok().and_then(|d| (2..=10_000).map(|i| format!("{from} ({i})")).find(|n| d.layout(n).is_none()));
+                let next = s.try_doc().and_then(|d| (2..=10_000).map(|i| format!("{from} ({i})")).find(|n| d.layout(n).is_none()));
                 let p = Prompt::new("Enter layout name for copy", Accept::TEXT);
                 match next {
                     Some(n) => p.default(n),
@@ -122,7 +130,7 @@ impl Interactive for LayoutM {
             }
             Stage::Delete => with_cur(Prompt::new("Enter name of layout to delete", Accept::TEXT)),
             Stage::New => {
-                let next = s.doc().map(super::next_layout_name).unwrap_or_else(|_| "Layout1".into());
+                let next = s.try_doc().map(super::next_layout_name).unwrap_or_else(|| "Layout1".into());
                 Prompt::new("Enter name of new layout", Accept::TEXT).default(next)
             }
             Stage::RenameFrom => with_cur(Prompt::new("Enter layout to rename", Accept::TEXT)),
@@ -131,6 +139,10 @@ impl Interactive for LayoutM {
                 let tab = s.layout_space().tab_name().to_string();
                 Prompt::new("Enter layout to make current", Accept::TEXT).default(tab)
             }
+            Stage::SaveasLayout => with_cur(Prompt::new("Enter layout to save to template", Accept::TEXT)),
+            Stage::SaveasFile(layout) => Prompt::new("Enter template file name", Accept::TEXT).default(super::saveas::default_path(s, layout)),
+            Stage::TemplateFile => Prompt::new("Enter template or drawing file name", Accept::TEXT),
+            Stage::TemplateLayouts(_) => Prompt::new("Enter layout name(s) to add or [?]", Accept::TEXT).default("*"),
             Stage::List => Prompt::new("Enter layout name(s) to list", Accept::TEXT).default("*"),
         }
     }
@@ -145,7 +157,7 @@ impl Interactive for LayoutM {
                     self.stage = Stage::Set;
                     Ok(Step::Continue)
                 }
-                Input::Keyword(k) => self.option(s, &k),
+                Input::Keyword(k) => self.option(&k),
                 _ => Err(EngineError::Other("Invalid option keyword.".into())),
             },
             Stage::CopyFrom => {
@@ -197,6 +209,37 @@ impl Interactive for LayoutM {
                 };
                 let set = find_command("layout.set").ok_or_else(|| EngineError::UnknownCommand("layout.set".into()))?;
                 (set.run)(s, &json!({ "name": n })).map_err(retry)?;
+                Ok(Step::Done)
+            }
+            Stage::SaveasLayout => {
+                let n = need(name.or_else(|| current_layout(s)))?;
+                let n = super::layout_name("layout.saveas", s.doc()?, &n).map_err(retry)?;
+                self.stage = Stage::SaveasFile(n);
+                Ok(Step::Continue)
+            }
+            Stage::SaveasFile(layout) => {
+                let path = name.unwrap_or_else(|| super::saveas::default_path(s, &layout));
+                let r = super::saveas::run_saveas(s, &json!({ "name": layout, "path": path })).map_err(retry)?;
+                let path = r.get("path").and_then(Value::as_str).unwrap_or_default();
+                s.echo(format!("Layout \"{layout}\" saved to template \"{path}\"."));
+                Ok(Step::Done)
+            }
+            Stage::TemplateFile => {
+                let path = name.ok_or_else(|| EngineError::Other("Requires a file name.".into()))?;
+                self.stage = Stage::TemplateLayouts(Source::open(&path).map_err(retry)?);
+                Ok(Step::Continue)
+            }
+            Stage::TemplateLayouts(source) => {
+                let name = name.unwrap_or_else(|| "*".into());
+                if name == "?" {
+                    for n in source.names() {
+                        s.echo(format!("Layout: {n}"));
+                    }
+                    return Ok(Step::Continue);
+                }
+                let names = source.matching(&name).map_err(retry)?;
+                let r = source.add(s, &names).map_err(retry)?;
+                super::template::report(s, &r);
                 Ok(Step::Done)
             }
             Stage::List => {

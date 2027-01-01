@@ -10,25 +10,39 @@ rust-version = "1.95"
 workspace = true
 
 [dependencies]
-craft-ui = { workspace = true }
+craft = { workspace = true, features = ["ui", "window", "keymap-egui", "image-codecs", "color-ui"] }
 cadcraft-geom = { workspace = true }
 cadcraft-color = { workspace = true }
 cadcraft-doc = { workspace = true }
 cadcraft-render = { workspace = true }
 cadcraft-engine = { workspace = true }
+cadcraft-io = { workspace = true }
 cadcraft-fonts = { workspace = true }
+craft-fonts-build = { workspace = true }
 egui = { workspace = true }
+egui_extras = { workspace = true }
 # GPU canvas paint callback (same egui-wgpu/wgpu eframe uses with its "wgpu" feature).
 egui-wgpu = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
+chrono = { workspace = true }
 image = { workspace = true }
+web-time = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The picture on the system clipboard when it also holds text (cells copied in a spreadsheet).
+arboard = { workspace = true, features = ["image-data"] }
+craft = { workspace = true, features = ["update", "automation-agents", "control-agents"] }
 
 [dev-dependencies]
+# `Updater::ready_for_tests`.
+craft-update = { workspace = true, features = ["screen-testing"] }
+# The workspace `egui` dependency enables `default_fonts` and `monochrome_emoji_fonts` in
+# production too; the tests exercise the same installed chain as the app.
 egui_kittest = { workspace = true, features = ["wgpu", "snapshot"] }
-# Validates the canvas WGSL and its GLSL ES 3.0 (WebGL2) translation in tests (same naga wgpu uses).
-naga = { version = "30", features = ["wgsl-in", "glsl-out"] }
+# Validates the canvas WGSL and its GLSL ES 3.0 (WebGL2) and Metal translations in tests (same naga wgpu uses).
+naga = { version = "30", features = ["wgsl-in", "glsl-out", "msl-out"] }
 
 [build-dependencies]
 serde_json = { workspace = true }

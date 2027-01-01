@@ -1,0 +1,51 @@
+version: 2
+updates:
+  # Maintain Rust / Cargo dependencies
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "daily"
+      time: "06:00"
+      timezone: "America/New_York"
+    # Consolidate updates into a single PR rather than one PR per crate
+    groups:
+      cargo-dependencies:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: "chore(deps)"
+    # craft-ui is still on egui 0.36, and two eguis in the graph don't build (#1990). Remove this
+    # once craft-ui moves to egui 0.37 (storytold/craft-libs#199).
+    ignore:
+      - dependency-name: "egui"
+        versions: [">=0.37"]
+      - dependency-name: "eframe"
+        versions: [">=0.37"]
+      - dependency-name: "egui-wgpu"
+        versions: [">=0.37"]
+      - dependency-name: "egui_kittest"
+        versions: [">=0.37"]
+      # ui-egui validates its shaders with the same naga as the wgpu that egui-wgpu uses (30). Remove
+      # once egui-wgpu moves to wgpu 31.
+      - dependency-name: "naga"
+        versions: [">=31"]
+      # Pinned exactly in apps/cadcraft and bumped by hand after review: PR CI does not build macOS,
+      # the only target that compiles it.
+      - dependency-name: "fmv-macos-events"
+        versions: [">=0.2.0"]
+
+  # Maintain GitHub Actions workflows
+  # If a bump leaves .github/workflows/actions.lock behind, the "Lockfile is in sync" check fails
+  # on its PR until someone runs `gh actions-lock` on the branch and pushes the updated lockfile.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "daily"
+      time: "06:00"
+      timezone: "America/New_York"
+    groups:
+      actions:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: "ci(deps)"

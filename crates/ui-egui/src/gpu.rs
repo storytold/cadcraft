@@ -23,11 +23,15 @@ use cadcraft_render::{DisplayList, Kind};
 use egui_wgpu::wgpu;
 use egui_wgpu::wgpu::util::DeviceExt;
 
+use crate::switch::Switch;
+
 /// Line/triangle vertex: position (2 × f32, relative to the origin) + sRGB colour (4 × u8,
 /// premultiplied by its alpha: transparent objects blend with what is under them).
 const VERTEX_SIZE: usize = 12;
 /// Wide-line / point instance: a, b (2 × f32 each) + colour (4 × u8) + width in points (f32) +
-/// length along its polyline before `a`, in world units (f32; dashing).
+/// length along its polyline before `a`, in world units (f32; dashing). On a layout the width is
+/// in millimetres of its paper, negated ([`Weights::Paper`]), and the last field is the segment's
+/// place in its polyline ([`joint`]).
 const INSTANCE_SIZE: usize = 28;
 /// Vertices (or instances) per GPU buffer; divisible by 2 and 3 so no primitive straddles two.
 const CHUNK: usize = 4_194_300;
@@ -39,25 +43,22 @@ const POINT_SIZE: f32 = 1.5;
 /// The canvas hides the OS pointer and draws its own crosshair, so every frame the swapchain holds
 /// back is visible as cursor lag. With FIFO (vsync) wgpu asks for one queued frame, but Vulkan
 /// clamps that to the driver's minimum swapchain size, which is three images on X11 (two frames
-/// queued behind the one on screen; Windows DX12 honours one). `low_latency` (the
-/// app passes it on Linux/BSD) prefers a mode that never queues: `AutoNoVsync` picks Immediate,
+/// queued behind the one on screen; Windows DX12 honours one, but the next frame still waits for
+/// the vblank, about 15 ms of input age at 60 Hz). `low_latency` (the app passes it on Windows and
+/// Linux/BSD) prefers a mode that never queues: `AutoNoVsync` picks Immediate,
 /// then Mailbox, then falls back to FIFO, so it is valid on every surface; under a compositor the
 /// compositor still syncs to the display. `vsync` is the `CADCRAFT_VSYNC` override: `1`/`on`
 /// forces FIFO (tear-free without a compositor), `0`/`off` forces the low-latency mode.
-pub fn surface_config(vsync: Option<&str>, low_latency: bool) -> egui_wgpu::SurfaceConfig {
-    let no_vsync = match vsync.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
-        Some("1" | "on" | "true" | "yes") => false,
-        Some("0" | "off" | "false" | "no") => true,
-        _ => low_latency,
-    };
+pub fn surface_config(vsync: Switch, low_latency: bool) -> egui_wgpu::SurfaceConfig {
+    let no_vsync = !vsync.or(!low_latency);
     egui_wgpu::SurfaceConfig {
         present_mode: if no_vsync { wgpu::PresentMode::AutoNoVsync } else { wgpu::PresentMode::AutoVsync },
         desired_maximum_frame_latency: Some(1),
     }
 }
 
-/// Frame-rate cap for presenting without vsync. Nothing else paces frames then (on X11; Wayland
-/// still throttles to the compositor), so a 1000 Hz mouse made the app render ~900 frames per
+/// Frame-rate cap for presenting without vsync. Nothing else paces frames then (on X11 and on
+/// Windows when the surface gets Immediate; Wayland still throttles to the compositor), so a 1000 Hz mouse made the app render ~900 frames per
 /// second and keep a CPU core busy. Waiting out the rest of a short minimum interval adds at most
 /// that interval of input age, far less than a vsync queue.
 #[cfg(not(target_arch = "wasm32"))]
@@ -166,13 +167,67 @@ fn push_instance(out: &mut Vec<u8>, a: [f32; 2], b: [f32; 2], c: [u8; 4], width:
     out.extend_from_slice(&start.to_le_bytes());
 }
 
-/// Lineweight in screen points for a primitive (as on the CPU path), or `None` for a hairline.
-pub fn wide_width(lw: f32, lwdisplay: bool) -> Option<f32> {
-    if !lwdisplay || lw <= 0.0 {
-        return None;
+/// How lineweights show on the canvas.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Weights {
+    /// Every line is a hairline (LWDISPLAY off).
+    #[default]
+    Off,
+    /// Model space: a screen width that follows the lineweight but not the zoom.
+    Screen,
+    /// A layout: the width the line has on the paper, at this many screen points per millimetre
+    /// of it, so it grows and shrinks with the sheet and looks as it plots.
+    Paper(f32),
+}
+
+impl Weights {
+    /// The width in screen points of a line `lw` millimetres wide, at `ppp` pixels per point. On a
+    /// layout it is whole pixels and never under one, as the shader draws it.
+    pub fn points(self, lw: f32, ppp: f32) -> f32 {
+        match self {
+            Weights::Paper(per_mm) => (lw * per_mm * ppp).round_ties_even().max(1.0) / ppp,
+            _ => self.stored(lw).unwrap_or(1.0),
+        }
     }
-    let w = (lw * 3.78).clamp(1.0, 12.0);
-    (w > 1.0).then_some(w)
+
+    /// The width vertex data stores for a line `lw` millimetres wide, or `None` for a hairline:
+    /// screen points, or on a layout the millimetres themselves, negated. The shader scales those
+    /// to the view, so zooming uploads nothing. A layout's hairlines are lines of almost no width,
+    /// which the shader draws one pixel wide: with the others in one array, each covers those behind it.
+    fn stored(self, lw: f32) -> Option<f32> {
+        match self {
+            Weights::Screen if lw > 0.0 => Some((lw * 3.78).min(12.0)).filter(|w| *w > 1.0),
+            Weights::Paper(_) => Some(-lw.max(1e-9)),
+            _ => None,
+        }
+    }
+
+    /// Screen points per millimetre of paper ([`CanvasCallback::points_per_mm`]); 0 off a layout.
+    pub(crate) fn points_per_mm(self) -> f32 {
+        if let Weights::Paper(per_mm) = self { per_mm } else { 0.0 }
+    }
+
+    /// What vertex data made with these weights is reused by: the zoom is not part of it.
+    pub(crate) fn mesh_key(self) -> u8 {
+        match self {
+            Weights::Off => 0,
+            Weights::Screen => 1,
+            Weights::Paper(_) => 2,
+        }
+    }
+}
+
+/// Where segment `i` of a polyline meets others: 0 at neither end, 1 at its start (the segment
+/// before it covers that end), 2 also at its end (the last one of a closed polyline). The shader
+/// leaves those ends of a transparent line to the other segment: drawn twice, they would show as
+/// darker spots.
+fn joint(pts: &[Vec2], i: usize) -> f32 {
+    let closes = i + 2 == pts.len() && pts.first() == pts.last();
+    match (i, closes) {
+        (0, _) => 0.0,
+        (_, false) => 1.0,
+        (_, true) => 2.0,
+    }
 }
 
 /// `c` with alpha `a`, premultiplied (as the pipelines blend).
@@ -181,24 +236,54 @@ fn premultiplied(c: Rgb, a: u8) -> [u8; 4] {
     [k(c.0), k(c.1), k(c.2), a]
 }
 
+/// How many primitives [`build_mesh_until`] counts or converts between two looks at whether to stop.
+const PRIMS_PER_ASK: usize = 64;
+
 /// Convert a display list into vertex data relative to `origin`, colours resolved against `bg`.
-pub fn build_mesh(list: &DisplayList, origin: Vec2, bg: Rgb, lwdisplay: bool) -> MeshData {
+///
+/// Each array is counted first and allocated once at its final size. Grown by doubling, the quads
+/// (wide-line segments and point markers) of a list near its budget passed 1 GiB, and their next
+/// size was more than one allocation can take on a 32-bit target (the web build), which panics
+/// with "capacity overflow" (#1603). For a list within the display budget (`MAX_DISPLAY_POINTS`,
+/// 64M points) no array here passes 1.8 GB.
+///
+/// `cancelled` is asked before each [`PRIMS_PER_ASK`] primitives, both while they are counted and
+/// while they are converted; once it answers true the part made so far is thrown away and the
+/// result is `None`. A list of no primitives is never asked.
+pub fn build_mesh_until(list: &DisplayList, origin: Vec2, bg: Rgb, weights: Weights, mut cancelled: impl FnMut() -> bool) -> Option<MeshData> {
+    let (mut lines, mut quads) = (0usize, 0usize);
+    for (i, prim) in list.prims.iter().enumerate() {
+        if i.is_multiple_of(PRIMS_PER_ASK) && cancelled() {
+            return None;
+        }
+        let n = list.points(prim).len();
+        match prim.kind {
+            Kind::Polyline if weights.stored(prim.lw).is_some() => quads = quads.saturating_add(n.saturating_sub(1)),
+            Kind::Polyline => lines = lines.saturating_add(n.saturating_sub(1).saturating_mul(2)),
+            Kind::Point => quads = quads.saturating_add(n.min(1)),
+            _ => {}
+        }
+    }
     let mut m = MeshData {
-        lines: Vec::with_capacity(list.segment_count().saturating_mul(2 * VERTEX_SIZE)),
+        lines: Vec::with_capacity(lines.saturating_mul(VERTEX_SIZE)),
         tris: Vec::with_capacity(list.tris.len().saturating_mul(VERTEX_SIZE)),
-        quads: Vec::new(),
+        quads: Vec::with_capacity(quads.saturating_mul(INSTANCE_SIZE)),
         breaks: Vec::new(),
         uploaded: None,
     };
-    for prim in &list.prims {
+    for (i, prim) in list.prims.iter().enumerate() {
+        if i.is_multiple_of(PRIMS_PER_ASK) && cancelled() {
+            return None;
+        }
         let col = premultiplied(prim.display_rgb(bg), prim.alpha());
         let pts = list.points(prim);
         match prim.kind {
-            Kind::Polyline => match wide_width(prim.lw, lwdisplay) {
+            Kind::Polyline => match weights.stored(prim.lw) {
                 Some(w) => {
-                    for s in pts.windows(2) {
+                    for (i, s) in pts.windows(2).enumerate() {
                         if let [a, b] = s {
-                            push_instance(&mut m.quads, rel(*a, origin), rel(*b, origin), col, w, 0.0);
+                            let start = if w < 0.0 { joint(pts, i) } else { 0.0 };
+                            push_instance(&mut m.quads, rel(*a, origin), rel(*b, origin), col, w, start);
                         }
                     }
                 }
@@ -220,9 +305,12 @@ pub fn build_mesh(list: &DisplayList, origin: Vec2, bg: Rgb, lwdisplay: bool) ->
             }
             Kind::Mask => {
                 m.breaks.push([m.tri_vertices(), m.line_vertices(), m.quad_instances()]);
+                // The background colour with the wipeout's own transparency: 0 % hides what is
+                // under it, 50 % fades it to half, as AutoCAD draws a transparent wipeout.
+                let mask = premultiplied(bg, prim.alpha());
                 for t in pts.as_chunks::<3>().0 {
                     for q in t {
-                        push_vertex(&mut m.tris, rel(*q, origin), [bg.0, bg.1, bg.2, 255]);
+                        push_vertex(&mut m.tris, rel(*q, origin), mask);
                     }
                 }
             }
@@ -234,18 +322,54 @@ pub fn build_mesh(list: &DisplayList, origin: Vec2, bg: Rgb, lwdisplay: bool) ->
             }
             // Drawn on the CPU each frame (clipped to the view).
             Kind::Infinite { .. } => {}
+            // Drawn by the canvas as a textured mesh.
+            Kind::Image { .. } => {}
         }
     }
-    m
+    Some(m)
+}
+
+/// [`build_mesh_until`] for a caller with nothing to cancel.
+pub fn build_mesh(list: &DisplayList, origin: Vec2, bg: Rgb, weights: Weights) -> MeshData {
+    build_mesh_until(list, origin, bg, weights, || false).unwrap_or_default()
 }
 
 /// Vertex data drawing primitives `prims` of `list` in `color` (the selection highlight), as on
 /// the CPU path: lines `width` points wide, and fills filled, or with `dashed` (SELECTIONEFFECT 0;
 /// the callback's `dash` dashes the lines) outlined. A wipeout is always outlined, since filling it
 /// would hide the drawing; infinite lines are left to the CPU (they are clipped per frame).
+///
+/// Each array is counted first and allocated once at its final size, as in [`build_mesh`]: grown
+/// by doubling, the quads of a selection of more than about 38 million segments passed 1 GiB, and
+/// their next size was more than one allocation can take on the web build (#1603). Fill outlines
+/// are worked out once, while counting, and kept until they are drawn.
 pub fn build_highlight_mesh(list: &DisplayList, prims: &[usize], origin: Vec2, color: [u8; 4], width: f32, dashed: bool) -> MeshData {
-    let mut m = MeshData::default();
-    for prim in prims.iter().filter_map(|&i| list.prims.get(i)) {
+    let selected = || prims.iter().filter_map(|&i| list.prims.get(i));
+    // As many as the loop below draws, kind by kind.
+    let (mut tris, mut quads) = (0usize, 0usize);
+    let mut outlines = Vec::new();
+    for prim in selected() {
+        let n = list.points(prim).len();
+        match prim.kind {
+            Kind::Polyline => quads = quads.saturating_add(n.saturating_sub(1)),
+            Kind::Point => quads = quads.saturating_add(n.min(1)),
+            Kind::Tris if !dashed => tris = tris.saturating_add(n / 3 * 3),
+            Kind::Tris | Kind::Mask => {
+                let lines = list.fill_outlines(prim);
+                quads = lines.iter().fold(quads, |q, line| q.saturating_add(line.len().saturating_sub(1)));
+                outlines.push(lines);
+            }
+            Kind::Infinite { .. } => {}
+            Kind::Image { .. } => quads = quads.saturating_add(n),
+        }
+    }
+    let mut m = MeshData {
+        tris: Vec::with_capacity(tris.saturating_mul(VERTEX_SIZE)),
+        quads: Vec::with_capacity(quads.saturating_mul(INSTANCE_SIZE)),
+        ..MeshData::default()
+    };
+    let mut outlines = outlines.into_iter();
+    for prim in selected() {
         let pts = list.points(prim);
         match prim.kind {
             Kind::Polyline => {
@@ -272,7 +396,7 @@ pub fn build_highlight_mesh(list: &DisplayList, prims: &[usize], origin: Vec2, c
                 }
             }
             Kind::Tris | Kind::Mask => {
-                for line in list.fill_outlines(prim) {
+                for line in outlines.next().unwrap_or_default() {
                     let mut run = 0.0;
                     for s in line.windows(2) {
                         if let [a, b] = s {
@@ -283,14 +407,25 @@ pub fn build_highlight_mesh(list: &DisplayList, prims: &[usize], origin: Vec2, c
                 }
             }
             Kind::Infinite { .. } => {}
+            Kind::Image { .. } => {
+                let mut run = 0.0;
+                for (a, b) in pts.iter().zip(pts.iter().cycle().skip(1)) {
+                    push_instance(&mut m.quads, rel(*a, origin), rel(*b, origin), color, width, run as f32);
+                    run += a.dist(*b);
+                }
+            }
         }
     }
     m
 }
 
+/// Maximum drift of a cached vertex origin from `view_center` (in multiples of `view_height`)
+/// before re-centering to preserve `f32` GPU vertex precision.
+const MAX_ORIGIN_DRIFT_FACTOR: f64 = 512.0;
+
 /// The vertex origin for a display list seen at `view_center` / `view_height`: the list's centre
 /// normally; at deep zoom (the view much smaller than the drawing) a point near the view, snapped
-/// to a coarse grid so panning re-uploads only every few dozen screens.
+/// to a coarse power-of-two grid so consecutive zoom steps and panning re-upload rarely.
 pub fn choose_origin(bounds: &Bounds2, view_center: Vec2, view_height: f64) -> Vec2 {
     let size = bounds.width().max(bounds.height());
     if bounds.is_empty()
@@ -300,8 +435,34 @@ pub fn choose_origin(bounds: &Bounds2, view_center: Vec2, view_height: f64) -> V
     {
         return if bounds.is_empty() { Vec2::ZERO } else { bounds.center() };
     }
-    let step = view_height * 64.0;
-    Vec2::new((view_center.x / step).round() * step, (view_center.y / step).round() * step)
+    let raw = view_height * 64.0;
+    if !raw.is_finite() || raw <= 0.0 {
+        return bounds.center();
+    }
+    let exp = raw.log2().floor().clamp(-1000.0, 1000.0) as i32;
+    let step = 2.0_f64.powi(exp);
+    if !step.is_finite() || step <= 0.0 {
+        return bounds.center();
+    }
+    let o = Vec2::new((view_center.x / step).round() * step, (view_center.y / step).round() * step);
+    if o.is_finite() { o } else { bounds.center() }
+}
+
+/// Whether an already uploaded mesh's `origin` is still close enough to `view_center` for `f32`
+/// vertex precision at `view_height`, avoiding needless GPU mesh rebuilds while zooming or panning.
+pub fn origin_usable(origin: Vec2, bounds: &Bounds2, view_center: Vec2, view_height: f64) -> bool {
+    if !origin.is_finite() {
+        return false;
+    }
+    if bounds.is_empty() || !view_center.is_finite() || view_height.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+        return true;
+    }
+    let size = bounds.width().max(bounds.height());
+    if view_height * 2000.0 >= size && origin == bounds.center() {
+        return true;
+    }
+    let d = (view_center.x - origin.x).abs().max((view_center.y - origin.y).abs());
+    d.is_finite() && d <= view_height * MAX_ORIGIN_DRIFT_FACTOR
 }
 
 /// Pending upload shared between the canvas (producer) and the paint callback (consumer).
@@ -318,14 +479,17 @@ pub struct CanvasCallback {
     pub scale: f32,
     /// Canvas rect centre in points.
     pub center: [f32; 2],
-    /// Which buffers to draw: [`LAYER_DRAWING`], [`LAYER_DRAG`], [`LAYER_HIGHLIGHT`] or
-    /// [`LAYER_VIEWPORT`].
+    /// Which buffers to draw: [`LAYER_DRAWING`], [`LAYER_DRAG`], [`LAYER_HIGHLIGHT`],
+    /// [`LAYER_VIEWPORT`], [`LAYER_MASK`] or [`LAYER_HOVER`].
     pub layer: usize,
     /// Affine transform applied to the origin-relative positions before `offset`: the linear
     /// part (a, b, c, d as in `Mat3`) and the translation. [`IDENTITY_XFORM`] for the drawing.
     pub xform: [f32; 6],
     /// Dash period in points for wide lines (0 = solid): the selection highlight.
     pub dash: f32,
+    /// Screen points per millimetre of a layout's paper, for lines whose width is stored in
+    /// millimetres ([`Weights::Paper`]).
+    pub points_per_mm: f32,
     /// How the draw uses the stencil buffer.
     pub stencil: Stencil,
 }
@@ -352,6 +516,8 @@ pub const LAYER_HIGHLIGHT: usize = 2;
 pub const LAYER_VIEWPORT: usize = 3;
 /// The outline of the active viewport when it is clipped (stencil only, see [`Stencil`]).
 pub const LAYER_MASK: usize = 4;
+/// The model-space hover highlight, rebuilt only when the hovered object or the drawing changes.
+pub const LAYER_HOVER: usize = 5;
 
 /// Opacity of filled areas in the selection and hover highlight: see-through, so the lines and
 /// text on (and under) a highlighted hatch stay visible, as the reference app's dot pattern does.
@@ -375,6 +541,7 @@ struct Layer {
     uniform: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     key: Option<u64>,
+    uploads: u64,
     lines: Vec<Batch>,
     tris: Vec<Batch>,
     quads: Vec<Batch>,
@@ -405,7 +572,7 @@ const SHADER: &str = r#"
 struct View {
     a: vec4<f32>, // offset x, offset y (world), scale (device px per unit), 1 = linear output
     b: vec4<f32>, // canvas centre x, y (device px), screen w, h (device px)
-    c: vec4<f32>, // pixels per point, dash period in points (0 = solid)
+    c: vec4<f32>, // pixels per point, dash period in points (0 = solid), points per mm of paper
     d: vec4<f32>, // transform linear part: a, b, c, d (x' = a x + c y, y' = b x + d y)
     e: vec4<f32>, // transform translation x, y (world, origin-relative)
 };
@@ -416,6 +583,11 @@ struct VOut {
     @location(0) color: vec4<f32>,
     // Device pixels along a wide line from its start (dashing).
     @location(1) along: f32,
+    // A line as wide as on paper, for its round ends, in device pixels: the place along it from
+    // its start and across it, its length and its half width (0 = square ends).
+    @location(2) cap: vec4<f32>,
+    // The ends of a transparent line that another segment draws: 0 none, 1 its start, 2 both.
+    @location(3) joint: f32,
 };
 
 fn to_px(p: vec2<f32>) -> vec2<f32> {
@@ -445,6 +617,8 @@ fn vs_line(@location(0) pos: vec2<f32>, @location(1) color: vec4<f32>) -> VOut {
     o.pos = px_to_clip(to_px(pos));
     o.color = out_color(color);
     o.along = 0.0;
+    o.cap = vec4<f32>(0.0);
+    o.joint = 0.0;
     return o;
 }
 
@@ -466,15 +640,28 @@ fn vs_quad(
         dir = d / len;
     }
     let n = vec2<f32>(-dir.y, dir.x);
-    // Width arrives in points.
-    let hw = 0.5 * width * view.c.x;
+    // Width arrives in points, or negated in millimetres of paper: then in whole pixels, so equal
+    // lines look equal wherever they fall, and never under one.
+    let paper = width < 0.0;
+    let hw = 0.5 * select(width * view.c.x, max(round(-width * view.c.z * view.c.x), 1.0), paper);
+    // Too narrow for its ends to show: square ones keep a dot from falling between pixels.
+    let capped = paper && hw > 1.0;
+    let joint = select(0.0, start, paper && color.a < 1.0);
     let t = select(0.0, 1.0, vi == 1u || vi == 4u || vi == 5u);
     let s = select(-1.0, 1.0, vi == 2u || vi == 3u || vi == 5u);
-    let along = mix(pa - dir * hw, pb + dir * hw, t);
+    // A square end left to the segment before it starts where that one stops.
+    let first = select(-hw, hw, joint > 0.0 && !capped);
+    let along = mix(pa + dir * first, pb + dir * hw, t);
     var o: VOut;
     o.pos = px_to_clip(along + n * hw * s);
     o.color = out_color(color);
     o.along = start * view.a.z + mix(-hw, len + hw, t);
+    // A point (PDMODE 0) is a quad with a == b: a negative `along` would dash away half of it.
+    if (all(a == b)) {
+        o.along = start * view.a.z;
+    }
+    o.cap = vec4<f32>(mix(-hw, len + hw, t), hw * s, len, select(0.0, hw, capped));
+    o.joint = joint;
     return o;
 }
 
@@ -483,6 +670,15 @@ fn fs_main(v: VOut) -> @location(0) vec4<f32> {
     if (view.c.y > 0.0) {
         // 6 on, 4 off (as the CPU selection highlight's dashes).
         if (fract(v.along / (view.c.y * view.c.x)) > 0.6) {
+            discard;
+        }
+    }
+    if (v.cap.w > 0.0) {
+        // Round ends and joins, as the plot draws them.
+        let past = vec2<f32>(v.cap.x - clamp(v.cap.x, 0.0, v.cap.z), v.cap.y);
+        let reach = v.cap.w * v.cap.w;
+        let end = vec2<f32>(v.cap.x - v.cap.z, v.cap.y);
+        if (dot(past, past) > reach || (v.joint > 0.5 && dot(v.cap.xy, v.cap.xy) <= reach) || (v.joint > 1.5 && dot(end, end) <= reach)) {
             discard;
         }
     }
@@ -528,7 +724,7 @@ impl Resources {
                 layout: &bgl,
                 entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }],
             });
-            Layer { uniform, bind_group, key: None, lines: Vec::new(), tris: Vec::new(), quads: Vec::new(), breaks: Vec::new() }
+            Layer { uniform, bind_group, key: None, uploads: 0, lines: Vec::new(), tris: Vec::new(), quads: Vec::new(), breaks: Vec::new() }
         };
         // A render pass with a stencil buffer needs every pipeline to name its format; only the
         // clipped-viewport pipelines read or write it.
@@ -593,7 +789,7 @@ impl Resources {
                 quad: pipeline("cad_clip_quads", "vs_quad", TriangleList, instance_layout(), Stencil::Inside),
             }),
             linear_out: target.format.is_srgb(),
-            layers: (0..=LAYER_MASK).map(|_| layer()).collect(),
+            layers: (0..=LAYER_HOVER).map(|_| layer()).collect(),
         }
     }
 }
@@ -690,6 +886,29 @@ pub fn install(rs: &egui_wgpu::RenderState, faults: &Arc<GpuFaults>, stencil: Op
     target
 }
 
+/// Free the vertex data of every layer; what is drawn next is uploaded again.
+pub(crate) fn free_meshes(renderer: &mut egui_wgpu::Renderer) {
+    let Some(res) = renderer.callback_resources.get_mut::<Resources>() else { return };
+    for l in &mut res.layers {
+        l.key = None;
+        (l.lines, l.tris, l.quads, l.breaks) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    }
+}
+
+/// Bytes of vertex data the layers hold.
+#[doc(hidden)]
+pub fn mesh_bytes(rs: &egui_wgpu::RenderState) -> u64 {
+    let renderer = rs.renderer.read();
+    let Some(res) = renderer.callback_resources.get::<Resources>() else { return 0 };
+    res.layers.iter().flat_map(|l| l.lines.iter().chain(&l.tris).chain(&l.quads)).map(|b| b.buffer.size()).sum()
+}
+
+/// Number of GPU mesh uploads completed on `layer` since [`install`].
+#[doc(hidden)]
+pub fn layer_uploads(rs: &egui_wgpu::RenderState, layer: usize) -> u64 {
+    rs.renderer.read().callback_resources.get::<Resources>().and_then(|r| r.layers.get(layer)).map_or(0, |l| l.uploads)
+}
+
 impl egui_wgpu::CallbackTrait for CanvasCallback {
     fn prepare(
         &self,
@@ -713,13 +932,14 @@ impl egui_wgpu::CallbackTrait for CanvasCallback {
                 }
                 res.breaks = m.breaks;
                 res.key = Some(self.key);
+                res.uploads = res.uploads.saturating_add(1);
             }
         }
         let ppp = screen.pixels_per_point;
         let [w, h] = screen.size_in_pixels;
         let a = [self.offset[0], self.offset[1], self.scale * ppp, if linear_out { 1.0 } else { 0.0 }];
         let b = [self.center[0] * ppp, self.center[1] * ppp, w.max(1) as f32, h.max(1) as f32];
-        let c = [ppp, self.dash, 0.0, 0.0];
+        let c = [ppp, self.dash, self.points_per_mm, 0.0];
         let [ma, mb, mc, md, tx, ty] = self.xform;
         let d = [ma, mb, mc, md];
         let e = [tx, ty, 0.0, 0.0];
@@ -801,17 +1021,11 @@ mod tests {
     #[test]
     fn surface_config_prefers_low_latency_where_asked_and_honours_override() {
         use wgpu::PresentMode::{AutoNoVsync, AutoVsync};
-        assert_eq!(surface_config(None, true).present_mode, AutoNoVsync);
-        assert_eq!(surface_config(None, false).present_mode, AutoVsync);
-        for on in ["1", "on", " TRUE ", "yes"] {
-            assert_eq!(surface_config(Some(on), true).present_mode, AutoVsync, "{on}");
-        }
-        for off in ["0", "Off", "false", "no"] {
-            assert_eq!(surface_config(Some(off), false).present_mode, AutoNoVsync, "{off}");
-        }
-        assert_eq!(surface_config(Some("maybe"), true).present_mode, AutoNoVsync);
-        assert_eq!(surface_config(Some(""), false).present_mode, AutoVsync);
-        assert_eq!(surface_config(None, true).desired_maximum_frame_latency, Some(1));
+        assert_eq!(surface_config(Switch::Default, true).present_mode, AutoNoVsync);
+        assert_eq!(surface_config(Switch::Default, false).present_mode, AutoVsync);
+        assert_eq!(surface_config(Switch::On, true).present_mode, AutoVsync);
+        assert_eq!(surface_config(Switch::Off, false).present_mode, AutoNoVsync);
+        assert_eq!(surface_config(Switch::Default, true).desired_maximum_frame_latency, Some(1));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -883,10 +1097,21 @@ mod tests {
     }
 
     #[test]
+    fn rebuilding_dashed_fill_highlights_keeps_the_same_gpu_dash_positions() {
+        let l = list();
+        let expected = build_highlight_mesh(&l, &[1], Vec2::ZERO, [1, 2, 3, 255], 1.5, true);
+        assert_eq!(expected.quad_instances(), 3);
+        for _ in 0..64 {
+            let rebuilt = build_highlight_mesh(&l, &[1], Vec2::ZERO, [1, 2, 3, 255], 1.5, true);
+            assert_eq!(rebuilt.quads, expected.quads, "the same filled triangle must keep its segment positions, directions and dash offsets");
+        }
+    }
+
+    #[test]
     fn mesh_counts_and_precision() {
         let l = list();
         let origin = Vec2::new(1e6, 1e6);
-        let m = build_mesh(&l, origin, Rgb(255, 255, 255), false);
+        let m = build_mesh(&l, origin, Rgb(255, 255, 255), Weights::Off);
         assert_eq!(m.line_vertices(), 4, "two segments");
         assert_eq!(m.tri_vertices(), 3);
         assert_eq!(m.quad_instances(), 1, "the point marker");
@@ -905,14 +1130,20 @@ mod tests {
             p.transparency = 50;
         }
         // Colour 7 on a black background is white: half of it, premultiplied.
-        let m = build_mesh(&l, Vec2::ZERO, Rgb(0, 0, 0), false);
+        let m = build_mesh(&l, Vec2::ZERO, Rgb(0, 0, 0), Weights::Off);
         assert_eq!(&m.lines[8..12], &[128, 128, 128, 128]);
         assert_eq!(&m.tris[8..12], &[128, 128, 128, 128]);
-        // A wipeout's mask stays opaque.
+        // A transparent wipeout's mask is the background colour with the wipeout's transparency
+        // (it fades what is under it); an opaque one hides it.
         if let Some(p) = l.prims.get_mut(1) {
             p.kind = Kind::Mask;
         }
-        let m = build_mesh(&l, Vec2::ZERO, Rgb(10, 20, 30), false);
+        let m = build_mesh(&l, Vec2::ZERO, Rgb(10, 20, 30), Weights::Off);
+        assert_eq!(&m.tris[8..12], &[5, 10, 15, 128]);
+        if let Some(p) = l.prims.get_mut(1) {
+            p.transparency = 0;
+        }
+        let m = build_mesh(&l, Vec2::ZERO, Rgb(10, 20, 30), Weights::Off);
         assert_eq!(&m.tris[8..12], &[10, 20, 30, 255]);
         assert_eq!(premultiplied(Rgb(255, 0, 0), 255), [255, 0, 0, 255], "opaque colours are unchanged");
     }
@@ -923,11 +1154,69 @@ mod tests {
         if let Some(p) = l.prims.first_mut() {
             p.lw = 0.7;
         }
-        let m = build_mesh(&l, Vec2::ZERO, Rgb(0, 0, 0), true);
+        let m = build_mesh(&l, Vec2::ZERO, Rgb(0, 0, 0), Weights::Screen);
         assert_eq!(m.line_vertices(), 0);
         assert_eq!(m.quad_instances(), 3);
-        assert_eq!(wide_width(0.25, true), None, "thin lineweights stay hairlines");
-        assert_eq!(wide_width(0.7, false), None);
+        assert_eq!(Weights::Screen.stored(0.25), None, "thin lineweights stay hairlines");
+        assert_eq!(Weights::Off.stored(0.7), None);
+    }
+
+    #[test]
+    fn a_layouts_lineweights_follow_the_zoom_without_new_vertex_data() {
+        let mut l = list();
+        if let Some(p) = l.prims.first_mut() {
+            p.lw = 0.25;
+        }
+        let far = build_mesh(&l, Vec2::ZERO, Rgb(0, 0, 0), Weights::Paper(0.5));
+        let near = build_mesh(&l, Vec2::ZERO, Rgb(0, 0, 0), Weights::Paper(50.0));
+        assert_eq!(far.line_vertices(), 0, "a thin line can be wide once zoomed in");
+        assert_eq!(far.quads, near.quads);
+        // Without a GPU the width is worked out as in the shader: whole pixels, also between points.
+        assert_eq!(Weights::Paper(0.5).points(0.25, 2.0) * 2.0, 1.0, "one pixel when zoomed out");
+        assert_eq!(Weights::Paper(50.0).points(0.0, 2.0) * 2.0, 1.0, "and at any zoom with lineweight 0");
+        let pixels = Weights::Paper(10.0).points(0.33, 2.0) * 2.0;
+        assert!(pixels.fract() == 0.0 && (pixels - 6.6).abs() < 1.0, "{pixels}");
+        assert_eq!(Weights::Paper(10.0).points(0.25, 1.0), 2.0, "a half goes to the even number, as in WGSL");
+    }
+
+    #[test]
+    fn vertex_data_is_allocated_once_at_its_final_size() {
+        // Grown by doubling, the quads of a list near its budget needed more than a 32-bit target
+        // can allocate (#1603). A wide copy of the polyline and five more point markers: with
+        // lineweights shown the wide one becomes quads, otherwise lines.
+        let mut l = list();
+        let mut prims = l.prims.clone();
+        prims.extend(l.prims.iter().take(1).map(|p| DPrim { lw: 0.7, ..*p }));
+        prims.extend(l.prims.iter().filter(|p| p.kind == Kind::Point).cycle().take(5).copied());
+        l.prims = prims;
+        for weights in [Weights::Off, Weights::Screen, Weights::Paper(4.0)] {
+            let m = build_mesh(&l, Vec2::ZERO, Rgb(0, 0, 0), weights);
+            assert!(m.tri_vertices() > 0 && m.quad_instances() >= 6, "{weights:?}");
+            assert_eq!(m.line_vertices() == 0, matches!(weights, Weights::Paper(_)), "{weights:?}: a layout has quads alone");
+            assert_eq!([m.lines.capacity(), m.tris.capacity(), m.quads.capacity()], [m.lines.len(), m.tris.len(), m.quads.len()], "{weights:?}");
+        }
+    }
+
+    #[test]
+    fn highlight_vertex_data_is_allocated_once_at_its_final_size() {
+        // As in `build_mesh`: grown by doubling, the quads of a selection of about 38 million
+        // segments needed more than a 32-bit target can allocate (#1603). Every kind the highlight
+        // draws, a wipeout and an image frame among them, with the polyline selected twice.
+        let mut l = list();
+        let corners = u32::try_from(l.verts.len()).unwrap_or(u32::MAX);
+        l.verts.extend([Vec2::new(10.0, 10.0), Vec2::new(12.0, 10.0), Vec2::new(12.0, 11.0), Vec2::new(10.0, 11.0)]);
+        let more: Vec<DPrim> = (l.prims.iter().filter(|p| p.kind == Kind::Tris).map(|p| DPrim { kind: Kind::Mask, ..*p }))
+            .chain(l.prims.iter().take(1).map(|p| DPrim { kind: Kind::Image { index: 0 }, start: corners, len: 4, ..*p }))
+            .collect();
+        l.prims.extend(more);
+        let mut sel: Vec<usize> = (0..l.prims.len()).collect();
+        sel.push(0);
+        for dashed in [false, true] {
+            let m = build_highlight_mesh(&l, &sel, Vec2::ZERO, [1, 2, 3, 255], 1.5, dashed);
+            // Two polylines of two segments, the point, the wipeout's three edges and the frame's four.
+            assert!(m.quad_instances() >= 12 && (m.tri_vertices() > 0) != dashed, "{dashed}");
+            assert_eq!([m.tris.capacity(), m.quads.capacity()], [m.tris.len(), m.quads.len()], "{dashed}");
+        }
     }
 
     #[test]
@@ -948,6 +1237,89 @@ mod tests {
         }
     }
 
+    /// The patched wgpu-hal (vendor/wgpu-hal, #1631) compiles with the newest Metal language the
+    /// Mac's compiler accepts, which can be as old as macOS 11's (2.3, LSMinimumSystemVersion in
+    /// packaging/macos/Info.plist.in), so the canvas shader must still translate at that version.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn shader_translates_for_the_oldest_metal_the_app_supports() {
+        let module = naga::front::wgsl::parse_str(SHADER).unwrap();
+        let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty()).validate(&module).unwrap();
+        for (stage, entry) in
+            [(naga::ShaderStage::Vertex, "vs_line"), (naga::ShaderStage::Vertex, "vs_quad"), (naga::ShaderStage::Fragment, "fs_main")]
+        {
+            let options = naga::back::msl::Options { lang_version: (2, 3), ..Default::default() };
+            let pipeline = naga::back::msl::PipelineOptions { entry_point: Some((stage, entry.into())), ..Default::default() };
+            let (out, _) = naga::back::msl::write_string(&module, &info, &options, &pipeline).unwrap();
+            assert!(out.contains(entry), "{entry}");
+        }
+    }
+
+    /// A wgpu bump leaves the `[patch.crates-io]` copy of wgpu-hal unused (Cargo only warns) and
+    /// brings #1631 back: older Macs would ask the Metal compiler for a version it rejects again.
+    /// See vendor/wgpu-hal/CADCRAFT.md.
+    #[test]
+    fn wgpu_hal_is_the_patched_copy() {
+        let lock = include_str!("../../../Cargo.lock").replace("\r\n", "\n");
+        let hal: Vec<&str> = lock.split("[[package]]").filter(|p| p.contains("\nname = \"wgpu-hal\"\n")).collect();
+        assert!(!hal.is_empty() && hal.iter().all(|p| !p.contains("\nsource = ")), "wgpu-hal comes from a registry, not vendor/wgpu-hal");
+    }
+
+    /// `prims` polylines of `points` points each (all over the same vertices).
+    fn polylines(prims: usize, points: usize) -> DisplayList {
+        let mut l = list();
+        let start = u32::try_from(l.verts.len()).unwrap_or(u32::MAX);
+        l.verts.extend((0..points).map(|i| Vec2::new(i as f64, (i % 2) as f64)));
+        let template = l.prims.first().copied().map(|p| DPrim { start, len: u32::try_from(points).unwrap_or(u32::MAX), ..p });
+        l.prims = template.into_iter().cycle().take(prims).collect();
+        l
+    }
+
+    #[test]
+    fn mesh_builds_ask_whether_they_are_cancelled_as_they_go() {
+        // Three batches of primitives.
+        let n = 3 * PRIMS_PER_ASK;
+        let l = polylines(n, 3);
+        let mut asked = 0;
+        let Some(m) = build_mesh_until(&l, Vec2::ZERO, Rgb(0, 0, 0), Weights::Off, || {
+            asked += 1;
+            false
+        }) else {
+            panic!("never cancelled")
+        };
+        assert_eq!(m.line_vertices(), n * 2 * 2, "every polyline converted");
+        // Asked more often than there are batches (while filling the arrays too, not only while
+        // counting them), and at most once per batch in each.
+        assert!(asked > n / PRIMS_PER_ASK && asked <= 2 * (n / PRIMS_PER_ASK + 1), "asked {asked} times");
+    }
+
+    #[test]
+    fn a_cancelled_mesh_build_stops_at_its_next_check() {
+        let l = polylines(3 * PRIMS_PER_ASK, 3);
+        let mut checks = 0;
+        assert!(
+            build_mesh_until(&l, Vec2::ZERO, Rgb(0, 0, 0), Weights::Off, || {
+                checks += 1;
+                false
+            })
+            .is_some()
+        );
+        // Cancelled at any of its checks (while counting the arrays or while filling them):
+        // nothing is made, and it is not asked again.
+        for when in 1..=checks {
+            let mut asked = 0;
+            assert!(
+                build_mesh_until(&l, Vec2::ZERO, Rgb(0, 0, 0), Weights::Off, || {
+                    asked += 1;
+                    asked == when
+                })
+                .is_none(),
+                "cancelled at check {when}"
+            );
+            assert_eq!(asked, when);
+        }
+    }
+
     #[test]
     fn origin_follows_deep_zoom() {
         let b = Bounds2::new(Vec2::new(0.0, 0.0), Vec2::new(1e6, 1e6));
@@ -959,13 +1331,52 @@ mod tests {
     }
 
     #[test]
+    fn choose_origin_is_stable_across_small_zoom_steps() {
+        let b = Bounds2::new(Vec2::new(0.0, 0.0), Vec2::new(1e6, 1e6));
+        let center = Vec2::new(123_456.7, 654_321.2);
+        let base = choose_origin(&b, center, 1.0);
+        for h in [1.1, 1.25, 1.5, 1.9] {
+            assert_eq!(choose_origin(&b, center, h), base, "view_height {h} changed origin within 2x band");
+        }
+        // Panning far away or zooming across much larger/smaller scales still tracks the camera.
+        let panned = choose_origin(&b, Vec2::new(900_000.0, 900_000.0), 1.0);
+        assert_ne!(panned, base);
+        assert!((panned.x - 900_000.0).abs() <= 32.0);
+        let zoomed_out = choose_origin(&b, center, 64.0);
+        assert!((zoomed_out.x - center.x).abs() <= 2048.0);
+        let zoomed_in = choose_origin(&b, Vec2::new(123_456.789, 654_321.123), 1e-3);
+        assert!((zoomed_in.x - 123_456.789).abs() <= 0.1);
+        // Degenerate view heights and extreme scales fall back cleanly without panicking or NaN.
+        assert_eq!(choose_origin(&b, center, 0.0), b.center());
+        assert_eq!(choose_origin(&b, center, -1.0), b.center());
+        assert_eq!(choose_origin(&b, center, f64::NAN), b.center());
+        assert!(choose_origin(&b, center, 1e-300).is_finite());
+        assert_eq!(choose_origin(&b, center, 1e300), b.center());
+    }
+
+    #[test]
+    fn origin_usable_keeps_origin_within_precision_budget() {
+        let b = Bounds2::new(Vec2::new(0.0, 0.0), Vec2::new(1e6, 1e6));
+        let center = Vec2::new(123_456.7, 654_321.2);
+        let o = choose_origin(&b, center, 1.0);
+        // Small pans and zooming out or moderately in keep the uploaded origin valid.
+        assert!(origin_usable(o, &b, center + Vec2::new(100.0, -200.0), 1.0));
+        assert!(origin_usable(o, &b, center, 10.0));
+        assert!(origin_usable(o, &b, o + Vec2::new(256.0, -256.0), 0.5));
+        // Exceeding 512 * view_height or non-finite origins force a recenter.
+        assert!(!origin_usable(o, &b, o + Vec2::new(513.0, 0.0), 1.0));
+        assert!(!origin_usable(o, &b, o + Vec2::new(60.0, 0.0), 0.1));
+        assert!(!origin_usable(Vec2::new(f64::NAN, 0.0), &b, center, 1.0));
+    }
+
+    #[test]
     fn wipeout_masks_start_a_draw_order_group() {
         let mut l = list();
         if let Some(p) = l.prims.get_mut(1) {
             p.kind = Kind::Mask;
         }
         let bg = Rgb(10, 20, 30);
-        let m = build_mesh(&l, Vec2::ZERO, bg, false);
+        let m = build_mesh(&l, Vec2::ZERO, bg, Weights::Off);
         // The polyline's two segments come before the mask; the point marker after it.
         assert_eq!(m.breaks, vec![[0, 4, 0]]);
         assert_eq!(m.tri_vertices(), 3);

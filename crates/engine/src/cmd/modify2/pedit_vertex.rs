@@ -1,7 +1,10 @@
 //! PEDIT Edit vertex: Break and Straighten between two marked vertices, Tangent directions
 //! that Fit honours, and Regen.
 
-use super::*;
+use super::super::point_value;
+use super::{
+    EntityKind, Handle, Input, LwPolyline, PPhase, PeditM, PolyVertex, Result, Session, Value, Vec2, bad, curves, json, other, push_entity, set_kind,
+};
 
 fn ordered(pl: &LwPolyline, i: usize, j: usize) -> Result<(usize, usize)> {
     let n = pl.vertices.len();
@@ -57,6 +60,7 @@ pub(super) fn break_poly(s: &mut Session, h: Handle, pl: &LwPolyline, i: usize, 
     for p in it {
         out.push(push_entity(s, &space, e.common.clone(), EntityKind::LwPolyline(p))?);
     }
+    crate::assoc::follow_arcs(s.doc_mut()?, pl, &out);
     Ok(out)
 }
 
@@ -94,7 +98,12 @@ impl PeditM {
                 self.snapshot(s);
                 match break_poly(s, h, &pl, self.vertex, self.mark2) {
                     // Undoing the break erases the piece split off again.
-                    Ok(hs) => self.split_off.push((self.history.len(), hs.into_iter().skip(1).collect())),
+                    Ok(hs) => {
+                        let d = s.doc()?;
+                        let made = hs.iter().skip(1).filter_map(|h| d.entity(*h).cloned()).collect();
+                        self.split_off.push((self.history.len(), made));
+                        self.step_made(s);
+                    }
                     Err(e) => {
                         self.history.pop();
                         return Err(e);
@@ -150,14 +159,21 @@ impl PeditM {
         Value::Array(list)
     }
 
+    /// Whether the next step to undo is a Break with a piece that is no longer as it made it. The
+    /// command changes a piece only by a Join, whose own Undo puts it back first.
+    pub(super) fn split_changed(&self, s: &Session) -> Result<bool> {
+        let d = s.doc()?;
+        Ok(self.split_off.last().is_some_and(|(at, made)| *at == self.history.len() && made.iter().any(|e| d.entity(e.handle) != Some(e))))
+    }
+
     /// Undo of a Break also erases the pieces it split off.
     pub(super) fn undo_split(&mut self, s: &mut Session) -> Result<()> {
-        if let Some((at, hs)) = self.split_off.last()
+        if let Some((at, made)) = self.split_off.last()
             && *at == self.history.len()
         {
             let d = s.doc_mut()?;
-            for h in hs {
-                d.remove_entity(*h);
+            for e in made {
+                d.remove_entity(e.handle);
             }
             self.split_off.pop();
         }
