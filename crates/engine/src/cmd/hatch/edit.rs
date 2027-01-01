@@ -535,9 +535,11 @@ pub(super) fn run_hatchedit(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if hs.is_empty() {
         // The loop edit is refused as it would be on an unlocked hatch, on a copy.
-        for handle in checked {
-            if let Some(EntityKind::Hatch(h)) = s.doc()?.entity(*handle).map(|e| &e.kind) {
-                edit_loops(&mut h.clone(), &added, &removed)?;
+        if !added.is_empty() || !removed.is_empty() {
+            for handle in checked {
+                if let Some(EntityKind::Hatch(h)) = s.doc()?.entity(*handle).map(|e| &e.kind) {
+                    edit_loops(&mut h.clone(), &added, &removed)?;
+                }
             }
         }
         let mut r = json!({ "changed": 0, "handles": [], "messages": [] });

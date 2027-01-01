@@ -175,6 +175,7 @@ fn hatchedit_still_refuses_a_bad_loop_edit_on_locked_hatches() {
     lock(&mut s, h);
     let before = entity(&s, h);
     // Its only loop: no hatch is left without one, locked or not.
-    assert!(s.execute("hatchedit", &json!({"handles": [h.hex()], "removeLoops": [0]})).is_err());
+    let e = s.execute("hatchedit", &json!({"handles": [h.hex()], "removeLoops": [0]})).expect_err("no loop left");
+    assert!(e.to_string().contains("at least one boundary loop"), "{e}");
     assert_eq!(entity(&s, h), before);
 }
