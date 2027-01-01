@@ -3020,12 +3020,12 @@ fn window_plot_builds_only_what_reaches_the_window() {
 }
 
 #[test]
-fn window_cull_is_only_for_model_space_plots() {
+fn window_cull_is_only_for_model_space() {
     let mut d = sample();
     let far = add_line(&mut d, &Space::Model, (1000.0, 1000.0), (1010.0, 1003.0));
     let window = Bounds2::new(Vec2::new(0.0, 0.0), Vec2::new(10.0, 10.0));
-    // A screen build with a view still builds every object.
-    assert!(!handle_prims(&build(&d, &Space::Model, &Options { view: Some(window), ..Default::default() }), far).is_empty());
+    // A screen build with a view leaves out what is off it too.
+    assert!(handle_prims(&build(&d, &Space::Model, &Options { view: Some(window), ..Default::default() }), far).is_empty());
     // A layout plot ignores the view for culling.
     let paper = Space::Paper("Layout1".into());
     d.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::new(5.0, 4.0), 4.0, 4.0, Vec2::new(5.0, 5.0), 8.0, 2))).unwrap();
@@ -5508,7 +5508,8 @@ fn block_boxes_keep_every_block_one_pick_tests() {
 }
 
 /// A screen build for a window leaves out what lies away from it (on one thread and
-/// on all cores), keeps what crosses it, and a build with no window, or a plot, draws everything.
+/// on all cores), keeps what crosses it, and a build with no window draws everything. A plot over a
+/// window leaves out the same lines (see `window_plot_builds_only_what_reaches_the_window`).
 #[test]
 fn a_screen_build_leaves_out_what_is_off_the_window() {
     use cadcraft_geom::Bounds2;
@@ -5522,7 +5523,8 @@ fn a_screen_build_leaves_out_what_is_off_the_window() {
     let screen = build(&d, &Space::Model, &Options { view: Some(window), ..Default::default() });
     assert_eq!(screen.prims.len(), 11, "the lines at x = 0..100 (the one at 100 crosses the edge)");
     assert_eq!(build(&d, &Space::Model, &Options::default()).prims.len(), 600);
-    assert_eq!(build_plot(&d, &Space::Model, &Options { view: Some(window), ..Default::default() }).prims.len(), 600);
+    assert_eq!(build_plot(&d, &Space::Model, &Options { view: Some(window), ..Default::default() }).prims.len(), 11);
+    assert_eq!(build_plot(&d, &Space::Model, &Options::default()).prims.len(), 600);
     // One thread (few entities): the same rule.
     let mut small = Drawing::new_imperial();
     for x in [0.0, 50.0, 5000.0] {
@@ -5552,7 +5554,7 @@ fn bounds_kept_between_builds_follow_edits() {
 }
 
 /// A large block draws on screen only its entities near the build window (through
-/// the reference's transform), the whole block with no window or in a plot.
+/// the reference's transform), and so does a plot over a window; with no window the whole block.
 #[test]
 fn a_large_block_draws_only_what_is_near_the_window() {
     use cadcraft_geom::Bounds2;
@@ -5582,7 +5584,8 @@ fn a_large_block_draws_only_what_is_near_the_window() {
     let window = Some(Bounds2::new(Vec2::new(990.0, -5.0), Vec2::new(1105.0, 5.0)));
     assert_eq!(build(&d, &Space::Model, &Options { view: window, ..Default::default() }).prims.len(), 6);
     assert_eq!(build(&d, &Space::Model, &Options::default()).prims.len(), 200);
-    assert_eq!(build_plot(&d, &Space::Model, &Options { view: window, ..Default::default() }).prims.len(), 200);
+    assert_eq!(build_plot(&d, &Space::Model, &Options { view: window, ..Default::default() }).prims.len(), 6);
+    assert_eq!(build_plot(&d, &Space::Model, &Options::default()).prims.len(), 200);
 }
 
 /// A block's grid finds exactly the entities near an area, also when the block is
