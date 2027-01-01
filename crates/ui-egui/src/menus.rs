@@ -534,6 +534,13 @@ pub(crate) fn open_typed_osnap(app: &mut CadApp, word: &str, alias: Option<&str>
         app.session.echo(crate::tl!("Finish or cancel the text edit before opening Drafting Settings.").to_string());
         return true;
     }
+    // Only a window that is open now comes back: `array_dlg` alone stays after the window was
+    // closed with `ui.dialog.close`. Asking again while the settings are open keeps the flag.
+    match app.ui.dialog.as_deref() {
+        Some("array") => app.array_under_settings = app.array_dlg.is_some(),
+        Some(d) if d.starts_with("dsettings") => {}
+        _ => app.array_under_settings = false,
+    }
     app.ui.dialog = Some("dsettings:osnap".into());
     app.scroll_to_osnap = true;
     true

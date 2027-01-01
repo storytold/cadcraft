@@ -465,6 +465,9 @@ pub struct CadApp {
     /// Drafting Settings was scrolled to Object Snap on request, in the pass this holds: it says so
     /// (a live region) for as long as it stays open as that request left it.
     pub(crate) osnap_announced: Option<u64>,
+    /// The Array window was open when Drafting Settings took its place (`'OSNAP`): closing the
+    /// settings brings it back. A window closed before that stays closed.
+    pub(crate) array_under_settings: bool,
     /// The app may close although drawings have unsaved changes (they were dealt with, or the
     /// quit came from the control channel, which never asks).
     pub quit_confirmed: bool,
@@ -622,6 +625,7 @@ impl CadApp {
             close_dialog: dialogs::Close::No,
             scroll_to_osnap: false,
             osnap_announced: None,
+            array_under_settings: false,
             quit_confirmed: false,
             closing: None,
             save_loss: None,

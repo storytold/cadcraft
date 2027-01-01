@@ -57,6 +57,10 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         app.scroll_to_osnap = false;
         app.osnap_announced = None;
     }
+    // The Array window waits under Drafting Settings only while they are open.
+    if !app.ui.dialog.as_deref().is_some_and(|d| d.starts_with("dsettings")) {
+        app.array_under_settings = false;
+    }
     let Some(d) = app.ui.dialog.clone() else { return };
     let mut open = close != Close::Now;
     match d.as_str() {
@@ -99,7 +103,8 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     // A dialog that closed by opening another (Plot Preview back to Plot) keeps the new one.
     if !open && app.ui.dialog.as_deref() == Some(d.as_str()) {
         // Drafting Settings opened over the Array window (`'OSNAP`): that window comes back.
-        app.ui.dialog = (d.starts_with("dsettings") && app.array_dlg.is_some()).then(|| "array".into());
+        let back = d.starts_with("dsettings") && std::mem::take(&mut app.array_under_settings) && app.array_dlg.is_some();
+        app.ui.dialog = back.then(|| "array".into());
     }
 }
 

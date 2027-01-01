@@ -187,6 +187,27 @@ fn closing_the_settings_opened_over_the_array_window_brings_it_back() {
     assert_eq!((h.state().ui.dialog.as_deref(), running(h.state())), (OPENED, None));
 }
 
+/// An Array window that was closed before OSNAP stays closed when the settings close.
+#[test]
+fn closing_the_settings_does_not_reopen_an_array_window_closed_earlier() {
+    let mut h = harness(800.0);
+    for line in ["line 0,0 5,0", "", "arrayrect", "all", ""] {
+        h.state_mut().cmdline(line);
+    }
+    h.run_steps(3);
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("array"));
+    h.state_mut().run("ui.dialog.close", json!({})).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().ui.dialog, None);
+    typed(h.state_mut(), "'osnap");
+    h.run_steps(3);
+    assert_eq!(h.state().ui.dialog.as_deref(), OPENED);
+    h.get_by_label("Close window").click();
+    h.run_steps(3);
+    assert_eq!(h.state().ui.dialog, None);
+    assert_eq!(running(h.state()), Some("arrayrect"));
+}
+
 /// LAYWALK ends when another window takes the place of its own, so during a walk OSNAP stays on
 /// the command line: it switches object snap and the walk goes on.
 #[test]
