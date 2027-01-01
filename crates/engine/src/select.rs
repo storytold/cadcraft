@@ -2022,7 +2022,7 @@ fn touch_box_in<'a>(d: &'a Drawing, e: &Entity, known: Option<Bounds2>, view: &m
 /// ([`drawn_text_box`]).
 fn drawn_text(d: &Drawing, e: &Entity) -> Option<Vec<Vec<Vec2>>> {
     // A text frame is drawn too: its corners go with the letters.
-    let framed = matches!(&e.kind, EntityKind::MText(t) if t.framed());
+    let framed = matches!(&e.kind, EntityKind::MText(t) if e.mtext_as_drawn(t).framed());
     drawn_text_placed(d, e, framed).map(|(mut strokes, _, corners)| {
         if framed {
             strokes.push(corners);
@@ -2141,6 +2141,7 @@ fn drawn_text_placed(d: &Drawing, e: &Entity, background: bool) -> Option<(Vec<V
         EntityKind::Text(t) => line(t, &t.value),
         EntityKind::AttDef(a) => line(&a.text, &a.tag),
         EntityKind::MText(t) => {
+            let t = &*e.mtext_as_drawn(t);
             let upright;
             let t = if e.common.matches_layout_orientation() && t.rotation != 0.0 {
                 upright = cadcraft_doc::MText { rotation: 0.0, ..t.clone() };

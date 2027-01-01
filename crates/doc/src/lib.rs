@@ -14,6 +14,7 @@ mod format;
 mod gdt;
 mod header;
 pub mod library;
+mod mtext_frame;
 mod names;
 mod ole;
 mod plotstyle;

@@ -1189,10 +1189,12 @@ fn bounds_in<'a>(
         EntityKind::Text(t) if e.common.matches_layout_orientation() => {
             text_box(d, &crate::Text { rotation: 0.0, ..t.clone() }, drawn_text(&t.value))
         }
-        EntityKind::MText(t) if e.common.matches_layout_orientation() => mtext_box_with(d, &crate::MText { rotation: 0.0, ..t.clone() }, ink),
+        EntityKind::MText(t) if e.common.matches_layout_orientation() => {
+            mtext_box_with(d, &crate::MText { rotation: 0.0, ..e.mtext_as_drawn(t).into_owned() }, ink)
+        }
         EntityKind::Text(t) => text_box(d, t, drawn_text(&t.value)),
         EntityKind::AttDef(a) => text_box(d, &a.text, drawn_text(&a.tag)),
-        EntityKind::MText(t) => mtext_box_with(d, t, ink),
+        EntityKind::MText(t) => mtext_box_with(d, &e.mtext_as_drawn(t), ink),
         EntityKind::Insert(_) => insert_bounds(d, e, depth, blocks, in_drawing, count, frozen),
         EntityKind::Dimension(dm) => {
             let pts: Vec<Vec2> = match dm.kind {
