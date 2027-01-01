@@ -1918,19 +1918,19 @@
 	This library has no drawings or blocks.	В этой библиотеке нет чертежей и блоков.
 	Options	Параметры
 	Only the first {n} are shown.	Показаны только первые {n}.
-	Find All	Find All
+	Find All	Найти все
 	Find what:	Find what:
 	Match case	Match case
-	Replace	Replace
+	Replace	Заменить
 	Replace All	Replace All
 	Replace with:	Replace with:
 	Replacement text	Replacement text
-	Results	Results
-	Searches the current space.	Searches the current space.
+	Results	Результаты
+	Searches the current space.	Поиск в текущем пространстве.
 	Text to find	Text to find
-	Whole words	Whole words
+	Whole words	Только целые слова
 	Nothing found	Nothing found
-	Ctrl+Enter to apply	Ctrl+Enter to apply
+	Ctrl+Enter to apply	Ctrl+Enter: применить
 	Edit Text	Edit Text
 	The drawing changed. Close the window and open it again.	Чертеж изменился. Закройте окно и откройте его снова.
 	Use system title bar	Использовать системный заголовок окна
