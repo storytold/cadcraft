@@ -28,6 +28,17 @@ const CHUNK: usize = 8 << 20;
 /// [`read_capped`] in chunks, reporting the bytes read of the file's length to `control` and
 /// stopping with [`io::ErrorKind::Interrupted`] once it is cancelled.
 pub fn read_capped_with(path: &Path, max: usize, control: &ReadControl) -> io::Result<Vec<u8>> {
+    let mut buf = Vec::new();
+    read_capped_control_into(path, max, &mut buf, control)?;
+    Ok(buf)
+}
+
+/// Append at most `max + 1` bytes. Leave any bytes read in the buffer even on error.
+pub(crate) fn read_capped_into(path: &Path, max: usize, buf: &mut Vec<u8>) -> io::Result<()> {
+    read_capped_control_into(path, max, buf, &ReadControl::default())
+}
+
+fn read_capped_control_into(path: &Path, max: usize, buf: &mut Vec<u8>, control: &ReadControl) -> io::Result<()> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -42,7 +53,6 @@ pub fn read_capped_with(path: &Path, max: usize, control: &ReadControl) -> io::R
     }
     // Read one byte past the limit so we can tell "exactly max" from "too big" without trusting
     // the metadata length (which a device may misreport).
-    let mut buf = Vec::new();
     let cap = (max as u64).saturating_add(1);
     // The length is only for the progress shown and the room reserved; the limit is checked on
     // the bytes read.
@@ -58,7 +68,7 @@ pub fn read_capped_with(path: &Path, max: usize, control: &ReadControl) -> io::R
             return Err(io::Error::new(io::ErrorKind::Interrupted, "the read was cancelled"));
         }
         control.report(ReadStage::ReadingFile, read, length);
-        let n = (&mut reader).take(CHUNK as u64).read_to_end(&mut buf)? as u64;
+        let n = (&mut reader).take(CHUNK as u64).read_to_end(buf)? as u64;
         if n == 0 {
             break;
         }
@@ -67,7 +77,7 @@ pub fn read_capped_with(path: &Path, max: usize, control: &ReadControl) -> io::R
     if read > max as u64 {
         return Err(io::Error::new(io::ErrorKind::InvalidData, format!("file is larger than the {max}-byte limit")));
     }
-    Ok(buf)
+    Ok(())
 }
 
 #[cfg(test)]
