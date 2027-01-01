@@ -151,6 +151,15 @@ impl Space {
     }
 }
 
+/// The linetype name meant by `name` in a dimension style or override, when `has` tells the names
+/// defined: `name` with its spaces if there is one (a file can define both `Gap` and ` Gap `), else
+/// without the spaces around it. ByLayer, ByBlock and a blank name mean the same with spaces.
+pub fn dim_linetype_name(name: &str, has: impl Fn(&str) -> bool) -> &str {
+    let bare = name.trim();
+    let logical = ["", "ByLayer", "ByBlock"].iter().any(|n| bare.eq_ignore_ascii_case(n));
+    if !logical && has(name) { name } else { bare }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Drawing {
     pub header: Header,
@@ -445,6 +454,14 @@ impl Drawing {
     /// The first linetype named `name`, without case.
     pub fn linetype(&self, name: &str) -> Option<&Linetype> {
         self.linetypes.by_name(name)
+    }
+    /// The linetype a dimension style or override names ([`dim_linetype_name`]).
+    pub fn dim_linetype(&self, name: &str) -> Option<&Linetype> {
+        self.linetype(self.dim_linetype_name(name))
+    }
+    /// [`dim_linetype_name`] with this drawing's linetypes.
+    pub fn dim_linetype_name<'a>(&self, name: &'a str) -> &'a str {
+        dim_linetype_name(name, |n| self.linetype(n).is_some())
     }
     /// The first text style named `name`, without case.
     pub fn text_style(&self, name: &str) -> Option<&TextStyle> {

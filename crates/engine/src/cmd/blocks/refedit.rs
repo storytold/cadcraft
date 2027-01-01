@@ -1215,7 +1215,7 @@ fn put_edit(nd: &Drawing, r: &RefEdit, attached: &HashSet<Handle>, x: &XrefSourc
             added.push(e.handle);
             super::roomtag::cut(&mut e);
         }
-        rename_into_source(&mut e, &prefix, &mut wanted);
+        rename_into_source(nd, &mut e, &prefix, &mut wanted);
         if let EntityKind::Dimension(dm) = &mut e.kind {
             dm.assoc.clear();
         }
@@ -1262,7 +1262,11 @@ fn still_leads_to(file: &std::path::Path, real: &std::path::Path) -> std::result
 
 /// Symbol names of a host object as the xref's drawing has them: `xref|name` loses its prefix;
 /// the host's own symbols keep their names and are noted in `wanted` (copied into the drawing).
-fn rename_into_source(e: &mut Entity, prefix: &str, wanted: &mut Vec<(Sym, String)>) {
+/// A linetype in a dimension override gets the name `host` draws it with first.
+fn rename_into_source(host: &Drawing, e: &mut Entity, prefix: &str, wanted: &mut Vec<(Sym, String)>) {
+    if let Some(drawn) = super::purge::with_drawn_linetypes(host, e) {
+        *e = drawn;
+    }
     let found = std::cell::RefCell::new(Vec::new());
     load::rename_refs(e, &|sym, n| {
         if load::has_prefix(n, prefix) {
@@ -1336,14 +1340,14 @@ fn arrow_blocks(host: &Drawing, t: &cadcraft_doc::DimStyle, prefix: &str) -> Vec
 /// included) but for its own handle, with the symbols it uses named as the xref's drawing names
 /// them. The names its objects use are put in `uses`. One pass over the two definitions, copying
 /// one object at a time; it stops at the first difference.
-fn same_definition(h: &Block, s: &Block, prefix: &str, uses: &mut Vec<(Sym, String)>) -> bool {
+fn same_definition((host, h): (&Drawing, &Block), (src, s): (&Drawing, &Block), prefix: &str, uses: &mut Vec<(Sym, String)>) -> bool {
     h.base == s.base
         && h.entities.len() == s.entities.len()
         && h.entities.iter().zip(s.entities.iter()).all(|(a, b)| {
             let mut a = (**a).clone();
             a.handle = b.handle;
-            rename_into_source(&mut a, prefix, uses);
-            a == **b
+            rename_into_source(host, &mut a, prefix, uses);
+            super::purge::with_drawn_linetypes(src, b).map_or_else(|| a == **b, |b| a == b)
         })
 }
 
@@ -1391,6 +1395,7 @@ fn bring_symbol(host: &Drawing, src: &mut Drawing, prefix: &str, sym: Sym, name:
                     let mut t = t.clone();
                     // A style saved from an xref's dimension names the xref's linetypes.
                     for l in load::dim_style_linetypes(&mut t) {
+                        *l = host.dim_linetype_name(l).to_string();
                         if load::has_prefix(l, prefix) {
                             l.drain(..prefix.len());
                         } else {
@@ -1410,7 +1415,7 @@ fn bring_symbol(host: &Drawing, src: &mut Drawing, prefix: &str, sym: Sym, name:
                 if let Some(have) = src.block(&name) {
                     // The same block (its objects may name blocks that differ in turn): kept.
                     let mut uses = Vec::new();
-                    if !same_definition(b, have, prefix, &mut uses) {
+                    if !same_definition((host, b), (src, have), prefix, &mut uses) {
                         return Err(bad(
                             "refclose",
                             format!(
@@ -1425,7 +1430,7 @@ fn bring_symbol(host: &Drawing, src: &mut Drawing, prefix: &str, sym: Sym, name:
                     for e in b.entities.iter() {
                         let mut e = (**e).clone();
                         e.handle = src.new_handle();
-                        rename_into_source(&mut e, prefix, wanted);
+                        rename_into_source(host, &mut e, prefix, wanted);
                         store.push(e);
                     }
                     nb.entities = store;

@@ -64,7 +64,26 @@ pub(crate) fn copy(s: &mut Session, ents: Vec<Entity>, base: Vec2) -> Result<()>
     Ok(())
 }
 
-fn set(s: &mut Session, ents: Vec<Entity>, base: Vec2, defs: Drawing, uid: Option<u64>) {
+fn set(s: &mut Session, mut ents: Vec<Entity>, base: Vec2, mut defs: Drawing, uid: Option<u64>) {
+    // The drawing pasted into can have another linetype under the name as it is written.
+    for e in &mut ents {
+        if let Some(drawn) = purge::with_drawn_linetypes(&defs, e) {
+            *e = drawn;
+        }
+    }
+    let blocks: Vec<(String, Arc<Block>)> = defs
+        .blocks
+        .iter()
+        .filter(|(_, b)| b.entities.iter().any(|e| purge::with_drawn_linetypes(&defs, e).is_some()))
+        .map(|(k, b)| {
+            let mut b = (**b).clone();
+            let mut store = cadcraft_doc::EntityStore::new();
+            b.entities.iter().for_each(|e| store.push(purge::with_drawn_linetypes(&defs, e).unwrap_or_else(|| (**e).clone())));
+            b.entities = store;
+            (k.clone(), Arc::new(b))
+        })
+        .collect();
+    defs.blocks.extend(blocks);
     let serial = s.clipboard_source.as_ref().map_or(0, |c| c.serial).wrapping_add(1);
     s.clipboard = ents;
     s.clipboard_base = base;
@@ -306,7 +325,7 @@ impl Used {
         self.linetypes.insert(up(&e.common.linetype));
         // An attribute can have a layer of its own.
         self.layers.extend(super::blocks::object_attribs(e).iter().filter_map(|a| a.props.layer.as_deref()).map(up));
-        self.linetypes.extend(super::blocks::purge::linetypes_inside(e).iter().map(|n| up(n)));
+        self.linetypes.extend(super::blocks::purge::linetypes_inside(src, e).iter().map(|n| up(n)));
         self.text_styles.extend(super::props::object_text_styles(e).iter().map(|n| up(n)));
         let mut blocks = purge::object_blocks(e);
         let mut dim_style = |name: &str| {
@@ -365,7 +384,7 @@ fn defs_for(src: &Drawing, ents: &[Entity]) -> Drawing {
     }
     for ds in src.dim_styles.iter().filter(|t| used.dim_styles.contains(&up(&t.name))) {
         used.text_styles.insert(up(&ds.text_style));
-        used.linetypes.extend([&ds.dim_linetype, &ds.ext_linetype1, &ds.ext_linetype2].map(|n| up(n)));
+        used.linetypes.extend([&ds.dim_linetype, &ds.ext_linetype1, &ds.ext_linetype2].map(|n| up(src.dim_linetype_name(n))));
     }
     for ts in src.table_styles.iter().filter(|t| used.table_styles.contains(&up(&t.name))) {
         used.text_styles.extend(ts.cell_styles.iter().map(|c| up(&c.text_style)));

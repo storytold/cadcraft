@@ -310,7 +310,7 @@ impl DimGeometry {
         let lt = match lt.trim() {
             n if n.is_empty() || n.eq_ignore_ascii_case("ByBlock") => own.1.to_string(),
             n if n.eq_ignore_ascii_case("ByLayer") => "ByLayer".to_string(),
-            n => d.linetype(n).map_or_else(|| "Continuous".to_string(), |t| t.name.clone()),
+            _ => d.dim_linetype(lt).map_or_else(|| "Continuous".to_string(), |t| t.name.clone()),
         };
         (lw, lt)
     }

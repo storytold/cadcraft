@@ -149,3 +149,36 @@ fn numbers_in_dimension_overrides_name_what_they_use() {
     assert!(d.block("45").is_some(), "{r}");
     assert_eq!((r["purged"]["textstyles"].clone(), r["purged"]["linetypes"].clone()), (json!(["Spare"]), json!(["Spare"])), "{r}");
 }
+
+/// Another program's file can define linetypes whose names differ only in spaces: PURGE keeps the
+/// one a dimension's or a leader's override names and removes the other.
+#[test]
+fn purge_tells_linetypes_in_overrides_apart_by_their_spaces() {
+    for (used, unused) in [(" Gap ", "Gap"), ("Gap", " Gap ")] {
+        for in_leader in [false, true] {
+            let mut s = Session::new();
+            let dim = s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [4, 0], "at": [2, 2] })).unwrap()["handle"].clone();
+            let dim = Handle::parse_hex(dim.as_str().unwrap()).unwrap();
+            let d = s.doc_mut().unwrap();
+            for name in [used, unused] {
+                let mut lt = d.linetypes[0].clone();
+                lt.name = name.into();
+                d.linetypes.push(lt);
+            }
+            let overrides = serde_json::Map::from_iter([("dimLinetype".into(), json!(used))]);
+            if in_leader {
+                let vertices = vec![Vec3::ZERO, Vec3::new(5.0, 5.0, 0.0)];
+                let leader = Leader { vertices, style: "Standard".into(), overrides, arrow: true, spline: false };
+                d.add(&Space::Model, Common::default(), EntityKind::Leader(leader)).unwrap();
+            } else {
+                d.modify_entity(dim, |e| {
+                    let EntityKind::Dimension(dm) = &mut e.kind else { panic!("a dimension") };
+                    dm.overrides = overrides;
+                })
+                .unwrap();
+            }
+            let r = s.execute("purge", &json!({ "type": "linetypes" })).unwrap();
+            assert_eq!(r["purged"]["linetypes"], json!([unused]), "{used:?} in use, in a leader: {in_leader}");
+        }
+    }
+}
