@@ -158,6 +158,11 @@ pub struct Prompt {
     /// whatever UCS the space on screen has.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub off_screen: bool,
+    /// The bare word `tt` is temporary tracking although it also abbreviates one of the keywords
+    /// (ARC's `Ttr`, which `t` and `ttr` still reach): scripts written before the keyword
+    /// existed keep working.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub tt_tracks: bool,
 }
 
 /// Parse `@distance<angle` (relative polar), returning `(distance, angle in radians)`. The
@@ -255,6 +260,11 @@ impl Prompt {
     /// The point is on a sheet that may not be on screen (the `off_screen` field).
     pub fn off_screen(mut self, on: bool) -> Self {
         self.off_screen = on;
+        self
+    }
+    /// Bare `tt` stays temporary tracking (the `tt_tracks` field).
+    pub fn tt_tracks(mut self) -> Self {
+        self.tt_tracks = true;
         self
     }
     pub fn kw(mut self, k: &[&str]) -> Self {
