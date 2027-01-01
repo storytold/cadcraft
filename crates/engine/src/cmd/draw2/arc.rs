@@ -204,7 +204,8 @@ impl Interactive for SeqM {
             return Prompt::new("Specify end point of arc (hold Ctrl to switch direction)", Accept::POINT).base(st);
         }
         let mut kws: Vec<&str> = self.v.alts(self.vals.len()).iter().map(|a| a.0).collect();
-        if self.v == ArcV::ThreeP && self.vals.is_empty() {
+        let first = self.v == ArcV::ThreeP && self.vals.is_empty();
+        if first {
             kws.push("Ttr (tan tan radius)");
         }
         let p = match self.ask() {
@@ -212,7 +213,8 @@ impl Interactive for SeqM {
             Some((m, _)) => Prompt::new(m, Accept::POINT_OR_NUMBER).base_opt(self.base()),
             None => Prompt::new("", Accept::default()),
         };
-        p.kw(&kws)
+        // Bare `tt` keeps starting temporary tracking here, as before the Ttr option was added.
+        if first { p.kw(&kws).tt_tracks() } else { p.kw(&kws) }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if let Some(d) = &mut self.delegate {

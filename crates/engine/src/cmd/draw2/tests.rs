@@ -452,6 +452,60 @@ fn arc_ttr_fills_the_gap_of_a_slot() {
     assert!(arc.center.near(Vec2::new(2.5e8, 0.0), 1.0), "{arc:?}");
 }
 
+/// Only the radius that fills the gap fits a slot, to within rounding of its coordinates, at any
+/// size; and one more or less than that leaves an arc short of the objects.
+#[test]
+fn arc_ttr_refuses_a_radius_that_misses_the_gap_at_any_scale() {
+    let mut s = Session::new();
+    // Lines 2000001 apart: the radius of a million is half a unit short.
+    let one = line_h(&mut s, json!([[-5e6, 0], [5e6, 0]]));
+    let two = line_h(&mut s, json!([[-5e6, 2000001], [5e6, 2000001]]));
+    let p = json!({"h1": one, "p1": [0, 0], "h2": two, "p2": [0, 2000001], "radius": 1000000});
+    for r in [1000000.0, 1000001.0, 1000000.25, 1000000.4999, 1000000.5, 1000000.5000001] {
+        let request = with(&p, "radius", json!(r));
+        assert_eq!(s.execute("arc.ttr", &request).is_ok(), r == 1000000.5, "{r}");
+        assert!(s.execute("arc.ttr", &with(&request, "side", json!([3e6, 1e6]))).is_ok() == (r == 1000000.5), "{r}");
+    }
+    let arc = as_arc(&last(&s));
+    assert!(arc.center.near(Vec2::new(0.0, 1000000.5), 1e-6) && arc.radius == 1000000.5, "{arc:?}");
+    // Concentric circles 1e7 and 1e7 + 3 in radius, 3 apart: the radius of 1.5 fills the gap.
+    let mut ring = |r: f64| h(&s.execute("circle", &json!({"center": [0, 0], "radius": r})).unwrap());
+    let (inner, outer) = (ring(1e7), ring(1e7 + 3.0));
+    let p = json!({"h1": inner, "p1": [0, 1e7], "h2": outer, "p2": [0, 1e7 + 3.0], "radius": 1.5});
+    s.execute("arc.ttr", &p).unwrap();
+    for r in [1.4999, 1.5001, 1.0, 2.0] {
+        assert!(s.execute("arc.ttr", &with(&p, "radius", json!(r))).is_err(), "{r}");
+    }
+}
+
+/// A circle tangent to a picked circle and line that is the picked circle itself has no point
+/// to leave it at, so it is no arc.
+#[test]
+fn arc_ttr_never_draws_the_picked_circle_itself() {
+    for scale in [1.0, 1e6] {
+        let mut s = Session::new();
+        let circle = h(&s.execute("circle", &json!({"center": [0, 0], "radius": 10.0 * scale})).unwrap());
+        let line = line_h(&mut s, json!([[-50.0 * scale, -10.0 * scale], [50.0 * scale, -10.0 * scale]]));
+        let p = json!({"h1": circle, "p1": [0, -10.0 * scale], "h2": line, "p2": [5.0 * scale, -10.0 * scale]});
+        // Through the point opposite their contact: only the picked circle itself touches both.
+        let opposite = json!([0, 10.0 * scale]);
+        assert!(s.execute("arc.ttr", &with(&p, "through", opposite.clone())).is_err(), "{scale}");
+        let swapped = json!({"h1": line, "p1": p["p2"], "h2": circle, "p2": p["p1"], "through": opposite});
+        assert!(s.execute("arc.ttr", &swapped).is_err(), "{scale}");
+        // The same radius: circles beside the picked one are drawn, never the circle itself.
+        for side in [[0.0, 10.0 * scale], [0.0, 0.0], [30.0 * scale, 0.0], [-30.0 * scale, 0.0]] {
+            let request = with(&with(&p, "radius", json!(10.0 * scale)), "side", json!(side));
+            if s.execute("arc.ttr", &request).is_ok() {
+                let arc = as_arc(&last(&s));
+                assert!(arc.center.len() > 5.0 * scale, "{arc:?}");
+            }
+        }
+        // A point off the circle still finds the circles that touch both.
+        s.execute("arc.ttr", &with(&p, "through", json!([20.0 * scale, -10.0 * scale]))).unwrap();
+        assert!(as_arc(&last(&s)).center.len() > 5.0 * scale);
+    }
+}
+
 #[test]
 fn arc_ttr_can_enclose_the_inner_of_two_concentric_circles() {
     let mut s = Session::new();
@@ -630,17 +684,29 @@ fn arc_ttr_prompts_preview_what_the_click_draws() {
     two_circles(&mut s);
     let (p1, p2) = (Vec2::new(LEFT.0.x, LEFT.0.y - LEFT.1), Vec2::new(RIGHT.0.x, RIGHT.0.y - RIGHT.1));
     let preview = |s: &Session, c: Vec2| -> Vec<EntityKind> { s.preview(c).into_iter().map(|e| e.kind).collect() };
-    // `_tt` is still temporary tracking at ARC's first prompt.
+    let asked = |s: &Session| s.current_prompt().unwrap().message;
+    // Bare `tt` and `_tt` are still temporary tracking at ARC's first prompt.
+    for typed in ["tt", "TT", "_tt"] {
+        s.cmdline("arc").unwrap();
+        s.cmdline(typed).unwrap();
+        assert!(s.current_prompt().unwrap().message.contains("OTRACK"), "{typed}");
+        s.input(Input::Cancel).unwrap();
+        s.input(Input::Cancel).unwrap();
+    }
+    // A script that starts ARC with `tt` goes on as before: the tracking point, then the arc's start.
+    s.cmdline("arc tt 5,5 6,6 7,7 8,6").unwrap();
+    assert!(s.running.is_none());
+    assert_eq!(kinds(&s), ["Circle", "Circle", "Arc"]);
+    s.undo().unwrap();
+    // `ttr` and `t` still start the tangent option.
     s.cmdline("arc").unwrap();
-    s.cmdline("_tt").unwrap();
-    assert!(s.current_prompt().unwrap().message.contains("OTRACK"));
-    s.input(Input::Cancel).unwrap();
+    s.cmdline("ttr").unwrap();
+    assert!(asked(&s).contains("first tangent"), "{}", asked(&s));
     s.input(Input::Cancel).unwrap();
     // The radius given by a point.
     s.cmdline("arc").unwrap();
     s.cmdline("t").unwrap();
     s.cmdline("10,-10,7").unwrap();
-    let asked = |s: &Session| s.current_prompt().unwrap().message;
     s.input(Input::Point(p1)).unwrap();
     assert!(asked(&s).contains("second tangent"), "the same object twice: {}", asked(&s));
     s.input(Input::Point(p2)).unwrap();

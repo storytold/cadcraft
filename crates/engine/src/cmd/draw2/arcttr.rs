@@ -159,18 +159,25 @@ fn touching_at(q: Vec2, normal: Vec2, other: &TanObj) -> Vec<Circle> {
     }
 }
 
-/// The finite circles of `found` larger than `smallest` that touch both objects, each once.
+/// Whether `c` is the picked circle `o` itself, to within rounding at their coordinates. It has no
+/// tangent point there, and none of its arcs leaves the object.
+fn coincides(o: &TanObj, c: &Circle) -> bool {
+    let TanObj::Circle(k) = o else { return false };
+    let scale = [k.center.x, k.center.y, c.center.x, c.center.y, k.radius, c.radius].into_iter().fold(0.0, |s: f64, v| s.max(v.abs()));
+    let tolerance = 256.0 * f64::EPSILON * scale;
+    k.center.near(c.center, tolerance) && (k.radius - c.radius).abs() <= tolerance
+}
+
+/// The finite circles of `found` larger than `smallest` that touch both objects, each once, and
+/// are neither of the objects.
 fn keep_tangent(a: &TanObj, b: &TanObj, found: Vec<Circle>, smallest: f64) -> Vec<Circle> {
     let mut out: Vec<Circle> = Vec::new();
     for c in found {
+        if !(c.center.is_finite() && c.radius.is_finite()) || coincides(a, &c) || coincides(b, &c) {
+            continue;
+        }
         let touches = |o: &TanObj| (o.touch(&c).dist(c.center) - c.radius).abs() <= 1e-6 * c.radius.max(1.0);
-        if c.center.is_finite()
-            && c.radius.is_finite()
-            && c.radius > smallest
-            && touches(a)
-            && touches(b)
-            && !out.iter().any(|x| x.center.near(c.center, 1e-9 * c.radius))
-        {
+        if c.radius > smallest && touches(a) && touches(b) && !out.iter().any(|x| x.center.near(c.center, 1e-9 * c.radius)) {
             out.push(c);
         }
     }
@@ -203,9 +210,18 @@ fn between(a: Pick, b: Pick, r: f64) -> Option<Vec<Circle>> {
     let m = a.1.lerp(b.1, 0.5);
     // How far rounding moves a point of the drawing.
     let rounding = |p: &[Vec2]| p.iter().fold(0.0, |s: f64, q| s.max(q.x.abs()).max(q.y.abs())) * 8.0 * f64::EPSILON;
+    // The radius must fill the gap to within what rounding of the source coordinates and of the
+    // projections onto them can move a tangent point: a resolvable mismatch leaves an arc short of
+    // the objects and is refused, whatever fraction of the radius it is.
+    let extent = |o: &TanObj| match o {
+        TanObj::Line(l) => l.a.x.abs().max(l.a.y.abs()).max(l.b.x.abs()).max(l.b.y.abs()),
+        TanObj::Circle(k) => k.center.x.abs().max(k.center.y.abs()).max(k.radius),
+    };
+    let scale = [extent(&a.0), extent(&b.0), r, a.1.x.abs(), a.1.y.abs(), b.1.x.abs(), b.1.y.abs()].into_iter().fold(0.0, f64::max);
+    let fit = 16.0 * f64::EPSILON * scale;
     let tangent_at = |center| {
         let c = Circle::new(center, r);
-        let touches = |o: &TanObj| (o.touch(&c).dist(center) - r).abs() <= 1e-6 * r;
+        let touches = |o: &TanObj| (o.touch(&c).dist(center) - r).abs() <= fit;
         (touches(&a.0) && touches(&b.0)).then_some(c)
     };
     match (a.0, b.0) {
@@ -248,9 +264,12 @@ fn between(a: Pick, b: Pick, r: f64) -> Option<Vec<Circle>> {
 
 /// The circles of radius `r` tangent to both objects. Parallel lines are left to `between`: where
 /// rounding makes them cross, `circles_of_radius` finds circles very far away. Circles taken for
-/// concentric go to `circles_of_radius` when their gap is not the radius asked for.
+/// concentric go to `circles_of_radius` when their gap is not the radius asked for. A circle that
+/// is one of the picked circles itself is left out: it has no tangent point there.
 fn circles_of(a: Pick, b: Pick, r: f64) -> Vec<Circle> {
-    between(a, b, r).unwrap_or_else(|| curves::circles_of_radius(a.0, b.0, r))
+    let mut found = between(a, b, r).unwrap_or_else(|| curves::circles_of_radius(a.0, b.0, r));
+    found.retain(|c| !coincides(&a.0, c) && !coincides(&b.0, c));
+    found
 }
 
 /// The arc of radius `r` tangent to both objects passing nearest to `side`, both parts of every
