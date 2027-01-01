@@ -760,10 +760,10 @@ fn run_connected(a: &RunArgs, addr: &str, file_steps: Vec<FileCmd>, io: &mut Str
     for step in &a.steps {
         steps.push(match step {
             Step::Script(text) => ("--script".into(), Ready::Script(text.replace("\\n", "\n"))),
-            Step::ScriptFile(p) => (
-                format!("--script-file {}", p.display()),
-                Ready::Script(std::fs::read_to_string(p).map_err(|source| RunError::ReadScript { path: p.clone(), source })?),
-            ),
+            Step::ScriptFile(p) => {
+                let bytes = std::fs::read(p).map_err(|source| RunError::ReadScript { path: p.clone(), source })?;
+                (format!("--script-file {}", p.display()), Ready::Script(cadcraft_engine::cmd::file::decode_script(&bytes).into_owned()))
+            }
             Step::Cmd(c) => (format!("--cmd {}", c.id), Ready::Cmd(c.clone())),
         });
     }

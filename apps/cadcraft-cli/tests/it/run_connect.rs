@@ -109,6 +109,27 @@ fn steps_become_control_requests_in_order() {
     assert_eq!(sent[4]["params"]["path"], json!(cwd.join("out.dxf").to_str().expect("utf-8 cwd")), "paths reach the app absolute");
 }
 
+/// A script file is read as headless reads it: UTF-16 with a byte-order mark (as Windows PowerShell
+/// 5.1 `>` writes it) and a line in a Windows code page reach the app as text.
+#[test]
+fn a_script_file_in_another_encoding_is_sent_as_text() {
+    let dir = std::env::temp_dir().join(format!("run-connect-script-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let utf16 = dir.join("utf16.scr");
+    let mut bytes = vec![0xFF, 0xFE];
+    bytes.extend("circle 0,0 5\n".encode_utf16().flat_map(u16::to_le_bytes));
+    std::fs::write(&utf16, bytes).expect("write the UTF-16 script");
+    let cp1252 = dir.join("cp1252.scr");
+    std::fs::write(&cp1252, b"text 0,0 2 caf\xE9\n").expect("write the Windows-1252 script");
+    let (addr, rx) = fake_app(|_| json!({"result": {"output": [], "state": {}}}));
+    let out = run(&["--connect", &addr, "--script-file", utf16.to_str().expect("utf-8"), "--script-file", cp1252.to_str().expect("utf-8")]);
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let texts: Vec<String> =
+        requests(&rx).iter().filter(|r| r["method"] == "cmdline.script").filter_map(|r| r["params"]["text"].as_str().map(str::to_string)).collect();
+    assert_eq!(texts, ["circle 0,0 5\n", "text 0,0 2 café\n"]);
+}
+
 #[test]
 fn a_drawing_that_cannot_be_read_fails_before_connecting() {
     // Nothing listens here: reaching the app at all would fail with "cannot reach" instead.
