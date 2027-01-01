@@ -353,19 +353,61 @@ pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bo
 /// Scale `hs` by `f` about `base` in 3D, as AutoCAD 2024's SCALE does: about the base point's XY,
 /// and every height of the objects about its Z, their thickness too.
 pub(crate) fn scale_entities(s: &mut Session, hs: &[Handle], base: Vec3, f: f64, copy: bool) -> Result<Vec<Handle>> {
-    let m = Mat3::scale_about(base.xy(), f);
-    crate::image_lock::refuse_moved(s, hs, copy)?;
-    refuse_ole_frames(s, hs, &m, copy)?;
-    say_skipped(s, hs);
     let pairs = clip_pairs(s, hs);
+    place_entities(s, hs, &Mat3::scale_about(base.xy(), f), f, (base.z, base.z), copy, &pairs)
+}
+
+/// Place the alignment in world Z. The elevation of a polyline or hatch on a tilted OCS runs along
+/// its normal, so it cannot follow a change of world heights: such an object is refused unless the
+/// alignment leaves every height as it is.
+pub(crate) fn align_entities(s: &mut Session, hs: &[Handle], m: &Mat3, f: f64, (from, to): (f64, f64)) -> Result<Vec<Handle>> {
+    // An exact identity needs only the plan transform. Subtracting a large reference
+    // height and adding it back can lose the entire elevation.
+    if f == 1.0 && from == to {
+        return transform_entities(s, hs, m, false);
+    }
+    let pairs = clip_pairs(s, hs);
+    // Allow plain roundoff in the points when checking for a tilt.
+    let keeps_heights = (f - 1.0).abs() <= 1e-12 && (to - from).abs() <= 1e-9;
+    if !keeps_heights {
+        let d = s.doc()?;
+        for h in expanded_handles(s, hs, false, &pairs) {
+            let Some(e) = d.entity(h) else { continue };
+            let n = e.common.extrusion;
+            if d.space_of(h).is_none() || d.layer(&e.common.layer).is_some_and(|l| l.locked) || (n.x == 0.0 && n.y == 0.0) {
+                continue;
+            }
+            if matches!(e.kind, EntityKind::LwPolyline(_) | EntityKind::Hatch(_)) {
+                return Err(crate::EngineError::Other("ALIGN cannot change the height of a tilted polyline or hatch.".into()));
+            }
+        }
+    }
+    place_entities(s, hs, m, f, (from, to), false, &pairs)
+}
+
+/// Transform `hs` in 3D: `m`, which scales by `f`, seen from above, and every height, the
+/// thickness too, by `f`, with the height `from_z` landing at `to_z`.
+fn place_entities(
+    s: &mut Session,
+    hs: &[Handle],
+    m: &Mat3,
+    f: f64,
+    (from_z, to_z): (f64, f64),
+    copy: bool,
+    pairs: &[(Handle, Handle)],
+) -> Result<Vec<Handle>> {
+    crate::image_lock::refuse_moved(s, hs, copy)?;
+    refuse_ole_frames(s, hs, m, copy)?;
+    say_skipped(s, hs);
     let originals = if copy { Some(s.state()?.doc.clone()) } else { None };
-    edit_entities(s, hs, copy, &pairs, |e| {
-        e.kind.transform(&m);
-        e.common.transform_moves(&m);
+    edit_entities(s, hs, copy, pairs, |e| {
+        e.kind.transform(m);
+        e.common.transform_moves(m);
         // The elevation of a polyline or hatch runs along its normal: for one facing down it is the
-        // height's negative, so the base point's height is negated too.
+        // height's negative, so the two heights are negated too.
         let down = e.common.extrusion.z < 0.0 && matches!(e.kind, EntityKind::LwPolyline(_) | EntityKind::Hatch(_));
-        e.kind.scale_heights(if down { -base.z } else { base.z }, f);
+        let up = if down { -1.0 } else { 1.0 };
+        e.kind.place_heights(up * from_z, f, up * to_z);
         e.common.thickness *= f;
         if let Some(d) = &originals {
             crate::assoc::refresh_copy(e, d);

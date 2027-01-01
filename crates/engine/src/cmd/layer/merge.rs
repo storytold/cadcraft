@@ -374,6 +374,7 @@ pub(super) fn run_laymrg(s: &mut Session, p: &Value) -> Result<Value> {
     for source in &sources {
         d.rename_proxy_layer(source, &target);
     }
+    d.rename_xdata_layers(|n| set.contains(&n.to_ascii_lowercase()).then(|| target.clone()));
     // Check hatch exclusions once everything drawn on a merged layer is on the target.
     let into: HashMap<String, String> = set.iter().map(|l| (l.clone(), target.clone())).collect();
     let notes = crate::cmd::hatch::reconcile_traced_layers(d, &into, &lower_set(std::slice::from_ref(&target)), Some(&changed));
@@ -420,6 +421,7 @@ pub(super) fn run_laydel(s: &mut Session, p: &Value) -> Result<Value> {
     for source in &sources {
         d.rename_proxy_layer(source, "0");
     }
+    d.rename_xdata_layers(|n| set.contains(&n.to_ascii_lowercase()).then(|| "0".to_string()));
     d.layers.retain(|l| !set.contains(&l.name.to_ascii_lowercase()));
     super::forget_in_copies(d, |l| set.contains(&l.to_ascii_lowercase()));
     s.set_selection(Vec::new());
