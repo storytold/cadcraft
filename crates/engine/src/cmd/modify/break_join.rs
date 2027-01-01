@@ -377,7 +377,7 @@ fn join_chain(s: &mut Session, hs: &[Handle], links: &[Piece], tol: f64) -> Resu
     // added to polyline").
     if let Some(src) = first
         && let Some(EntityKind::LwPolyline(sp)) = doc.entity(src).map(|e| &e.kind)
-        && let Some(onto) = onto_polyline(sp, src, &links, closed)
+        && let Some(onto) = onto_polyline(sp, src, links, closed)
     {
         for h in hs.iter().filter(|h| **h != src && used(h)) {
             doc.remove_entity(*h);
