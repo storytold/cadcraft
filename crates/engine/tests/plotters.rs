@@ -222,6 +222,70 @@ fn an_orientation_turn_turns_asymmetric_margins_the_way_the_page_turns() {
     assert_eq!(page.margins_mm, [1.0, 2.0, 3.0, 4.0], "the second turn restores the landscape margins");
 }
 
+/// The margins on the sheet follow the plot rotation that will be written with it (#5524).
+#[test]
+fn pagesetup_keeps_the_media_margins_through_every_plot_rotation() {
+    let mut s = session();
+    // The same four physical edges, seen after zero, one, two or three quarter-turns.
+    let sides = [[1.0, 2.0, 3.0, 4.0], [4.0, 1.0, 2.0, 3.0], [3.0, 4.0, 1.0, 2.0], [2.0, 3.0, 4.0, 1.0]];
+    for (w, h) in [(420.0, 297.0), (297.0, 420.0)] {
+        for (rotation, margins) in sides.into_iter().enumerate() {
+            let page = &mut s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+            cadcraft_engine::cmd::plotters::set_custom_size(page, w, h);
+            let landscape = (w > h) != (rotation % 2 == 1);
+            page.landscape = landscape;
+            page.file_paper = Some((w, h, rotation as i64));
+            page.margins_mm = margins;
+            for turned in [!landscape, landscape] {
+                s.execute("pagesetup", &json!({"layout": "Layout1", "landscape": turned})).unwrap();
+                let page = &s.doc().unwrap().layout("Layout1").unwrap().page;
+                let saved = cadcraft_render::paper::plot_paper(page);
+                assert_eq!(page.landscape, turned);
+                assert_eq!((saved.0, saved.1), (w, h));
+                assert_eq!(page.margins_mm, sides[saved.2 as usize], "{w} x {h}, from rotation {rotation} to {}", saved.2);
+            }
+            assert_eq!(s.doc().unwrap().layout("Layout1").unwrap().page.margins_mm, margins);
+        }
+    }
+}
+
+/// A custom sheet named wide becomes a portrait medium when its dimensions are
+/// resubmitted in the other order. Its new name sets the direction of the turn.
+#[test]
+fn media_margins_follow_the_final_paper_when_turning_and_resizing() {
+    let mut s = session();
+    s.execute("pagesetup", &json!({"layout":"Layout1", "width":420, "height":297, "landscape":true, "margins":[1,2,3,4]})).unwrap();
+    let portrait = s.execute("pagesetup", &json!({"layout":"Layout1", "width":297, "height":420, "landscape":false})).unwrap();
+    assert_eq!(portrait["page"]["marginsMm"], json!([2.0, 3.0, 4.0, 1.0]));
+    let back = s.execute("pagesetup", &json!({"layout":"Layout1", "width":420, "height":297, "landscape":true})).unwrap();
+    assert_eq!(back["page"]["marginsMm"], json!([1.0, 2.0, 3.0, 4.0]));
+    // Choosing a standard paper without a device also keeps the margins.
+    let standard = s.execute("pagesetup", &json!({"layout":"Layout1", "paper":"A3", "landscape":false})).unwrap();
+    assert_eq!(standard["page"]["marginsMm"], json!([2.0, 3.0, 4.0, 1.0]));
+    // Resizing first would lose a stored half-turn when the old size no longer fits.
+    let page = &mut s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+    page.file_paper = Some((297.0, 420.0, 2));
+    let smaller = s.execute("pagesetup", &json!({"layout":"Layout1", "width":210, "height":297, "landscape":true})).unwrap();
+    assert_eq!(smaller["page"]["marginsMm"], json!([3.0, 4.0, 1.0, 2.0]));
+}
+
+/// A file can record the portrait dimensions and a turn for a medium named wide.
+/// On changing orientation the writer uses the dimensions in its name again.
+#[test]
+fn media_margins_swap_axes_even_when_the_file_changes_size_order() {
+    let mut s = session();
+    s.execute("pagesetup", &json!({"layout":"Layout1", "width":420, "height":297, "landscape":true, "margins":[1,2,3,4]})).unwrap();
+    let page = &mut s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+    page.file_paper = Some((297.0, 420.0, 1));
+    s.execute("pagesetup", &json!({"layout":"Layout1", "landscape":false})).unwrap();
+    let page = &s.doc().unwrap().layout("Layout1").unwrap().page;
+    assert_eq!(cadcraft_render::paper::plot_paper(page), (420.0, 297.0, 1));
+    assert_eq!(page.margins_mm, [4.0, 1.0, 2.0, 3.0]);
+    // Explicit margins already describe the requested orientation.
+    s.execute("pagesetup", &json!({"layout":"Layout1", "landscape":true, "margins":[7,6,5,4]})).unwrap();
+    assert_eq!(s.doc().unwrap().layout("Layout1").unwrap().page.margins_mm, [7.0, 6.0, 5.0, 4.0]);
+}
+
 #[test]
 /// PLOT and EXPORTPDF hand the hook the device's output, resolution, paper and margins, and a
 /// layout plots with its own page setup; unknown devices and papers are refused.

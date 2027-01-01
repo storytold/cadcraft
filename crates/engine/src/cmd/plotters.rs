@@ -440,6 +440,42 @@ pub fn portrait_margins([l, b, r, t]: [f64; 4]) -> [f64; 4] {
     [b, r, t, l]
 }
 
+/// The direction before an orientation change. The final direction depends on
+/// the paper picked or sized in the same operation (#5524).
+pub struct PageTurn(i64);
+
+impl PageTurn {
+    // Measure both directions from portrait. The size order kept from the file
+    // can differ from the one the paper's name gives after a turn.
+    fn direction(page: &PageSetup) -> i64 {
+        let (w, h, rotation) = cadcraft_render::paper::plot_paper(page);
+        rotation + i64::from(w > h)
+    }
+
+    /// Set the new orientation before a device supplies its margins.
+    pub fn begin(page: &mut PageSetup, landscape: bool) -> Option<Self> {
+        if page.landscape == landscape {
+            return None;
+        }
+        let before = Self(Self::direction(page));
+        page.landscape = landscape;
+        Some(before)
+    }
+
+    /// Turn retained margins once the paper and its size are final.
+    pub fn turn_margins(self, page: &mut PageSetup) {
+        let change = (Self::direction(page) - self.0).rem_euclid(4);
+        page.margins_mm.rotate_right(change as usize);
+    }
+}
+
+/// Turn a page that keeps its paper.
+pub fn turn_page(page: &mut PageSetup, landscape: bool) {
+    if let Some(turn) = PageTurn::begin(page, landscape) {
+        turn.turn_margins(page);
+    }
+}
+
 fn set_paper(page: &mut PageSetup, p: &DevicePaper) {
     page.paper = p.name.clone();
     page.width_mm = p.width;

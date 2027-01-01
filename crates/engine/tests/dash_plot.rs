@@ -519,6 +519,22 @@ fn a_turned_layout_plots_with_the_margins_it_saves() {
     assert!(std::fs::read(&typed).unwrap() == stored, "the typed plot is the plot its saved page setup gives");
 }
 
+/// A saved half-turn on a portrait medium changes which way the margins must turn (#5524).
+#[test]
+fn a_typed_plot_turns_the_media_margins_from_the_stored_rotation() {
+    let mut s = session();
+    let dir = TempDir::new("dash-plot-half-turn");
+    s.execute("pagesetup", &json!({"layout":"Layout2", "device":"CADCraft PDF", "paper":"A4", "landscape":false, "margins":[5,10,15,20]})).unwrap();
+    let sheet = &mut s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout2").unwrap().page;
+    sheet.file_paper = Some((sheet.width_mm, sheet.height_mm, 2));
+    let typed = out(&dir, "typed.pdf");
+    s.script(&format!("-PLOT Y\nLayout2\n\n\nM L N L F 0,0 Y\n.\nY N N N\n{typed}\nY Y\n")).unwrap();
+    assert!(s.current_prompt().is_none());
+    assert_eq!(page(&mut s, "Layout2")["marginsMm"], json!([10.0, 15.0, 20.0, 5.0]));
+    let stored = plot_as_stored(&mut s, "Layout2", &out(&dir, "stored.pdf"));
+    assert!(std::fs::read(&typed).unwrap() == stored, "the typed plot should use the margins it saves");
+}
+
 /// A Model plot to an SVG device can only be centred (`plot` refuses an offset there): the offset
 /// question says so, refuses an offset, and Enter plots. A PDF device keeps the offset 0,0.
 #[test]
