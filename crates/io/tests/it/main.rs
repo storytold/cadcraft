@@ -8,10 +8,13 @@ mod annotative_roundtrip;
 mod annotative_text_contexts;
 mod assoc_array_roundtrip;
 mod assoc_dependency_prune;
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+mod assoc_param_marker;
 mod attdef_insert_dwg;
 mod attrib_modes;
 mod attrib_props;
 mod block_expansion;
+mod block_units;
 mod closed_spline;
 mod codepages;
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
@@ -72,6 +75,7 @@ mod hatch_loop_flags;
 mod hatch_pattern_def;
 mod helix_roundtrip;
 mod imageframe;
+mod kept_data_all_modelled;
 mod large_radial_dimension;
 mod layer_states_acad;
 mod layout_flags;
@@ -113,6 +117,7 @@ mod named_page_setups;
 mod ole2frame_roundtrip;
 #[cfg(not(target_arch = "wasm32"))]
 mod ole_frame;
+mod ordinate_direction;
 mod paperview_marker;
 mod passthrough_image_roundtrip;
 mod pdf_fill_outline;
@@ -155,10 +160,13 @@ mod svg_ellipse_transform_axis;
 mod svg_images;
 mod svg_tiny_extents;
 mod table_cellstyle_roundtrip;
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+mod table_content_edit;
 mod table_header_row;
 mod table_kept_roundtrip;
 mod tables_objects_roundtrip;
 mod text_carets_roundtrip;
+mod text_implicit_alignment;
 mod text_left_justify;
 mod tilted_plane_save;
 mod tolerance_roundtrip;
@@ -173,6 +181,7 @@ mod viewport_ucs_roundtrip;
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 mod visualstyle_dwg;
 mod vport_circle_sides;
+mod window_plot_build;
 mod wipeout_frame;
 mod wipeout_rectangle;
 mod xclip_roundtrip;

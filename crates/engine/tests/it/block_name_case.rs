@@ -782,6 +782,85 @@ fn both_spellings_of_another_drawing_arrive_and_survive_a_dwg_file() {
     }
 }
 
+#[test]
+fn pasting_case_variants_does_not_supply_an_unrelated_missing_block() {
+    for incoming in [false, true] {
+        let (mut src, mut host) = (library(), Drawing::new_metric());
+        let d = if incoming { &mut src } else { &mut host };
+        let mut waiting = reference("TAG_2");
+        waiting.handle = d.new_handle();
+        d.model.push(waiting);
+        let mut s = Session::new();
+        s.open_drawing(src, "library", None);
+        let handles: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+        s.execute("copyclip", &json!({"handles":handles})).unwrap();
+        s.open_drawing(host, "host", None);
+        s.execute("pasteorig", &json!({})).unwrap();
+        let d = s.doc().unwrap();
+        assert_both_drawn(d, "pasteorig");
+        assert!(d.model.iter().any(|e| matches!(&e.kind, EntityKind::Insert(i) if i.block == "TAG_2")));
+        assert!(d.block("TAG_2").is_none(), "incoming={incoming}");
+    }
+}
+
+#[test]
+fn pasting_case_variants_leaves_current_arrowheads_missing() {
+    use cadcraft_doc::HVal;
+
+    let mut s = Session::new();
+    let mut src = library();
+    src.header.set("DIMBLK1", HVal::Str("TAG_3".into()));
+    src.header.set("DIMBLK2", HVal::Str("TAG_4".into()));
+    s.open_drawing(src, "library", None);
+    let h = s.doc().unwrap().model.iter().next().unwrap().handle;
+    s.execute("copyclip", &json!({"handles":[h.hex()]})).unwrap();
+    let mut host = Drawing::new_metric();
+    host.header.set("DIMBLK", HVal::Str("TAG_2".into()));
+    host.header.set("DIMLDRBLK", HVal::Str("TAG_5".into()));
+    s.open_drawing(host, "host", None);
+    s.execute("pasteorig", &json!({})).unwrap();
+    s.execute("dimlinear", &json!({"p1":[0,0],"p2":[10,0],"at":[5,3]})).unwrap();
+    let d = s.doc().unwrap();
+    assert!(d.model.iter().any(|e| matches!(&e.kind, EntityKind::Dimension(dm)
+        if dm.overrides["arrowBlock"] == "TAG_2" && dm.overrides["leaderArrowBlock"] == "TAG_5")));
+
+    let bytes = cadcraft_io::write(d, "out.dxf").unwrap();
+    let saved = cadcraft_io::read(&bytes, "out.dxf").unwrap();
+    assert!(saved.model.iter().any(|e| matches!(&e.kind, EntityKind::Dimension(_))));
+    for drawing in [&saved, d] {
+        let name = assert_both_drawn(drawing, "pasteorig");
+        for missing in ["TAG_2", "TAG_3", "TAG_4", "TAG_5"] {
+            assert!(drawing.block(missing).is_none(), "{name} supplied {missing}");
+        }
+    }
+}
+
+#[test]
+fn a_pasted_block_takes_no_name_that_is_only_referenced() {
+    // Pastes beside a reference to the missing block `name`, and returns the pasted block's name.
+    let paste = |incoming: bool, name: &str| {
+        let (mut src, mut host) = (library(), Drawing::new_metric());
+        let d = if incoming { &mut src } else { &mut host };
+        let mut waiting = reference(name);
+        waiting.handle = d.new_handle();
+        d.model.push(waiting);
+        let mut s = Session::new();
+        s.open_drawing(src, "library", None);
+        let handles: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+        s.execute("copyclip", &json!({"handles":handles})).unwrap();
+        s.open_drawing(host, "host", None);
+        s.execute("pasteblock", &json!({"at":[0,0]})).unwrap();
+        let d = s.doc().unwrap();
+        assert!(d.block(name).is_none(), "incoming={incoming}: {name} was supplied");
+        d.blocks.keys().find(|n| n.starts_with("A$C")).unwrap().clone()
+    };
+    for incoming in [false, true] {
+        // The same paste with the reference naming what the pasted block would be called.
+        let usual = paste(incoming, "MISSING");
+        assert_ne!(paste(incoming, &usual.to_ascii_lowercase()), usual);
+    }
+}
+
 /// A dimension kept as it was read names its picture too, whose name can be another spelling of a block that
 /// comes along.
 #[test]

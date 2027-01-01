@@ -80,6 +80,15 @@ impl Unknown {
     }
 }
 
+/// The grips of a picture: its four corners (lower left, lower right, upper right, upper left),
+/// which resize it, and its centre, which moves it.
+fn picture_grips(corners: [Vec2; 4]) -> Vec<Vec2> {
+    let [a, _, c, _] = corners;
+    let mut g = corners.to_vec();
+    g.push(a.mid(c));
+    g
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum EntityKind {
@@ -394,6 +403,7 @@ impl EntityKind {
                     // `rot` is twice the mirror line's angle, so `a` lands at `rot - a`.
                     *rotation = cadcraft_geom::norm_angle(if mirror { rot - *rotation } else { *rotation + rot });
                 }
+                d.kind.transform_ordinate_axis(m);
                 d.marks.transform(&t3, rot, s, mirror);
                 d.block = None;
             }
@@ -443,9 +453,10 @@ impl EntityKind {
                 // (`rot` is twice that line's angle), so a reflection maps `a` to `rot - a`.
                 let turned = |a: f64| if mirror { rot - a } else { a + rot };
                 h.angle = cadcraft_geom::norm_angle(turned(h.angle));
-                // The gradient fill's direction is its own angle: it follows the hatch.
+                // The gradient fill's direction is its own angle: it follows the hatch, reflecting
+                // its highlight side when mirrored so radial shapes stay on the mirrored side.
                 if let Some(g) = &mut h.gradient {
-                    g.angle = cadcraft_geom::norm_angle(turned(g.angle));
+                    g.angle = if mirror { g.mirrored_angle(rot) } else { cadcraft_geom::norm_angle(g.angle + rot) };
                 }
                 // A file-defined line family turns with the hatch by itself, as its angle and
                 // offset are kept from the hatch's. A mirror reflects each family in the hatch's
@@ -603,6 +614,15 @@ impl EntityKind {
         }
     }
 
+    /// Whether this is a picture: an IMAGE or an OLE2FRAME, which show four corner grips and a centre grip.
+    pub fn is_picture(&self) -> bool {
+        match self {
+            EntityKind::Image(_) => true,
+            EntityKind::Unknown(u) => u.is_ole_frame() && crate::ole_frame(&u.tags).is_some(),
+            _ => false,
+        }
+    }
+
     /// Grip points (editable defining points), in display order.
     pub fn grips(&self) -> Vec<Vec2> {
         // A broken table has a grip for each part.
@@ -672,10 +692,15 @@ impl EntityKind {
                 let h = Vec2::new(v.width / 2.0, v.height / 2.0);
                 Bounds2::new(c - h, c + h).corners().to_vec()
             }
-            EntityKind::Image(i) => vec![i.insert.xy()],
+            EntityKind::Image(i) => picture_grips(i.corners()),
             EntityKind::Wipeout(w) => w.vertices().to_vec(),
             EntityKind::Table(t) => vec![t.insert.xy()],
             EntityKind::Tolerance(t) => vec![t.insert.xy()],
+            // An OLE object has its frame's corners, in this order whichever two the file gives; its
+            // content has none.
+            EntityKind::Unknown(u) if u.is_ole_frame() => {
+                crate::ole_frame(&u.tags).map_or_else(Vec::new, |f| picture_grips(Bounds2::from_points(f).corners()))
+            }
             EntityKind::Unknown(_) => Vec::new(),
         }
     }

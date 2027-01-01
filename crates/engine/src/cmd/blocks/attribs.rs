@@ -259,8 +259,10 @@ pub(super) fn sync(s: &mut Session, name: &str) -> Result<(String, usize, Vec<Va
     let d = s.doc_mut()?;
     let n = update_reference_entities(d, &key, |e| {
         super::roomtag::prepare_field_sync(e);
-        if let EntityKind::Insert(ins) = &mut e.kind {
+        let Entity { common, kind, .. } = &mut *e;
+        if let EntityKind::Insert(ins) = kind {
             ins.attribs = synced(&blk, &defs, ins);
+            super::raise_attributes(common, ins, blk.base.z);
             super::roomtag::complete_field_sync(e);
         }
     });

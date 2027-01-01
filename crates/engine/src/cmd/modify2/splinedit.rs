@@ -22,7 +22,11 @@ pub(super) fn run_splinedit(s: &mut Session, p: &Value) -> Result<Value> {
     let EntityKind::Spline(sp) = &e.kind else { return Err(other("Object selected is not a spline.")) };
     let opt = str_param(p, "option").ok_or_else(|| bad("splinedit", "`option` is required"))?.to_ascii_lowercase();
     if opt == "join" {
-        let others = targets(s, &json!({ "handles": p.get("handles2").cloned().unwrap_or(Value::Null) }))?;
+        let mut others = targets(s, &json!({ "handles": p.get("handles2").cloned().unwrap_or(Value::Null) }))?;
+        // With no `handles2` the partners are the selection, which can span spaces.
+        if p.get("handles2").is_none_or(Value::is_null) {
+            others = super::pedit::join_selection(s.doc()?, h, &others)?;
+        }
         let removed = join(s, h, sp, &others)?;
         return Ok(json!({ "handle": h.hex(), "joined": removed.len() }));
     }
@@ -351,6 +355,7 @@ fn join(s: &mut Session, h: Handle, sp: &Spline, others: &[Handle]) -> Result<Ve
         return Err(other("Select objects to join to the spline."));
     }
     let d = s.doc()?;
+    crate::cmd::modify::check_join_space(d, &hs)?;
     let before: Vec<(Space, Entity)> = hs.iter().skip(1).filter_map(|o| Some((d.space_of(*o)?, (**d.entity(*o)?).clone()))).collect();
     super::join_curves(s, &hs)?;
     let d = s.doc()?;
@@ -576,11 +581,12 @@ impl SplineditM {
             SelOutcome::Done(handles) => {
                 self.sub = Sub::Main;
                 let before = curves::entity(s, h)?.kind;
-                let removed = join(s, h, sp, &handles)?;
+                let result = super::pedit::join_selection(s.doc()?, h, &handles).and_then(|partners| join(s, h, sp, &partners));
+                s.set_selection(vec![h]);
+                let removed = result?;
                 self.history.push(before);
                 s.echo(format!("{} object(s) joined into the spline", removed.len()));
                 self.joined.push((self.history.len(), removed));
-                s.set_selection(vec![h]);
             }
         }
         Ok(())

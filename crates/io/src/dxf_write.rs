@@ -43,7 +43,10 @@ use entity::entity;
 pub(crate) use header::code_page;
 pub(crate) use sections::{GENERIC_APPLICATION, class_application, page_setups_foreign};
 
-struct W {
+struct W<'a> {
+    // DXF tag emission is infallible. The DWG bridge checks this result before encoding;
+    // recording the first error here validates only records that are actually emitted.
+    dwg_text: Option<&'a mut crate::Result<()>>,
     t: Vec<Tag>,
     next: u64,
     /// Handles the drawing's objects already hold: structural records skip them, so writing a
@@ -81,7 +84,7 @@ pub(crate) fn entity_handles(d: &Drawing) -> impl Iterator<Item = u64> + '_ {
     model.chain(layouts).chain(blocks).chain(std::iter::once(d.handseed))
 }
 
-impl W {
+impl W<'_> {
     fn s(&mut self, c: i32, v: impl Into<String>) {
         self.t.push(Tag::s(c, v));
     }
@@ -227,7 +230,7 @@ pub(crate) fn record_tags(d: &Drawing) -> Vec<Tag> {
 }
 
 fn file_tags(d: &Drawing, version: Version, old_visual_styles: bool) -> (Vec<Tag>, std::collections::HashSet<cadcraft_doc::Handle>) {
-    let (mut tags, kept, _) = sections::tags_kept_for(d, version, version, version < Version::R2004, false, old_visual_styles);
+    let (mut tags, kept, _) = sections::tags_kept_for(d, version, version, version < Version::R2004, false, old_visual_styles, None);
     // Kept proxies in this version's layout (#3229). Not for the DWG bridge, whose writer reads
     // them in the layout of the DWG they came from.
     proxy::proxy_layout(&mut tags, version);
@@ -267,6 +270,7 @@ pub fn entity_sub_record(d: &Drawing, e: &Entity, index: usize) -> Option<(Strin
         return None;
     }
     let mut w = W {
+        dwg_text: None,
         t: Vec::new(),
         next: d.handseed.max(0x100).saturating_add(0x1000),
         used: HashSet::new(),
@@ -302,17 +306,22 @@ pub const DWG_MAX_LINETYPE_ELEMENTS: usize = 255;
 /// version's (MULTILEADER from 2007), and its linetypes have at most
 /// [`DWG_MAX_LINETYPE_ELEMENTS`] elements, and no two of its blocks have names that differ only
 /// in case ([`block_names`]). Before 2007 the texts of extended data fit it too.
-pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwritten) {
+pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> crate::Result<(String, craft_dwg::Unwritten)> {
     let renamed = block_names::apart(d);
     let d = renamed.as_ref().unwrap_or(d);
-    let (mut tags, _, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true, true);
+    let mut text_result = Ok(());
+    let (mut tags, _, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true, true, Some(&mut text_result));
+    text_result?;
     if dwg < Version::R2007 {
         cut_long_xdata(&mut tags, &code_page(d, Version::R2000));
     }
     bridge_markers(&mut tags);
     crate::dxf_table::table_json_to_bridge(&mut tags, dwg);
+    if dwg >= Version::R2013 {
+        action_param_markers(&mut tags);
+    }
     crate::dxf_raw::seed_past_arbitrary_handles(&mut tags);
-    (craft_dxf::write_ascii(&tags), craft_dwg::Unwritten::new())
+    Ok((craft_dxf::write_ascii(&tags), craft_dwg::Unwritten::new()))
 }
 
 /// Most bytes a DWG before 2007 holds in one text of extended data: its length is one byte, and a
@@ -382,7 +391,7 @@ const NAMED_CUTS: usize = 5;
 pub fn dwg_compat_lost(d: &Drawing, version: Version) -> craft_dwg::Unwritten {
     let mut lost = craft_dwg::Unwritten::new();
     if version == Version::R2007 && d.foreign.objects.iter().any(legacy_visual_style) {
-        let (_, kept, _) = sections::tags_kept_for(d, Version::R2000, version, false, true, true);
+        let (_, kept, _) = sections::tags_kept_for(d, Version::R2000, version, false, true, true, None);
         let omitted = legacy_visualstyles_kept(d, &kept);
         if omitted != 0 {
             lost.insert("VISUALSTYLE".into(), omitted);
@@ -454,7 +463,7 @@ fn cut_data_notes(d: &Drawing, version: Version) -> Vec<String> {
     }
     // The writer decides which linetypes the file holds (an xref's own only when a layer uses
     // them), what extended data and which tables, so it does the counting.
-    let (mut tags, _, cut) = sections::tags_kept_for(d, Version::R2000, version, false, true, true);
+    let (mut tags, _, cut) = sections::tags_kept_for(d, Version::R2000, version, false, true, true, None);
     // In the order of [`dwg_bridge`].
     let texts = if short_texts { cut_long_xdata(&mut tags, &code_page(d, Version::R2000)) } else { Vec::new() };
     crate::dxf_table::table_json_to_bridge(&mut tags, version);
@@ -517,6 +526,36 @@ fn bridge_markers(tags: &mut [Tag]) {
     }
 }
 
+/// The parameters of an associative array start with a marker (90) that is 1 in a DWG since 2013 and
+/// 0 before. The DWG library writes the 0 of an older file into a newer one, so it gets a 1 here
+/// (#4786); only for the layout of an older file, the marker and then the name (1). A library with
+/// storytold/acadrust#43 does this itself, and this can go.
+fn action_param_markers(tags: &mut [Tag]) {
+    // Not inside an application's `102 {NAME` group, whose text is its own.
+    let mut in_group = false;
+    let mut in_xrecord = false;
+    for i in 0..tags.len() {
+        let Some([t, marker, next]) = tags.get_mut(i..).and_then(|rest| rest.first_chunk_mut::<3>()) else { return };
+        match t.code {
+            0 => {
+                in_group = false;
+                in_xrecord = t.str().trim().eq_ignore_ascii_case("XRECORD");
+            }
+            102 => in_group = t.str().trim().starts_with('{'),
+            100 if !in_xrecord
+                && !in_group
+                && t.str().trim() == "AcDbAssocActionParam"
+                && marker.code == 90
+                && marker.i64() == 0
+                && next.code == 1 =>
+            {
+                *marker = Tag::i(90, 1);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// One entity's DXF groups, as the writer stores them, without its `0` group: its type name
 /// and the groups of its record (an entity written as several records, a POLYLINE and its
 /// VERTEXes, gives its first). Handles of objects outside the entity (owner, styles) are left
@@ -526,6 +565,7 @@ pub fn entity_groups(d: &Drawing, e: &Entity) -> (String, Vec<Tag>) {
     // SEQEND), which are dropped below, so no walk over the drawing's handles is needed: AutoLISP
     // calls this once per entity, and that walk would make a loop over a drawing quadratic.
     let mut w = W {
+        dwg_text: None,
         t: Vec::new(),
         next: d.handseed.max(0x100).saturating_add(0x1000),
         used: HashSet::new(),
