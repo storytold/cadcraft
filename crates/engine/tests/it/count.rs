@@ -4,8 +4,8 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use cadcraft_engine::doc::geom::Vec3;
-use cadcraft_engine::doc::{Block, Circle, Common, Entity, EntityKind, Handle, Insert, Space};
+use cadcraft_engine::doc::geom::{Vec2, Vec3};
+use cadcraft_engine::doc::{Block, CellStyle, Circle, Common, Drawing, Entity, EntityKind, Handle, Insert, Space, TextStyle};
 use cadcraft_engine::{Input, Session};
 use serde_json::{Value, json};
 
@@ -145,6 +145,102 @@ fn counttable_inserts_a_table() {
     assert!(Session::new().execute("counttable", &json!({"at": [0, 0]})).is_err(), "nothing to count");
 }
 
+/// Insert a COUNTTABLE of one block and check that every text fits its cell on one line, in a row
+/// that is not made for more.
+fn assert_counttable_fits(case: &str, drawing: Drawing, name: &str) {
+    let mut s = Session::new();
+    s.open_drawing(drawing, "Count", None);
+    define(&mut s, name, vec![circle(0.0, 1.0)]);
+    put(&mut s, &Space::Model, insert(name, 0.0, 40, 30));
+    let r = s.execute("counttable", &json!({"at": [0, -20]})).unwrap();
+    let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    let d = s.doc().unwrap();
+    let EntityKind::Table(t) = &d.entity(h).unwrap().kind else { panic!("not a table") };
+    let texts = cadcraft_render::table_geometry(d, t).texts;
+    assert_eq!(texts.len(), 5, "the title, two headers, a name and its count: {texts:?}");
+    for mut tx in texts {
+        let room = std::mem::take(&mut tx.wrap_width);
+        let b = cadcraft_render::layout_table_text(d, &tx).bounds;
+        let width = b.max.x - b.min.x;
+        assert!(width > 0.0 && width <= room, "{case}: {:?} is {width} wide in a cell with room for {room}", tx.text);
+        let (row, two_lines) = (t.row_heights[tx.row], 2.0 * tx.height * 5.0 / 3.0);
+        assert!(row < two_lines, "{case}: the row of {:?} is {row} high, two lines of it are {two_lines}", tx.text);
+    }
+}
+
+/// Columns were 2.5 units wide whatever they held, so metric text (2.5 high) printed over the next cell.
+#[test]
+fn counttable_columns_hold_their_text() {
+    for (units, drawing) in [("imperial", Drawing::new_imperial()), ("metric", Drawing::new_metric())] {
+        // The title, a header or a block name is the widest text in turn.
+        for name in ["A", "TRAFFIC CONE", "TEMPORARY CONCRETE BARRIER", &"LONG NAME ".repeat(20), &"WM".repeat(20)] {
+            assert_counttable_fits(units, drawing.clone(), name.trim());
+        }
+    }
+}
+
+/// A Header or Data style can have its own text height and margin, unlike those of the table style.
+#[test]
+fn counttable_columns_fit_the_header_and_data_styles() {
+    for style in [CellStyle::HEADER, CellStyle::DATA] {
+        for (height, margin) in [(4.0, 1.0), (1.0, 8.0)] {
+            let mut drawing = Drawing::new_metric();
+            for st in &mut drawing.table_styles {
+                let cs = st.cell_style(style);
+                st.set_cell_style(CellStyle { text_height: cs.text_height * height, margin_h: cs.margin_h * margin, ..cs });
+            }
+            assert_counttable_fits(&format!("{style}, height x {height}, margin x {margin}"), drawing, "TRAFFIC CONE");
+        }
+    }
+}
+
+/// The title can have a text style of its own, with wider letters than the estimate allows for.
+#[test]
+fn counttable_columns_fit_a_wide_title() {
+    let mut drawing = Drawing::new_metric();
+    let wide = TextStyle { name: "WIDE".into(), width_factor: 2.0, ..drawing.text_styles[0].clone() };
+    drawing.text_styles.push(wide);
+    for st in &mut drawing.table_styles {
+        let cs = st.cell_style(CellStyle::TITLE);
+        st.set_cell_style(CellStyle { text_style: "WIDE".into(), ..cs });
+    }
+    assert_counttable_fits("wide title", drawing, "A");
+}
+
+#[test]
+fn counttable_says_how_many_block_names_did_not_fit() {
+    // More names than a table has rows for, each referenced once.
+    const NAMES: usize = 2_003;
+    let mut s = Session::new();
+    let refs: Vec<Handle> = (0..NAMES)
+        .map(|i| {
+            let name = format!("B{i:04}");
+            define(&mut s, &name, vec![circle(0.0, 1.0)]);
+            put(&mut s, &Space::Model, insert(&name, 0.0, 1, 1))
+        })
+        .collect();
+    let data_rows = |s: &Session, r: &Value| {
+        let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+        let EntityKind::Table(t) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("not a table") };
+        t.cells.len() - usize::from(t.title) - usize::from(t.header)
+    };
+    let r = s.execute("counttable", &json!({"at": [0, -20]})).unwrap();
+    let rows = data_rows(&s, &r);
+    let left_out = NAMES - rows;
+    assert!(left_out > 0, "every name fits, so this tests nothing: raise NAMES");
+    assert_eq!((&r["rows"], &r["leftOut"]), (&json!(rows), &json!(left_out)));
+    assert_eq!(r["selfCheck"]["caps"], json!({ "tableRows": rows }));
+    let message = r["message"].as_str().unwrap();
+    assert!(message.contains(&format!("{rows} block(s)")) && message.contains(&format!("{left_out} block(s) left out")), "{message}");
+    // Exactly as many names as fit: nothing about a limit.
+    let fitting: Vec<String> = refs.iter().take(rows).map(|h| h.hex()).collect();
+    let r = s.execute("counttable", &json!({"at": [0, -20], "handles": fitting})).unwrap();
+    assert_eq!((data_rows(&s, &r), &r["rows"]), (rows, &json!(rows)));
+    assert!(r.get("leftOut").is_none());
+    assert_eq!(r["selfCheck"]["caps"], json!({}));
+    assert!(!r["message"].as_str().unwrap().contains("left out"));
+}
+
 /// Self-referencing blocks and a ten-way fan-out twenty levels deep finish at once and never
 /// overflow.
 #[test]
@@ -162,6 +258,84 @@ fn hostile_nesting_is_bounded() {
     assert_eq!(r["blocks"]["L15"], json!(u64::MAX), "counts saturate: {r}");
     assert!(r["blocks"]["LOOP"].as_u64().unwrap() >= 1, "{r}");
     assert!(r["blocks"].get("L16").is_none(), "nesting stops at MAX_BLOCK_DEPTH: {r}");
+}
+
+/// What COUNT, COUNT of one block, COUNTLIST and COUNTTABLE answer for `block` in model space.
+fn every_count_form(s: &mut Session, block: &str) -> [(&'static str, Value); 4] {
+    [("count", json!({})), ("count", json!({"block": block})), ("countlist", json!({})), ("counttable", json!({"at": [0, -20]}))]
+        .map(|(cmd, p)| (cmd, s.execute(cmd, &p).unwrap()))
+}
+
+/// Every form says its counts are partial, and `selfCheck` names `cap` as the only reason.
+fn assert_partial(s: &mut Session, block: &str, cap: &str) {
+    for (cmd, r) in every_count_form(s, block) {
+        let caps: Vec<&String> = r["selfCheck"]["caps"].as_object().unwrap().keys().collect();
+        assert_eq!(caps, [cap], "{cmd}: {}", r["selfCheck"]);
+        assert_eq!(r["truncated"].as_bool(), Some(cap == "work"), "{cmd}: {r}");
+        let message = r["message"].as_str().unwrap();
+        assert!(message.contains("counts are partial"), "{cmd}: {message}");
+    }
+}
+
+#[test]
+fn counts_cut_off_by_the_depth_limit_say_they_are_partial() {
+    let mut s = plates();
+    for (cmd, r) in every_count_form(&mut s, "BOLT") {
+        let message = r["message"].as_str().unwrap();
+        assert!(!message.contains("partial"), "{cmd} hit no limit: {message}");
+    }
+    define(&mut s, "LOOP", vec![insert("LOOP", 0.0, 1, 1)]);
+    put(&mut s, &Space::Model, insert("LOOP", 0.0, 1, 1));
+    assert_partial(&mut s, "LOOP", "blockDepth");
+    // The command line prints only the message.
+    s.cmdline("counttable").unwrap();
+    s.input(Input::Point(Vec2::new(0.0, -40.0))).unwrap();
+    assert!(s.log.last().is_some_and(|l| l.contains("counts are partial")), "{:?}", s.log.last());
+}
+
+/// Nothing to report is not the same as nothing there: an array block that holds itself has no
+/// name to list.
+#[test]
+fn an_empty_count_cut_off_by_a_limit_says_it_is_partial() {
+    let mut s = Session::new();
+    define(&mut s, "*U1", vec![insert("*U1", 0.0, 1, 1)]);
+    put(&mut s, &Space::Model, insert("*U1", 0.0, 1, 1));
+    for cmd in ["count", "countlist"] {
+        let r = s.execute(cmd, &json!({})).unwrap();
+        assert!(r["message"].as_str().unwrap().contains("counts are partial"), "{cmd}: {r}");
+    }
+    let e = s.execute("counttable", &json!({"at": [0, 0]})).unwrap_err().to_string();
+    assert!(e.contains("counts are partial"), "{e}");
+    // An error is one entry of the command history, which shows one line for each.
+    assert!(!e.contains('\n'), "{e:?}");
+}
+
+#[test]
+fn a_count_by_shape_goes_on_past_the_handles_it_lists() {
+    let mut s = Session::new();
+    let many = 100_300;
+    let first = put(&mut s, &Space::Model, circle(0.0, 1.0));
+    for i in 1..many {
+        put(&mut s, &Space::Model, circle(f64::from(i), 1.0));
+    }
+    let r = s.execute("count", &json!({"object": first.hex()})).unwrap();
+    assert_eq!(r["count"], many, "{}", r["message"]);
+    assert!(r["message"].as_str().unwrap().contains(&many.to_string()), "{}", r["message"]);
+    // The list of handles is cut, and the result says at how many.
+    let listed = r["handles"].as_array().unwrap().len();
+    assert!(listed < usize::try_from(many).unwrap(), "{listed}");
+    assert_eq!(r["selfCheck"]["caps"]["handles"], listed, "{}", r["selfCheck"]);
+}
+
+#[test]
+fn counts_cut_off_by_the_work_limit_say_they_are_partial() {
+    let mut s = Session::new();
+    // Each reference to WIDE merges its 500 names, so 10,100 of them pass the limit of 5,000,000
+    // merges. Each of the four commands does that work again, so this is slower than its neighbours.
+    define(&mut s, "WIDE", (0..500).map(|i| insert(&format!("N{i}"), 0.0, 1, 1)).collect());
+    define(&mut s, "MANY", (0..10_100).map(|_| insert("WIDE", 0.0, 1, 1)).collect());
+    put(&mut s, &Space::Model, insert("MANY", 0.0, 1, 1));
+    assert_partial(&mut s, "WIDE", "work");
 }
 
 /// #1440: COUNT says which objects it scanned, which it counted, and why the rest were skipped.

@@ -5,8 +5,11 @@
 //! alignment point, or an MTEXT's attachment point) is worked out from the text's own extents with
 //! the same font code the renderer places it with, so what the drawing shows does not move.
 
+mod fit;
+mod orient;
+
 use cadcraft_doc::{Drawing, EntityKind, HAlign, Handle, MText, Text, VAlign};
-use cadcraft_fonts::{TextFont, TextParams, baseline_start, place};
+use cadcraft_fonts::{TextFont, TextParams, baseline_start};
 use cadcraft_geom::{Mat3, Vec2};
 use serde_json::{Value, json};
 
@@ -35,6 +38,8 @@ pub fn specs() -> Vec<CommandSpec> {
                  → {changed, locked, ignored}. Each text is scaled about its own base point",
             )
             .interactive(|_| Ok(Box::new(ScaleM::default()))),
+        orient::spec(),
+        fit::spec(),
     ]
 }
 
@@ -76,8 +81,9 @@ fn two_points(h: HAlign) -> bool {
 
 // ---------------- TEXT ----------------
 
-/// A TEXT in its own frame: where its baseline starts, its rotation, and the height and width
-/// factor it is drawn with (aligned and fit text are drawn between their points).
+/// A TEXT in its own frame: where its baseline starts, its rotation, the height and width factor
+/// it is drawn with (aligned and fit text are drawn between their points), and how far apart the
+/// two points of aligned or fit text that draws the same are.
 struct Frame {
     start: Vec2,
     rot: f64,
@@ -87,6 +93,11 @@ struct Frame {
     font: TextFont,
     backwards: bool,
     upside_down: bool,
+}
+
+/// Whether the letters stand below each other (a vertical style).
+fn runs_down(font: &TextFont) -> bool {
+    matches!(font, TextFont::Shx(f) if f.vertical)
 }
 
 fn frame(d: &Drawing, t: &Text) -> Frame {
@@ -105,34 +116,36 @@ fn frame(d: &Drawing, t: &Text) -> Frame {
         backwards: t.backwards,
         upside_down: t.upside_down,
     };
-    let start = baseline_start(&font, &t.value, &p);
-    let mut f = Frame {
+    // As the renderer fits it between its points, when it has two.
+    let fitted = cadcraft_fonts::fit_params(&font, &t.value, &p);
+    // After fitting, use the same vertical offset about the insertion point as place().
+    let baseline = if two_points(t.halign) { TextParams { h: cadcraft_fonts::Align::Left, align_pt: None, ..fitted } } else { fitted };
+    let start = baseline_start(&font, &t.value, &baseline);
+    let (height, wf) = (fitted.height, fitted.width_factor);
+    Frame {
         start,
-        rot: t.rotation,
-        height: t.height,
-        wf: t.width_factor,
-        width: place(&font, &t.value, &p).0.width,
+        rot: fitted.rotation,
+        height,
+        wf,
+        width: cadcraft_fonts::fit_width(&font, &t.value, height, wf, t.oblique),
         font,
         backwards: t.backwards,
         upside_down: t.upside_down,
-    };
-    if let (true, Some(end)) = (two_points(t.halign), t.align_pt) {
-        // As the renderer fits it between its points.
-        let len = t.insert.xy().dist(end.xy());
-        let plain = TextParams { h: cadcraft_fonts::Align::Left, v: cadcraft_fonts::VAlign::Baseline, align_pt: None, ..p };
-        let w = place(&f.font, &t.value, &plain).0.width;
-        if w > 1e-12 && len > 1e-12 {
-            let k = len / w;
-            if t.halign == HAlign::Aligned {
-                f.height *= k;
-            } else {
-                f.wf *= k;
-            }
-        }
-        f.rot = t.insert.xy().angle_to(end.xy());
-        f.width = len;
     }
-    f
+}
+
+/// Where the baseline of `t` starts as it is drawn, and the height and rotation it is drawn with:
+/// between its points when it is aligned or fit, at the height of its style when it has none of its
+/// own ([`Drawing::text_height`]).
+pub(super) fn text_drawn(d: &Drawing, t: &Text) -> (Vec2, f64, f64, f64) {
+    let f = frame(d, &Text { height: d.text_height(t), ..t.clone() });
+    (f.start, f.height, f.rot, if t.backwards { -f.width } else { f.width })
+}
+
+/// The first baseline starts inside the frame for a short centred or right-aligned line.
+pub(super) fn mtext_start(d: &Drawing, m: &MText) -> (Vec2, f64, f64) {
+    let laid = cadcraft_render::layout_mtext_rows_entity(d, m);
+    (laid.line_starts.first().copied().unwrap_or(m.insert.xy()), laid.first_line_height, laid.first_line_width)
 }
 
 /// Where the text would be placed by justification `to` (not aligned or fit) for it to draw

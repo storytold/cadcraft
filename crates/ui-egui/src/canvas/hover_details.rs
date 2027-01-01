@@ -10,7 +10,7 @@ use cadcraft_geom::Vec2;
 /// How long the cursor rests on an object before its card shows, in seconds.
 const DELAY: f64 = 0.4;
 /// How far (screen points) the cursor may drift and still count as resting.
-const REST_SLOP: f32 = 3.0;
+pub(crate) const REST_SLOP: f32 = 3.0;
 /// The most a hatch's area may take to work out (its loops × their vertices, about 4,000 square
 /// islands) before its card leaves the area out: the card is worked out in a frame of the canvas.
 const MAX_HATCH_WORK: usize = 100_000_000;
@@ -119,7 +119,7 @@ fn polyline_segment(app: &CadApp, h: Handle, at: Option<Vec2>) -> Option<Option<
 }
 
 /// The length along `points` in 3D, back to the first when `closed`.
-fn path_len(points: &[cadcraft_geom::Vec3], closed: bool) -> f64 {
+pub(crate) fn path_len(points: &[cadcraft_geom::Vec3], closed: bool) -> f64 {
     let open: f64 = points.windows(2).map(|w| (w[1] - w[0]).len()).sum();
     match (closed, points.first(), points.last()) {
         (true, Some(a), Some(b)) => open + (*a - *b).len(),

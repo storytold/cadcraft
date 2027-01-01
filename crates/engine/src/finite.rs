@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use cadcraft_doc::{Drawing, Entity, EntityStore, Handle, entity_bounds};
+use cadcraft_doc::{BlockBoundsCache, Drawing, Entity, EntityStore, Handle, entity_bounds_cached};
 use serde::Serialize;
 use serde::ser;
 
@@ -62,9 +62,10 @@ pub(crate) fn too_large(h: Handle) -> String {
 
 /// Whether every number of `e`, and its extents in `d`, are finite: what an edit may put into the
 /// drawing. A copy is checked with this before it is added, so no reader of the live drawing
-/// sees an object [`first_non_finite`] would refuse at the end of the command.
-pub(crate) fn entity_is_finite(d: &Drawing, e: &Entity) -> bool {
-    let b = entity_bounds(d, e, 0);
+/// sees an object [`first_non_finite`] would refuse at the end of the command. `cache` is shared by
+/// the objects checked in one unchanged drawing, so many references to one block measure it once.
+pub(crate) fn entity_is_finite<'a>(d: &'a Drawing, e: &Entity, cache: &mut BlockBoundsCache<'a>) -> bool {
+    let b = entity_bounds_cached(d, e, 0, cache);
     is_finite(e) && (b.is_empty() || (b.min.is_finite() && b.max.is_finite()))
 }
 
@@ -77,10 +78,11 @@ pub(crate) fn first_non_finite(before: &Drawing, after: &Drawing) -> Option<Hand
         .iter()
         .filter(|(name, b)| before.blocks.get(*name).is_none_or(|old| !Arc::ptr_eq(old, b)))
         .map(|(name, b)| (&b.entities, before.blocks.get(name).map(|old| &old.entities)));
-    std::iter::once((&after.model, Some(&before.model))).chain(layouts).chain(blocks).find_map(|(a, b)| changed_non_finite(after, b, a))
+    let mut cache = BlockBoundsCache::default();
+    std::iter::once((&after.model, Some(&before.model))).chain(layouts).chain(blocks).find_map(|(a, b)| changed_non_finite(after, b, a, &mut cache))
 }
 
-fn changed_non_finite(d: &Drawing, before: Option<&EntityStore>, after: &EntityStore) -> Option<Handle> {
+fn changed_non_finite<'a>(d: &'a Drawing, before: Option<&EntityStore>, after: &EntityStore, cache: &mut BlockBoundsCache<'a>) -> Option<Handle> {
     if before.is_some_and(|b| b.same_as(after)) {
         return None;
     }
@@ -91,7 +93,7 @@ fn changed_non_finite(d: &Drawing, before: Option<&EntityStore>, after: &EntityS
         .filter(|(key, _)| !shared.contains(key))
         .flat_map(|(_, items)| items.iter())
         .filter(|e| before.and_then(|b| b.get(e.handle)).is_none_or(|old| !Arc::ptr_eq(old, e)))
-        .find(|e| !entity_is_finite(d, e))
+        .find(|e| !entity_is_finite(d, e, cache))
         .map(|e| e.handle)
 }
 

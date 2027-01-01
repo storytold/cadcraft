@@ -88,19 +88,20 @@ fn the_font_list_offers_the_installed_fonts() {
     let search = |h: &mut Harness<'static, CadApp>, text: &str| {
         h.get(by().label("Font").role(Role::ComboBox)).click();
         h.run_steps(3);
-        h.get(by().label("Search fonts").role(Role::TextInput)).focus();
+        h.get_by_role_and_label(Role::TextInput, "Search fonts").focus();
         h.run_steps(2);
-        h.get(by().label("Search fonts").role(Role::TextInput)).type_text(text);
+        h.get_by_role_and_label(Role::TextInput, "Search fonts").type_text(text);
         h.run_steps(3);
     };
     search(&mut h, "no font is called this");
-    assert!(h.query(by().label("CADCraft MTEXT List")).is_none());
+    assert!(h.query_by_label_contains("CADCraft MTEXT List").is_none());
     h.key_press(Key::Escape);
     h.run_steps(5);
-    assert!(h.query(by().label("Search fonts")).is_none(), "the list closed");
+    assert!(craft::ui::runtime::overlay::open_popups(&h.ctx).is_empty(), "the list closed");
+    assert!(h.query(by().label("Search fonts")).is_none(), "the search field is gone");
     assert!(h.state().session.editing_mtext().is_some(), "the editor is still open");
     search(&mut h, "mtext LIST");
-    let family = h.get(by().label("CADCraft MTEXT List").role(Role::Button)).rect().center();
+    let family = h.get(by().label_contains("CADCraft MTEXT List").role(Role::ListBoxOption)).rect().center();
     click_at(&mut h, family, 1);
     h.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
     h.run_steps(3);
@@ -123,11 +124,13 @@ fn a_font_is_chosen_by_keyboard() {
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
     h.run_steps(2);
     open_fonts(&mut h);
+    assert!(h.get_by_role_and_label(Role::TextInput, "Search fonts").is_focused());
     h.event(Event::Text("mtext keys".into()));
     h.run_steps(2);
+    assert_eq!(h.get_by_role_and_label(Role::TextInput, "Search fonts").value().as_deref(), Some("mtext keys"));
     h.key_press(Key::Enter);
     h.run_steps(3);
-    let italic = h.get_by_role_and_label(Role::Button, "I").rect().center();
+    let italic = h.get_by_role_and_label(Role::Button, "Italic").rect().center();
     click_at(&mut h, italic, 1);
     h.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
     h.run_steps(3);
@@ -180,4 +183,114 @@ fn the_editor_keeps_the_keyboard() {
         h.run_steps(3);
         assert!(contents(&h, m).ends_with("helloXY"), "{name}: {}", contents(&h, m));
     }
+}
+
+#[test]
+fn the_font_list_offers_a_missing_current_font_for_mixed_selections() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let r = app.run("mtext", json!({ "at": [0, 5], "text": r"{\fMissingTestFont|b0|i0;hi}{\fOtherFont|b0|i0; there}", "height": 1 })).unwrap();
+    let m = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    let mut h = Harness::builder()
+        .with_context_setup(cadcraft_ui_egui::framework::install_headless)
+        .with_size(vec2(1600.0, 1000.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(5);
+    h.state_mut().session.execute("view.set", &json!({ "center": [2, 4], "height": 20 })).unwrap();
+    h.state_mut().canvas.zoom_pending = false;
+    h.run_steps(3);
+    open_editor(&mut h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(2);
+    open_fonts(&mut h);
+    let option = h.get(by().label_contains("MissingTestFont").role(Role::ListBoxOption)).rect().center();
+    click_at(&mut h, option, 1);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+    h.run_steps(3);
+    assert_eq!(contents(&h, m), r"{\fMissingTestFont|b0|i0;hi there}");
+}
+
+#[test]
+fn enter_in_font_list_without_typing_or_arrows_preserves_multi_font_text() {
+    cadcraft_fonts::ttf::register("cadcraft-two-a.ttf", font_with_names("CADCraft Two A", "Regular"));
+    cadcraft_fonts::ttf::register("cadcraft-two-b.ttf", font_with_names("CADCraft Two B", "Regular"));
+    let initial = r"{\fCADCraft Two A|b0|i0;hi}{\fCADCraft Two B|b0|i0; there}";
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let r = app.run("mtext", json!({ "at": [0, 5], "text": initial, "height": 1 })).unwrap();
+    let m = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    let mut h = Harness::builder()
+        .with_context_setup(cadcraft_ui_egui::framework::install_headless)
+        .with_size(vec2(1600.0, 1000.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(5);
+    h.state_mut().session.execute("view.set", &json!({ "center": [2, 4], "height": 20 })).unwrap();
+    h.state_mut().canvas.zoom_pending = false;
+    h.run_steps(3);
+
+    open_editor(&mut h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(2);
+    open_fonts(&mut h);
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert!(craft::ui::runtime::overlay::open_popups(&h.ctx).is_empty(), "Enter closes the font list");
+    assert!(h.query(by().label("Search fonts")).is_none(), "search field closes with the list");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+    h.run_steps(3);
+    assert_eq!(contents(&h, m), initial, "Enter without typing or arrowing keeps both fonts intact");
+
+    // Plain text also stays without an inline font override, while arrowing then pressing Enter applies the chosen font.
+    let (mut h2, m2) = harness();
+    open_editor(&mut h2);
+    h2.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h2.run_steps(2);
+    open_fonts(&mut h2);
+    h2.key_press(Key::Enter);
+    h2.run_steps(4);
+    h2.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+    h2.run_steps(3);
+    assert_eq!(contents(&h2, m2), "hello", "Enter without typing or arrowing writes no inline font into plain text");
+
+    open_editor(&mut h2);
+    h2.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h2.run_steps(2);
+    open_fonts(&mut h2);
+    h2.key_press(Key::ArrowDown);
+    h2.run_steps(2);
+    h2.key_press(Key::Enter);
+    h2.run_steps(4);
+    h2.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+    h2.run_steps(3);
+    assert!(contents(&h2, m2).starts_with(r"{\f"), "Enter after pressing Down applies the highlighted font: {}", contents(&h2, m2));
+}
+
+#[test]
+fn font_search_prioritizes_whole_text_match_over_word_matches() {
+    cadcraft_fonts::ttf::register("cadcraft-probe-a.ttf", font_with_names("CADCraft Probe A", "Regular"));
+    cadcraft_fonts::ttf::register("cadcraft-probe-b.ttf", font_with_names("CADCraft Probe B", "Regular"));
+    let (mut h, m) = harness();
+    open_editor(&mut h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(2);
+    open_fonts(&mut h);
+    h.event(Event::Text("Probe B".into()));
+    h.run_steps(3);
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+    h.run_steps(3);
+    assert_eq!(contents(&h, m), r"{\fCADCraft Probe B|b0|i0;hello}");
 }

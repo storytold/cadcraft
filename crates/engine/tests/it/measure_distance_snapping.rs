@@ -30,6 +30,7 @@ fn drawing() -> (Drawing, Space) {
             on: true,
             ucs: None,
             ucs_per_viewport: false,
+            from_below: false,
             extra: Vec::new(),
             twist: 0.0,
         }),
@@ -245,6 +246,50 @@ fn multiple_points_arc_options_keep_the_measurement_units() {
     assert_eq!(s.log.last().unwrap(), "Distance = 12.8540");
 }
 
+/// A viewport can show the model turned (#4978): Length goes on along the line drawn on the sheet,
+/// and a point snapped after an arc is measured from the arc's end in the model.
+#[test]
+fn multiple_points_follow_a_turned_viewport() {
+    for degrees in [0.0f64, 90.0, 180.0, 210.0] {
+        let (mut d, paper) = drawing();
+        edit_viewport(&mut d, &paper, |vp| vp.twist = degrees.to_radians());
+        let EntityKind::Viewport(vp) = d.entity(viewport(&d, &paper)).unwrap().kind.clone() else { panic!("viewport fixture") };
+        let at = |x: f64, y: f64| vp.model_to_paper(Vec2::new(x, y));
+        let mut s = session(d);
+        let start = |s: &mut Session| {
+            s.start("dist").unwrap();
+            s.input_snapped(pick(s, at(0.0, 0.0), mode::END)).unwrap();
+            s.input(Input::Keyword("Multiple points".into())).unwrap();
+            s.input_snapped(pick(s, at(20.0, 0.0), mode::END)).unwrap();
+        };
+        let base = |s: &Session| s.current_prompt().unwrap().base.unwrap();
+
+        start(&mut s);
+        s.input(Input::Keyword("Length".into())).unwrap();
+        s.input(Input::Text("5".into())).unwrap();
+        assert!(base(&s).near(at(25.0, 0.0), 1e-9), "{degrees}: {:?}", base(&s));
+        s.input_snapped(pick(&s, at(10.0, 0.0), mode::INT)).unwrap();
+        assert_eq!(s.log.last().unwrap(), "Distance = 40.0000", "{degrees}: 20 + 5, then 15 back");
+        s.input(Input::Enter).unwrap();
+
+        // A half circle of radius 5 from 20,0 to 20,10 of the model, then on to 15,10 and 10,10.
+        start(&mut s);
+        s.input(Input::Keyword("Arc".into())).unwrap();
+        s.input(Input::Keyword("CEnter".into())).unwrap();
+        s.input(Input::Point(at(20.0, 5.0))).unwrap();
+        s.input(Input::Keyword("Angle".into())).unwrap();
+        s.input(Input::Text("180".into())).unwrap();
+        assert!(base(&s).near(at(20.0, 10.0), 1e-9), "{degrees}: {:?}", base(&s));
+        s.input(Input::Keyword("Line".into())).unwrap();
+        s.input(Input::Keyword("Length".into())).unwrap();
+        s.input(Input::Text("5".into())).unwrap();
+        assert!(base(&s).near(at(15.0, 10.0), 1e-9), "{degrees}, along the arc's end: {:?}", base(&s));
+        s.input_snapped(pick(&s, at(10.0, 10.0), mode::END)).unwrap();
+        assert_eq!(s.log.last().unwrap(), "Distance = 45.7080", "{degrees}: 20 + 5 pi + 5 + 5");
+        s.input(Input::Enter).unwrap();
+    }
+}
+
 #[test]
 fn an_arc_end_picked_through_another_viewport_uses_paper_units() {
     let (mut d, paper) = drawing();
@@ -411,7 +456,7 @@ fn clipped_deferred_curves_do_not_hide_a_visible_candidate() {
 }
 
 #[test]
-fn off_viewport_borders_keep_contents_but_frozen_or_hidden_viewports_do_not() {
+fn off_or_frozen_viewport_borders_keep_contents_but_hidden_viewports_do_not() {
     let (mut d, paper) = drawing();
     d.layer_mut("0").unwrap().on = false;
     // Put model geometry on a different, visible layer.
@@ -421,8 +466,11 @@ fn off_viewport_borders_keep_contents_but_frozen_or_hidden_viewports_do_not() {
         d.modify_entity(h, |e| e.common.layer = "Geometry".into()).unwrap();
     }
     assert!(osnap(&d, &paper, Vec2::new(95.1, 50.1), 0.5, mode::END, None, false).is_some());
-    d.layer_mut("0").unwrap().frozen = true;
-    assert!(osnap(&d, &paper, Vec2::new(95.1, 50.1), 0.5, mode::END, None, false).is_none());
+    // The viewport still shows its model with its layer frozen (#4924), so a pick there is a model point.
+    let layer = d.layer_mut("0").unwrap();
+    (layer.on, layer.frozen) = (true, true);
+    let hit = osnap(&d, &paper, Vec2::new(95.1, 50.1), 0.5, mode::END, None, false).unwrap();
+    assert!(hit.viewport.is_some());
     d.layer_mut("0").unwrap().frozen = false;
     let h = d.space(&paper).unwrap().iter().find(|e| matches!(e.kind, EntityKind::Viewport(_))).unwrap().handle;
     d.modify_entity(h, |e| e.common.visible = false).unwrap();
@@ -505,4 +553,45 @@ fn a_twisted_viewport_offers_the_visible_perpendicular_when_a_nearer_one_is_off_
     let hit = osnap(&d, &paper, Vec2::new(9.0, 0.0), 0.5, mode::PER, Some(Vec2::new(12.0, 3.0)), false).expect("the visible foot");
     assert_eq!(hit.mode, mode::PER);
     assert!(hit.point.near(Vec2::new(9.3, 3.0), 1e-9), "{hit:?}");
+}
+
+/// A snap through a viewport is on the sheet, at world Z 0, also when the UCS of the layout is
+/// raised and a LISP routine asked for the point (#3787). A plain pick there is on the UCS plane.
+#[test]
+fn a_routines_snap_through_a_viewport_stays_on_the_sheet_in_a_raised_ucs() {
+    let points = |s: &Session| -> Vec<Vec3> {
+        let paper = s.doc().unwrap().space(&s.space()).unwrap();
+        paper.iter().filter_map(|e| if let EntityKind::Point(p) = &e.kind { Some(p.p) } else { None }).collect()
+    };
+    let start = |code: &str| {
+        let mut s = session(drawing().0);
+        s.execute("ucs", &json!({"option":"origin","origin":[0,0,5]})).unwrap();
+        s.cmdline(code).unwrap();
+        s
+    };
+    for code in [r#"(command "_.POINT" pause)"#, r#"(command "_.POINT" (getpoint))"#, r#"(progn (command "_.POINT") (princ))"#] {
+        let mut s = start(code);
+        s.input_snapped(pick(&s, Vec2::new(95.0, 50.0), mode::END)).unwrap();
+        assert_eq!(points(&s), vec![Vec3::new(95.0, 50.0, 0.0)], "{code}");
+
+        let mut s = start(code);
+        s.input(Input::Point(Vec2::new(95.0, 50.0))).unwrap();
+        assert_eq!(points(&s), vec![Vec3::new(95.0, 50.0, 5.0)], "a plain pick, {code}");
+    }
+}
+
+/// The same for a snap typed for each point of M2P, which hands its point to the frame below.
+#[test]
+fn m2p_between_snaps_through_a_viewport_stays_on_the_sheet_in_a_raised_ucs() {
+    let mut s = session(drawing().0);
+    s.execute("ucs", &json!({"option":"origin","origin":[0,0,5]})).unwrap();
+    s.cmdline(r#"(command "_.POINT" pause)"#).unwrap();
+    s.cmdline("m2p").unwrap();
+    for (snap, x) in [("end", 95.0), ("int", 100.0)] {
+        s.cmdline(snap).unwrap();
+        s.input(Input::Point(Vec2::new(x + 0.01, 50.01))).unwrap();
+    }
+    let paper = s.doc().unwrap().space(&s.space()).unwrap();
+    let points: Vec<Vec3> = paper.iter().filter_map(|e| if let EntityKind::Point(p) = &e.kind { Some(p.p) } else { None }).collect();
+    assert_eq!(points, vec![Vec3::new(97.5, 50.0, 0.0)]);
 }

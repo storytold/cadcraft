@@ -103,3 +103,93 @@ fn text_height_follows_the_linetype_scale() {
     assert!(h1 > 0.05 && h1 < 0.2, "{h1}");
     assert!((h2 / h1 - 2.0).abs() < 1e-6, "{h1} {h2}");
 }
+
+#[test]
+fn soft_insulation_renders_and_remains_visible_in_fallbacks() {
+    let lt = library::standard_linetypes().into_iter().find(|l| l.name == "SOFT_INSULATION_100").unwrap();
+    let period = lt.pattern_length();
+    let a = Vec2::ZERO;
+    let b = Vec2::new(40.7 * period, 0.0);
+    let d = drawing(lt.clone(), a, b);
+    let marks = off_line(&d, &Options::default(), a, b);
+    assert_eq!(marks.len(), 40);
+    assert!(marks.iter().all(|m| m.min.x >= -1e-6 && m.max.x <= b.x + 1e-6));
+    let coarse = Options { text: false, ..Options::default() };
+    assert!(off_line(&d, &coarse, a, b).is_empty());
+    let coarse_list = build(&d, &Space::Model, &coarse);
+    let lines: Vec<_> = coarse_list.prims.iter().filter(|p| p.kind == Kind::Polyline).collect();
+    assert_eq!(lines.len(), 1);
+    let bounds = Bounds2::from_points(coarse_list.points(lines[0]).iter().copied());
+    assert!((bounds.width() - b.x).abs() < 1e-7 && bounds.height() < 1e-7);
+    // Short, sub-pixel or extremely long runs: one continuous centre line, never invisible.
+    for (length, min_dash) in [(0.5 * period, 0.0), (1.0 * period, 0.0), (40.7 * period, 2.0 * period), (20_000.0 * period, 0.0)] {
+        let b = Vec2::new(length, 0.0);
+        let d = drawing(lt.clone(), a, b);
+        let opts = Options { min_dash, ..Options::default() };
+        let l = build(&d, &Space::Model, &opts);
+        let lines: Vec<_> = l.prims.iter().filter(|p| p.kind == Kind::Polyline).map(|p| l.points(p)).collect();
+        assert_eq!(lines.len(), 1, "fallback on {length}");
+        let bounds = Bounds2::from_points(lines[0].iter().copied());
+        assert!((bounds.min.x - a.x).abs() < 1e-7 && (bounds.max.x - b.x).abs() < 1e-7);
+        assert!(bounds.height() < 1e-7);
+    }
+}
+
+#[test]
+fn soft_insulation_multiline_elements_keep_their_full_length() {
+    use cadcraft_doc::{MLine, MLineJust, MLineStyle};
+    for style_owns_linetype in [false, true] {
+        let mut d = Drawing::new_metric();
+        let lt = library::standard_linetypes_for(&d).into_iter().find(library::is_soft_insulation).unwrap();
+        let period = lt.pattern_length();
+        let name = lt.name.clone();
+        d.linetypes.push(lt);
+        let mut def = MLineStyle::default();
+        if style_owns_linetype {
+            for el in &mut def.elements {
+                el.linetype = name.clone();
+            }
+        }
+        let common = Common { linetype: if style_owns_linetype { "Continuous".into() } else { name }, ..Default::default() };
+        let len = 30.0 * period;
+        let m = MLine::new(&def, &[Vec2::ZERO, Vec2::new(len, 0.0)], false, MLineJust::Zero, 1.0);
+        d.add(&Space::Model, common, EntityKind::MLine(m)).unwrap();
+        let l = build(&d, &Space::Model, &Options::default());
+        let lines: Vec<_> = l.prims.iter().filter(|p| p.kind == Kind::Polyline).map(|p| l.points(p)).collect();
+        assert_eq!(lines.len(), def.elements.len(), "{style_owns_linetype}");
+        for line in lines {
+            let b = Bounds2::from_points(line.iter().copied());
+            assert!((b.width() - len).abs() < 1e-6, "{b:?}");
+        }
+    }
+}
+
+#[test]
+fn soft_insulation_near_a_cell_fit_threshold_never_leaves_a_hole() {
+    let lt = library::standard_linetypes_for(&Drawing::new_metric()).into_iter().find(library::is_soft_insulation).unwrap();
+    for cells in [1, 3] {
+        let exact = lt.pattern_length() * (f64::from(cells) + 2.0 * library::SOFT_INSULATION_END_PAD_RATIO);
+        for (length, expected) in [(exact - 1e-8, cells - 1), (exact + 1e-8, cells)] {
+            let mut d = Drawing::new_metric();
+            d.linetypes.push(lt.clone());
+            let b = Vec2::new(length, 0.0);
+            d.add(
+                &Space::Model,
+                Common { linetype: lt.name.clone(), ..Default::default() },
+                EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(length, 0.0, 0.0) }),
+            )
+            .unwrap();
+            let l = build(&d, &Space::Model, &Options::default());
+            let lines: Vec<_> = l.prims.iter().filter(|p| p.kind == Kind::Polyline).map(|p| l.points(p)).collect();
+            let marks = off_line(&d, &Options::default(), Vec2::ZERO, b);
+            assert_eq!(marks.len(), expected as usize);
+            if expected == 0 {
+                assert_eq!(lines.len(), 1);
+                assert!((Bounds2::from_points(lines[0].iter().copied()).width() - length).abs() < 1e-7);
+            } else {
+                // All cells plus the two end tails, with no space for another cell.
+                assert_eq!(lines.len(), expected as usize + 2);
+            }
+        }
+    }
+}

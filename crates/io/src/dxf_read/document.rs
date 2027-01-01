@@ -201,6 +201,12 @@ pub(super) fn parse_entities(
                 }
                 None => fresh_entity_handle(d, hp.seen, hp.reserved),
             };
+            if matches!(kind.as_str(), "HATCH" | "MTEXT" | "MULTILEADER")
+                && let Some(records) = rx.records_of.as_mut()
+            {
+                records.try_reserve(1).map_err(|_| out_of_memory(records.len().saturating_add(1), "entity records"))?;
+                records.insert(h, tags.as_ptr().addr());
+            }
             entity_extras(kind, tags, h, &mut k, rx);
             // The faces go straight into the room reserved for them, after the entity, with fresh
             // handles in face order.
@@ -223,8 +229,7 @@ pub(super) fn parse_entities(
 }
 
 /// A BLOCK marker's name, resolved: an unnamed block (blank marker, blank BLOCK_RECORD)
-/// takes the generated name indexed for its owner record, so the xref-path pass and the
-/// block pass agree on the name the block is kept under.
+/// takes the generated name indexed for its owner record.
 fn resolved_block_name(
     t: &T,
     brs: &HashMap<String, String>,
@@ -261,7 +266,7 @@ fn block_owner(t: &T) -> String {
     crate::dxf_ext::owner(t.0).unwrap_or_default().trim().to_ascii_uppercase()
 }
 
-/// Read the BLOCKS section: the xref paths of external blocks, then each block's entities.
+/// Read the BLOCKS section: each block's entities, and an external block's path.
 pub(super) fn read_blocks(
     tags: &[Tag],
     d: &mut Drawing,
@@ -272,21 +277,7 @@ pub(super) fn read_blocks(
     reserved_handles: &HashSet<Handle>,
 ) -> Result<Vec<BlockDef>> {
     let recs = record_slices(tags);
-    // Both passes resolve blank names with the same per-suffix counters and the
-    // same reserved set (every explicit BLOCK name in the file, gathered into
-    // `rx` before the tables pass), so they agree: the xref pass resolves every
-    // BLOCK marker, not only xref ones.
     let mut generated_seq: HashMap<String, usize> = HashMap::new();
-    for (k, tg) in &recs {
-        let t = T(tg);
-        if k == "BLOCK" {
-            let name = resolved_block_name(&t, &rx.brs, &mut generated_seq, &rx.explicit_block_names);
-            if t.i(70).unwrap_or(0) & 4 != 0 {
-                rx.xref_paths.insert(name.to_ascii_uppercase(), t.s(1).unwrap_or_default());
-            }
-        }
-    }
-    generated_seq.clear();
     let mut blocks = Vec::new();
     let mut n = 0;
     let mut i = 0;
@@ -305,8 +296,10 @@ pub(super) fn read_blocks(
             let name = resolved_block_name(&t, &rx.brs, &mut generated_seq, &rx.explicit_block_names);
             let base = t.p(10);
             let description = t.s(4).unwrap_or_default();
-            // Block flags: 4 xref, 8 overlay.
-            let xref = t.i(70).unwrap_or(0) & 12;
+            // Block flags: 4 xref, 8 overlay. The path stays with its own record: another block's
+            // name can differ from this one's only in case (#5134).
+            let flags = t.i(70).unwrap_or(0);
+            let xref = (flags & 4 != 0).then(|| (t.s(1).unwrap_or_default(), flags & 8 != 0));
             let mut j = i + 1;
             while recs.get(j).is_some_and(|(k, _)| k != "ENDBLK") {
                 j += 1;
@@ -547,9 +540,9 @@ pub(super) fn place_blocks(
         if let Some(p) = rx.block_props.get(&up) {
             (b.units, b.explodable, b.scale_uniformly, b.annotative) = (p.units, p.explodable, p.scale_uniformly, p.annotative);
         }
-        if xref & 4 != 0 {
-            b.xref_path = Some(String::new());
-            b.xref_overlay = xref & 8 != 0;
+        if let Some((path, overlay)) = xref {
+            b.xref_path = Some(path);
+            b.xref_overlay = overlay;
         } else {
             room_to_place(ents.len(), rx.entities_refused_past)?;
             for (_, _, e) in ents {
@@ -560,9 +553,6 @@ pub(super) fn place_blocks(
         // Array parameters, with the block names the items use (other programs may rename
         // anonymous blocks); dropped when the items no longer match them.
         b.array = rx.block_arrays.get(&up).cloned().and_then(|mut a| a.sync_names(b.entities.iter().map(|e| e.as_ref())).then_some(a));
-        if let Some(path) = rx.xref_paths.remove(&up) {
-            b.xref_path = Some(path);
-        }
         d.blocks.insert(name, std::sync::Arc::new(b));
     }
     Ok(())
