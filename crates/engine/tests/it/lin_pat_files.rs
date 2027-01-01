@@ -90,6 +90,80 @@ fn dash_linetype_loads_from_a_file_and_the_library_at_the_command_line() {
     assert!(linetype_pattern(&s, "DASHED").is_some());
 }
 
+#[test]
+fn dash_linetype_refuses_a_reload_confirmed_after_the_definition_changed() {
+    let dir = TempDir::new("lin-pat-stale");
+    let changed = dir.file("changed.lin", "*MYDASH,Changed\nA,2,-2\n*OTHER,Changed too\nA,4,-4\n");
+    for recreate in [false, true] {
+        let mut s = Session::new();
+        let definition = json!({"define":{"name":"MYDASH","description":"Original","pattern":[1,-1]}});
+        s.execute("linetype", &definition).unwrap();
+        s.execute("linetype", &json!({"text":"*OTHER,Other\nA,3,-3\n"})).unwrap();
+        s.cmdline("-linetype").unwrap();
+        for line in ["l", "*", changed.as_str()] {
+            s.cmdline(line).unwrap();
+        }
+        assert!(s.current_prompt().unwrap().message.contains("MYDASH is already loaded"));
+        s.execute("linetype", &json!({"delete":"MYDASH"})).unwrap();
+        if recreate {
+            s.execute("linetype", &definition).unwrap();
+        }
+        s.cmdline("y").unwrap();
+        assert_eq!(linetype_pattern(&s, "MYDASH"), recreate.then(|| vec![1.0, -1.0]));
+        assert!(s.log.iter().any(|l| l.contains("Reload confirmation expired")), "{:?}", s.log);
+        if recreate {
+            assert!(s.current_prompt().unwrap().message.contains("MYDASH is already loaded"));
+            s.cmdline("n").unwrap();
+        }
+        assert!(s.current_prompt().unwrap().message.contains("OTHER is already loaded"));
+        s.cmdline("y").unwrap();
+        assert_eq!(linetype_pattern(&s, "OTHER"), Some(vec![4.0, -4.0]));
+        s.cmdline("").unwrap();
+        assert!(s.running.is_none());
+    }
+}
+
+#[test]
+fn dash_linetype_can_confirm_several_reloads_after_adding_a_new_type() {
+    let dir = TempDir::new("lin-pat-many");
+    let changed = dir.file("many.lin", "*ONE,New one\nA,3,-3\n*TWO,New two\nA,4,-4\n*THREE,Added\nA,5,-5\n");
+    let mut s = Session::new();
+    s.execute("linetype", &json!({"text":"*ONE,One\nA,1,-1\n*TWO,Two\nA,2,-2\n"})).unwrap();
+    s.cmdline("-linetype").unwrap();
+    for line in ["l", "*", changed.as_str()] {
+        s.cmdline(line).unwrap();
+    }
+    s.execute("line", &json!({"points":[[0,0],[1,1]]})).unwrap();
+    s.cmdline("").unwrap();
+    assert_eq!(linetype_pattern(&s, "ONE"), Some(vec![1.0, -1.0]));
+    assert!(s.current_prompt().unwrap().message.contains("ONE is already loaded"));
+    s.cmdline("y").unwrap();
+    assert!(s.current_prompt().unwrap().message.contains("TWO is already loaded"));
+    s.cmdline("y").unwrap();
+    s.cmdline("").unwrap();
+    assert_eq!(linetype_pattern(&s, "ONE"), Some(vec![3.0, -3.0]));
+    assert_eq!(linetype_pattern(&s, "TWO"), Some(vec![4.0, -4.0]));
+    assert_eq!(linetype_pattern(&s, "THREE"), Some(vec![5.0, -5.0]));
+}
+
+#[test]
+fn dash_linetype_reload_queue_stays_in_its_original_drawing_context() {
+    let dir = TempDir::new("lin-pat-editor");
+    let changed = dir.file("changed.lin", LIN.replace(".5,-.25", "2,-2"));
+    let mut s = Session::new();
+    s.execute("linetype", &json!({"text":LIN})).unwrap();
+    s.cmdline("-linetype").unwrap();
+    for line in ["l", "*", changed.as_str()] {
+        s.cmdline(line).unwrap();
+    }
+    assert!(s.current_prompt().unwrap().message.contains("MYDASH is already loaded"));
+    // This opens the editor on the same drawing allocation.
+    s.execute("bedit", &json!({"name":cadcraft_engine::blockedit::CURRENT_DRAWING})).unwrap();
+    s.cmdline("y").unwrap();
+    assert_eq!(linetype_pattern(&s, "MYDASH"), Some(vec![0.5, -0.25]));
+    assert!(s.current_prompt().unwrap().message.contains("Enter an option"));
+}
+
 const PAT: &str = "*MYGRID,My grid\n0,0,0,0,.5\n90,0,0,0,.5\n*MYSTEPS,My steps\n0,0,0,.25,.25,.25,-.25\n";
 
 fn hatches(s: &Session) -> Vec<Hatch> {

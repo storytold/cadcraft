@@ -5,11 +5,36 @@ use super::{Color, Ctx, Drawing, Entity, Ink, Lineweight, ink};
 /// of the layer it is drawn on (for ByLayer, see [`transparency`]) and its locked-layer fade.
 type Resolved = (Ink, f32, Option<cadcraft_doc::Linetype>, f64, bool, u8, u8);
 
+/// The layer AutoCAD keeps its dynamic dimensional constraints on (DIMENSION objects whose text
+/// is `name=expression`). They "do not display when the drawing is plotted":
+/// <https://help.autodesk.com/cloudhelp/2015/ENU/AutoCAD-LT/files/GUID-F7ED2587-8F25-4770-BD13-C7C95456E707.htm>.
+/// The help doesn't name the layer. The name is in
+/// <https://forum.aspose.com/t/missing-layer-in-the-pdf-rendering-file/272362> and in Autodesk's
+/// sample drawings `architectural_example-imperial.dwg`, `civil_example-imperial.dwg` and
+/// `mechanical_example-imperial.dwg`.
+pub(crate) const DYNAMIC_CONSTRAINT_LAYER: &str = "*LayerNameForDynamicConstraint";
+
 pub(crate) fn resolve(ctx: &Ctx, e: &Entity, plotting: bool) -> Resolved {
     // A selection through a viewport counts a point on Defpoints inside a block whatever the
     // viewport freezes.
     let kept = ctx.selecting && ctx.depth > 0 && cadcraft_doc::point_on_defpoints(e);
     resolve_in(ctx, &e.common, plotting, if kept { &[] } else { ctx.frozen })
+}
+
+/// Whether `e` is drawn at all in `ctx` (its own visibility, its layer being on, thawed and, when
+/// plotting, plottable, and the viewport not freezing it): what [`resolve`] reports as visible,
+/// without working out the rest of its properties.
+pub(crate) fn is_shown(ctx: &Ctx, e: &Entity, plotting: bool) -> bool {
+    let kept = ctx.selecting && ctx.depth > 0 && cadcraft_doc::point_on_defpoints(e);
+    let name = effective_layer(ctx, &e.common);
+    shown_in(&e.common, ctx.d.layer(name), name, plotting, if kept { &[] } else { ctx.frozen })
+}
+
+fn shown_in(c: &cadcraft_doc::Common, layer: Option<&cadcraft_doc::Layer>, layer_name: &str, plotting: bool, frozen: &[String]) -> bool {
+    c.visible
+        && layer.is_none_or(|l| l.visible() && (!plotting || l.plot))
+        && !frozen.iter().any(|f| f.eq_ignore_ascii_case(layer_name))
+        && !(plotting && layer_name.eq_ignore_ascii_case(DYNAMIC_CONSTRAINT_LAYER))
 }
 
 /// The layer an object with properties `c` is drawn on: layer "0" inside a block takes the block
@@ -44,8 +69,7 @@ fn resolve_in(ctx: &Ctx, c: &cadcraft_doc::Common, plotting: bool, frozen: &[Str
     let d = ctx.d;
     let layer_name = effective_layer(ctx, c);
     let layer = d.layer(layer_name);
-    let visible =
-        c.visible && layer.is_none_or(|l| l.visible() && (!plotting || l.plot)) && !frozen.iter().any(|f| f.eq_ignore_ascii_case(layer_name));
+    let visible = shown_in(c, layer, layer_name, plotting, frozen);
     let layer_color = ctx.layer_color(layer_name).unwrap_or(Color::Index(7));
     let rgb = ink(c.color, layer_color, ctx.block_color);
     let lw = match c.lineweight {

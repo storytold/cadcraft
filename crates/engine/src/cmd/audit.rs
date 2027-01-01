@@ -117,23 +117,15 @@ fn run_recover(s: &mut Session, p: &Value) -> Result<Value> {
         None => std::path::Path::new(&name).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| name.clone()),
     };
     let copy = bool_or(p, "copy", false);
-    let i = s.open_drawing_unsaid(d, &title, if copy { None } else { path });
+    // Keep the source path until the references have been resolved, even for a copy.
+    let i = s.open_drawing_unsaid(d, &title, path, s.settings.zoom_on_open);
     let px = s.viewport_px;
     let st = s.state_mut()?;
     let report = crate::audit::fix(Arc::make_mut(&mut st.doc));
     // OPEN fitted the drawing as read, junk included (a zero-length line far away keeps its
-    // point in the extents). Too large then, but not after the repair: fit it again (#3812).
-    if st.open_fit_refused && !report.issues.is_empty() {
-        let ext = st.doc.extents(&cadcraft_doc::Space::Model);
-        let twist = st.model_view().twist;
-        match crate::view::open_fit(ext, twist, px) {
-            Some(v) => {
-                st.set_model_view_quiet(v);
-                st.open_fit_refused = false;
-            }
-            // Nothing left to fit (the junk was all there was) is not too large.
-            None => st.open_fit_refused = !ext.is_empty(),
-        }
+    // point in the extents). Repair may leave a smaller fit or just the saved view (#3812).
+    if !report.issues.is_empty() {
+        st.fit_open_model(px);
     }
     // The same for a layout shown with no sheet view of its own: its open-time fit counted the junk.
     if !report.issues.is_empty()
@@ -149,12 +141,25 @@ fn run_recover(s: &mut Session, p: &Value) -> Result<Value> {
         st.restore_drawing(saved);
     }
     let labels = crate::cmd::blocks::roomtag::refresh_opened(&mut st.doc).opening_notes();
-    if copy && !st.is_dirty() {
-        // An unsaved copy (Drawing Recovery): closing it asks to save it under a name.
-        st.saved = Arc::new((*st.doc).clone());
+    // Load what the repaired host refers to, just as OPEN does. Audit the host before bringing
+    // in the external drawing's objects, and keep the saved baseline when AUDIT made repairs:
+    // the XREF loader normally marks the opened drawing as saved.
+    let repaired_baseline = (!report.issues.is_empty()).then(|| st.saved.clone());
+    let mark = s.log_mark();
+    file::load_referenced(s, i);
+    let st = s.state_mut()?;
+    if let Some(saved) = repaired_baseline {
+        st.saved = saved;
+    }
+    if copy {
+        st.path = None;
+        if !st.is_dirty() {
+            // An unsaved copy (Drawing Recovery): closing it asks to save it under a name.
+            st.saved = Arc::new((*st.doc).clone());
+        }
     }
     let (uid, view_refused, saved_view) = (st.uid, st.view_refused(), file::opened_on_a_view(st));
-    if view_refused {
+    if view_refused && !s.log_since(mark).iter().any(|message| message == crate::view::OPEN_TOO_LARGE) {
         s.echo(crate::view::OPEN_TOO_LARGE);
     }
     labels.into_iter().for_each(|n| s.echo(n));
@@ -265,7 +270,7 @@ impl Interactive for Recover {
     }
 
     fn prompt(&self, _s: &Session) -> Prompt {
-        Prompt::new("Enter name of drawing file to recover", Accept::TEXT)
+        Prompt::new("Enter name of drawing file to recover", Accept::TEXT).quoted_name()
     }
 
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {

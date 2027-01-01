@@ -185,30 +185,65 @@ fn style_index(d: &Drawing, name: Option<&str>) -> Option<usize> {
     d.table_styles.iter().position(|t| t.name.eq_ignore_ascii_case(name))
 }
 
-/// Recalculate the formulas of every table using table style `style`.
-fn recalc_tables_of(d: &mut Drawing, style: &str) {
-    let hs: Vec<Handle> = std::iter::once(&d.model)
-        .chain(d.layouts.iter().map(|l| &l.entities))
-        .flat_map(|st| st.iter())
-        .filter(|e| matches!(&e.kind, EntityKind::Table(t) if t.style.eq_ignore_ascii_case(style)))
-        .map(|e| e.handle)
-        .collect();
-    let st = d.table_styles.iter().find(|s| s.name.eq_ignore_ascii_case(style)).cloned().unwrap_or_default();
-    for h in hs {
-        let _ = d.modify_entity(h, |e| {
-            if let EntityKind::Table(t) = &mut e.kind {
-                formula::recalc(t, &st);
-            }
-        });
-    }
+/// An unchanged cell style can still repair a stale formula result (e.g. after FIND).
+/// Look before taking write access, using the same tables that `edit_tables` can edit.
+fn formulas_need_refresh(d: &Drawing, style: &TableStyle) -> bool {
+    std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).flat_map(|st| st.iter()).any(|e| {
+        let EntityKind::Table(t) = &e.kind else { return false };
+        if !t.style.eq_ignore_ascii_case(&style.name) || crate::cmd::blocks::refedit::locked(d, e.handle) {
+            return false;
+        }
+        !formula::recalc(&mut t.clone(), style).is_empty()
+    })
 }
 
-/// Define, change or delete cell style `p.name` of a table style.
-pub(crate) fn define_cell_style(d: &mut Drawing, p: &Value) -> Result<Value> {
+/// Apply a prepared table style edit, refresh its tables when requested and optionally set its
+/// header name. Do not take write access when none of these changes the drawing.
+pub(crate) fn restyle_tables(
+    s: &mut Session,
+    idx: Option<usize>,
+    before: TableStyle,
+    after: TableStyle,
+    formulas: bool,
+    current: Option<&str>,
+) -> Result<()> {
+    let changed = idx.is_none() || before != after;
+    let refresh = changed || (formulas && formulas_need_refresh(s.doc()?, &after));
+    if !refresh && current.is_none() {
+        return Ok(());
+    }
+    let d = s.doc_mut()?;
+    if changed {
+        if let Some(i) = idx {
+            d.table_styles[i] = after.clone();
+        } else {
+            d.table_styles.push(after.clone());
+        }
+    }
+    if let Some(name) = current {
+        d.header.set_str("CTABLESTYLE", name);
+    }
+    if refresh {
+        super::edit_tables(d, |d, t| {
+            if !t.style.eq_ignore_ascii_case(&before.name) {
+                return None;
+            }
+            let mut next = t.clone();
+            let mut rows = if formulas { formula::recalc(&mut next, &after) } else { Vec::new() };
+            let changed_formula = !rows.is_empty();
+            rows.extend(super::rows_resized_by(&next, &before, &after));
+            super::fit_rows(d, &mut next, rows);
+            (changed_formula || next.row_heights != t.row_heights).then_some(next)
+        });
+    }
+    Ok(())
+}
+
+/// Define, change or delete cell style `p.name` of a table style. Its tables are left to
+/// [`restyle_tables`].
+fn define_cell_style(st: &mut TableStyle, p: &Value) -> Result<Value> {
     let id = "tablestyle.cellstyle";
-    let i = style_index(d, str_param(p, "style")).ok_or_else(|| bad(id, "no such table style"))?;
     let name = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(id, "`name` of the cell style is required"))?;
-    let Some(st) = d.table_styles.get_mut(i) else { return Err(bad(id, "no such table style")) };
     if bool_or(p, "delete", false) {
         if CellStyle::is_builtin(name) {
             st.cell_styles.retain(|c| !c.name.eq_ignore_ascii_case(name));
@@ -229,26 +264,41 @@ pub(crate) fn define_cell_style(d: &mut Drawing, p: &Value) -> Result<Value> {
             cs.name = name.chars().take(255).collect();
         }
         apply_fields(&mut cs, p).map_err(|m| bad(id, m))?;
+        let cs = cs.sanitized();
+        // Repeating an explicit override must not move it to the end of the style list.
+        // Still pass it to the writer: a now-redundant built-in override must be removed.
+        let old_index = st.cell_styles.iter().position(|c| c == &cs);
+        let old_count = st.cell_styles.len();
         st.set_cell_style(cs);
+        if let Some(i) = old_index
+            && st.cell_styles.len() == old_count
+            && let Some(last) = st.cell_styles.pop()
+        {
+            st.cell_styles.insert(i, last);
+        }
     }
-    let st = st.clone();
-    recalc_tables_of(d, &st.name);
     let styles: Vec<Value> = st.cell_style_names().iter().map(|n| serde_json::to_value(st.cell_style(n)).unwrap_or(Value::Null)).collect();
     Ok(json!({ "style": st.name, "cellStyles": styles }))
 }
 
 fn run_cellstyle_def(s: &mut Session, p: &Value) -> Result<Value> {
-    define_cell_style(s.doc_mut()?, p)
+    let d = s.doc()?;
+    let i = style_index(d, str_param(p, "style")).ok_or_else(|| bad("tablestyle.cellstyle", "no such table style"))?;
+    let before = d.table_styles[i].clone();
+    let mut next = before.clone();
+    let r = define_cell_style(&mut next, p)?;
+    restyle_tables(s, Some(i), before, next, true, None)?;
+    Ok(r)
 }
 
 /// TABLESTYLE's `cellStyle` parameter: `{name, …}` cell style fields for the style just edited.
-pub(crate) fn tablestyle_cell_style(d: &mut Drawing, style: &str, p: &Value) -> Result<()> {
+/// Whether it was given.
+pub(crate) fn tablestyle_cell_style(st: &mut TableStyle, p: &Value) -> Result<bool> {
     if let Some(cs) = p.get("cellStyle").filter(|v| v.is_object()) {
-        let mut q = cs.clone();
-        q["style"] = json!(style);
-        define_cell_style(d, &q)?;
+        define_cell_style(st, cs)?;
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
 fn run_cellstyle_use(s: &mut Session, p: &Value) -> Result<Value> {
@@ -301,7 +351,7 @@ fn run_cellstyle_use(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
         }
-        Ok(())
+        Ok((r..r + nr).collect())
     })
 }
 
@@ -377,7 +427,9 @@ pub(crate) fn recalc(s: &mut Session, hs: Option<Vec<Handle>>) -> Result<usize> 
         let Some(EntityKind::Table(t)) = d.entity(h).map(|e| &e.kind) else { continue };
         let mut t = t.clone();
         let st = cadcraft_render::table_style_of(d, &t);
-        if formula::recalc(&mut t, &st) {
+        let rows = formula::recalc(&mut t, &st);
+        if !rows.is_empty() {
+            super::fit_rows(d, &mut t, rows);
             changed.push((h, t));
         }
     }
@@ -433,6 +485,9 @@ struct TableEditM {
 }
 
 impl Interactive for TableEditM {
+    fn holds_point(&self) -> bool {
+        self.cell.is_some()
+    }
     fn name(&self) -> &'static str {
         "TABLEDIT"
     }
@@ -521,7 +576,7 @@ fn write_text(path: &str, text: &str) -> Result<()> {
     {
         let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
         let deliver = crate::cmd::file::deliver().ok_or_else(|| bad("tableexport", "files can't be written in this build; use the returned csv"))?;
-        deliver(&name, "text/csv", text.as_bytes()).map_err(|e| bad("tableexport", format!("{name}: {e}")))
+        deliver(&name, "text/csv", text.as_bytes(), crate::cmd::file::Delivery::Export).map_err(|e| bad("tableexport", format!("{name}: {e}")))
     }
 }
 
@@ -571,13 +626,19 @@ impl ExportM {
 }
 
 impl Interactive for ExportM {
+    fn holds_point(&self) -> bool {
+        self.table.is_some()
+    }
+    fn holds_object(&self) -> bool {
+        self.table.is_some()
+    }
     fn name(&self) -> &'static str {
         "TABLEEXPORT"
     }
     fn prompt(&self, s: &Session) -> Prompt {
         match self.table {
             None => Prompt::new("Select a table", Accept::SELECT),
-            Some(_) => Prompt::new("Enter file name", Accept::TEXT).default(default_path(s)),
+            Some(_) => Prompt::new("Enter file name", Accept::TEXT).quoted_name().default(default_path(s)),
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
@@ -633,7 +694,7 @@ impl CellStyleM {
         let mut q = field;
         q["style"] = json!(self.style);
         q["name"] = json!(self.cell.clone().unwrap_or_else(|| CellStyle::DATA.into()));
-        define_cell_style(s.doc_mut()?, &q).map(|_| ())
+        run_cellstyle_def(s, &q).map(|_| ())
     }
 }
 
@@ -643,7 +704,9 @@ impl Interactive for CellStyleM {
     }
     fn prompt(&self, _s: &Session) -> Prompt {
         match (&self.cell, self.option) {
-            (None, _) => Prompt::new(format!("Enter cell style name of table style {}", self.style), Accept::TEXT).default(CellStyle::DATA),
+            (None, _) => {
+                Prompt::new(format!("Enter cell style name of table style {}", self.style), Accept::TEXT).quoted_name().default(CellStyle::DATA)
+            }
             (Some(_), None) => Prompt::new("Enter an option", Accept::TEXT).kw(OPTIONS).default("eXit"),
             (Some(_), Some(o)) => {
                 let msg = match o {
@@ -657,7 +720,8 @@ impl Interactive for CellStyleM {
                     "Precision" => "Enter precision (0-8)",
                     _ => "Enter text style name",
                 };
-                Prompt::new(msg, Accept::TEXT)
+                let p = Prompt::new(msg, Accept::TEXT);
+                if o == "Textstyle" { p.quoted_name() } else { p }
             }
         }
     }

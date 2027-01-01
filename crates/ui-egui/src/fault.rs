@@ -7,9 +7,14 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use egui::{RichText, vec2};
+use craft::ui::contract::{Bind, Show, ShowContainer};
+use craft::ui::dialog::Dialog;
+use craft::ui::display::{Shade, Text};
+use craft::ui::runtime::focus::Initial;
+use craft::ui::sections::{DialogRole, FooterButton, Section};
+use craft::ui::style::TypeRole;
+use craft::ui::text::SelectableText;
 
-use crate::theme::Tokens;
 use crate::{CadApp, now_ms};
 
 /// Where crash reports go, under the settings folder.
@@ -95,28 +100,13 @@ impl CadApp {
 
 /// The notice after a panic. It doesn't block the drawing: the user needs to be able to save.
 fn notice(app: &mut CadApp, ctx: &egui::Context) {
-    let Some(message) = app.fault.message.clone() else { return };
-    let t = Tokens::get();
-    let mut dismiss = false;
-    egui::Window::new("Internal error")
-        .id(egui::Id::unique("cc_fault_notice"))
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_TOP, vec2(0.0, 48.0))
-        .show(ctx, |ui| {
-            ui.set_width(440.0);
-            ui.label("Part of CADCraft failed, and the app kept running.");
-            ui.label(saved_text(app.fault.autosaved));
-            ui.label(RichText::new("Save your work and restart CADCraft.").strong());
-            ui.add_space(4.0);
-            details(ui, t, &message);
-            // A row just as tall as the button (a plain right-to-left layout takes the rest).
-            ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Dismiss").clicked() {
-                    dismiss = true;
-                }
-            });
-        });
+    let Some(message) = &app.fault.message else { return };
+    let dismiss = crate::modal::notice(ctx, app.canvas.rect, "cc_fault_notice", crate::tl!("Internal error"), |ui| {
+        Text::new(crate::tl!("Part of CADCraft failed, and the app kept running.")).show(ui);
+        Text::new(saved_text(app.fault.autosaved)).show(ui);
+        Text::new(crate::tl!("Save your work and restart CADCraft.")).role(TypeRole::BodyStrong).show(ui);
+        details(ui, message);
+    });
     if dismiss {
         app.fault.message = None;
     }
@@ -124,43 +114,44 @@ fn notice(app: &mut CadApp, ctx: &egui::Context) {
 
 /// All that's left once the interface keeps panicking.
 fn broken_window(app: &CadApp, ctx: &egui::Context) {
-    let t = Tokens::get();
-    egui::Window::new("CADCraft has to close")
-        .id(egui::Id::unique("cc_fault_broken"))
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0))
-        .show(ctx, |ui| {
-            ui.set_width(440.0);
-            ui.label("Part of CADCraft keeps failing, so it can't continue.");
-            ui.label(saved_text(app.fault.autosaved));
-            ui.label(RichText::new("Drawing Recovery offers them at the next start.").strong());
-            ui.add_space(4.0);
+    let mut ui = egui::Ui::new(ctx.clone(), egui::Id::unique("cc_fault_broken"), egui::UiBuilder::new());
+    // Do not focus Close CADCraft or accept bare Enter: a user typing a command when the
+    // interface fails must not close the app before reading the message.
+    let shown = Dialog::prompt(crate::tl!("CADCraft has to close"))
+        .opened(Bind::given(true))
+        .closable(false)
+        .initial_focus(Initial::Keep)
+        .close_on_enter(false)
+        .buttons([FooterButton::new(crate::tl!("Close CADCraft"), DialogRole::Accept)])
+        .show(&mut ui, |ui, _| {
+            Text::new(crate::tl!("Part of CADCraft keeps failing, so it can't continue.")).show(ui);
+            Text::new(saved_text(app.fault.autosaved)).show(ui);
+            Text::new(crate::tl!("Drawing Recovery offers them at the next start.")).role(TypeRole::BodyStrong).show(ui);
             if let Some(message) = &app.fault.message {
-                details(ui, t, message);
+                details(ui, message);
             }
-            ui.allocate_ui_with_layout(vec2(ui.available_width(), 0.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Close CADCraft").clicked() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-            });
         });
+    if shown.output.picked.is_some() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
 }
 
 fn saved_text(autosaved: usize) -> String {
     match autosaved {
-        0 => "No drawing needed a new recovery copy.".to_string(),
-        1 => "A recovery copy of the drawing with unsaved changes was autosaved.".to_string(),
-        k => format!("Recovery copies of {k} drawings with unsaved changes were autosaved."),
+        0 => crate::tl!("No drawing needed a new recovery copy.").to_string(),
+        1 => crate::tl!("A recovery copy of the drawing with unsaved changes was autosaved.").to_string(),
+        k => crate::tf!("Recovery copies of {count} drawings with unsaved changes were autosaved.", count = k),
     }
 }
 
-fn details(ui: &mut egui::Ui, t: Tokens, message: &str) {
-    ui.collapsing("Details", |ui| {
-        ui.label(RichText::new(message).color(t.text_dim).monospace());
+fn details(ui: &mut egui::Ui, message: &str) {
+    ui.add_space(4.0);
+    Section::new(crate::tl!("Details")).quiet_header().initially_open(false).show(ui, |ui, _| {
+        SelectableText::new(crate::tl!("Details"), message).multiline().mono().shade(Shade::Muted).show(ui);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(path) = report::last() {
-            ui.label(RichText::new(format!("Report: {}", path.display())).color(t.text_dim).monospace());
+            let report = crate::tf!("Report: {path}", path = path.display());
+            SelectableText::new(crate::tl!("Report"), &report).multiline().mono().shade(Shade::Muted).show(ui);
         }
     });
 }
@@ -238,5 +229,92 @@ mod report {
         for old in reports.drain(..extra) {
             let _ = std::fs::remove_file(old);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cadcraft_engine::Session;
+    use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, ViewportCommand, ViewportId, pos2, vec2};
+
+    use crate::{CadApp, Services};
+
+    fn run_frame(app: &mut CadApp, ctx: &egui::Context, time: f64, events: Vec<Event>) -> (bool, Option<egui::accesskit::TreeUpdate>) {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+            time: Some(time),
+            focused: true,
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| app.show_fault(ui.ctx()));
+        out.textures_delta.clear();
+        let closed = out.viewport_output.get(&ViewportId::ROOT).is_some_and(|v| v.commands.contains(&ViewportCommand::Close));
+        (closed, out.platform_output.accesskit_update)
+    }
+
+    fn key_tap(key: Key) -> Vec<Event> {
+        vec![
+            Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE },
+            Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE },
+        ]
+    }
+
+    #[test]
+    fn broken_window_ignores_bare_enter_and_space_until_close_is_chosen() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.fault.broken = true;
+        app.fault.message = Some("repeated panic".into());
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::framework::install_headless(&ctx);
+
+        let mut time = 0.0;
+        let mut close_center = None;
+        for _ in 0..4 {
+            time += 0.05;
+            let (closed, update) = run_frame(&mut app, &ctx, time, vec![]);
+            assert!(!closed, "opening the fault window must not close the app");
+            if let Some(update) = update {
+                for (_, node) in update.nodes {
+                    if node.role() == egui::accesskit::Role::Button
+                        && node.label() == Some("Close CADCraft")
+                        && let Some(bounds) = node.bounds()
+                    {
+                        close_center = Some(pos2(((bounds.x0 + bounds.x1) * 0.5) as f32, ((bounds.y0 + bounds.y1) * 0.5) as f32));
+                    }
+                }
+            }
+        }
+        assert!(ctx.memory(|m| m.focused()).is_none(), "Close CADCraft must not take initial focus");
+        let close_pos = close_center.expect("Close CADCraft button has AccessKit bounds");
+
+        // Bare Enter must not close the app.
+        for events in [key_tap(Key::Enter), vec![], vec![]] {
+            time += 0.05;
+            let (closed, _) = run_frame(&mut app, &ctx, time, events);
+            assert!(!closed, "bare Enter must not close CADCraft from the fault window");
+        }
+
+        // Bare Space must not close the app either.
+        for events in [key_tap(Key::Space), vec![], vec![]] {
+            time += 0.05;
+            let (closed, _) = run_frame(&mut app, &ctx, time, events);
+            assert!(!closed, "bare Space must not close CADCraft from the fault window");
+        }
+
+        // Explicitly clicking Close CADCraft closes the app.
+        let mut closed = false;
+        for events in [
+            vec![Event::PointerMoved(close_pos)],
+            vec![Event::PointerButton { pos: close_pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }],
+            vec![Event::PointerButton { pos: close_pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }],
+            vec![],
+        ] {
+            time += 0.05;
+            closed |= run_frame(&mut app, &ctx, time, events).0;
+        }
+        assert!(closed, "clicking Close CADCraft closes the app");
     }
 }
