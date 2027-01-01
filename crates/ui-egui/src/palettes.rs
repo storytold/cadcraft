@@ -734,6 +734,13 @@ fn objects_shown(ui: &egui::Ui, id: egui::Id, selected: Vec<cadcraft_engine::doc
 /// field has the keyboard; until something is typed the field follows the drawing, or leaving it
 /// would write back a value an undo had changed.
 fn edit_field(ui: &mut egui::Ui, id: egui::Id, value: String) -> Option<String> {
+    edit_field_varying(ui, id, value, false)
+}
+
+/// [`edit_field`] for a value that may differ between the selected objects: `value` is then only the
+/// marker shown in the field, not a value of any object, so text typed into the field is committed
+/// even when it equals the marker (it may be a real value), while a field left untouched is not.
+fn edit_field_varying(ui: &mut egui::Ui, id: egui::Id, value: String, varies: bool) -> Option<String> {
     let typed = ui.data(|d| d.get_temp::<String>(id));
     let was_typed = typed.is_some();
     let mut buf = typed.unwrap_or_else(|| value.clone());
@@ -751,7 +758,7 @@ fn edit_field(ui: &mut egui::Ui, id: egui::Id, value: String) -> Option<String> 
     } else {
         ui.data_mut(|d| d.remove::<String>(id));
     }
-    if resp.lost_focus() && buf != value {
+    if resp.lost_focus() && (buf != value || (varies && (was_typed || resp.changed()))) {
         out = Some(buf);
     }
     out
@@ -1543,6 +1550,12 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui, sel: &[cadcraft_engin
     let lw = same("lineweight", &|e| e.common.lineweight.name());
     let tr = same("transparency", &|e| e.common.transparency.name());
     let link = same("hyperlink", &|e| e.common.hyperlink().map(|l| l.address()).unwrap_or_default());
+    // An address can be the marker's own text, so whether the selection differs is kept apart from
+    // the text shown.
+    let link_varies = memo.get("hyperlink varies", || {
+        let mut addresses = sel.iter().filter_map(|h| d.entity(*h)).map(|e| e.common.hyperlink().map(|l| l.address()).unwrap_or_default());
+        addresses.next().is_some_and(|first| !addresses.all(|a| a == first))
+    });
     let mut layers: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
     layers.sort_by_key(|name| crate::layers::natural_lower(name));
     let linetypes: Vec<String> = d.linetypes.iter().map(|l| l.name.clone()).collect();
@@ -1656,7 +1669,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui, sel: &[cadcraft_engin
         });
     });
     prop_row(ui, "Hyperlink", |ui| {
-        if let Some(address) = edit_field(ui, ui.scope_id().with(("hyperlink", ids)), link.clone()) {
+        if let Some(address) = edit_field_varying(ui, ui.scope_id().with(("hyperlink", ids)), link.clone(), link_varies) {
             set = Some(json!({ "handles": ids, "hyperlink": address }));
         }
     });
@@ -2522,6 +2535,33 @@ mod tests {
         let mut h = palette(app);
         type_into_first_varies(&mut h, "7");
         assert_eq!(selected_radii(h.state()), vec![7.0, 7.0, 7.0], "all three circles take the typed radius");
+    }
+
+    /// Objects with different addresses show the marker in the Hyperlink row; typing the marker's own
+    /// text there is an address like any other and reaches every object, while a field left
+    /// untouched changes nothing.
+    #[test]
+    fn the_marker_text_can_be_typed_as_an_address_over_differing_links() {
+        let mut app = CadApp::new(Session::default(), Services::default());
+        let handles = circles(&mut app, &[4, 4], json!({}));
+        for (handle, address) in handles.iter().zip(["a.html", "b.html"]) {
+            app.run("properties.set", json!({ "handles": [handle], "hyperlink": address })).unwrap();
+        }
+        app.run("select", json!({ "handles": handles.clone() })).unwrap();
+        let address = |h: &egui_kittest::Harness<'static, CadApp>, handle: &str| {
+            let h0 = cadcraft_engine::doc::Handle::parse_hex(handle).unwrap();
+            h.state().session.doc().unwrap().entity(h0).and_then(|e| e.common.hyperlink().map(|l| l.address()))
+        };
+        let mut h = palette(app);
+        h.get_all_by_value(VARIES).next().unwrap().focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(address(&h, &handles[0]).as_deref(), Some("a.html"), "an untouched field keeps each object's own address");
+        assert_eq!(address(&h, &handles[1]).as_deref(), Some("b.html"));
+        type_into_first_varies(&mut h, VARIES);
+        assert_eq!(address(&h, &handles[0]).as_deref(), Some(VARIES), "the marker text typed in is the address");
+        assert_eq!(address(&h, &handles[1]).as_deref(), Some(VARIES));
     }
 
     /// The edit to several objects is one undo step.
