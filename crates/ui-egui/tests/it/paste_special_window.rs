@@ -143,7 +143,7 @@ fn enter_as_the_window_opens_does_not_run_what_is_typed_on_the_command_line() {
 /// Another window's objects can come with a picture of them.
 #[test]
 fn objects_with_a_picture_beside_them_offer_both() {
-    let mut h = harness_with(Services { clipboard_picture: Some(Box::new(|| Some(picture()))), ..Services::default() });
+    let mut h = harness_with(Services { clipboard_picture: Some(Box::new(|| Some(Ok(picture())))), ..Services::default() });
     let line = h.state().session.doc().unwrap().model.handles();
     h.state_mut().run("copyclip", json!({ "handles": [line[0].hex()] })).unwrap();
     let mut copied = None;
@@ -210,13 +210,31 @@ fn the_shortcut_opens_it_and_a_picture_can_be_chosen_with_the_mouse() {
 /// Cells copied in a spreadsheet come as text and as a picture, and the window says what each makes.
 #[test]
 fn text_with_a_picture_beside_it_offers_both() {
-    let mut h = harness_with(Services { clipboard_picture: Some(Box::new(|| Some(picture()))), ..Services::default() });
+    let mut h = harness_with(Services { clipboard_picture: Some(Box::new(|| Some(Ok(picture())))), ..Services::default() });
     open(&mut h, Event::Paste("a\tb".into()));
     for l in ["Table", "Multiline Text", "Single Line Text", "Picture"] {
         let about = h.get_by_role_and_label(Role::RadioButton, l).accesskit_node().description();
         assert!(about.is_some_and(|d| !d.is_empty()), "{l}");
     }
     assert!(h.query_by_role_and_label(Role::RadioButton, "Drawing Objects").is_none(), "nothing was copied in a drawing");
+}
+
+/// Ctrl+V takes the picture beside lines of text, so the window has it chosen.
+#[test]
+fn a_picture_beside_lines_of_text_is_chosen() {
+    let mut h = harness_with(Services { clipboard_picture: Some(Box::new(|| Some(Ok(picture())))), ..Services::default() });
+    open(&mut h, Event::Paste("one\ntwo".into()));
+    assert!(chosen(&h, "Picture") && focused(&h, "Picture"));
+}
+
+#[test]
+fn a_picture_too_large_beside_text_is_not_offered_and_the_window_says_why() {
+    let too_large = || Some(Err(cadcraft_ui_egui::clipboard::TooLarge));
+    let mut h = harness_with(Services { clipboard_picture: Some(Box::new(too_large)), ..Services::default() });
+    open(&mut h, Event::Paste("one\ntwo".into()));
+    assert!(chosen(&h, "Multiline Text"));
+    assert!(h.query_by_role_and_label(Role::RadioButton, "Picture").is_none());
+    assert!(h.query_by_label_contains("too large to paste").is_some());
 }
 
 #[test]

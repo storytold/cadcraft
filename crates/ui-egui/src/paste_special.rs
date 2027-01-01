@@ -6,6 +6,7 @@ use egui::{Key, Modifiers, RichText, vec2};
 use serde_json::Value;
 
 use crate::CadApp;
+use crate::clipboard::TooLarge;
 use crate::i18n::count;
 use crate::theme::Tokens;
 
@@ -52,16 +53,14 @@ pub(crate) fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result
 
 /// Open the window for `text` and `picture` from the system clipboard, and the copied objects. The first row is chosen, or
 /// with `objects` (they are what the system clipboard holds, whatever is beside them) the objects.
-pub(crate) fn open(app: &mut CadApp, text: String, picture: Option<egui::ColorImage>, objects: bool) {
+pub(crate) fn open(app: &mut CadApp, text: String, picture: Option<Result<egui::ColorImage, TooLarge>>, objects: bool) {
     let Ok(uid) = app.session.state().map(|s| s.uid) else { return };
     let mut note = None;
-    let picture = picture.filter(|p| {
-        let fits = crate::clipboard::fits(p.size);
-        if !fits {
-            note = Some(crate::tl!("The picture on the clipboard is too large to paste.").to_string());
-        }
-        fits
-    });
+    let held = picture.is_some();
+    let picture = picture.and_then(Result::ok).filter(|p| crate::clipboard::fits(p.size));
+    if held && picture.is_none() {
+        note = Some(crate::tl!("The picture on the clipboard is too large to paste.").to_string());
+    }
     if !text.trim().is_empty()
         && let Err(why) = pasted_text_lines(&text)
     {

@@ -114,10 +114,21 @@ pub fn text_lines(text: &str) -> std::result::Result<Vec<String>, String> {
     Ok(lines)
 }
 
+/// Whether an ordinary paste of `text` gives the picture beside it: cells or lines copied in
+/// another program come with one. It is not looked for beside one word.
+pub fn picture_before_text(text: &str) -> bool {
+    text.contains(['\t', '\n']) && !table::is_tsv_table(text)
+}
+
 /// What the clipboard can be pasted as in the active drawing, the usual one first: `text` and
 /// `picture` (whether there is one) from the system, then the objects copied in a drawing.
 pub fn paste_formats(s: &Session, text: Option<&str>, picture: bool) -> Vec<PasteAs> {
     let mut out = Vec::new();
+    let has_clip = clipboard::has_clip(s).is_ok();
+    let picture_first = picture && !has_clip && text.is_some_and(picture_before_text);
+    if picture_first {
+        out.push(PasteAs::Image);
+    }
     if let Some(t) = text {
         if table::is_tsv_table(t) {
             out.push(PasteAs::Table);
@@ -126,10 +137,10 @@ pub fn paste_formats(s: &Session, text: Option<&str>, picture: bool) -> Vec<Past
             out.extend([PasteAs::MText, PasteAs::Text]);
         }
     }
-    if picture {
+    if picture && !picture_first {
         out.push(PasteAs::Image);
     }
-    if clipboard::has_clip(s).is_ok() {
+    if has_clip {
         out.extend([PasteAs::Objects, PasteAs::Block]);
     }
     if clipboard::can_paste_orig(s).is_ok() {

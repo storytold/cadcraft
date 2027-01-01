@@ -297,7 +297,7 @@ pub struct Services {
     pub open_folder: Option<Box<dyn Fn(&str) -> Result<(), Box<dyn std::error::Error>>>>,
     /// The picture on the system clipboard, also when there is text beside it (a paste of text
     /// comes without it). `None` where only the browser's own paste gives one.
-    pub clipboard_picture: Option<Box<dyn Fn() -> Option<egui::ColorImage>>>,
+    pub clipboard_picture: Option<Box<dyn Fn() -> Option<Result<egui::ColorImage, clipboard::TooLarge>>>>,
     /// The app binary's last step as the app leaves, run once at the end of its `on_exit`. On
     /// macOS every quit ends the process inside AppKit's terminate, after `on_exit`, so code
     /// after `eframe::run_native` never runs there (the Nightly session record is finished here).

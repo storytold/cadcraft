@@ -68,6 +68,8 @@ fn the_formats_are_those_the_clipboard_has_the_usual_one_first() {
     assert!(list(&mut s, json!({})).is_empty());
     assert_eq!(list(&mut s, json!({ "text": "a\tb", "data": "x" })), ["table", "mtext", "text", "image"]);
     assert_eq!(list(&mut s, json!({ "text": "a note" })), ["mtext", "text"]);
+    assert_eq!(list(&mut s, json!({ "text": "a note", "data": "x" }))[0], "mtext");
+    assert_eq!(list(&mut s, json!({ "text": "one\ntwo", "data": "x" }))[0], "image", "as Ctrl+V does");
     assert!(list(&mut s, json!({ "text": " \r\n\t" })).is_empty());
     assert_eq!(s.state().unwrap().undo.len(), 0, "asking leaves no undo step");
 

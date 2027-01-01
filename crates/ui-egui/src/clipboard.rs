@@ -212,10 +212,9 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                     && !shift
                     && app.session.clipboard.is_empty()
                     && held.as_ref().is_none_or(|p| p.id == "pasteclip")
-                    // Cells copied in a spreadsheet are several lines or columns of text; the clipboard is not read for
-                    // a picture beside one word.
-                    && text.contains(['\t', '\n'])
-                    && let Some(png) = picture_beside_text(app).and_then(|i| png_of(&i))
+                    && cadcraft_engine::cmd::picture_before_text(&text)
+                    && let Some(Ok(image)) = picture_beside_text(app)
+                    && let Some(png) = png_of(&image)
                 {
                     out.push(ShortcutAction::PasteImage(png));
                     continue;
@@ -265,7 +264,7 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                     continue;
                 }
                 if held.as_ref().is_some_and(|p| p.id == crate::paste_special::COMMAND) {
-                    crate::paste_special::open(app, String::new(), Some((*image).clone()), false);
+                    crate::paste_special::open(app, String::new(), Some(Ok((*image).clone())), false);
                     continue;
                 }
                 // A paste other than the plain one asked for (Paste as Block, Paste to Original Coordinates, or one typed)
@@ -424,21 +423,25 @@ fn take_answer(app: &mut CadApp) -> (Option<u64>, Option<Pending>) {
 }
 
 /// The picture on the clipboard next to its text, if it has one and the host can read it.
-fn picture_beside_text(app: &CadApp) -> Option<egui::ColorImage> {
+fn picture_beside_text(app: &CadApp) -> Option<Result<egui::ColorImage, TooLarge>> {
     app.services.clipboard_picture.as_ref().and_then(|read| read())
 }
+
+/// There is a picture on the clipboard, but one too large to paste.
+#[derive(Clone, Copy, Debug)]
+pub struct TooLarge;
 
 /// The picture on the system clipboard ([`crate::Services::clipboard_picture`]). Only for the main thread: macOS
 /// takes its pasteboard from one thread at a time.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn system_picture() -> Option<egui::ColorImage> {
+pub fn system_picture() -> Option<Result<egui::ColorImage, TooLarge>> {
     let image = arboard::Clipboard::new().ok()?.get_image().ok()?;
     // arboard gives no size before the pixels (they are already in memory here); a picture too large is not copied again into
     // a second buffer of ours.
     if !fits([image.width, image.height]) {
-        return None;
+        return (image.width > 0 && image.height > 0).then_some(Err(TooLarge));
     }
-    Some(egui::ColorImage::from_rgba_unmultiplied([image.width, image.height], &image.bytes))
+    Some(Ok(egui::ColorImage::from_rgba_unmultiplied([image.width, image.height], &image.bytes)))
 }
 
 /// The most bytes of pixels (four a pixel) of a clipboard picture that is pasted: the size of the largest picture file the
