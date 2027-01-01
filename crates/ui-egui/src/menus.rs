@@ -412,7 +412,9 @@ pub(crate) const NO_JAPANESE_FONT: &str = if cfg!(target_arch = "wasm32") {
 /// interface stays English instead of failing silently.
 pub(crate) fn warn_if_language_font_missing(app: &mut CadApp) {
     let requested = app.ui.interface_language.resolve(&app.system_languages);
-    if requested != "en" && app.language() == "en" {
+    // A language without a catalog yet (Dutch, European Portuguese) shows English for lack of
+    // strings, not of a font, so no font message applies.
+    if requested != "en" && crate::i18n::has_catalog(requested) && app.language() == "en" {
         app.set_status(match requested {
             "ko" => {
                 "No font covers the Korean interface, so it stays in English. Install a Hangul font (Malgun Gothic or Nanum Gothic), or build with a Hang/Kore craft-fonts face."

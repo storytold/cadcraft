@@ -1241,6 +1241,23 @@ fn dutch_and_european_portuguese_registration_and_plurals() {
 }
 
 #[test]
+fn a_language_without_a_catalog_reports_english_as_shown_and_no_font_warning() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    for code in ["nl", "pt-PT"] {
+        app.status = None;
+        let reply = app.run("ui.language", json!({ "lang": code })).unwrap();
+        assert_eq!(reply["interfaceLanguage"], code);
+        assert_eq!(reply["shown"], "en", "{code}");
+        assert_eq!(app.language(), "en", "{code}");
+        assert!(reply.get("languageWarning").is_none(), "{code}");
+        assert!(app.status.is_none(), "{code}: {:?}", app.status);
+        let options = app.run("options", json!({ "interfaceLanguage": code })).unwrap();
+        assert_eq!(options["shownLanguage"], "en", "{code}");
+        assert!(options.get("languageWarning").is_none(), "{code}");
+    }
+}
+
+#[test]
 fn finnish_locales_preferences_and_plural_forms() {
     for tag in ["fi", "fi-FI", "fi_FI.UTF-8", "FI-fi", " fi-FI "] {
         assert_eq!(locale_language(tag), Some("fi"), "{tag}");

@@ -785,10 +785,11 @@ impl CadApp {
     }
 
     /// The interface language shown. Auto skips Japanese if its font is unavailable. A chosen
-    /// language that needs a missing font displays English.
+    /// language that needs a missing font, or whose catalog this build does not have yet (Dutch,
+    /// European Portuguese), displays English.
     pub fn language(&self) -> &'static str {
         let l = self.ui.interface_language.resolve_with(&self.system_languages, |code| code != "ja" || theme::can_show(code));
-        if theme::can_show(l) { l } else { "en" }
+        if i18n::has_catalog(l) && theme::can_show(l) { l } else { "en" }
     }
 
     /// Explain an English interface when Japanese was requested and could not be displayed.

@@ -297,8 +297,9 @@ Chinese needs an installed CJK font, Arabic an installed Arabic font, Tamil an i
 or the `Taml` face from craft-fonts, Bangla an installed Bangla font or the `Beng` face, Japanese an installed Japanese font or the `Jpan` face; Korean needs a font covering the Korean interface from the
 optional craft-fonts input or the operating system; Georgian needs the `Geor` face from craft-fonts (an installed font
 does not count). An explicit choice that needs an unavailable font stays saved and displays
-English. Auto skips Japanese when its font is unavailable and continues through the locale
-list. The `ui.language` reply reports the display language as `shown`. `ui.set` also accepts
+English, as does `nl` or `pt-PT`, whose catalogs this build does not carry yet (their replies report
+`en` as shown, without a warning). Auto skips Japanese when its font is unavailable and continues
+through the locale list. The `ui.language` reply reports the display language as `shown`. `ui.set` also accepts
 `{"interfaceLanguage":"ja"}`. The `ui.set`, `ui.inspect`, and `options` replies report the
 language displayed as `shownLanguage`. When Japanese is unavailable and the interface falls
 back to English, these replies and `ui.language` include `languageWarning` with the reason.

@@ -452,6 +452,12 @@ fn language_is_available(language: &Language) -> bool {
     language.code == "en" || !language.source.is_empty()
 }
 
+/// Whether `code` is English or a language whose catalog is loaded in this build. A language
+/// registered ahead of `craft-i18n` cutover (`source: ""`) has none, so its text is English.
+pub(crate) fn has_catalog(code: &str) -> bool {
+    LANGUAGES.iter().any(|l| l.code == code && language_is_available(l))
+}
+
 fn resolve_locale(tag: &str, eligible: impl Fn(&Language) -> bool) -> Option<&'static str> {
     let base = tag.trim().split(['.', '@']).next()?;
     let mut parts = base.split(['-', '_']);
