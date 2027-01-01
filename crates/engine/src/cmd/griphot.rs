@@ -564,8 +564,9 @@ impl Interactive for GripEdit {
                     .take(500)
                     .filter_map(|h| d.entity(*h))
                     .map(|e| {
-                        let mut k = previewed_kind(d, e, s.anno_view());
-                        // Only a reflection lays text out: MOVE, ROTATE and SCALE skip that.
+                        // Only a reflection lays text out, and previews it as it shows: MOVE, ROTATE and SCALE
+                        // skip both and transform the object as stored.
+                        let mut k = if m.is_mirroring() { previewed_kind(d, e, s.anno_view()) } else { e.kind.clone() };
                         transform_reading_forward(&mut k, &m, mirror_size(d, e, &m).as_ref());
                         k
                     })
