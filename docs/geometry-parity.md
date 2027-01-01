@@ -52,7 +52,7 @@ constraints 10%.
 | Spline: CV form, rational, any degree | yes | yes: rational B-spline, basis-function evaluation |
 | Spline: fit points | degree 3 with end tangents, knot parameterisation (chord, square root, uniform), fit tolerance | cubic, chord-length, averaged knots, dense solve (above 4,096 fit points the points are used as control points instead, #773); **no end tangents, no knot parameterisation choice, no fit tolerance** (`geom/src/spline.rs:31-88`) |
 | Spline: closed/periodic | periodic | Closed fit splines can be periodic. On a Bézier chain, SPLINEDIT Close adds a straight span if the ends are apart. Open removes the last span of the loop and keeps the preceding curve when the span can be split off. |
-| Spline editing: knot insertion, split, refine, rebuild, convert to polyline | SPLINEDIT, grips | knot insertion and splitting (`curves.rs:539-622`); refine/rebuild partial |
+| Spline editing: knot insertion, split, refine, rebuild, convert to polyline | SPLINEDIT, grips | knot insertion and splitting (`curves.rs:539-622`); convert to polyline with straight segments or tangent arcs (PLINECONVERTMODE, `modify2/spline_arcs.rs`); refine/rebuild partial |
 | Helix | yes | **no** |
 | 3D polyline | yes | stored and drawn; typed vertices keep their Z (#1410); no 3D operations |
 | Regions, 3D solids, surfaces, meshes (ACIS/B-rep, NURBS surfaces, subdivision) | yes | **no** (M11) |
