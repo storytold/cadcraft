@@ -301,7 +301,7 @@ fn a_column_of_letters_is_framed_from_top_to_bottom() {
         let f = framed(&mut s, &[h], json!({"shape": shape, "offset": 0}))[0];
         assert!(gap(&s, h, f) > -1e-6, "{shape}");
         if shape == "rectangle" {
-            let (frame, column) = (size(&s, f, 0.0), Bounds2::from_points(ink(s.doc().unwrap(), h).into_iter()));
+            let (frame, column) = (size(&s, f, 0.0), Bounds2::from_points(ink(s.doc().unwrap(), h)));
             assert!(frame.y > frame.x, "{frame:?}");
             assert!((frame.y - (column.max.y - column.min.y)).abs() < 1e-6, "no room for a line the column has not: {frame:?}");
         }
