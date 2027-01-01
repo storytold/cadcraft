@@ -1,3 +1,6 @@
+use craft::ui::contract::overlay::Anchor;
+use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, Trigger};
+use craft::ui::menu::{Menu, MenuItem};
 use egui::{Color32, Stroke};
 
 use super::{CadApp, Handle, Input, Pos2, Rect, Xf, vec2};
@@ -129,26 +132,46 @@ pub(super) fn grip_options(app: &CadApp, (h, i): (Handle, usize)) -> Vec<cadcraf
 
 /// The menu of a multifunctional grip: Stretch and its options. A choice makes the grip hot and
 /// runs the option at the grip prompt, as typing its keyword would.
-pub(super) fn grip_menu(app: &mut CadApp, resp: &egui::Response) {
+pub(super) fn grip_menu(app: &mut CadApp, ui: &mut egui::Ui, resp: &egui::Response, opened: bool) {
     let Some(g) = app.canvas.grip_menu else { return };
     let options = grip_options(app, g);
+    let state_id = egui::Id::unique("cc_grip_menu_epoch");
+    let mut epoch = ui.data(|d| d.get_temp::<u64>(state_id)).unwrap_or(0);
+    if opened {
+        epoch = epoch.wrapping_add(1);
+        ui.data_mut(|d| d.insert_temp(state_id, epoch));
+    }
+    let mut shown = true;
     let mut chosen: Option<Option<cadcraft_engine::grips::GripAction>> = None;
-    let open = crate::context_menu::popup(resp)
-        .show(|ui| {
+    let menu_id = egui::Id::unique(("cc_grip_menu", epoch));
+    let ctx = ui.ctx().clone();
+    if resp.has_focus()
+        && craft::ui::runtime::overlay::top(&ctx) == Some(menu_id)
+        && (crate::framework::escape_pressed(&ctx) || !craft::ui::runtime::keys::escape_places(&ctx).is_empty())
+    {
+        craft::ui::runtime::overlay::request_close(&ctx, menu_id, craft::ui::runtime::overlay::CloseReason::Escape);
+    }
+    let out = Menu::new(crate::tl!("Grip")).id(menu_id).opened_by(resp, Trigger::Manual).anchor(Anchor::Pointer).open(Bind::bound(&mut shown)).show(
+        ui,
+        |ui, _| {
             let vertex = options.contains(&cadcraft_engine::grips::GripAction::RemoveVertex);
-            if ui.button(crate::i18n::t(if vertex { "Stretch Vertex" } else { "Stretch" })).clicked() {
+            if MenuItem::new(crate::i18n::t(if vertex { "Stretch Vertex" } else { "Stretch" }).to_string()).show(ui).ran {
                 chosen = Some(None);
-                ui.close();
             }
             for a in &options {
-                if ui.button(crate::i18n::t(a.label())).clicked() {
+                if MenuItem::new(crate::i18n::t(a.label()).to_string()).show(ui).ran {
                     chosen = Some(Some(*a));
-                    ui.close();
                 }
             }
-        })
-        .is_some();
-    if !open || chosen.is_some() {
+        },
+    );
+    let open = shown && out.output.closed.is_none() && chosen.is_none();
+    // Opening by pointer leaves Enter, Space and typing with the command line, matching the
+    // canvas shortcut menu (`context_menu::show`).
+    if open && opened {
+        crate::framework::return_focus_to_drawing(&ctx);
+    }
+    if !open {
         app.canvas.grip_menu = None;
     }
     let Some(choice) = chosen else { return };

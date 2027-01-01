@@ -153,6 +153,46 @@ fn radial_and_inverted_gradients() {
     assert!(nearest_step(&draw(h, "0"), green).dist(c) > 1.0);
 }
 
+/// Mirroring a gradient hatch via `EntityKind::transform` (as EXPLODE does on a mirrored block)
+/// mirrors its drawn highlight for every shape, centred and off-centre, across angles.
+#[test]
+fn mirrored_gradient_hatch_keeps_its_drawn_highlight() {
+    let (blue, green) = (aci_rgb(5), aci_rgb(3));
+    let mirror = cadcraft_geom::Mat3::mirror(Vec2::ZERO, Vec2::Y);
+    let sq = HatchLoop {
+        vertices: [(10.0, 0.0), (20.0, 0.0), (20.0, 10.0), (10.0, 10.0)].into_iter().map(|(x, y)| PolyVertex::new(Vec2::new(x, y))).collect(),
+        outer: true,
+        boundary_flags: None,
+        sources: Vec::new(),
+    };
+    let shapes =
+        ["LINEAR", "INVLINEAR", "CYLINDER", "INVCYLINDER", "CURVED", "INVCURVED", "SPHERICAL", "INVSPHERICAL", "HEMISPHERICAL", "INVHEMISPHERICAL"];
+    for name in shapes {
+        let peak = if name.starts_with("INV") { blue } else { green };
+        for centered in [true, false] {
+            for deg in [0.0_f64, 45.0, 90.0, 135.0, 315.0] {
+                let g = Gradient { name: name.into(), color1: Color::Index(5), color2: Color::Index(3), angle: deg.to_radians(), centered };
+                let h = Hatch { gradient: Some(g), ..hatch("SOLID", vec![sq.clone()]) };
+                let plain = nearest_step(&draw(h.clone(), "0"), peak);
+                let want = Vec2::new(-plain.x, plain.y);
+                let mut k = EntityKind::Hatch(h);
+                k.transform(&mirror);
+                let EntityKind::Hatch(mh) = k else { panic!("a hatch") };
+                let got = nearest_step(&draw(mh, "0"), peak);
+                if name.ends_with("HEMISPHERICAL") && !centered {
+                    // An off-centre hemispherical gradient is chiral (fx=0.3 along its base edge),
+                    // so mirroring keeps the highlight on the mirrored base edge.
+                    let perp = Vec2::new(-deg.to_radians().sin(), deg.to_radians().cos());
+                    let mperp = Vec2::new(-perp.x, perp.y);
+                    assert!((got.dot(mperp) - want.dot(mperp)).abs() < 0.75, "{name} centered=false at {deg}°: got {got:?}, want edge of {want:?}");
+                } else {
+                    assert!(got.dist(want) < 0.75, "{name} centered={centered} at {deg}°: got {got:?}, want {want:?}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn hostile_gradients_stay_bounded() {
     let mut h = gradient("NOSUCHGRADIENT", f64::NAN, Color::ByBlock);

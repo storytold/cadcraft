@@ -151,8 +151,22 @@ pub struct MTextColumns {
 impl MTextColumns {
     /// The width of `count` columns of `column_width` and their gutters.
     pub fn total_width(&self, column_width: f64) -> f64 {
-        let n = f64::from(self.count.max(1));
+        self.width_of(usize::from(self.count), column_width)
+    }
+
+    /// The width of `n` columns (at least one) of `column_width` and their gutters.
+    pub fn width_of(&self, n: usize, column_width: f64) -> f64 {
+        let n = f64::from(u32::try_from(n.max(1)).unwrap_or(u32::MAX));
         column_width * n + self.gutter.max(0.0) * (n - 1.0)
+    }
+
+    /// The height of each dynamic column, the last one repeating; empty for static columns.
+    pub fn dynamic_heights(&self) -> &[f64] {
+        match self.kind {
+            MTextColumnType::Static => &[],
+            MTextColumnType::Dynamic if self.auto_height || self.heights.is_empty() => std::slice::from_ref(&self.height),
+            MTextColumnType::Dynamic => &self.heights,
+        }
     }
 
     /// The tallest column.

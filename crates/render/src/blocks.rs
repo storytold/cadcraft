@@ -49,6 +49,8 @@ pub(crate) fn sub_ctx<'a>(ctx: &Ctx<'a>, e: &Entity, m: Mat3) -> Ctx<'a> {
         block: ctx.block,
         // A block inside a dimension's block (an arrowhead) is an ordinary block.
         dim_block: false,
+        // Proxy graphics are plain entities; what they draw inside is drawn as they are.
+        proxy: ctx.proxy,
     }
 }
 
@@ -60,7 +62,7 @@ pub(crate) fn proxy(b: &mut Builder, ctx: &Ctx, e: &Entity, u: &cadcraft_doc::Un
     if u.graphics.is_empty() || ctx.depth >= cadcraft_doc::MAX_BLOCK_DEPTH {
         return;
     }
-    let sub = Ctx { block_pstyle: b.named, block_transparency: own, ..sub_ctx(ctx, e, Mat3::IDENTITY) };
+    let sub = Ctx { block_pstyle: b.named, block_transparency: own, proxy: true, ..sub_ctx(ctx, e, Mat3::IDENTITY) };
     for g in &u.graphics {
         if !b.expand() {
             break;
@@ -88,11 +90,11 @@ fn may_draw_past_box(b: &Builder, ctx: &Ctx) -> bool {
     (ctx.cull.is_some_and(|c| c.decorated_linetypes) && b.opts.linetypes && b.opts.text) || b.styles.is_some_and(|s| s.may_draw_past_box())
 }
 
-/// Whether `e`, drawn in `ctx`, can draw past its box before the viewport clips it, so culling it
-/// by its box would lose what shows: text or shapes of its effective linetype (its own, its
-/// layer's, the block reference's, or a plot style's in its place), or a plot style's line ends
-/// and joins on a line wider than [`pen::WIDE_MM`] (#3898).
-fn draws_past_box(b: &Builder, ctx: &Ctx, e: &Entity) -> bool {
+/// Whether `e`, drawn in `ctx`, can draw past its box before the viewport or the plot window clips
+/// it, so culling it by its box would lose what shows: text or shapes of its effective linetype
+/// (its own, its layer's, the block reference's, or a plot style's in its place), or a plot style's
+/// line ends and joins on a line wider than [`pen::WIDE_MM`] (#3898).
+pub(crate) fn draws_past_box(b: &Builder, ctx: &Ctx, e: &Entity) -> bool {
     if !may_draw_past_box(b, ctx) {
         return false;
     }
@@ -192,10 +194,10 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
                     }
                     continue;
                 }
-                // Model space seen through a viewport builds only what can reach its window,
-                // not the whole block to clip it away afterwards (#1719). An object that draws
-                // past its box before the clip (a decorated linetype, a plot style's wide ends)
-                // is built and clipped as before.
+                // Model space seen through a viewport, or plotted over a window, builds only what
+                // can reach the window, not the whole block to clip it away afterwards (#1719). An
+                // object that draws past its box before the clip (a decorated linetype, a plot
+                // style's wide ends) is built and clipped as before.
                 // For a spline the cull may scan its controls and knots on every copy.
                 // An invisible one pays no geometry cost, as in the normal draw path.
                 if sub.cull.is_some() && matches!(be.kind, EntityKind::Spline(_)) {
@@ -253,9 +255,11 @@ fn attribute_copies(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::
         }
     }
     // Every copy of an array shows the attributes, as it shows the block. In a window only those
-    // that reach it are drawn.
+    // that reach it are drawn, by the box of their centre lines; not when a plot style may draw them
+    // past it (the mitres of a wide stroke), when each copy is built and clipped later.
     let (rows, cols) = ins.array_size();
-    let near = ctx.cull.and_then(|c| c.win).filter(|_| rows > 1 || cols > 1).map(|win| (win, attributes_box(b, ctx, e, ins, &defs, (rgb, own))));
+    let boxed = (rows > 1 || cols > 1) && !b.styles.is_some_and(|s| s.may_draw_past_box());
+    let near = ctx.cull.and_then(|c| c.win).filter(|_| boxed).map(|win| (win, attributes_box(b, ctx, e, ins, &defs, (rgb, own))));
     for (row, col) in (0..rows).flat_map(|r| (0..cols).map(move |c| (r, c))) {
         if (row, col) != (0, 0) && (b.opts.cancelled() || !ins.attribs.iter().all(|_| b.expand())) {
             return;

@@ -242,6 +242,36 @@ fn text_move_settings() {
     assert!((dm.defpt.y - (12.0 - 0.18)).abs() < 1e-9, "{:?}", dm.defpt);
 }
 
+/// A text style, a block or a text made of digits is kept as typed, and a name can follow it.
+#[test]
+fn setvar_keeps_dimension_text_that_reads_as_a_number() {
+    for (var, field, digits, name) in
+        [("DIMTXSTY", "textStyle", "025", "NOTES"), ("DIMBLK", "arrowBlock", "007", "PIN"), ("DIMPOST", "post", "1e3", "<> typ")]
+    {
+        let mut s = Session::new();
+        for style in ["025", "NOTES"] {
+            s.execute("style", &json!({ "name": style, "font": "Arial" })).unwrap();
+        }
+        for value in [digits, name] {
+            set(&mut s, var, json!(value));
+            assert_eq!(s.execute("getvar", &json!({ "name": var })).unwrap()["value"], value, "{var}");
+            linear(&mut s, 10.0);
+            assert_eq!(last_dim(&s).0.overrides[field], value, "{var}");
+        }
+    }
+}
+
+/// The multiline style of a new drawing, which has no CMLSTYLE yet, is kept the same way.
+#[test]
+fn setvar_makes_a_multiline_style_with_a_number_for_a_name_current() {
+    let mut s = Session::new();
+    s.execute("mlstyle", &json!({ "name": "025", "current": false })).unwrap();
+    for name in ["025", "STANDARD"] {
+        set(&mut s, "CMLSTYLE", json!(name));
+        assert_eq!(s.doc().unwrap().current_mline_style().name, name);
+    }
+}
+
 #[test]
 fn setvar_refuses_the_values_the_style_refuses() {
     let mut s = Session::new();

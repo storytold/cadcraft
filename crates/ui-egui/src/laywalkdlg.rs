@@ -432,7 +432,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 });
             }
             let footer = ui.vertical(|ui| {
-                ui.separator();
+                crate::dialogs::rule(ui);
                 let text = if walk.picking {
                     crate::tl!("Select objects on the layers to show, then press Enter").to_string()
                 } else {

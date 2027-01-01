@@ -66,11 +66,12 @@ fn bedit_block_definition_refuses_layout_changing_commands() {
         s.execute("vpclip", &json!({ "layout": "Layout1", "handle": vp.hex(), "points": [[10, 10], [80, 10], [80, 60], [10, 60]] })),
         "vpclip",
     );
+    assert_refused(s.execute("alignspace", &json!({ "layout": "Layout1", "handle": vp.hex(), "model": [[0, 0]], "paper": [[1, 1]] })), "alignspace");
     assert_refused(s.execute("viewport.set", &json!({ "handle": vp.hex(), "locked": true })), "viewport.set");
     assert_refused(s.execute("vplayer", &json!({ "handle": vp.hex(), "freeze": ["0"] })), "vplayer");
 
     // Interactive starts for layout-only commands and -pagesetup.
-    for cmd in ["layout.newarea", "vpclip", "vplayer", "-pagesetup"] {
+    for cmd in ["layout.newarea", "alignspace", "vpclip", "vplayer", "-pagesetup"] {
         let err = s.start(cmd).expect_err(&format!("interactive {cmd} must be refused")).to_string();
         assert!(err.contains(REFUSAL), "interactive {cmd}: expected `{REFUSAL}`, got `{err}`");
     }

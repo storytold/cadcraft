@@ -236,6 +236,7 @@ impl Default for Table {
             breaks: None,
             data_link: None,
             kept: None,
+            origin: None,
         }
     }
 }
