@@ -136,9 +136,13 @@ fn drawn_lines(
     (out.runs, resampled)
 }
 
-/// Upper bound on loop count × vertex count for island detection (the nesting test compares
-/// every loop with every other); past it all loops are kept (odd parity).
+/// Loop count × vertex count up to which islands are always told apart. Past it a caller either keeps
+/// all the loops (odd parity) or gives a limit on the work really done ([`MAX_DRAWN_ISLAND_WORK`]).
 const MAX_ISLAND_WORK: usize = 20_000_000;
+
+/// Vertices and extents that telling the islands of a larger drawn hatch apart may visit; past it all
+/// loops are kept. It covers ranking the loops of nearly every hatch that is not too large to fill.
+const MAX_DRAWN_ISLAND_WORK: u64 = 100_000_000;
 
 /// True when two polygons have the same vertices (ignoring cyclic shift and winding order).
 fn same_polygon(a: &[Vec2], b: &[Vec2]) -> bool {
@@ -265,16 +269,21 @@ pub fn fill_loop_indices(h: &Hatch, tol: f64) -> Vec<(usize, Vec<Vec2>)> {
 }
 
 /// [`fill_loop_indices`], and whether the island style was applied: false when the loops are too many
-/// to test (`MAX_ISLAND_WORK`), and all are kept.
+/// to test (`MAX_DRAWN_ISLAND_WORK`), and all are kept.
 pub fn styled_loops(h: &Hatch, tol: f64) -> (Vec<(usize, Vec<Vec2>)>, bool) {
-    let (loops, styled, _) = styled_loops_with_budget(h, tol, true);
+    let (loops, styled, _) = styled_loops_within(h, tol, true, MAX_DRAWN_ISLAND_WORK);
     (loops, styled)
 }
 
-/// As in [`styled_loops`], also reporting whether the unique boundaries exhausted
-/// the shared point budget and later arcs may have become chords. If keep_spent
+/// As in [`styled_loops`] but only up to `MAX_ISLAND_WORK`, also reporting whether the unique
+/// boundaries exhausted the shared point budget and later arcs may have become chords. If keep_spent
 /// is false, return no loops on exhaustion so a retry skips classification.
 pub fn styled_loops_with_budget(h: &Hatch, tol: f64, keep_spent: bool) -> (Vec<(usize, Vec<Vec2>)>, bool, bool) {
+    styled_loops_within(h, tol, keep_spent, 0)
+}
+
+/// [`styled_loops_with_budget`], with the work larger hatches may take (see [`apply_style`]).
+fn styled_loops_within(h: &Hatch, tol: f64, keep_spent: bool, larger_work: u64) -> (Vec<(usize, Vec<Vec2>)>, bool, bool) {
     // One point budget for all the loops: many short arcs across loops must not add up unbounded.
     let mut budget = cadcraft_geom::MAX_TESSELLATED_POINTS;
     let mut spent = false;
@@ -287,7 +296,7 @@ pub fn styled_loops_with_budget(h: &Hatch, tol: f64, keep_spent: bool) -> (Vec<(
     if spent && !keep_spent {
         return (Vec::new(), false, true);
     }
-    let (loops, styled) = apply_style(h, roled);
+    let (loops, styled) = apply_style(h, roled, larger_work);
     (loops, styled, spent)
 }
 
@@ -296,7 +305,7 @@ pub fn styled_loops_with_budget(h: &Hatch, tol: f64, keep_spent: bool) -> (Vec<(
 pub fn styled_loops_preserving_arcs(h: &Hatch, tol: f64) -> Option<(Vec<(usize, Vec<Vec2>)>, bool)> {
     let mut budget = cadcraft_geom::MAX_TESSELLATED_POINTS;
     let roled = sample_loops(h, |p| p.tessellate_preserving_arcs(tol, &mut budget))?;
-    Some(apply_style(h, roled))
+    Some(apply_style(h, roled, 0))
 }
 
 fn sample_loops(h: &Hatch, mut sample: impl FnMut(Polyline) -> Option<Vec<Vec2>>) -> Option<Vec<(usize, bool, Vec<Vec2>)>> {
@@ -319,7 +328,9 @@ fn sample_loops(h: &Hatch, mut sample: impl FnMut(Polyline) -> Option<Vec<Vec2>>
     Some(roled)
 }
 
-fn apply_style(h: &Hatch, roled: Vec<(usize, bool, Vec<Vec2>)>) -> (Vec<(usize, Vec<Vec2>)>, bool) {
+/// The loops the island style keeps, and whether it was applied. Past `MAX_ISLAND_WORK` it is when that
+/// takes at most `larger_work`.
+fn apply_style(h: &Hatch, roled: Vec<(usize, bool, Vec<Vec2>)>, larger_work: u64) -> (Vec<(usize, Vec<Vec2>)>, bool) {
     let loops: Vec<(usize, Vec<Vec2>)> = dedup_roles(roled).into_iter().map(|(i, _, l)| (i, l)).collect();
     let max_depth = match h.style {
         1 => 1,
@@ -327,10 +338,9 @@ fn apply_style(h: &Hatch, roled: Vec<(usize, bool, Vec<Vec2>)>) -> (Vec<(usize, 
         _ => return (loops, true),
     };
     let verts: usize = loops.iter().map(|(_, l)| l.len()).sum();
-    if loops.len().saturating_mul(verts) > MAX_ISLAND_WORK {
-        return (loops, false);
-    }
-    let depths = nesting_depths(&loops.iter().map(|(_, l)| l.as_slice()).collect::<Vec<_>>());
+    let work = if loops.len().saturating_mul(verts) > MAX_ISLAND_WORK { larger_work } else { u64::MAX };
+    let depths = depths_up_to(&loops.iter().map(|(_, l)| l.as_slice()).collect::<Vec<_>>(), max_depth + 1, work);
+    let Some(depths) = depths else { return (loops, false) };
     (loops.into_iter().zip(depths).filter(|(_, depth)| *depth <= max_depth).map(|(l, _)| l).collect(), true)
 }
 
@@ -385,32 +395,54 @@ fn canonical_key(v: &[PolyVertex]) -> Vec<[u64; 3]> {
 /// own first vertex: far from the world origin the point inside it could round onto an edge. A hatch
 /// can have thousands of islands side by side, so the extents are compared before the loops.
 pub fn nesting_depths(loops: &[&[Vec2]]) -> Vec<usize> {
-    let areas: Vec<f64> = loops.iter().map(|l| filled_area(l)).collect();
-    let boxes: Vec<Bounds2> = loops.iter().map(|l| Bounds2::from_points(l.iter().copied())).collect();
+    depths_up_to(loops, usize::MAX, u64::MAX).unwrap_or_default()
+}
+
+/// [`nesting_depths`], where a loop enclosed by more than `most` others counts as enclosed by `most`.
+/// The largest loops are tried first, so an outline around many islands is found at once. `None` when it
+/// would visit more than `work` vertices and extents.
+fn depths_up_to(loops: &[&[Vec2]], most: usize, mut work: u64) -> Option<Vec<usize>> {
+    // What `filled_area` and `interior_point` visit at most.
+    let ranking = loops.iter().map(|l| {
+        let slabs = if l.len() > MAX_SLAB_VERTICES { 1 } else { 2 * l.len() };
+        l.len().saturating_mul(slabs + 3 * MAX_PROBE_HEIGHTS) as u64
+    });
+    work = work.checked_sub(ranking.fold(0, u64::saturating_add))?;
+    let mut ranked: Vec<(usize, &[Vec2], f64, Bounds2)> =
+        loops.iter().enumerate().map(|(i, l)| (i, *l, filled_area(l), Bounds2::from_points(l.iter().copied()))).collect();
+    // A stable sort: of equal areas the first stays the larger.
+    ranked.sort_by(|(_, _, a, _), (_, _, b, _)| b.total_cmp(a));
+    let mut depths = vec![0; loops.len()];
     let mut local: Vec<Vec2> = Vec::new();
-    loops
-        .iter()
-        .zip(&areas)
-        .enumerate()
-        .map(|(i, (l, area))| {
-            let Some(&origin) = l.first() else { return 0 };
-            let set_local = |local: &mut Vec<Vec2>, o: &[Vec2]| {
-                local.clear();
-                local.extend(o.iter().map(|q| *q - origin));
-            };
-            set_local(&mut local, l);
-            let Some(p) = interior_point(&local) else { return 0 };
-            let larger = |j: usize, other: &f64| other.total_cmp(area).then(i.cmp(&j)).is_gt();
+    let set_local = |local: &mut Vec<Vec2>, o: &[Vec2], origin: Vec2| {
+        local.clear();
+        local.extend(o.iter().map(|q| *q - origin));
+    };
+    for (rank, (i, l, _, _)) in ranked.iter().enumerate() {
+        let Some(&origin) = l.first() else { continue };
+        set_local(&mut local, l, origin);
+        let Some(p) = interior_point(&local) else { continue };
+        let mut depth = 0;
+        for (_, larger, _, b) in ranked.iter().take(rank) {
+            if depth == most {
+                break;
+            }
+            work = work.checked_sub(1)?;
             // Taken about the same origin as the loops, so that both round alike.
-            let reaches = |b: &Bounds2| Bounds2 { min: b.min - origin, max: b.max - origin }.contains(p);
-            let mut encloses = |o: &[Vec2]| {
-                set_local(&mut local, o);
-                point_in_polygon(&local, p)
-            };
-            let others = loops.iter().zip(&areas).zip(&boxes).enumerate();
-            others.filter(|(j, ((o, other), b))| *j != i && larger(*j, other) && reaches(b) && encloses(o)).count()
-        })
-        .collect()
+            if !(Bounds2 { min: b.min - origin, max: b.max - origin }).contains(p) {
+                continue;
+            }
+            work = work.checked_sub(larger.len() as u64)?;
+            set_local(&mut local, larger, origin);
+            if point_in_polygon(&local, p) {
+                depth += 1;
+            }
+        }
+        if let Some(d) = depths.get_mut(*i) {
+            *d = depth;
+        }
+    }
+    Some(depths)
 }
 
 /// Vertices up to which a loop's filled area is added up slab by slab, which takes a pass over the
@@ -1157,18 +1189,36 @@ mod tests {
     /// The Ignore style still leaves out a disc inside another when the loops are sampled finely.
     #[test]
     fn many_finely_drawn_discs_keep_their_island_style() {
-        let h = discs(in_rows(599).chain([(0.0, 0.0, 2.9)]), 2);
-        assert_eq!(drawn_region(&h, 0.005, &[], true).0.len(), 600);
-        assert_eq!(drawn_region(&h, 0.005, &[3.0, 10.0], true).0.len(), 599);
+        let h = discs(in_rows(8600).chain([(0.0, 0.0, 2.9)]), 2);
+        assert_eq!(drawn_region(&h, 0.005, &[], false).0.len(), 8601);
+        assert_eq!(drawn_region(&h, 0.005, &[3.0, 10.0], false).0.len(), 8600);
+    }
+
+    /// Thousands of islands in one outline are left out on screen as the style asks, and as AREA
+    /// measures them, without flatter arcs (#5576).
+    #[test]
+    fn many_islands_in_an_outline_keep_their_island_style() {
+        let (islands, outline) = (2500, (277.0, 110.0, 400.0));
+        // The last disc is an island of the first island.
+        let loops = || in_rows(islands).chain([outline, (0.0, 0.0, 1.0)]);
+        let whole = std::f64::consts::PI * 400.0 * 400.0;
+        for (style, holes) in [(1, islands), (2, 0)] {
+            let h = discs(loops(), style);
+            let (kept, styled) = styled_loops(&h, 0.05);
+            assert!(styled && kept.len() == holes + 1, "style {style} kept {} loops", kept.len());
+            let want = whole - holes as f64 * std::f64::consts::PI * 9.0;
+            let (area, _) = filled(&h, 0.05, &[]);
+            assert!((area / want - 1.0).abs() < 0.01, "style {style} filled {area} of {want}");
+        }
     }
 
     /// A caller that doesn't ask for flatter arcs (the screen, SVG, PNG) gets the shape it asked for,
     /// also where separate discs are too many to test for islands.
     #[test]
     fn separate_discs_too_many_to_test_for_islands_keep_their_shape() {
-        let [plain, ignore] = [0, 2].map(|style| discs(in_rows(2000), style));
-        assert!(!styled_loops(&ignore, 0.05).1, "few enough to test");
-        assert_eq!(drawn_region(&ignore, 0.05, crate::Options::default().coarser_hatches, true), drawn_region(&plain, 0.05, &[], true));
+        let [plain, ignore] = [0, 2].map(|style| discs(in_rows(15_000), style));
+        assert!(!styled_loops(&ignore, 0.5).1, "few enough to test");
+        assert_eq!(drawn_region(&ignore, 0.5, crate::Options::default().coarser_hatches, true), drawn_region(&plain, 0.5, &[], true));
     }
 
     /// Lines across thousands of discs sampled finely, more work than one hatch may take, are all
