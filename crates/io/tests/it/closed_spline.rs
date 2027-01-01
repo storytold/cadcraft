@@ -209,12 +209,14 @@ fn a_dwg_closed_spline_without_end_tangents_keeps_its_corner() {
     };
     let around = [Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::new(12.0, 8.0), Vec2::new(0.0, 8.0), Vec2::ZERO];
     // That record, made by the converter alone from a DXF with these fit points and no tangents.
+    let free_ends = Spline::fit_with(&around, false, FitOptions::default());
     let mut d = Drawing::new_metric();
-    d.add(&Space::Model, Common::default(), EntityKind::Spline(Spline::fit_with(&around, false, FitOptions::default()))).unwrap();
+    d.add(&Space::Model, Common::default(), EntityKind::Spline(free_ends.clone())).unwrap();
     let dxf = cadcraft_io::write_with(&d, "a.dxf", &cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2000), binary: false }).unwrap();
     let opened = cadcraft_io::read(&craft_dwg::dxf_to_dwg(&dxf).unwrap(), "a.dwg").unwrap();
     let r = first_spline(&opened);
     assert!(r.closed, "closed by its fit points");
+    same_curve(&r, &free_ends, "opened");
     same_curve(&r.refit(&r.fit, true), &r, "a refit");
     for version in [cadcraft_io::Version::R2000, cadcraft_io::Version::R2018] {
         let options = cadcraft_io::SaveOptions { version: Some(version), binary: false };

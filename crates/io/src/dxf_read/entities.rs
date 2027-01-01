@@ -310,7 +310,7 @@ fn spline(t: &T, from_dwg: bool) -> Spline {
 
 /// A DWG's fit data without end tangents gives the curve free ends, so where such a spline closes
 /// it has a corner. A closed fit keeps a corner as a fit point given twice, and the one where it
-/// closes as its first: so the fit points give the curve the file has, and a later edit of one
+/// closes as its first: so the fit points give the curve the file has, and a refit through them
 /// keeps the corner. A list that has a fit point twice there already stays as it is.
 fn corner_at_the_first(fit: &mut Vec<Vec2>) {
     let Some(first) = fit.first().copied() else { return };
