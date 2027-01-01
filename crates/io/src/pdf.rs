@@ -45,8 +45,6 @@ mod sfnt;
 
 /// PDF points per millimetre.
 const PT_PER_MM: f64 = 72.0 / 25.4;
-/// Widest stroke the PDF writer draws, in points: wider ones are clamped to it in [`stroke_width_pt`].
-const MAX_STROKE_PT: f64 = 100.0;
 /// Widest pen-generated fill a drawing can carry, in millimetres: `Lineweight::Mm100` holds
 /// hundredths of a millimetre in a `u16`, so pen-style strokes turned into fills can reach this
 /// far even though PDF strokes are clamped at `MAX_STROKE_PT`. Keeps the hatch-generation margin
@@ -72,6 +70,8 @@ const MAX_LINKS: usize = 10_000;
 const MAX_URL: usize = 2048;
 /// The most link annotations in one PDF, over all pages (a page holds at most [`MAX_LINKS`]).
 const MAX_FILE_ANNOTATIONS: usize = 100_000;
+/// The widest stroke, in points: as wide as the largest PDF page, so it covers any page it crosses.
+const MAX_STROKE_PT: f64 = 14_400.0;
 /// Longest title and page label written (characters).
 const MAX_TEXT: usize = 1000;
 
@@ -100,6 +100,9 @@ pub struct PdfOptions {
     pub offset: Option<[f64; 2]>,
     /// Plot object lineweights. Default: the layout's setting; on for model space.
     pub lineweights: Option<bool>,
+    /// Plot lineweights in proportion to the plot scale. Default: the layout's setting; off for
+    /// model space.
+    pub scale_lineweights: Option<bool>,
     /// Flate-compress the content stream.
     pub compress: bool,
     pub title: String,
@@ -162,6 +165,7 @@ impl Default for PdfOptions {
             center: None,
             offset: None,
             lineweights: None,
+            scale_lineweights: None,
             compress: false,
             title: String::new(),
             window: None,
@@ -183,8 +187,8 @@ impl Default for PdfOptions {
 
 impl PdfOptions {
     /// Parse `{paper?, width?, height?, landscape?, fit?, scale?, center?, offset?: [x,y] mm,
-    /// lineweights?, compress?, title?, window?: [[x1, y1], [x2, y2]], twist?: degrees (with a
-    /// window, the view it is square to), margins?: [l, b, r, t] (mm),
+    /// lineweights?, scaleLineweights?, compress?, title?, window?: [[x1, y1], [x2, y2]],
+    /// twist?: degrees (with a window, the view it is square to), margins?: [l, b, r, t] (mm),
     /// plotArea?: display (window already in view coordinates), hyperlinks?: bool,
     /// plotTransparency?: bool, modelView?: {twist: radians, center: [x, y]}}`.
     pub fn from_json(v: &Value) -> PdfOptions {
@@ -210,6 +214,7 @@ impl PdfOptions {
             center: v.get("center").and_then(Value::as_bool),
             offset: offset(v.get("offset")),
             lineweights: v.get("lineweights").and_then(Value::as_bool),
+            scale_lineweights: v.get("scaleLineweights").and_then(Value::as_bool),
             compress: v.get("compress").and_then(Value::as_bool).unwrap_or(true),
             title: v.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
             window: window(v.get("window")),
@@ -310,7 +315,7 @@ pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, 
                 let mut po = PdfOptions::from_json(&serde_json::json!({
                     "paper": pg.get("paper"), "landscape": pg.get("landscape"), "scale": pg.get("scale"),
                     "plotStyleTable": opts.get("plotStyleTable"), "lineweights": opts.get("lineweights"),
-                    "margins": opts.get("margins"), "text": opts.get("text"),
+                    "scaleLineweights": opts.get("scaleLineweights"), "margins": opts.get("margins"), "text": opts.get("text"),
                 }));
                 po.window = Some(w);
                 po.fit = Some(true);
@@ -745,6 +750,11 @@ pub(crate) fn with_saved_setup(d: &Drawing, space: &Space, o: &PdfOptions) -> Pd
     o
 }
 
+/// Whether a plot's lineweights follow its scale: the options' choice, else a layout's page setup.
+pub(crate) fn scales_lineweights(space: &Space, page: &PageSetup, o: &PdfOptions) -> bool {
+    o.scale_lineweights.unwrap_or(space.is_paper() && page.scale_lineweights)
+}
+
 /// The one twist (and its centre) a model-space plot turns by: that of the view its window was
 /// picked in ([`PdfOptions::twist`]), else the live Model tab view [`PdfOptions::model_view`] when
 /// the engine supplied one, else the drawing's saved `*Active` viewport tile.
@@ -834,8 +844,10 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
         }
         // PDF strokes keep their paper-point width independent of the plot mapping, and layout
         // pens are laid out at the same plot scale (`Options::plot_scale`, #3944): both reach
-        // `max_lineweight_mm * PT_PER_MM / pt_per_unit` into the generation view.
-        let reach = max_lineweight_mm * PT_PER_MM / pt_per_unit + STROKE_MARGIN_PT / pt_per_unit;
+        // `max_lineweight_mm * PT_PER_MM / pt_per_unit` into the generation view. Lineweights
+        // scaled with the plot are the width they have at 1:1.
+        let stroke_scale = if scales_lineweights(space, &page, o) { k } else { pt_per_unit };
+        let reach = max_lineweight_mm * PT_PER_MM / stroke_scale + STROKE_MARGIN_PT / pt_per_unit;
         gen_window.expand(reach)
     });
     let mut ropts = cadcraft_render::Options {
@@ -872,7 +884,8 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
     // Relative point sizes follow the plotted window (else the extents).
     let view_height = window.map(|w| w.height()).unwrap_or(0.0);
     // Fitted to the extents, the scale is only known once the list is built: a layout's pens stay 1:1.
-    let pen_scale = if fit && window.is_none() { 1.0 } else { est };
+    // So they do when lineweights scale with the plot, as its plain lines do.
+    let pen_scale = if (fit && window.is_none()) || scales_lineweights(space, &page, o) { 1.0 } else { est };
     let ropts = cadcraft_render::Options { tolerance, view_height, plot_scale: pen_scale, ..ropts };
     let scale_of = |plotted: &Bounds2| plot_scale(&window_bounds.unwrap_or(*plotted), &sheet, fit, o.scale);
     let list = build_to_scale(d, space, ropts, |plotted| tolerance_at(scale_of(plotted)));
@@ -888,8 +901,11 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
     } else {
         Map { from: Vec2::ZERO, s, to: paper::layout_offset(&page, unit_mm), k }
     };
-    // Plot style ends, joins and fill patterns at the plot scale (a layout's are already drawn).
     let mut list = list;
+    if scales_lineweights(space, &page, o) {
+        list.scale_lineweights(map.s);
+    }
+    // Plot style ends, joins and fill patterns at the plot scale (a layout's are already drawn).
     cadcraft_render::pen::apply(&mut list, map.s * unit_mm);
     let media = sheet.size * k;
     let clip_pt = match window_bounds {

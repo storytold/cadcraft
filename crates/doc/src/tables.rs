@@ -858,6 +858,9 @@ pub struct PageSetup {
     /// corner when `center` is off. Separate from `image_origin` (groups 148, 149).
     pub plot_offset: [f64; 2],
     pub lineweights: bool,
+    /// Plot lineweights in proportion to the plot scale: a layout plotted at half size gets
+    /// lines half as wide (DXF plot layout flag 64). Off: they keep their width on paper.
+    pub scale_lineweights: bool,
     /// Draw the layout on screen (and in its PNG/SVG exports) with its plot style table
     /// applied ("Display plot styles"; DXF plot layout flag 2).
     pub show_plot_styles: bool,
@@ -912,6 +915,7 @@ impl Default for PageSetup {
             center: false,
             plot_offset: [0.0; 2],
             lineweights: true,
+            scale_lineweights: false,
             show_plot_styles: false,
             plot_transparency: false,
             paper_mm: None,

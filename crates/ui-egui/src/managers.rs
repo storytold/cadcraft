@@ -993,8 +993,9 @@ fn area_label(a: &str) -> &str {
 /// transparency, plot style table) shared by the Page Setup Manager and the Plot dialog, inside a
 /// two-column grid. Returns the setting the user changed as a `pagesetup` parameter (`device`,
 /// `paper`, `landscape`, `paperUnits`, `plotArea`, `scaleToFit`, `scale`, `center`, `lineweights`,
-/// `plotTransparency` or `plotStyleTable`). With `force`, picking the value already shown is a
-/// change too: with several layouts picked, that is how the others are made to match the one shown.
+/// `scaleLineweights` (layouts), `plotTransparency` or `plotStyleTable`). With `force`, picking the
+/// value already shown is a change too: with several layouts picked, that is how the others are
+/// made to match the one shown.
 fn page_rows(
     ui: &mut egui::Ui,
     salt: egui::Id,
@@ -1164,6 +1165,21 @@ fn page_rows(
         change = Some(("lineweights", json!(lw)));
     }
     ui.end_row();
+    if rows.areas == ["layout"] {
+        Text::new("").show(ui);
+        let mut scaled = page.scale_lineweights;
+        if Checkbox::new(Bind::bound(&mut scaled))
+            .label(crate::tl!("Scale lineweights with the plot"))
+            .enabled(page.lineweights)
+            .tooltip(crate::tl!("A sheet plotted at half size gets lines half as wide"))
+            .show(ui)
+            .response
+            .changed()
+        {
+            change = Some(("scaleLineweights", json!(scaled)));
+        }
+        ui.end_row();
+    }
     Text::new("").show(ui);
     let mut transparency = page.plot_transparency;
     if Checkbox::new(Bind::bound(&mut transparency))
@@ -1267,6 +1283,7 @@ fn apply_page_change(page: &mut cadcraft_doc::PageSetup, key: &str, v: &Value) {
                 "scaleToFit" => page.scale_to_fit = b,
                 "center" => page.center = b,
                 "lineweights" => page.lineweights = b,
+                "scaleLineweights" => page.scale_lineweights = b,
                 "plotTransparency" => page.plot_transparency = b,
                 _ => {}
             }
@@ -1522,7 +1539,9 @@ fn plot_params_for(st: &PlotState, preview_dpi: Option<f64>, known: Option<&cadc
         if style_label(page) != "None" || st.target == "Model" {
             o.insert("plotStyleTable".into(), json!(style_label(page)));
         }
-        if st.target == "Model" {
+        if st.target != "Model" {
+            o.insert("scaleLineweights".into(), json!(page.scale_lineweights));
+        } else {
             o.insert("plotArea".into(), json!(page.plot_area));
             if output != "svg" {
                 o.insert("center".into(), json!(st.center));
@@ -1598,6 +1617,7 @@ fn apply_params(d: &cadcraft_doc::Drawing, st: &PlotState) -> Value {
         "landscape": page.landscape,
         "scaleToFit": page.scale_to_fit,
         "lineweights": page.lineweights,
+        "scaleLineweights": page.scale_lineweights,
         "plotTransparency": page.plot_transparency,
         "plotStyleTable": style_label(page),
     });
@@ -2240,6 +2260,21 @@ mod plot_dialog_tests {
         assert!(page.plot_transparency);
         apply_page_change(&mut st.page, "plotTransparency", &json!(false));
         assert_eq!(plot_params(&st, None)["plotTransparency"], json!(false));
+    }
+
+    #[test]
+    fn scaling_the_lineweights_is_a_choice_of_layouts() {
+        let s = Session::new();
+        let mut st = state("Layout1");
+        for on in [true, false] {
+            apply_page_change(&mut st.page, "scaleLineweights", &json!(on));
+            // The plot, its preview, and the page setup that Apply to Layout stores.
+            for params in [plot_params(&st, None), plot_params(&st, Some(150.0)), apply_params(s.doc().unwrap(), &st)] {
+                assert_eq!(params["scaleLineweights"], json!(on), "{params}");
+            }
+        }
+        let model = state("Model");
+        assert!(plot_params(&model, None).get("scaleLineweights").is_none(), "Model has no such checkbox");
     }
 
     #[test]
