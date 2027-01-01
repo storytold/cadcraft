@@ -996,29 +996,30 @@ mod tests {
     }
 
     /// COMBINING HORN, which attaches to the right of its letter, keeps that side when the stroke
-    /// font draws it from a fallback font: with a width of its own its ink starts at the letter's
-    /// end; with none it keeps the offset its font gives it from the pen, put at the letter's end.
-    /// It adds no width either way (#5377).
+    /// font draws it from a fallback font, whether or not that font gives it a width: it is drawn
+    /// in the right of the letter, within its span, so it doesn't run into the letter after it.
+    /// It adds no width (#5377).
     #[test]
     fn a_fallback_horn_keeps_the_right_of_its_stroke_letter() {
         // U+031B has Canonical_Combining_Class 216, Attached_Above_Right (UCD DerivedCombiningClass.txt).
-        let letter = shape_stroke("l", 1.0, 1.0, 0.0);
-        let ink = |sh: &Shaped| Bounds2::from_points(sh.glyphs.iter().flatten().flatten().copied());
+        // The test mark's ink is wider than the stroke font's o: on a wide letter, m, the side
+        // it is drawn at shows.
+        let letter = shape_stroke("m", 1.0, 1.0, 0.0).width;
+        let plain = shape_stroke("mn", 1.0, 1.0, 0.0).width;
+        // Where the n's pen is: its ink starts there or after.
+        let n = plain - shape_stroke("n", 1.0, 1.0, 0.0).width;
         for advance in [1000, 0] {
-            // With no width, its ink starts away from its origin, so keeping the font's offset shows.
+            // With no width, its font hangs its ink from the pen after its letter, left of its origin.
             let mark = ttf::synthetic_face_at(&[('\u{31B}', advance)], if advance > 0 { 0 } else { -250 });
-            let (marked, measured, alone) = ttf::with_fallback_face("cadcraft-side-mark", &mark, || {
-                (shape_stroke("l\u{31B}", 1.0, 1.0, 0.0), line_width("l\u{31B}", 1.0, 1.0), shape_stroke("\u{31B}", 1.0, 1.0, 0.0))
+            let (marked, measured) = ttf::with_fallback_face("cadcraft-side-mark", &mark, || {
+                (shape_stroke("m\u{31B}n", 1.0, 1.0, 0.0), line_width("m\u{31B}n", 1.0, 1.0))
             });
-            let (horn, own) = (ink(&marked), ink(&alone));
-            assert!(!horn.is_empty() && !own.is_empty(), "advance {advance}: the mark is drawn from the fallback font");
-            if advance > 0 {
-                assert!(horn.min.x > letter.width - 1e-9, "the horn ({horn:?}) starts before the letter's end ({})", letter.width);
-            } else {
-                let offset = horn.min.x - letter.width;
-                assert!((offset - own.min.x).abs() < 1e-9, "the horn ({horn:?}) is {offset} from the letter's end, its font puts it {}", own.min.x);
-            }
-            assert!((marked.width - letter.width).abs() < 1e-9, "advance {advance}: the mark adds no width");
+            let horn = Bounds2::from_points(marked.glyphs.iter().flatten().flatten().copied());
+            assert!(!horn.is_empty(), "advance {advance}: the mark is drawn from the fallback font");
+            assert!(horn.min.x > -1e-9 && horn.max.x < letter + 1e-9, "advance {advance}: the horn ({horn:?}) leaves the letter (0 to {letter})");
+            assert!(horn.max.x < n + 1e-9, "advance {advance}: the horn ({horn:?}) runs into the n at {n}");
+            assert!(horn.min.x > letter - horn.max.x, "advance {advance}: the horn ({horn:?}) isn't at the right of the letter (0 to {letter})");
+            assert!((marked.width - plain).abs() < 1e-9, "advance {advance}: the mark adds no width");
             assert!((measured - marked.width).abs() < 1e-9);
         }
     }

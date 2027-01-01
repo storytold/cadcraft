@@ -186,8 +186,7 @@ pub(crate) fn shape(t: &ShxText, s: &str, height: f64, width_factor: f64, obliqu
                     let ink = Bounds2::from_points(fb.glyphs.iter().flatten().flatten().copied());
                     // Its font's left edge first: a negative width factor mirrors it.
                     let ink = (!ink.is_empty()).then_some(if wf < 0.0 { (ink.max.x, ink.min.x) } else { (ink.min.x, ink.max.x) });
-                    let advances = crate::ttf::fallback_glyph(c).is_some_and(|g| g.advance > 0.0);
-                    let dx = crate::ttf::mark_x(c, ink, advances, base.unwrap_or_default());
+                    let dx = crate::ttf::mark_x(c, ink, base.unwrap_or_default());
                     fb.map(|p| Vec2::new(p.x + dx + p.y * shear, p.y));
                     out.extend(fb);
                     continue;

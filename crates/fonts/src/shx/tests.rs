@@ -732,31 +732,29 @@ fn shx_marks_without_a_letter_are_measured_as_drawn() {
 }
 
 /// COMBINING HORN, which attaches to the right of its letter, keeps that side when an SHX font
-/// lacks it and a fallback font draws it: with a width of its own its ink starts at the letter's
-/// end; with none it keeps the offset its font gives it from the pen, put at the letter's end.
-/// It adds no width either way (#5377).
+/// lacks it and a fallback font draws it, whether or not that font gives it a width: it is drawn
+/// in the right of the letter, within its span, so it doesn't run into the letter after it. It
+/// adds no width (#5377).
 #[test]
 fn a_fallback_horn_keeps_the_right_of_its_shx_letter() {
-    let t = advancing_font(&[(0x6C, 4)]);
-    let letter = units(&t, "l");
-    let ink = |sh: &crate::Shaped| cadcraft_geom::Bounds2::from_points(sh.glyphs.iter().flatten().flatten().copied());
+    // U+031B has Canonical_Combining_Class 216, Attached_Above_Right (UCD DerivedCombiningClass.txt).
+    // The letters are wider than the mark's ink, so the side it is drawn at shows.
+    let t = advancing_font(&[(0x6F, 12), (0x6E, 12)]);
+    let (letter, plain) = (units(&t, "o"), units(&t, "on"));
     for advance in [1000, 0] {
-        // With no width, its ink starts away from its origin, so keeping the font's offset shows.
+        // With no width, its font hangs its ink from the pen after its letter, left of its origin.
         let mark = crate::ttf::synthetic_face_at(&[('\u{31B}', advance)], if advance > 0 { 0 } else { -250 });
-        let (marked, alone) = crate::ttf::with_fallback_face("cadcraft-side-mark", &mark, || {
-            let w = super::text::width(&t, "l\u{31B}", 6.0, 1.0);
-            let shaped = super::text::shape(&t, "l\u{31B}", 6.0, 1.0, 0.0);
+        let marked = crate::ttf::with_fallback_face("cadcraft-side-mark", &mark, || {
+            let w = super::text::width(&t, "o\u{31B}n", 6.0, 1.0);
+            let shaped = super::text::shape(&t, "o\u{31B}n", 6.0, 1.0, 0.0);
             assert!((w - shaped.width).abs() < 1e-9, "width {w}, shaped {}", shaped.width);
-            (shaped, super::text::shape(&t, "\u{31B}", 6.0, 1.0, 0.0))
+            shaped
         });
-        let (horn, own) = (ink(&marked), ink(&alone));
-        assert!(!horn.is_empty() && !own.is_empty(), "advance {advance}: the mark is drawn from the fallback font");
-        if advance > 0 {
-            assert!(horn.min.x > letter - 1e-9, "the horn ({horn:?}) starts before the letter's end ({letter})");
-        } else {
-            let offset = horn.min.x - letter;
-            assert!((offset - own.min.x).abs() < 1e-9, "the horn ({horn:?}) is {offset} from the letter's end, its font puts it {}", own.min.x);
-        }
-        assert!((marked.width - letter).abs() < 1e-9, "advance {advance}: the mark adds no width");
+        let horn = cadcraft_geom::Bounds2::from_points(marked.glyphs.iter().flatten().flatten().copied());
+        assert!(!horn.is_empty(), "advance {advance}: the mark is drawn from the fallback font");
+        // The n starts where the o ends.
+        assert!(horn.min.x > -1e-9 && horn.max.x < letter + 1e-9, "advance {advance}: the horn ({horn:?}) leaves the o (0 to {letter})");
+        assert!(horn.min.x > letter - horn.max.x, "advance {advance}: the horn ({horn:?}) isn't at the right of the letter (0 to {letter})");
+        assert!((marked.width - plain).abs() < 1e-9, "advance {advance}: the mark adds no width");
     }
 }

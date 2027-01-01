@@ -1646,27 +1646,25 @@ fn advance(g: &GlyphOutline, c: char, h: f64, wf: f64) -> f64 {
 pub(crate) fn mark_origin_x(g: &GlyphOutline, c: char, base: (f64, f64), scale: f64, wf: f64) -> f64 {
     let k = scale * wf;
     let ink = (!g.bounds.is_empty()).then_some((g.bounds.min.x * k, g.bounds.max.x * k));
-    mark_x(c, ink, g.advance > 0.0, base)
+    mark_x(c, ink, base)
 }
 
 /// The pen position at which combining mark `c` from a fallback font is drawn on `base`, the
-/// span of the character before it. `ink` is the x extent of its ink from its pen position as
-/// drawn, its font's left edge first (`None`: it has none); `advances` whether its font gives it
-/// a width of its own. A combining mark takes no width (The Unicode Standard, section 5.13), and
-/// one from a fallback font comes from another font than its letter, so its font's advance and
-/// ink position don't say where the letter is, and it is centred on it. A mark whose
-/// Canonical_Combining_Class (UAX #44; class names in the UCD's PropertyValueAliases.txt) puts
-/// it at the letter's left (Attached_Below_Left, Below_Left, Left, Above_Left) ends its ink at
-/// the letter's start. One the class puts at its right (Attached_Above_Right, Below_Right,
-/// Right, Above_Right), such as COMBINING HORN, starts its ink at the letter's end; or, when its
-/// font gives it no width, so hangs it from the pen after its letter, is drawn as its font
-/// places it, from the letter's end.
-pub(crate) fn mark_x(c: char, ink: Option<(f64, f64)>, advances: bool, base: (f64, f64)) -> f64 {
+/// span of the character before it, its start first. `ink` is the x extent of its ink from its
+/// pen position as drawn, its font's left edge first (`None`: it has none). A combining mark
+/// takes no width (The Unicode Standard, section 5.13), and one from a fallback font comes from
+/// another font than its letter, so its font's advance and ink position, zero width or not, don't
+/// say where the letter is: it is drawn within the letter's span. It is centred on it, unless its
+/// Canonical_Combining_Class (UAX #44; class names in the UCD's PropertyValueAliases.txt) puts it
+/// at a side: one at the letter's left (Attached_Below_Left, Below_Left, Left, Above_Left) starts
+/// its ink at the letter's start, and one at its right (Attached_Above_Right, Below_Right, Right,
+/// Above_Right), such as COMBINING HORN, ends its ink at the letter's end, so neither reaches the
+/// character beside the letter.
+pub(crate) fn mark_x(c: char, ink: Option<(f64, f64)>, base: (f64, f64)) -> f64 {
     let (left, right) = ink.unwrap_or_default();
     match harfrust::unicode::combining_class(u32::from(c)) {
-        200 | 218 | 224 | 228 => base.0 - right,
-        216 | 222 | 226 | 232 if advances => base.1 - left,
-        216 | 222 | 226 | 232 => base.1,
+        200 | 218 | 224 | 228 => base.0 - left,
+        216 | 222 | 226 | 232 => base.1 - right,
         _ => (base.0 + base.1) / 2.0 - (left + right) / 2.0,
     }
 }
@@ -2274,49 +2272,53 @@ mod geometry_budget_tests {
     }
 
     /// A combining mark that attaches to the right of its letter, as COMBINING HORN does on o and
-    /// u in decomposed Vietnamese, keeps that side when it comes from a fallback font: with a
-    /// width of its own its ink starts at the letter's end; with none its font hangs it from the
-    /// pen, which is drawn at the letter's end. It adds no width either way (#5377).
+    /// u in decomposed Vietnamese, keeps that side when it comes from a fallback font, whether or
+    /// not its font gives it a width: it is drawn in the right of the letter, within its span, so
+    /// it doesn't run into the character after it. It adds no width (#5377).
     #[test]
     fn a_fallback_mark_attached_right_keeps_its_side() {
         // U+031B has Canonical_Combining_Class 216, Attached_Above_Right (UCD DerivedCombiningClass.txt).
-        let primary = synthetic_face(&[('o', 500)]);
+        // The letters are wider than the mark's ink, so the side it is drawn at shows.
+        let primary = synthetic_face(&[('o', 1000), ('n', 1000)]);
         let ink = |sh: &crate::Shaped, i: usize| sh.glyphs.get(i).map(|g| Bounds2::from_points(g.iter().flatten().copied())).unwrap_or_default();
         for advance in [1000, 0] {
-            // With no width, its ink starts away from its origin, so keeping the font's offset shows.
+            // With no width, its font hangs its ink from the pen after its letter, left of its origin.
             let mark = synthetic_face_at(&[('\u{31B}', advance)], if advance > 0 { 0 } else { -250 });
             let fb = |c: char| (c == '\u{31B}').then(|| mark.clone());
-            let letter = shape_dir_with(&primary, "o", 10.0, 1.0, 0.0, None, &fb).expect("shapes");
-            let marked = shape_dir_with(&primary, "o\u{31B}", 10.0, 1.0, 0.0, None, &fb).expect("shapes");
-            let alone = shape_dir_with(&primary, "\u{31B}", 10.0, 1.0, 0.0, None, &fb).expect("shapes");
-            let (horn, own) = (ink(&marked, 1), ink(&alone, 0));
-            assert!(!horn.is_empty() && !own.is_empty(), "advance {advance}: the mark is drawn");
-            if advance > 0 {
-                assert!(horn.min.x > letter.width - 1e-9, "the horn ({horn:?}) starts before the letter's end ({})", letter.width);
-            } else {
-                let offset = horn.min.x - letter.width;
-                assert!((offset - own.min.x).abs() < 1e-9, "the horn ({horn:?}) is {offset} from the letter's end, its font puts it {}", own.min.x);
-            }
-            assert!((marked.width - letter.width).abs() < 1e-9, "advance {advance}: the mark adds no width");
-            assert!((width_with(&primary, "o\u{31B}", 10.0, 1.0, &fb).expect("measures") - marked.width).abs() < 1e-9);
+            let letter = shape_dir_with(&primary, "o", 10.0, 1.0, 0.0, None, &fb).expect("shapes").width;
+            let plain = shape_dir_with(&primary, "on", 10.0, 1.0, 0.0, None, &fb).expect("shapes");
+            let marked = shape_dir_with(&primary, "o\u{31B}n", 10.0, 1.0, 0.0, None, &fb).expect("shapes");
+            let (horn, n) = (ink(&marked, 1), ink(&marked, 2));
+            assert!(!horn.is_empty() && !n.is_empty(), "advance {advance}: the mark and the n are drawn");
+            assert!(horn.min.x > -1e-9 && horn.max.x < letter + 1e-9, "advance {advance}: the horn ({horn:?}) leaves the letter (0 to {letter})");
+            assert!(horn.max.x < n.min.x + 1e-9, "advance {advance}: the horn ({horn:?}) runs into the n ({n:?})");
+            assert!(horn.min.x > letter - horn.max.x, "advance {advance}: the horn ({horn:?}) isn't at the right of the letter (0 to {letter})");
+            assert!((marked.width - plain.width).abs() < 1e-9, "advance {advance}: the mark adds no width");
+            assert!((width_with(&primary, "o\u{31B}n", 10.0, 1.0, &fb).expect("measures") - marked.width).abs() < 1e-9);
         }
     }
 
-    /// A combining mark that attaches to the left of its letter, from a fallback font, ends where
-    /// the letter starts and adds no width (#5377).
+    /// A combining mark that attaches to the left of its letter, from a fallback font, is drawn in
+    /// the left of the letter, within its span, so it doesn't run into the character before it,
+    /// whether or not its font gives it a width. It adds no width (#5377).
     #[test]
     fn a_fallback_mark_on_the_left_keeps_its_side() {
         // U+1DFA has Canonical_Combining_Class 218, Below_Left (UCD DerivedCombiningClass.txt).
-        let primary = synthetic_face(&[('x', 500), ('o', 500)]);
-        let mark = synthetic_face(&[('\u{1DFA}', 1000)]);
-        let fb = |c: char| (c == '\u{1DFA}').then(|| mark.clone());
-        let before = shape_dir_with(&primary, "x", 10.0, 1.0, 0.0, None, &fb).expect("shapes");
-        let marked = shape_dir_with(&primary, "xo\u{1DFA}", 10.0, 1.0, 0.0, None, &fb).expect("shapes");
-        let dot = marked.glyphs.get(2).map(|g| Bounds2::from_points(g.iter().flatten().copied())).unwrap_or_default();
-        assert!(!dot.is_empty(), "the mark is drawn");
-        assert!(dot.max.x < before.width + 1e-9, "the dot ({dot:?}) reaches into the letter starting at {}", before.width);
-        let plain = shape_dir_with(&primary, "xo", 10.0, 1.0, 0.0, None, &fb).expect("shapes");
-        assert!((marked.width - plain.width).abs() < 1e-9, "the mark adds no width");
+        // The letters are wider than the mark's ink, so the side it is drawn at shows.
+        let primary = synthetic_face(&[('x', 1000), ('o', 1000)]);
+        for advance in [1000, 0] {
+            let mark = synthetic_face_at(&[('\u{1DFA}', advance)], if advance > 0 { 0 } else { -250 });
+            let fb = |c: char| (c == '\u{1DFA}').then(|| mark.clone());
+            let start = shape_dir_with(&primary, "x", 10.0, 1.0, 0.0, None, &fb).expect("shapes").width;
+            let plain = shape_dir_with(&primary, "xo", 10.0, 1.0, 0.0, None, &fb).expect("shapes");
+            let marked = shape_dir_with(&primary, "xo\u{1DFA}", 10.0, 1.0, 0.0, None, &fb).expect("shapes");
+            let end = plain.width;
+            let dot = marked.glyphs.get(2).map(|g| Bounds2::from_points(g.iter().flatten().copied())).unwrap_or_default();
+            assert!(!dot.is_empty(), "advance {advance}: the mark is drawn");
+            assert!(dot.min.x > start - 1e-9 && dot.max.x < end + 1e-9, "advance {advance}: the dot ({dot:?}) leaves the letter ({start} to {end})");
+            assert!(end - dot.max.x > dot.min.x - start, "advance {advance}: the dot ({dot:?}) isn't at the left of the letter ({start} to {end})");
+            assert!((marked.width - plain.width).abs() < 1e-9, "advance {advance}: the mark adds no width");
+        }
     }
 
     /// A combining mark from a fallback font after one the text's font draws with no width is
