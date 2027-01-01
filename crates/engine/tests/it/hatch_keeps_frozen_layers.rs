@@ -317,6 +317,87 @@ fn a_merge_while_the_boundary_layer_is_hidden_keeps_the_link() {
     }
 }
 
+/// A square from `a` to `b` on `layer`, which is made when it isn't there.
+fn square_on(s: &mut Session, a: f64, b: f64, layer: &str) -> Value {
+    let _ = s.execute("layer.new", &json!({ "name": layer }));
+    let h = s.execute("rectang", &json!({ "p1": [a, a], "p2": [b, b] })).unwrap()["handle"].clone();
+    s.execute("properties.set", &json!({ "handles": [h], "layer": layer })).unwrap();
+    h
+}
+
+/// The block PART of `parts`, and the hatch made in a viewport that freezes `frozen`, which fills
+/// the outer 20 x 20 square.
+fn hatch_in_view(mut s: Session, parts: Vec<Value>, frozen: &[&str]) -> Drawn {
+    s.execute("block", &json!({ "name": "PART", "base": [0, 0], "handles": parts })).unwrap();
+    let block = s.doc().unwrap().model.iter().next().unwrap().handle;
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let r = s.execute("mview", &json!({ "count": 2, "p1": [20, 20], "p2": [220, 120] })).unwrap();
+    let (freezes, shows) = (r["viewports"][0].clone(), r["viewports"][1].clone());
+    s.execute("vplayer", &json!({ "handles": [freezes], "freeze": frozen })).unwrap();
+    s.execute("mspace", &json!({ "handle": freezes })).unwrap();
+    let hatch = handle(&s.execute("hatch", &json!({ "points": [[10, 10]], "pattern": "ANSI31" })).unwrap()["handle"]);
+    let d = Drawn { s, freezes, shows, block, hatch };
+    assert_eq!(d.fill(), (0.0, 20.0));
+    d
+}
+
+/// The hatch is traced without "Hidden", whose square is in a reference on "Gate", frozen for now.
+/// Merging the outer square's layer into "Hidden" leaves no record that gives the fill once "Gate"
+/// shows again: only a layer that hides the inner square keeps the empty record tracing the outer
+/// one. The hatch keeps its shape and is no longer associative, with a message.
+#[test]
+fn a_record_that_only_fits_while_a_nested_reference_is_frozen_unlinks_the_hatch() {
+    let mut s = Session::new();
+    let outer = square_on(&mut s, 0.0, 20.0, "Walls");
+    let inner = square_on(&mut s, 5.0, 15.0, "Hidden");
+    s.execute("layer.new", &json!({ "name": "Gate" })).unwrap();
+    s.execute("block", &json!({ "name": "NEST", "base": [0, 0], "handles": [inner] })).unwrap();
+    let nest = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Insert(_))).unwrap().handle.hex();
+    s.execute("properties.set", &json!({ "handles": [nest], "layer": "Gate" })).unwrap();
+    let mut d = hatch_in_view(s, vec![outer, json!(nest)], &["Hidden"]);
+    d.run("layer.set", json!({ "name": "Gate", "frozen": true }));
+    let result = d.s.execute("laymrg", &json!({ "from": "Walls", "to": "Hidden" })).unwrap();
+    assert!(result["notes"][0].as_str().is_some_and(|n| n.contains("no longer associative")), "{result}");
+    d.run("layer.set", json!({ "name": "Gate", "frozen": false }));
+    d.move_block(100.0);
+    let h = only_hatch(&d.s);
+    let b = Bounds2::from_points(h.loops.iter().flat_map(|l| l.vertices.iter().map(|v| v.p)));
+    assert_eq!((h.associative, b.min.x.round(), b.width().round()), (false, 0.0, 20.0));
+}
+
+/// An inner square on "Extra" is frozen in the whole drawing from the start, and the boundary's layer
+/// is frozen for a moment. Merging an empty layer into "Hidden" moves no part of the boundary: the
+/// link stays, and the fill is the same once the boundary's layer shows again.
+#[test]
+fn a_merge_that_moves_no_boundary_part_keeps_the_link_with_another_layer_frozen() {
+    let mut s = Session::new();
+    let outer = square_on(&mut s, 0.0, 20.0, "Walls");
+    let inner = square_on(&mut s, 5.0, 15.0, "Hidden");
+    let extra = square_on(&mut s, 7.0, 13.0, "Extra");
+    s.execute("layer.new", &json!({ "name": "Spare" })).unwrap();
+    s.execute("layer.set", &json!({ "name": "Extra", "frozen": true })).unwrap();
+    let mut d = hatch_in_view(s, vec![outer, inner, extra], &["Hidden"]);
+    d.run("layer.set", json!({ "name": "Walls", "frozen": true }));
+    let result = d.s.execute("laymrg", &json!({ "from": "Spare", "to": "Hidden" })).unwrap();
+    assert!(result.get("notes").is_none(), "{result}");
+    d.run("layer.set", json!({ "name": "Walls", "frozen": false }));
+    d.move_block(100.0);
+    assert_eq!(d.fill(), (100.0, 20.0), "{:?}", d.s.log);
+}
+
+/// The Block Editor keeps the block in model space and, as last saved, in its definition: both
+/// hold the hatch. A hatch that loses its link is reported once.
+#[test]
+fn merge_in_block_editor_reports_a_lost_link_once() {
+    let mut d = draw_part(true);
+    d.run("layout.set", json!({ "name": "Model" }));
+    d.run("block", json!({ "name": "PAIR", "base": [0, 0], "handles": [d.block.hex(), d.hatch.hex()] }));
+    d.run("bedit", json!({ "name": "PAIR" }));
+    let result = d.s.execute("laymrg", &json!({ "from": "Hidden", "to": "Walls" })).unwrap();
+    assert_eq!(result["notes"].as_array().map(Vec::len), Some(1), "{result}");
+    assert_eq!(d.s.log.iter().filter(|l| l.contains("no longer associative")).count(), 1, "{:?}", d.s.log);
+}
+
 /// A hatch made where the whole block is drawn still follows the whole block.
 #[test]
 fn a_hatch_of_the_whole_block_follows_the_whole_block() {

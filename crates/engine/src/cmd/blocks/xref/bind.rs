@@ -485,7 +485,7 @@ fn bind_one(
     }
     roomtag::check_transferred_blocks(d, "-xref", &bound_blocks)?;
     // After clearing `xref_path` so the bound block itself passes the attached-xref filter.
-    Ok(crate::cmd::hatch::reconcile_traced_layers(d, &bound_layers, &merged_layers))
+    Ok(crate::cmd::hatch::reconcile_traced_layers(d, &bound_layers, &merged_layers, None))
 }
 
 /// XBIND table records can reuse an occupied numbered name only when `same` finds the existing

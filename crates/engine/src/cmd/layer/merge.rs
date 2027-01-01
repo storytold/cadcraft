@@ -92,6 +92,15 @@ fn for_each_store(d: &mut Drawing, set: &HashSet<String>, edited: Option<&str>, 
     n
 }
 
+/// The proxy objects, wherever they are, with graphics on one of the `set` layers.
+fn proxies_on(d: &Drawing, set: &HashSet<String>) -> HashSet<Handle> {
+    let drawn_on =
+        |e: &Entity| matches!(&e.kind, EntityKind::Unknown(u) if u.graphics.iter().any(|g| set.contains(&g.common.layer.to_ascii_lowercase())));
+    let blocks = d.blocks.values().flat_map(|b| b.entities.iter());
+    let layouts = d.layouts.iter().flat_map(|l| l.entities.iter());
+    d.model.iter().chain(layouts).chain(blocks).filter(|e| drawn_on(e)).map(|e| e.handle).collect()
+}
+
 fn on_layers<'a>(store: &'a EntityStore, set: &'a HashSet<String>) -> impl Iterator<Item = Handle> + 'a {
     store.iter().filter(|e| set.contains(&e.common.layer.to_ascii_lowercase())).map(|e| e.handle)
 }
@@ -350,11 +359,14 @@ pub(super) fn run_laymrg(s: &mut Session, p: &Value) -> Result<Value> {
     let set = lower_set(&sources);
     let edited = s.state()?.edited_key().map(str::to_string);
     let d = s.doc_mut()?;
+    // The objects that change layer, and those whose proxy graphics do, which the hatch check needs.
+    let mut changed = proxies_on(d, &set);
     let moved = for_each_store(d, &set, edited.as_deref(), |store| {
         let hs: Vec<Handle> = on_layers(store, &set).collect();
         for h in &hs {
             store.modify(*h, |e| e.common.layer = target.clone());
         }
+        changed.extend(hs.iter().copied());
         hs.len()
     });
     forget_in_viewports(d, &set);
@@ -364,7 +376,7 @@ pub(super) fn run_laymrg(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Check hatch exclusions once everything drawn on a merged layer is on the target.
     let into: HashMap<String, String> = set.iter().map(|l| (l.clone(), target.clone())).collect();
-    let notes = crate::cmd::hatch::reconcile_traced_layers(d, &into, &lower_set(std::slice::from_ref(&target)));
+    let notes = crate::cmd::hatch::reconcile_traced_layers(d, &into, &lower_set(std::slice::from_ref(&target)), Some(&changed));
     d.layers.retain(|l| !set.contains(&l.name.to_ascii_lowercase()));
     super::forget_in_copies(d, |l| set.contains(&l.to_ascii_lowercase()));
     let mut msg = format!("Merged {} into \"{target}\": {} moved.", quoted(&sources), plural(moved, "object"));
