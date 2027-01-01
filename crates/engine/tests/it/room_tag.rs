@@ -6262,3 +6262,20 @@ fn roomtag_previews_the_table_entry_it_chose() {
         s.preview(Vec2::new(10.0, 20.0)).into_iter().filter_map(|e| if let EntityKind::Insert(i) = e.kind { Some(i.block) } else { None }).collect();
     assert_eq!(shown, ["TAG"]);
 }
+
+/// A label block with units of its own is drawn and placed in this drawing's units, as INSERT does (#1997).
+#[test]
+fn roomtag_converts_the_blocks_units_in_the_preview_and_the_label() {
+    let mut d = plain();
+    Arc::make_mut(d.blocks.get_mut("TAG").unwrap()).units = 6;
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    s.script(&format!("ROOMTAG\nTAG\n{}\n", o.hex())).unwrap();
+    let shown = s.preview(Vec2::new(10.0, 20.0));
+    let shown = shown.iter().find_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i.scale.x) } else { None }).unwrap();
+    s.cancel();
+    run(&mut s, "roomtag", json!({"block":"TAG","outline":o.hex()}));
+    let model = &s.doc().unwrap().model;
+    let placed = model.iter().find_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i.scale.x) } else { None }).unwrap();
+    assert!((shown - 1000.0).abs() < 1e-9 && (placed - 1000.0).abs() < 1e-9, "{shown} {placed}");
+}

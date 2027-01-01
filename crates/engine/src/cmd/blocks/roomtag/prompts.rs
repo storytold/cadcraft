@@ -250,7 +250,8 @@ impl Interactive for RoomTagM {
         match self.block.as_deref() {
             // A draft is made only when the label is placed: its objects are drawn where the reference puts them.
             Some(draft) if self.draft => {
-                let m = self.insert.reference_at(draft, cursor).transform(draft.base.xy());
+                // The draft is made for this drawing: it has no units to convert.
+                let m = self.insert.reference_at(draft, cursor, 1.0).transform(draft.base.xy());
                 // As for a block in the drawing, the reference draws the attributes, not their definitions.
                 let shown = draft.entities.iter().filter(|e| !matches!(e.kind, EntityKind::AttDef(_)));
                 shown
