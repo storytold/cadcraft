@@ -1919,19 +1919,19 @@
 	Options	Параметры
 	Only the first {n} are shown.	Показаны только первые {n}.
 	Find All	Найти все
-	Find what:	Find what:
-	Match case	Match case
+	Find what:	Найти:
+	Match case	Учитывать регистр
 	Replace	Заменить
-	Replace All	Replace All
-	Replace with:	Replace with:
-	Replacement text	Replacement text
+	Replace All	Заменить все
+	Replace with:	Заменить на:
+	Replacement text	Текст замены
 	Results	Результаты
 	Searches the current space.	Поиск в текущем пространстве.
-	Text to find	Text to find
+	Text to find	Искомый текст
 	Whole words	Только целые слова
-	Nothing found	Nothing found
+	Nothing found	Ничего не найдено
 	Ctrl+Enter to apply	Ctrl+Enter: применить
-	Edit Text	Edit Text
+	Edit Text	Редактировать текст
 	The drawing changed. Close the window and open it again.	Чертеж изменился. Закройте окно и откройте его снова.
 	Use system title bar	Использовать системный заголовок окна
 	Show a basic title bar for the window buttons above CADCraft's own. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme.	Показывает простой заголовок окна с кнопками над заголовком CADCraft. GNOME не рисует заголовки для приложений, поэтому этот не следует его теме.
