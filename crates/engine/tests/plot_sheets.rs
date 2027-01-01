@@ -51,6 +51,18 @@ fn bad_sheet_lists_are_errors() {
     }
 }
 
+/// A single `layouts` entry plotted to PDF from the Model tab is that sheet, as `layout` names
+/// it: its plot area is the layout's, not model space's (#2171 review).
+#[test]
+fn a_single_sheet_pdf_from_the_model_tab_plots_that_layout() {
+    let mut s = session();
+    assert!(s.space().layout().is_none(), "the Model tab is shown");
+    let r = s.execute("plot", &json!({"layouts": ["Sheet B"], "device": "CADCraft PDF", "plotArea": "layout"})).unwrap();
+    assert_eq!(r["layout"], "Sheet B");
+    let by_name = s.execute("plot", &json!({"layout": "Sheet B", "device": "CADCraft PDF", "plotArea": "layout"})).unwrap();
+    assert_eq!(by_name["layout"], r["layout"]);
+}
+
 #[test]
 fn publish_keeps_each_sheet_when_generated_names_collide() {
     let mut s = session();

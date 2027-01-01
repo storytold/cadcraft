@@ -41,3 +41,5 @@ chrono = { workspace = true, features = ["clock"] }
 cadcraft-doc = { workspace = true, features = ["tag-probe"] }
 # Real DXF files for the external reference tests (io is a lower layer).
 cadcraft-io = { workspace = true }
+# Reading the pixels of a PREVIEW image in tests.
+tiny-skia = { workspace = true }

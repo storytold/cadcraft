@@ -274,6 +274,7 @@ fn unusual_titles_are_kept() {
     assert_eq!(doc.title.as_deref(), Some("Plan ü (1)\\"));
 }
 
+/// Layers beyond the PDF layer cap still print; only their PDF layers are left out.
 #[test]
 fn layers_past_the_cap_print_without_a_pdf_layer() {
     // One more drawing layer than a file has PDF layers (4096).
@@ -292,6 +293,7 @@ fn layers_past_the_cap_print_without_a_pdf_layer() {
     assert_eq!((pdf_read::count(c, "BDC"), pdf_read::count(c, "EMC")), (4096, 4096));
 }
 
+/// With `portraitMedia`, a landscape sheet is drawn a quarter turn on a portrait page; without it the page stays landscape.
 #[test]
 fn off_layers_get_a_pdf_layer_slot_before_the_cap_is_spent() {
     // A hidden-at-open layer past the cap must not end up unmarked (visible by default): it

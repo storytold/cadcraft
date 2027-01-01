@@ -139,6 +139,9 @@ pub struct PdfOptions {
     /// Plot objects with their transparency (PDF alpha). `None` = the page setup's "Plot
     /// transparency" (off for model space).
     pub plot_transparency: Option<bool>,
+    /// The plot stamp ([`crate::stamp`]): a line of text at the lower-left corner of each
+    /// sheet's printable area.
+    pub stamp: Option<String>,
     /// Layouts only: the layout's extents are placed on the printable area like model space, at
     /// the centre or at `offset` (a saved "extents" plot area, #3821). Filled in from the page
     /// setup, not read from JSON.
@@ -150,6 +153,7 @@ pub struct PdfOptions {
 }
 
 impl Default for PdfOptions {
+    /// Every option unset: the page setup's paper, orientation, scale and plot style decide.
     fn default() -> Self {
         PdfOptions {
             plot_style_table: None,
@@ -175,6 +179,7 @@ impl Default for PdfOptions {
             hyperlinks: true,
             portrait_media: false,
             plot_transparency: None,
+            stamp: None,
             extents: false,
             model_view: None,
         }
@@ -186,7 +191,7 @@ impl PdfOptions {
     /// lineweights?, compress?, title?, window?: [[x1, y1], [x2, y2]], twist?: degrees (with a
     /// window, the view it is square to), margins?: [l, b, r, t] (mm),
     /// plotArea?: display (window already in view coordinates), hyperlinks?: bool,
-    /// plotTransparency?: bool, modelView?: {twist: radians, center: [x, y]}}`.
+    /// plotTransparency?: bool, stamp?: text, modelView?: {twist: radians, center: [x, y]}}`.
     pub fn from_json(v: &Value) -> PdfOptions {
         let num = |k: &str| v.get(k).and_then(Value::as_f64).filter(|x| x.is_finite());
         let paper_mm = match (num("width"), num("height")) {
@@ -219,6 +224,7 @@ impl PdfOptions {
             hyperlinks: v.get("hyperlinks").and_then(Value::as_bool).unwrap_or(true),
             portrait_media: v.get("portraitMedia").and_then(Value::as_bool).unwrap_or(false),
             plot_transparency: v.get("plotTransparency").and_then(Value::as_bool),
+            stamp: crate::stamp::stamp_text(v),
             extents: false,
             model_view: model_view(v.get("modelView")),
         }
@@ -315,6 +321,7 @@ pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, 
                 po.window = Some(w);
                 po.fit = Some(true);
                 po.compress = o.compress;
+                po.stamp = o.stamp.clone();
                 // Sheet frames are world-aligned: plot each in plan, so neither the live Model
                 // view nor the saved tile turns the page (an explicit zero twist is no twist).
                 po.model_view = Some((0.0, Vec2::ZERO));
@@ -688,6 +695,9 @@ struct SheetPage {
     list: cadcraft_render::DisplayList,
     map: Map,
     clip_pt: Bounds2,
+    /// The plot stamp, and the printable area (points) it is clipped to.
+    stamp: cadcraft_render::DisplayList,
+    printable_pt: Bounds2,
     /// The rotated window polygon (points) when a window is plotted under a
     /// twist: the rectangle clip alone would keep what lies past the slanted
     /// edges, so the page clip intersects this polygon with the printable area.
@@ -871,7 +881,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
     let pen_scale = if fit && window.is_none() { 1.0 } else { est };
     let ropts = cadcraft_render::Options { tolerance, view_height, plot_scale: pen_scale, ..ropts };
     let scale_of = |plotted: &Bounds2| plot_scale(&window_bounds.unwrap_or(*plotted), &sheet, fit, o.scale);
-    let list = build_to_scale(d, space, ropts, |plotted| tolerance_at(scale_of(plotted)));
+    let list = build_to_scale(d, space, ropts.clone(), |plotted| tolerance_at(scale_of(plotted)));
     let b = window_bounds.unwrap_or(list.bounds);
     let s = scale_of(&list.bounds);
     // A layout plotted over a window is placed like model space: the window on the printable area.
@@ -884,17 +894,27 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
     } else {
         Map { from: Vec2::ZERO, s, to: paper::layout_offset(&page, unit_mm), k }
     };
-    // Plot style ends, joins and fill patterns at the plot scale (a layout's are already drawn).
     let mut list = list;
+    // Plot style ends, joins and fill patterns at the plot scale (a layout's are already drawn).
     cadcraft_render::pen::apply(&mut list, map.s * unit_mm);
+    let stamp = o
+        .stamp
+        .as_ref()
+        .map(|text| {
+            let text = crate::stamp::fill(text, &sheet_name(space), &page.paper, &crate::stamp::scale_label(map.s));
+            let to_world = |p: Vec2| (p - map.to) / map.s + map.from;
+            crate::stamp::display_list(&text, sheet.printable.min, unit_mm, to_world, 1.0 / map.s, &ropts)
+        })
+        .unwrap_or_default();
     let media = sheet.size * k;
+    let printable_pt = Bounds2::new(sheet.printable.min * k, sheet.printable.max * k);
     let clip_pt = match window_bounds {
         // Clip to the placed window (#3087). A turned world window also gets a polygon clip below.
         Some(w) => {
             let c = paper::plot_area(&sheet.printable, Some((&w, map.from, map.s, map.to)));
             Bounds2::new(c.min * k, c.max * k)
         }
-        None if placed => Bounds2::new(sheet.printable.min * k, sheet.printable.max * k),
+        None if placed => printable_pt,
         None => Bounds2::new(Vec2::ZERO, media),
     };
     // Under a twist the window on the sheet is a parallelogram: clip to it
@@ -913,6 +933,8 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
         list,
         map,
         clip_pt,
+        stamp,
+        printable_pt,
         clip_poly,
         windowed,
         visible: Vec::new(),
@@ -1280,17 +1302,27 @@ fn write_page(
         (true, true) => Transform::from_row(0.0, 1.0, 1.0, 0.0, 0.0, 0.0),
     };
     surface.push_transform(&to_page);
+    let plot = Ink { list: &p.list, clip_pt: &p.clip_pt, windowed: p.windowed, visible: &p.visible };
+    let stamp = Ink { list: &p.stamp, clip_pt: &p.printable_pt, windowed: false, visible: &[] };
     // Clip to the plot area.
     let mut drawn = Ok(());
     if let Some(clip) = rect_path(p.clip_pt.min, p.clip_pt.max) {
         surface.push_clip_path(&clip, &FillRule::NonZero);
         if let Some(poly) = poly.as_ref() {
             surface.push_clip_path(poly, &FillRule::NonZero);
-            drawn = marks(&mut surface, p, groups, fonts, images);
+            drawn = marks(&mut surface, p, plot, groups, fonts, images);
             surface.pop();
         } else {
-            drawn = marks(&mut surface, p, groups, fonts, images);
+            drawn = marks(&mut surface, p, plot, groups, fonts, images);
         }
+        surface.pop();
+    }
+    if drawn.is_ok()
+        && !p.stamp.prims.is_empty()
+        && let Some(clip) = rect_path(p.printable_pt.min, p.printable_pt.max)
+    {
+        surface.push_clip_path(&clip, &FillRule::NonZero);
+        drawn = marks(&mut surface, p, stamp, groups, fonts, images);
         surface.pop();
     }
     surface.pop();
@@ -1826,14 +1858,21 @@ fn point_polygon_distance(p: Vec2, poly: &[Vec2]) -> f64 {
 /// Primitives that stand for a glyph in an embeddable font (see [`fonts::Fonts`]) are written
 /// as text instead: the glyph at font size 1 under its glyph matrix (the matrix axes are one
 /// em).
-fn marks(s: &mut Surface<'_>, p: &SheetPage, groups: &Groups, fonts: &mut fonts::Fonts, images: &mut ImageCache) -> std::result::Result<(), Failure> {
-    let list = &p.list;
+fn marks(
+    s: &mut Surface<'_>,
+    p: &SheetPage,
+    ink: Ink<'_>,
+    groups: &Groups,
+    fonts: &mut fonts::Fonts,
+    images: &mut ImageCache,
+) -> std::result::Result<(), Failure> {
+    let list = ink.list;
     let texts = fonts::texts(list);
     let white = Rgb(255, 255, 255);
     let mut batch: Option<(StrokeStyle, PathBuilder)> = None;
     let mut layer: Option<OcgId> = None;
     for (i, prim) in list.prims.iter().enumerate() {
-        if !p.visible.get(i).copied().unwrap_or(true) {
+        if !ink.visible.get(i).copied().unwrap_or(true) {
             continue;
         }
         let want = list.prim_layers.get(i).and_then(|l| groups.ids.get(l)).copied();
@@ -1856,7 +1895,7 @@ fn marks(s: &mut Surface<'_>, p: &SheetPage, groups: &Groups, fonts: &mut fonts:
         let t = prim.transparency.min(cadcraft_render::MAX_TRANSPARENCY);
         let m = Mark { rgb, t, w: stroke_width_pt(prim) };
         match prim.kind {
-            Kind::Polyline | Kind::Infinite { .. } => polyline(s, &mut batch, p, prim, raw, m),
+            Kind::Polyline | Kind::Infinite { .. } => polyline(s, &mut batch, p, ink, prim, raw, m),
             Kind::Tris | Kind::Mask => {
                 flush(s, &mut batch);
                 // A wipeout's mask is paper white.
@@ -1864,8 +1903,8 @@ fn marks(s: &mut Surface<'_>, p: &SheetPage, groups: &Groups, fonts: &mut fonts:
                 let text_font =
                     u32::try_from(i).ok().and_then(|i| texts.get(&i).copied()).and_then(|text| fonts.font(&text.glyph.face).map(|font| (text, font)));
                 match text_font {
-                    Some((text, font)) => glyph(s, font, text, &p.map, &p.clip_pt, m.rgb, m.t),
-                    None => fill_tris(s, p, raw, m.rgb, m.t),
+                    Some((text, font)) => glyph(s, font, text, &p.map, ink.clip_pt, m.rgb, m.t),
+                    None => fill_tris(s, p, ink, raw, m.rgb, m.t),
                 }
             }
             Kind::Point => point(s, &mut batch, &p.map, raw, m),
@@ -1881,6 +1920,17 @@ fn marks(s: &mut Surface<'_>, p: &SheetPage, groups: &Groups, fonts: &mut fonts:
     layer_changed(s, layer, None)
 }
 
+/// What [`marks`] draws of a page: the plot, or the plot stamp over it.
+#[derive(Clone, Copy)]
+struct Ink<'a> {
+    list: &'a cadcraft_render::DisplayList,
+    /// The area it is clipped to (points).
+    clip_pt: &'a Bounds2,
+    /// See [`SheetPage::windowed`] and [`SheetPage::visible`]: the stamp is always drawn whole.
+    windowed: bool,
+    visible: &'a [bool],
+}
+
 /// How a primitive is painted: colour, transparency (percent) and lineweight (points).
 #[derive(Clone, Copy)]
 struct Mark {
@@ -1890,11 +1940,11 @@ struct Mark {
 }
 
 /// Stroke a polyline or infinite line, clipped to the plot area, into the open batch.
-fn polyline(s: &mut Surface<'_>, batch: &mut Option<(StrokeStyle, PathBuilder)>, p: &SheetPage, prim: &DPrim, raw: &[Vec2], m: Mark) {
+fn polyline(s: &mut Surface<'_>, batch: &mut Option<(StrokeStyle, PathBuilder)>, p: &SheetPage, ink: Ink<'_>, prim: &DPrim, raw: &[Vec2], m: Mark) {
     // Centre lines are cut to the plot area widened by the stroke, so a wide stroke just outside
     // it still shows its edge; the page clip then cuts the stroke exactly. With a window, only
     // the pieces inside the widened area are kept (#4293).
-    let runs = polyline_runs(prim, raw, &p.map, &p.clip_pt, p.windowed, m.w);
+    let runs = polyline_runs(prim, raw, &p.map, ink.clip_pt, ink.windowed, m.w);
     let style = StrokeStyle { rgb: m.rgb, width: m.w as f32, transparency: m.t };
     if m.t > 0 || batch.as_ref().is_some_and(|(b, _)| *b != style) {
         flush(s, batch);
@@ -1946,10 +1996,10 @@ fn stroke_run(s: &mut Surface<'_>, batch: &mut Option<(StrokeStyle, PathBuilder)
 
 /// Fill a set of triangles, clipped to the plot area, as the loops of their outline (see
 /// [`outline`]), which fill the same as the triangles with far less path data.
-fn fill_tris(s: &mut Surface<'_>, p: &SheetPage, raw: &[Vec2], rgb: Rgb, t: u8) {
+fn fill_tris(s: &mut Surface<'_>, p: &SheetPage, ink: Ink<'_>, raw: &[Vec2], rgb: Rgb, t: u8) {
     // With a window, keep the parts inside the plot area: the page clip hides the rest, and
     // writing them only grows the PDF (#4293).
-    let tris = triangle_faces(&clipped_tris(raw, &p.map, &p.clip_pt, p.windowed));
+    let tris = triangle_faces(&clipped_tris(raw, &p.map, ink.clip_pt, ink.windowed));
     let rings = outline::loops(&tris).unwrap_or_else(|| tris.iter().map(|t| t.to_vec()).collect());
     let mut pb = PathBuilder::new();
     for v in &rings {
@@ -2312,6 +2362,8 @@ mod saved_setup_tests {
             map: Map { from: Vec2::ZERO, s: 1.0, to: Vec2::ZERO, k: 1.0 },
             clip_pt: Bounds2::new(Vec2::new(10.0, 10.0), Vec2::new(500.0, 500.0)),
             clip_poly: Some(vec![Vec2::new(0.0, 0.0), Vec2::new(f64::NAN, 1.0), Vec2::new(5.0, 5.0)]),
+            stamp: cadcraft_render::DisplayList::default(),
+            printable_pt: Bounds2::new(Vec2::new(10.0, 10.0), Vec2::new(500.0, 500.0)),
             windowed: false,
             visible: Vec::new(),
             layers: Vec::new(),
@@ -2833,6 +2885,28 @@ mod saved_setup_tests {
         assert!(glyph_ink_meets_clip(&text, &map, &rect(50.0, 150.0, 150.0, 250.0)), "the ring has ink");
         assert!(glyph_ink_meets_clip(&text, &map, &rect(-50.0, 400.0, 50.0, 600.0)), "crossing the outer edge");
         assert!(glyph_ink_meets_clip(&text, &map, &rect(-100.0, 0.0, 1000.0, 1000.0)), "containing the glyph");
+    }
+}
+
+#[cfg(test)]
+mod stamp_clip_regressions {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_narrow_window_and_its_stamp_have_independent_clips() {
+        let d = Drawing::new_metric();
+        let page = sheet(
+            &d,
+            &Space::Model,
+            &PdfOptions::from_json(&json!({
+                "paper": "A4", "landscape": false, "fit": true, "window": [[0, 0], [1, 100]], "stamp": "Checked"
+            })),
+        )
+        .unwrap();
+        let b = Bounds2::from_points(page.stamp.verts.iter().chain(&page.stamp.tris).map(|p| page.map.pt(*p)));
+        assert!(b.max.x < page.clip_pt.min.x, "the stamp is outside the drawing clip");
+        assert!(page.printable_pt.contains(b.min) && page.printable_pt.contains(b.max), "the stamp remains inside its printable clip");
     }
 }
 

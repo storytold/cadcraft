@@ -28,6 +28,7 @@ pub mod printers;
 pub mod raster;
 /// Open → save → reopen comparison and the real-file corpus harness (gaps FF1, FF5).
 pub mod roundtrip;
+pub mod stamp;
 pub mod svg;
 mod svg_read;
 

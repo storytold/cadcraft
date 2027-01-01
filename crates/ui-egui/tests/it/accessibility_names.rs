@@ -206,7 +206,7 @@ fn linetype_scale_field_is_visible_below_a_scrolling_list() {
 fn drawing_tools_keep_footer_buttons_visible_in_a_short_window() {
     for (tool, title, buttons) in [
         ("hatch", "Hatch and Gradient", &["OK", "Cancel"][..]),
-        ("plot", "Plot", &["Apply to Layout", "Preview", "OK", "Cancel"]),
+        ("plot", "Plot - Model", &["Apply to Layout", "Preview", "OK", "Cancel"]),
         ("preview", "Plot Preview", &["Print...", "Close"]),
     ] {
         let mut app = CadApp::new(Session::new(), Services::default());
@@ -244,7 +244,7 @@ fn drawing_tools_keep_footer_buttons_visible_in_a_short_window() {
 fn tool_actions_stay_in_view_below_a_scrolled_form() {
     for (tool, title, buttons, last) in [
         ("hatch", "Hatch and Gradient", &["OK", "Cancel"][..], None),
-        ("plot", "Plot", &["Apply to Layout", "Preview", "OK", "Cancel"], Some("Plot style table")),
+        ("plot", "Plot - Model", &["Apply to Layout", "Preview", "OK", "Cancel"], Some("Plot style table")),
     ] {
         let mut app = CadApp::new(Session::new(), Services::default());
         app.run("ui.sample", json!({})).unwrap();

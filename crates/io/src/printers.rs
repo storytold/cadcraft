@@ -132,6 +132,7 @@ fn system_device(name: &str, description: &str, default_paper: String, papers: V
         default_paper,
         papers,
         system: true,
+        system_default: false,
     }
     .sanitized()
 }
@@ -240,7 +241,8 @@ fn bounded<T: Send + 'static>(key: &str, wait: std::time::Duration, ask: impl Fn
 /// on Windows each driver, so it is slow: call it off the UI thread.
 #[cfg(all(any(unix, windows), not(target_arch = "wasm32")))]
 pub fn printers() -> Vec<PlotterConfig> {
-    craft_print::printer_queues().iter().take(MAX_PRINTERS).filter_map(device).collect()
+    let queues = craft_print::printer_queues();
+    queues.iter().take(MAX_PRINTERS).filter_map(|p| Some(PlotterConfig { system_default: p.default, ..device(p)? })).collect()
 }
 
 /// The craft-print job for a plot sent to `printer` on its paper called `paper`.
