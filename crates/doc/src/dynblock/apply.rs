@@ -1490,9 +1490,11 @@ fn apply(
             f.entities.insert(*new_h, x);
         }
     }
+    f.forget_fields();
     if let Some(rec) = def_record {
         let xdata = vec![tag(1001, BTAG), tag(1070, "1"), tag(1005, rec.hex())];
         f.records.insert(("BLOCK_RECORD".into(), name.to_ascii_uppercase()), ForeignExtra { xdata, ..Default::default() });
+        f.forget_fields();
     }
     // A block-coordinate change of an attribute definition, seen in the drawing (through the
     // block-to-drawing transform), is the change of the reference's attribute.
@@ -1924,6 +1926,7 @@ fn record_values(
                 None => {
                     objects.push(dictionary(xd, insert, &[("AcDbBlockRepresentation", rep)]));
                     f.entities.entry(insert).or_default().xdict = Some(xd);
+                    f.forget_fields();
                 }
             }
             (cache, data)
@@ -2293,6 +2296,7 @@ fn drop_if_unused(d: &mut Drawing, name: &str) {
         for e in b.entities.iter() {
             f.entities.remove(&e.handle);
         }
+        f.forget_fields();
     }
 }
 

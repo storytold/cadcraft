@@ -148,3 +148,36 @@ fn an_attribute_a_visibility_state_hides_gives_no_snap_listing_or_pick() {
     let listed = s.execute("texts", &json!({})).unwrap().to_string();
     assert!(listed.contains("\"SHOWN\"") && !listed.contains("\"STATE\""), "{listed}");
 }
+
+#[test]
+fn sync_keeps_the_references_multiline_field_contents_but_refreshes_placement() {
+    let mut d = cadcraft_engine::doc::Drawing::new_imperial();
+    let mut b = Block::new("TAG");
+    b.entities.push(Entity::new(d.new_handle(), EntityKind::AttDef(definition("NOTE", 30.0, AttribModes::default(), false, true))));
+    d.blocks.insert("TAG".into(), Arc::new(b));
+    let mut s = Session::empty();
+    s.open_drawing(d, "tags", None);
+    let r = s.execute("insert", &json!({"name":"TAG", "at":[100,0]})).unwrap();
+    let h = cadcraft_engine::doc::Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    let raw = r"{\C1;MODEL}";
+    let d = s.doc_mut().unwrap();
+    d.modify_entity(h, |e| {
+        if let EntityKind::Insert(ins) = &mut e.kind {
+            let a = &mut ins.attribs[0];
+            a.text.value = "MODEL".into();
+            let ml = a.multiline.as_mut().unwrap();
+            ml.mtext.contents = raw.into();
+            ml.mtext.insert.x = 20.0;
+            ml.read_as = "MODEL".into();
+        }
+    })
+    .unwrap();
+    let key = cadcraft_engine::doc::field::attrib_key(h, "NOTE", 0);
+    Arc::make_mut(&mut d.foreign).attrib_contents.insert(key, raw.into());
+    s.execute("attsync", &json!({"name":"TAG"})).unwrap();
+    let EntityKind::Insert(i) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("no reference") };
+    let ml = i.attribs[0].multiline.as_ref().unwrap();
+    assert_eq!(ml.mtext.contents, raw);
+    assert_eq!(ml.read_as, "MODEL");
+    assert_eq!(ml.mtext.insert.x, 130.0);
+}

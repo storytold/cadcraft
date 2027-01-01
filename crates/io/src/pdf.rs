@@ -850,6 +850,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
         on_screen: false,
         skip_viewport: None,
         cancel: None,
+        tab: None,
         clip_frames: false,
         view_twist: 0.0,
         view_center: Vec2::ZERO,

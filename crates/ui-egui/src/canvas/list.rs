@@ -55,8 +55,14 @@ pub(super) fn preview_options(scale: f64) -> cadcraft_render::Options {
 /// command's rubber band and rebuilt copies of existing objects. They carry CLAYER's properties,
 /// not the objects', so they are drawn opaque (the GPU drag of the objects themselves keeps their
 /// transparency, see [`draw_drag_gpu`]).
-pub(super) fn rebuilt_preview<'a>(doc: &cadcraft_doc::Drawing, ents: impl IntoIterator<Item = &'a cadcraft_doc::Entity>, scale: f64) -> DisplayList {
-    cadcraft_render::build_entities(doc, ents, &preview_options(scale))
+/// `tab` is the displayed tab: the name CTAB fields in the objects show.
+pub(super) fn rebuilt_preview<'a>(
+    doc: &cadcraft_doc::Drawing,
+    tab: &str,
+    ents: impl IntoIterator<Item = &'a cadcraft_doc::Entity>,
+    scale: f64,
+) -> DisplayList {
+    cadcraft_render::build_entities(doc, ents, &cadcraft_render::Options { tab: Some(tab.to_string()), ..preview_options(scale) })
 }
 
 /// Paper units per drawing unit `space` plots at with its saved page setup; 1 in model space. It
@@ -186,6 +192,7 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
         on_screen: true,
         skip_viewport: split,
         cancel: None,
+        tab: None,
         clip_frames: false,
         view_twist: 0.0,
         view_center: cadcraft_geom::Vec2::ZERO,
@@ -287,15 +294,18 @@ impl AnnoOthers {
             let on = session.settings.selectionannodisplay;
             // An unlocked viewport's zoom changes its scale without a new revision.
             let vp_scale = st.anno_view().map(f64::to_bits);
-            (st.uid, st.revision, std::sync::Arc::as_ptr(doc) as usize, tolerance.to_bits(), sel, on, st.mspace, vp_scale).hash(&mut h);
+            (st.uid, st.revision, std::sync::Arc::as_ptr(doc) as usize, tolerance.to_bits(), sel, on, st.mspace, vp_scale, st.space.tab_name())
+                .hash(&mut h);
             h.finish()
         });
         if self.key != key {
             let others = session.selection_anno_others();
-            self.list = match &doc {
-                Some(doc) if !others.is_empty() => {
-                    cadcraft_render::build_entities(doc, others.iter(), &cadcraft_render::Options { tolerance, ..Default::default() })
-                }
+            self.list = match session.state().ok().zip(doc.as_ref()) {
+                Some((st, doc)) if !others.is_empty() => cadcraft_render::build_entities(
+                    doc,
+                    others.iter(),
+                    &cadcraft_render::Options { tolerance, tab: Some(st.space.tab_name().to_string()), ..Default::default() },
+                ),
                 _ => DisplayList::default(),
             };
             self.key = key;
@@ -342,7 +352,7 @@ impl OnlyList {
         };
         if self.key != Some(key) {
             let ents = only.handles.iter().filter_map(|h| st.doc.entity(*h)).map(|e| e.as_ref()).chain(only.extra.iter());
-            let list = rebuilt_preview(&st.doc, ents, 2f64.powi(-band));
+            let list = rebuilt_preview(&st.doc, st.space.tab_name(), ents, 2f64.powi(-band));
             self.list = match outline.and_then(cadcraft_render::clip::PolyClip::new) {
                 Some(c) => cadcraft_render::clip_list(&list, &c),
                 None => list,
