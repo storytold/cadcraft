@@ -899,3 +899,195 @@ fn pedit_undo_after_join_is_refused_whole() {
     refused(&mut s, "cannot come back");
     assert_eq!(shapes(&s), before, "the polyline keeps the part that was the line");
 }
+
+fn join_sources() -> [(&'static str, &'static str, Value, i32); 2] {
+    [("splinedit", "spline", json!({"fit":[[0,0],[2,2],[4,0]]}), 2), ("pedit", "pline", json!({"vertices":[[0,0],[4,0]]}), 0)]
+}
+
+#[test]
+fn join_options_refuse_other_spaces() {
+    for (cmd, draw, params, _) in join_sources() {
+        let mut s = Session::new();
+        let source = h(&s.execute(draw, &params).unwrap());
+        s.execute("layout.set", &json!({"name":"Layout1"})).unwrap();
+        let line = h(&s.execute("line", &json!({"points":[[4,0],[8,0]]})).unwrap());
+        let before = s.doc().unwrap().clone();
+        let result = s.execute(cmd, &json!({"handle":source,"option":"join","handles2":[line]}));
+        assert!(result.is_err(), "{cmd}: {result:?}");
+        for hex in [source, line] {
+            let handle = Handle::parse_hex(&hex).unwrap();
+            assert_eq!(s.doc().unwrap().entity(handle), before.entity(handle));
+        }
+    }
+}
+
+#[test]
+fn join_options_refuse_saved_sets_from_another_tab() {
+    check_saved_set(join_sources()[0].clone());
+}
+
+#[test]
+fn join_options_pedit_refuses_saved_sets_from_another_tab() {
+    check_saved_set(join_sources()[1].clone());
+}
+
+fn check_saved_set((cmd, draw, params, y): (&str, &str, Value, i32)) {
+    let mut s = Session::new();
+    let source = h(&s.execute(draw, &params).unwrap());
+    s.execute("layout.set", &json!({"name":"Layout1"})).unwrap();
+    let line = h(&s.execute("line", &json!({"points":[[4,0],[8,0]]})).unwrap());
+    s.cmdline(r#"(setq ss (ssget "_L"))"#).unwrap();
+    s.execute("layout.set", &json!({"name":"Model"})).unwrap();
+    let before = s.doc().unwrap().clone();
+    s.cmdline(&format!(r#"(command "{cmd}" (list 2 {y}) "J" ss "")"#)).unwrap();
+    assert!(s.log.iter().any(|l| l.contains("not in the same space")), "{:?}", s.log);
+    let curve = Handle::parse_hex(&source).unwrap();
+    assert_eq!(s.selection(), [curve], "{cmd}");
+    for hex in [source, line] {
+        let handle = Handle::parse_hex(&hex).unwrap();
+        assert_eq!(s.doc().unwrap().entity(handle), before.entity(handle));
+    }
+    s.cmdline("R").unwrap();
+    assert_ne!(s.doc().unwrap().entity(curve), before.entity(curve));
+    s.cmdline(r#"(command "J" ss "" "U" "")"#).unwrap();
+    assert_eq!(s.doc().unwrap().entity(curve), before.entity(curve));
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+}
+
+#[test]
+fn join_options_splinedit_uses_a_mixed_set() {
+    check_mixed_set(join_sources()[0].clone());
+}
+
+#[test]
+fn join_options_pedit_uses_a_mixed_set() {
+    check_mixed_set(join_sources()[1].clone());
+}
+
+fn check_mixed_set((cmd, draw, params, y): (&str, &str, Value, i32)) {
+    let mut s = Session::new();
+    let source = Handle::parse_hex(&h(&s.execute(draw, &params).unwrap())).unwrap();
+    let partner = Handle::parse_hex(&h(&s.execute("line", &json!({"points":[[4,0],[8,0]]})).unwrap())).unwrap();
+    s.execute("layout.set", &json!({"name":"Layout1"})).unwrap();
+    let other = Handle::parse_hex(&h(&s.execute("line", &json!({"points":[[8,0],[12,0]]})).unwrap())).unwrap();
+    s.execute("layout.set", &json!({"name":"Model"})).unwrap();
+    let before = s.doc().unwrap().clone();
+    s.cmdline(&format!(r#"(command "{cmd}" (list 2 {y}) "J" (ssget "_X") "")"#)).unwrap();
+    assert!(s.doc().unwrap().entity(partner).is_none(), "{cmd}: {:?}", s.log);
+    assert_ne!(s.doc().unwrap().entity(source), before.entity(source));
+    assert_eq!(s.doc().unwrap().entity(other), before.entity(other));
+    s.cmdline(r#"(command "U" "")"#).unwrap();
+    for handle in [source, partner, other] {
+        assert_eq!(s.doc().unwrap().entity(handle), before.entity(handle));
+    }
+}
+
+#[test]
+fn join_options_json_leaves_other_spaces_out_of_the_selection() {
+    for (cmd, draw, params, _) in join_sources() {
+        let mut s = Session::new();
+        let source = Handle::parse_hex(&h(&s.execute(draw, &params).unwrap())).unwrap();
+        let partner = Handle::parse_hex(&h(&s.execute("line", &json!({"points":[[4,0],[8,0]]})).unwrap())).unwrap();
+        s.execute("layout.set", &json!({"name":"Layout1"})).unwrap();
+        let other = Handle::parse_hex(&h(&s.execute("line", &json!({"points":[[8,0],[12,0]]})).unwrap())).unwrap();
+        s.execute("layout.set", &json!({"name":"Model"})).unwrap();
+        // PEDIT's selection is what it edits, so its partner is named; SPLINEDIT's is all three.
+        let (selected, join) = if cmd == "pedit" {
+            (vec![source, other], json!({"option":"join","handles2":[partner.hex()]}))
+        } else {
+            (vec![source, partner, other], json!({"option":"join"}))
+        };
+        s.execute("select", &json!({"handles":selected.iter().map(|h| h.hex()).collect::<Vec<_>>()})).unwrap();
+        let before = s.doc().unwrap().clone();
+        let joined = s.execute(cmd, &join).unwrap();
+        assert_eq!(joined["joined"], 1, "{cmd}");
+        assert!(s.doc().unwrap().entity(partner).is_none(), "{cmd}");
+        assert_ne!(s.doc().unwrap().entity(source), before.entity(source));
+        assert_eq!(s.doc().unwrap().entity(other), before.entity(other));
+    }
+}
+
+#[test]
+fn join_options_check_all_of_pedit_multiple() {
+    let mut s = Session::new();
+    let mut picks = Vec::new();
+    for (tab, x) in [("Layout1", 0), ("Layout1", 4), ("Layout2", 8)] {
+        s.execute("layout.set", &json!({"name":tab})).unwrap();
+        let poly = h(&s.execute("pline", &json!({"vertices":[[x,0],[x+4,0]]})).unwrap());
+        picks.push(Handle::parse_hex(&poly).unwrap());
+    }
+    let before = s.doc().unwrap().clone();
+    s.cmdline(r#"(command "PEDIT" "M" (ssget "_X") "" "J" "")"#).unwrap();
+    assert_eq!(s.selection(), [picks[0], picks[2]], "{:?}", s.log);
+    assert_ne!(s.doc().unwrap().entity(picks[0]), before.entity(picks[0]));
+    assert!(s.doc().unwrap().entity(picks[1]).is_none());
+    assert_eq!(s.doc().unwrap().entity(picks[2]), before.entity(picks[2]));
+    s.cmdline("U").unwrap();
+    assert_eq!(s.selection(), picks);
+    for handle in picks {
+        assert_eq!(s.doc().unwrap().entity(handle), before.entity(handle));
+    }
+}
+
+#[test]
+fn join_options_refuse_isolated_polylines_in_pedit_multiple() {
+    let mut s = Session::new();
+    let mut picks = Vec::new();
+    for (tab, x) in [("Layout1", 0), ("Layout2", 4)] {
+        s.execute("layout.set", &json!({"name":tab})).unwrap();
+        let poly = h(&s.execute("pline", &json!({"vertices":[[x,0],[x+4,0]]})).unwrap());
+        picks.push(Handle::parse_hex(&poly).unwrap());
+    }
+    let before = s.doc().unwrap().clone();
+    s.cmdline("PEDIT M").unwrap();
+    s.input(Input::Pick(picks.clone())).unwrap();
+    for token in ["", "J", ""] {
+        s.cmdline(token).unwrap();
+    }
+    assert!(s.log.iter().any(|l| l.contains("not in the same space")), "{:?}", s.log);
+    assert_eq!(s.selection(), picks);
+    for &handle in &picks {
+        assert_eq!(s.doc().unwrap().entity(handle), before.entity(handle));
+    }
+    s.cmdline("R").unwrap();
+    for &handle in &picks {
+        assert_ne!(s.doc().unwrap().entity(handle), before.entity(handle));
+    }
+    for token in ["J", "1", "U", ""] {
+        s.cmdline(token).unwrap();
+    }
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    for handle in picks {
+        assert_eq!(s.doc().unwrap().entity(handle), before.entity(handle));
+    }
+}
+
+#[test]
+fn join_options_check_all_sources_before_conversion() {
+    let mut s = Session::new();
+    let first = h(&s.execute("line", &json!({"points":[[0,0],[4,0]]})).unwrap());
+    let partner = h(&s.execute("line", &json!({"points":[[4,0],[8,0]]})).unwrap());
+    s.execute("layout.set", &json!({"name":"Layout1"})).unwrap();
+    let last = h(&s.execute("line", &json!({"points":[[8,0],[12,0]]})).unwrap());
+    let before = s.doc().unwrap().clone();
+    let result = s.execute("pedit", &json!({"handles":[first,last],"option":"j","join":[partner]}));
+    assert!(result.is_err());
+    for hex in [first, partner, last] {
+        let handle = Handle::parse_hex(&hex).unwrap();
+        assert_eq!(s.doc().unwrap().entity(handle), before.entity(handle));
+    }
+}
+
+#[test]
+fn join_options_ignore_missing_partners_in_the_block_editor() {
+    for (cmd, draw, params, _) in join_sources() {
+        let mut s = Session::new();
+        let seed = h(&s.execute("line", &json!({"points":[[0,5],[1,5]]})).unwrap());
+        s.execute("block", &json!({"name":"Path","base":[0,0],"handles":[seed]})).unwrap();
+        s.execute("bedit", &json!({"name":"Path"})).unwrap();
+        let source = h(&s.execute(draw, &params).unwrap());
+        let line = h(&s.execute("line", &json!({"points":[[4,0],[8,0]]})).unwrap());
+        let joined = s.execute(cmd, &json!({"handle":source,"option":"join","handles2":["FFFF",line]})).unwrap();
+        assert_eq!(joined["joined"], 1);
+    }
+}

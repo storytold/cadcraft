@@ -57,11 +57,11 @@ fn dimordinate_datum_and_text_options() {
     // The leader endpoint alone would make a Y datum; Xdatum forces X, and Text is a text option.
     s.script("dimordinate 0,0 x t\nA <>\n10,2\n").unwrap();
     let d = last_dim(&s);
-    assert_eq!(d.kind, DimKind::Ordinate { x_type: true });
+    assert_eq!(d.kind, DimKind::Ordinate { x_type: true, rotation: 0.0 });
     assert_eq!(d.text, "A <>");
     s.script("dimordinate 0,0 y a 90 2,10\n").unwrap();
     let d = last_dim(&s);
-    assert_eq!(d.kind, DimKind::Ordinate { x_type: false });
+    assert_eq!(d.kind, DimKind::Ordinate { x_type: false, rotation: 0.0 });
     assert!((d.text_rotation - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
 }
 

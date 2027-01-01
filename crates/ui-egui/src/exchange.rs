@@ -222,6 +222,8 @@ struct SvgExport {
     doc: Option<u64>,
     path: String,
     true_size: bool,
+    /// One group per layer; only with `true_size`.
+    layer_groups: bool,
     transparent: bool,
     focus: bool,
     error: Option<String>,
@@ -235,7 +237,7 @@ thread_local! {
 fn export_svg_window(app: &mut CadApp, path: String) {
     let doc = app.session.state().ok().map(|s| s.uid);
     SVG_PENDING.with(|pending| {
-        *pending.borrow_mut() = Some(SvgExport { doc, path, true_size: false, transparent: false, focus: true, error: None });
+        *pending.borrow_mut() = Some(SvgExport { doc, path, true_size: false, layer_groups: false, transparent: false, focus: true, error: None });
     });
     app.ui.dialog = Some("exportsvg".into());
 }
@@ -255,6 +257,7 @@ pub fn svg_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             ui.checkbox(&mut state.true_size, crate::tl!("True size for a laser cutter or CAM"));
             ui.indent("cc_svg_true_size", |ui| {
                 ui.weak(crate::tl!("In millimetres, without a margin, and only the layers that plot."));
+                ui.add_enabled_ui(state.true_size, |ui| ui.checkbox(&mut state.layer_groups, crate::tl!("One group for each layer")));
             });
             ui.checkbox(&mut state.transparent, crate::tl!("Transparent background"));
             if let Some(error) = &state.error {
@@ -279,7 +282,7 @@ pub fn svg_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     }
     if export && !cancel {
         let background = if state.transparent { "transparent" } else { "white" };
-        let params = json!({ "path": state.path, "trueSize": state.true_size, "background": background });
+        let params = json!({ "path": state.path, "trueSize": state.true_size, "layerGroups": state.true_size && state.layer_groups, "background": background });
         let index = state.doc.and_then(|uid| app.session.docs.iter().position(|d| d.uid == uid));
         let result = match index {
             None => Err(crate::tl!("The drawing this window was opened for is closed; nothing was exported.").to_string()),

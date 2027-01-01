@@ -1,12 +1,12 @@
 //! `properties.set`: change properties of the selected objects, the way the Properties palette
 //! edits them. Keys that no selected object takes come back in `ignored`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use cadcraft_color::Color;
 use cadcraft_doc::{
-    AnnoScale, Arc, Attrib, Circle, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Hatch, Image, Insert, Line, Lineweight, MText,
-    Polyline3d, Text, Transparency, VAlign, Viewport,
+    AnnoScale, Arc, Attrib, Circle, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Hatch, Image, Insert, Leader, Line, Lineweight,
+    MText, Polyline3d, Text, Transparency, VAlign, Viewport,
 };
 use cadcraft_geom::{Vec2, Vec3};
 use serde_json::{Value, json};
@@ -96,7 +96,8 @@ impl DimVars {
             };
             given.insert(k.clone(), v);
         }
-        let rejected = DimStyle::default().apply_fields(&given);
+        // Looked up once per key: one variable may come in many spellings, all refused together.
+        let rejected: HashSet<String> = DimStyle::default().apply_fields(&given).into_iter().collect();
         let mut out = DimVars { fields: Vec::new(), keys: Vec::new() };
         for (k, v) in given {
             if rejected.contains(&k) {
@@ -220,11 +221,17 @@ fn shift(t: &mut Text, d: Vec2) {
 /// Set a per-dimension override, replacing the same variable under another spelling (a DIM*
 /// name read from a file).
 fn set_override(dm: &mut cadcraft_doc::Dimension, field: &'static str, v: Value) {
-    dm.overrides.retain(|k, _| DimStyle::field_name(k) != Some(field));
     if field == "textInside" {
         crate::cmd::annotate::forget_text_inside(dm);
     }
-    dm.overrides.insert(field.to_string(), v);
+    replace_override(&mut dm.overrides, field, v);
+}
+
+/// Set style field `field` in a dimension's or leader's own overrides `o`, in place of the same
+/// variable under any spelling.
+pub(super) fn replace_override(o: &mut serde_json::Map<String, Value>, field: &str, v: Value) {
+    o.retain(|k, _| DimStyle::field_name(k) != Some(field));
+    o.insert(field.to_string(), v);
 }
 
 /// A `properties.set` call, checked before any object changes: the values every object takes,
@@ -260,8 +267,8 @@ impl Call<'_> {
 
 /// The objects `properties.set` leaves alone, as CHPROP, MATCHPROP and MOVE do: those on locked
 /// layers and, while a reference is edited in place, those outside the working set. LAYMCH, LAYCUR
-/// and FIND's replacing leave the same objects alone, DIMOVERRIDE the same dimensions
-/// ([`LeftOut::split_dimensions`]).
+/// and FIND's replacing leave the same objects alone, DIMOVERRIDE the same dimensions and leaders
+/// ([`LeftOut::split_dimensions_and_leaders`]).
 #[derive(Default)]
 pub(in crate::cmd) struct LeftOut {
     locked: usize,
@@ -291,11 +298,17 @@ impl LeftOut {
         Ok((free, out))
     }
 
-    /// [`LeftOut::split`] for a command that changes dimensions only (DIMOVERRIDE): the dimensions
+    /// [`LeftOut::split`] for a command that changes dimensions only (DIMTEDIT): the dimensions
     /// of `hs` that can be edited, and how many could not. Whatever else `hs` names is passed over
     /// and not counted, so an empty answer means the command has nothing to change.
     pub(in crate::cmd) fn split_dimensions(s: &Session, hs: Vec<Handle>) -> Result<(Vec<Handle>, LeftOut)> {
         Self::split_kind(s, hs, |k| matches!(k, EntityKind::Dimension(_)))
+    }
+
+    /// [`LeftOut::split_dimensions`] for a command that changes leaders too: they have a dimension
+    /// style and overrides of their own, as dimensions do.
+    pub(in crate::cmd) fn split_dimensions_and_leaders(s: &Session, hs: Vec<Handle>) -> Result<(Vec<Handle>, LeftOut)> {
+        Self::split_kind(s, hs, |k| matches!(k, EntityKind::Dimension(_) | EntityKind::Leader(_)))
     }
 
     /// [`LeftOut::split_dimensions`] for a command that changes images only (IMAGEADJUST).
@@ -602,6 +615,7 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                 EntityKind::Polyline3d(pl) => polyline3d(pl, &c, took),
                 EntityKind::Insert(i) => insert(i, &c, took),
                 EntityKind::Dimension(dm) => dimension(dm, &c, h, took),
+                EntityKind::Leader(l) => leader(l, &c, took),
                 EntityKind::Hatch(ha) => hatch(ha, &c, took),
                 EntityKind::Viewport(v) => viewport(v, &c, took),
                 EntityKind::Image(i) => image(i, &c, took),
@@ -1173,6 +1187,33 @@ fn dimension<'c>(dm: &mut Dimension, c: &'c Call<'_>, h: Handle, used: &mut Used
     // The geometry block read from a file no longer matches: draw and save it anew.
     if *dm != before {
         dm.block = None;
+    }
+}
+
+/// A leader's arrowhead, on or off, and its size as an override of the leader's dimension style.
+fn leader<'c>(l: &mut Leader, c: &'c Call<'_>, used: &mut Used<'c>) {
+    if let Some(arrow) = c.p.get("arrow").and_then(Value::as_bool) {
+        l.arrow = arrow;
+        used.insert("arrow");
+    }
+    // Overrides: clear first, then set, as on a dimension.
+    if c.p.get("clearOverrides").and_then(Value::as_bool) == Some(true) {
+        l.overrides.clear();
+        used.insert("clearOverrides");
+    }
+    // Taken only when it names a variable: an empty or unknown list leaves the leader as it was,
+    // so the call makes no undo step and keeps Redo.
+    if let Some(names) = c.p.get("clear").and_then(Value::as_array) {
+        for f in names.iter().filter_map(Value::as_str).filter_map(DimStyle::field_name) {
+            l.overrides.retain(|k, _| DimStyle::field_name(k) != Some(f));
+            used.insert("clear");
+        }
+    }
+    for ((field, v), key) in c.dim_vars.fields.iter().zip(&c.dim_vars.keys) {
+        if *field == "arrowSize" {
+            replace_override(&mut l.overrides, field, v.clone());
+            used.insert(key);
+        }
     }
 }
 
