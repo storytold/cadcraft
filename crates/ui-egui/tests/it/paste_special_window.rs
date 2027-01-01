@@ -238,6 +238,25 @@ fn a_picture_too_large_beside_text_is_not_offered_and_the_window_says_why() {
 }
 
 #[test]
+fn every_choice_that_is_too_large_is_told() {
+    let too_large = || Some(Err(cadcraft_ui_egui::clipboard::TooLarge));
+    let mut h = harness_with(Services { clipboard_picture: Some(Box::new(too_large)), ..Services::default() });
+    // More cells than a table takes, and no more text than a text does.
+    open(&mut h, Event::Paste(format!("{}\n", "1\t".repeat(99)).repeat(201)));
+    assert!(h.query_by_role_and_label(Role::RadioButton, "Table").is_none());
+    assert!(h.query_by_role_and_label(Role::RadioButton, "Multiline Text").is_some());
+    assert!(h.query_by_label_contains("can't be pasted as a table").is_some());
+    assert!(h.query_by_label_contains("too large to paste").is_some());
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+
+    open(&mut h, Event::Paste("one\n".repeat(6_000)));
+    assert!(h.query_by_label_contains("can't be pasted as text").is_some());
+    assert!(h.query_by_label_contains("too large to paste").is_some());
+    assert!(h.query_by_label_contains("as a table").is_none(), "it has no cells");
+}
+
+#[test]
 fn an_empty_clipboard_is_said_and_enter_closes_the_window() {
     let mut h = harness();
     open(&mut h, Event::Paste(String::new()));

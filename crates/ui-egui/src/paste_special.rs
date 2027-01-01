@@ -30,8 +30,8 @@ pub(crate) struct State {
     serial: Option<u64>,
     rows: Vec<Row>,
     chosen: usize,
-    /// Why something on the clipboard isn't offered, or a choice did not start.
-    note: Option<String>,
+    /// Why each thing on the clipboard that isn't offered is not, or why a choice did not start.
+    notes: Vec<String>,
     /// The chosen row takes the keyboard in the next frame: at first, and after an arrow key.
     focus: bool,
     /// Cancel had the keyboard in the last frame: Enter is then its own.
@@ -55,16 +55,19 @@ pub(crate) fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result
 /// with `objects` (they are what the system clipboard holds, whatever is beside them) the objects.
 pub(crate) fn open(app: &mut CadApp, text: String, picture: Option<Result<egui::ColorImage, TooLarge>>, objects: bool) {
     let Ok(uid) = app.session.state().map(|s| s.uid) else { return };
-    let mut note = None;
+    let mut notes = Vec::new();
     let held = picture.is_some();
     let picture = picture.and_then(Result::ok).filter(|p| crate::clipboard::fits(p.size));
     if held && picture.is_none() {
-        note = Some(crate::tl!("The picture on the clipboard is too large to paste.").to_string());
+        notes.push(crate::tl!("The picture on the clipboard is too large to paste.").to_string());
     }
     if !text.trim().is_empty()
         && let Err(why) = pasted_text_lines(&text)
     {
-        note = Some(crate::tf!("The clipboard's text can't be pasted as text: {reason}.", reason = why));
+        notes.push(crate::tf!("The clipboard's text can't be pasted as text: {reason}.", reason = why));
+    }
+    if let Some(why) = table::tsv_over_limit(&text) {
+        notes.push(crate::tf!("The clipboard's cells can't be pasted as a table: {reason}.", reason = why));
     }
     let rows: Vec<Row> = paste_formats(&app.session, Some(&text), picture.is_some())
         .into_iter()
@@ -72,7 +75,7 @@ pub(crate) fn open(app: &mut CadApp, text: String, picture: Option<Result<egui::
         .collect();
     let chosen = rows.iter().position(|r| objects && r.kind == PasteAs::Objects).unwrap_or(0);
     let serial = app.session.clipboard_source.as_ref().map(|c| c.serial);
-    app.paste_special = Some(State { uid, text, picture, serial, rows, chosen, note, focus: true, on_cancel: false });
+    app.paste_special = Some(State { uid, text, picture, serial, rows, chosen, notes, focus: true, on_cancel: false });
 }
 
 fn label(kind: PasteAs) -> &'static str {
@@ -142,7 +145,7 @@ pub(crate) fn prompt(app: &mut CadApp, ctx: &egui::Context) {
                 action = Some(Action::Paste);
             }
         }
-        if let Some(note) = &state.note {
+        for note in &state.notes {
             ui.add_space(4.0);
             let r = ui.colored_label(Tokens::get().warn, note);
             ui.ctx().accesskit_node_builder(r.id, |node| node.set_live(egui::accesskit::Live::Polite));
@@ -176,7 +179,7 @@ pub(crate) fn prompt(app: &mut CadApp, ctx: &egui::Context) {
     if let Action::Paste = action
         && let Err(why) = start(app, &state)
     {
-        state.note = Some(why);
+        state.notes = vec![why];
         state.focus = true;
         app.paste_special = Some(state);
     }

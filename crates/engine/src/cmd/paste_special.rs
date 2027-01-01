@@ -158,12 +158,17 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "as").ok_or_else(|| bad(ID, format!("`as` is required: {}", names())))?;
     let kind =
         PasteAs::ALL.into_iter().find(|f| f.id().eq_ignore_ascii_case(name)).ok_or_else(|| bad(ID, format!("`as` must be one of {}", names())))?;
+    // Checked here for every kind: PASTECLIP and PASTEBLOCK take a point they can't read for none.
+    let at = match p.get("at") {
+        None | Some(Value::Null) => Vec2::ZERO,
+        Some(_) => point_param(p, "at").filter(|q| q.is_finite()).ok_or_else(|| bad(ID, "`at` must be a point [x, y]"))?,
+    };
     let mut done = match kind {
         PasteAs::Table => {
             let text = str_param(p, "text").ok_or_else(|| bad(ID, "`text` is required"))?;
             other(s, "pastetable", &json!({ "tsv": text, "at": p.get("at"), "text_height": p.get("height") }))?
         }
-        PasteAs::MText | PasteAs::Text => run_text(s, p, kind == PasteAs::Text)?,
+        PasteAs::MText | PasteAs::Text => run_text(s, p, at, kind == PasteAs::Text)?,
         PasteAs::Image => other(s, "pasteimage", p)?,
         PasteAs::Objects => other(s, "pasteclip", p)?,
         PasteAs::Block => other(s, "pasteblock", p)?,
@@ -180,12 +185,8 @@ fn other(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
     (c.run)(s, p)
 }
 
-fn run_text(s: &mut Session, p: &Value, single: bool) -> Result<Value> {
+fn run_text(s: &mut Session, p: &Value, at: Vec2, single: bool) -> Result<Value> {
     let text = str_param(p, "text").ok_or_else(|| bad(ID, "`text` is required"))?;
-    let at = match p.get("at") {
-        None | Some(Value::Null) => Vec2::ZERO,
-        Some(_) => point_param(p, "at").filter(|q| q.is_finite()).ok_or_else(|| bad(ID, "`at` must be a point [x, y]"))?,
-    };
     let mut t = PastedText::new(s, text, single)?;
     let number = |key: &str, least: f64| match p.get(key) {
         None | Some(Value::Null) => Ok(None),

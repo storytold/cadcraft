@@ -24,6 +24,22 @@ const PREVIEW_CELL_LIMIT: usize = 200;
 /// [`MAX_COLS`], and the total cell budget [`MAX_PASTE_CELLS`]. Requires at least 2 cells
 /// (`rows * cols >= 2`) and at least one non-whitespace cell.
 pub fn parse_tsv(text: &str) -> std::result::Result<Vec<Vec<String>>, String> {
+    let mut rows = read_tsv(text)?;
+    let max_cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+    if rows.len().saturating_mul(max_cols) < 2 {
+        return Err("pasted text must contain at least 2 table cells".into());
+    }
+    if rows.iter().all(|r| r.iter().all(|c| c.trim().is_empty())) {
+        return Err("pasted table contains no text".into());
+    }
+    for r in &mut rows {
+        r.resize(max_cols, String::new());
+    }
+    Ok(rows)
+}
+
+/// The records of tab-delimited text, whatever they hold. `Err` says which limit they are over.
+fn read_tsv(text: &str) -> std::result::Result<Vec<Vec<String>>, String> {
     if text.len() > MAX_TSV_BYTES {
         return Err(format!("pasted table exceeds {} MB limit", MAX_TSV_BYTES >> 20));
     }
@@ -55,33 +71,23 @@ pub fn parse_tsv(text: &str) -> std::result::Result<Vec<Vec<String>>, String> {
         true
     });
 
-    if let Some(msg) = err {
-        return Err(msg);
-    }
+    err.map_or(Ok(rows), Err)
+}
 
-    let total = rows.len().saturating_mul(max_cols);
-    if rows.is_empty() || max_cols == 0 || total < 2 {
-        return Err("pasted text must contain at least 2 table cells".into());
-    }
-    if rows.iter().all(|r| r.iter().all(|c| c.trim().is_empty())) {
-        return Err("pasted table contains no text".into());
-    }
-    for r in &mut rows {
-        r.resize(max_cols, String::new());
-    }
-    Ok(rows)
+/// Whether `text` has tabs and is not a DXF, which is how drawing objects travel as text.
+fn has_cells(text: &str) -> bool {
+    let mut lines = text.lines().map(str::trim);
+    text.contains('\t') && !(lines.next() == Some("0") && lines.next() == Some("SECTION"))
 }
 
 /// Whether `text` looks like non-DXF tab-delimited spreadsheet data containing at least 2 cells.
 pub fn is_tsv_table(text: &str) -> bool {
-    if text.is_empty() || text.len() > MAX_TSV_BYTES || !text.contains('\t') {
-        return false;
-    }
-    let mut lines = text.lines().map(str::trim);
-    if lines.next() == Some("0") && lines.next() == Some("SECTION") {
-        return false;
-    }
-    parse_tsv(text).is_ok()
+    text.len() <= MAX_TSV_BYTES && has_cells(text) && parse_tsv(text).is_ok()
+}
+
+/// Why tab-delimited `text` is no table only for its size: the limit it is over.
+pub fn tsv_over_limit(text: &str) -> Option<String> {
+    if has_cells(text) { read_tsv(text).err() } else { None }
 }
 
 /// Build an `ACAD_TABLE` entity from parsed cell strings, sizing columns and rows cleanly.

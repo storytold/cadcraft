@@ -198,6 +198,9 @@ fn what_can_not_be_pasted_is_refused_and_changes_nothing() {
         json!({ "as": "table", "text": "no cells" }),
         json!({ "as": "image", "data": "bm90IGEgcG5n" }),
         json!({ "as": "original" }),
+        json!({ "as": "objects", "at": [10] }),
+        json!({ "as": "block", "at": "here" }),
+        json!({ "as": "table", "text": "a\tb", "at": [1, "x"] }),
     ] {
         assert!(s.execute("pastespec", &p).is_err(), "{p}");
     }
