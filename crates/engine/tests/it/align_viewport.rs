@@ -334,14 +334,33 @@ fn leaving_the_command_puts_back_the_views() {
         assert_eq!(views(&s), was, "{enter}");
     }
 
-    // Esc on another tab still does.
-    starts(&mut s);
-    look(&mut s, left);
-    s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
-    s.cancel();
-    assert_eq!(s.layout_space(), Space::Model, "the tab chosen since stays");
-    assert_eq!(views(&s), was);
-    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    // Another tab shown meanwhile: Esc there, and a point there, which ends the command. At the
+    // prompt for a viewport, for a point in the model, and for its place.
+    for point_there in [false, true] {
+        for stage in 0..3 {
+            s.execute("mspace", &json!({ "handle": left.hex() })).unwrap();
+            starts(&mut s);
+            look(&mut s, left);
+            match stage {
+                0 => s.cmdline("v").unwrap(),
+                1 => {}
+                _ => {
+                    point(&mut s, 120.0, 210.0);
+                    s.input(Input::Enter).unwrap();
+                }
+            }
+            s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
+            if point_there {
+                point(&mut s, 3.0, 3.0);
+            } else {
+                s.cancel();
+            }
+            assert!(s.running.is_none());
+            assert_eq!(s.layout_space(), Space::Model, "the tab chosen since stays");
+            assert_eq!(views(&s), was, "{point_there} {stage}");
+            s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+        }
+    }
 
     // One locked since keeps the view it was locked with.
     s.execute("mspace", &json!({ "handle": left.hex() })).unwrap();

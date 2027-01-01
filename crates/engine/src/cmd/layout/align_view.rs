@@ -288,6 +288,7 @@ impl Interactive for AlignSpaceM {
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         // Another tab or viewport shown meanwhile is left alone: a point there means something else.
         if s.pick_space() != self.shown {
+            self.restore_views(s);
             return Ok(Step::Cancel);
         }
         match (self.stage, i) {
