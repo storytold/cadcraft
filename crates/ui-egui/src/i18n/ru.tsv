@@ -517,6 +517,7 @@
 	How much one notch of the mouse wheel zooms.	Насколько один щелчок колеса мыши меняет масштаб.
 	IMAGEATTACH: no file system here to read an image from.	IMAGEATTACH: здесь нет файловой системы, чтобы прочитать изображение.
 	IMAGEATTACH: no file system here; see the command history	IMAGEATTACH: здесь нет файловой системы; см. историю команд
+	Image	Изображение
 	Image Frame	Рамка изображения
 	Image Position Lock	Блокировка положения изображения
 	Import Attribute Values...	Импортировать значения атрибутов...
@@ -553,6 +554,7 @@
 	Landing gap	Зазор полки
 	Landing length	Длина полки
 	Later	Позже
+	Layer States	Состояния слоев
 	Layout Areas	Области листов
 	Layout Mode	Режим листов
 	Layout from Template	Лист из шаблона
@@ -569,6 +571,7 @@
 	Linetype, element {number}	Тип линий, элемент {number}
 	List Fonts	Список шрифтов
 	Lock position	Закрепить положение
+	Locked	Блокировка
 	Looking for the printer {device}...	Поиск принтера {device}...
 	Looking for the system printers	Поиск системных принтеров
 	MText options	Параметры многострочного текста
@@ -1824,6 +1827,7 @@
 	{name} is inserted, but there are no objects in its model space to show.	{name}: вставка выполнена, но в пространстве модели нет объектов для показа.
 	{name} is inserted.	{name}: вставка выполнена.
 	{name} is inserted. The view did not show it, so it was zoomed to it.	{name}: вставка выполнена. Объект не был виден, поэтому вид приближен к нему.
+	{name} options	Параметры: {name}
 	{name} was not attached. Check the command history.	Файл {name} не присоединен. Проверьте журнал команд.
 	{name} was not attached: close the open window or text editor first.	Файл {name} не присоединен: сначала закройте открытое окно или текстовый редактор.
 	{name} was not attached: finish the current prompt first.	Файл {name} не присоединен: сначала завершите текущий запрос.
