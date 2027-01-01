@@ -1085,11 +1085,11 @@ impl Interactive for PlotterManagerM {
     fn prompt(&self, _s: &Session) -> Prompt {
         match &self.stage {
             Stage::Option => Prompt::new("Enter a plotter option", KW).kw(OPTIONS).default("?"),
-            Stage::NewName => Prompt::new("Enter a name for the new plotter", Accept::TEXT),
+            Stage::NewName => Prompt::new("Enter a name for the new plotter", Accept::TEXT).quoted_name(),
             Stage::NewOutput(_) => Prompt::new("Enter the output", KW).kw(&["Pdf", "PNg", "Jpg", "Svg"]).default("Pdf"),
-            Stage::Delete => Prompt::new("Enter the plotter to delete", Accept::TEXT),
-            Stage::PaperDevice => Prompt::new("Enter the plotter to add a paper size to", Accept::TEXT),
-            Stage::PaperName(_) => Prompt::new("Enter the paper name", Accept::TEXT),
+            Stage::Delete => Prompt::new("Enter the plotter to delete", Accept::TEXT).quoted_name(),
+            Stage::PaperDevice => Prompt::new("Enter the plotter to add a paper size to", Accept::TEXT).quoted_name(),
+            Stage::PaperName(_) => Prompt::new("Enter the paper name", Accept::TEXT).quoted_name(),
             Stage::PaperSize(..) => Prompt::new("Enter the paper width,height in mm", Accept::TEXT),
         }
     }

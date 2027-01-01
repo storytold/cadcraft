@@ -842,6 +842,13 @@ fn objects_shown(ui: &egui::Ui, id: egui::Id, selected: Vec<cadcraft_engine::doc
 
 /// An editable numeric/text field that commits on Enter or focus loss.
 fn edit_field(ui: &mut egui::Ui, label: &str, id: egui::Id, value: String) -> Option<String> {
+    edit_field_varying(ui, label, id, value, false)
+}
+
+/// [`edit_field`] for a value that may differ between the selected objects: `value` is then only the
+/// marker shown in the field, not a value of any object, so text typed into the field is committed
+/// even when it equals the marker (it may be a real value), while a field left untouched is not.
+fn edit_field_varying(ui: &mut egui::Ui, label: &str, id: egui::Id, value: String, varies: bool) -> Option<String> {
     // A command can set the drawing to the very value being typed and then undo it.
     // Keep the draft through that round trip, only while this field stays on screen.
     let draft = id.with("pending");
@@ -865,7 +872,8 @@ fn edit_field(ui: &mut egui::Ui, label: &str, id: egui::Id, value: String) -> Op
         crate::framework::return_focus_to_drawing(ui.ctx());
     }
     ui.data_mut(|d| d.remove::<(u64, String)>(draft));
-    (!resp.escaped && (pending || resp.events.committed().is_some()) && text != value).then_some(text)
+    let touched = pending || resp.events.value().is_some();
+    (!resp.escaped && (pending || resp.events.committed().is_some()) && (text != value || (varies && touched))).then_some(text)
 }
 
 /// Text waiting in an attribute's Properties field, kept with the attribute it was typed into: a
@@ -1877,6 +1885,13 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui, sel: &[cadcraft_engin
     let lts = same("ltscale", &|e| format!("{:.4}", e.common.ltscale));
     let lw = same("lineweight", &|e| e.common.lineweight.name());
     let tr = same("transparency", &|e| e.common.transparency.name());
+    let link = same("hyperlink", &|e| e.common.hyperlink().map(|l| l.address()).unwrap_or_default());
+    // An address can be the marker's own text, so whether the selection differs is kept apart from
+    // the text shown.
+    let link_varies = memo.get("hyperlink varies", || {
+        let mut addresses = sel.iter().filter_map(|h| d.entity(*h)).map(|e| e.common.hyperlink().map(|l| l.address()).unwrap_or_default());
+        addresses.next().is_some_and(|first| !addresses.all(|a| a == first))
+    });
     let ids = &*memo.ids();
     let mut set: Option<Value> = None;
     let mut custom_set: Option<Value> = None;
@@ -1961,6 +1976,11 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui, sel: &[cadcraft_engin
                 }
             });
         crate::framework::return_drawing_focus_after_pointer_popover(ui, &opener, popover.output.closed);
+    });
+    prop_row(ui, "Hyperlink", |ui| {
+        if let Some(address) = edit_field_varying(ui, "Hyperlink", ui.scope_id().with(("hyperlink", ids)), link.clone(), link_varies) {
+            set = Some(json!({ "handles": ids, "hyperlink": address }));
+        }
     });
     let real = |v: f64| format!("{v:.4}");
     let realx = |v: f64| exact(real(v), v);
@@ -2813,8 +2833,13 @@ mod tests {
 
     /// Types `text` into the first `*VARIES*` field (the Radius, whose row comes first) and commits it.
     fn type_into_first_varies(h: &mut egui_kittest::Harness<'static, CadApp>, text: &str) {
+        type_into_varies(h, "Radius", text);
+    }
+
+    /// Types `text` into the `*VARIES*` field labelled `label` and commits it.
+    fn type_into_varies(h: &mut egui_kittest::Harness<'static, CadApp>, label: &'static str, text: &str) {
         let radius =
-            || egui_kittest::kittest::by().role(egui::accesskit::Role::TextInput).label("Radius").value(VARIES).predicate(|node| !node.is_hidden());
+            || egui_kittest::kittest::by().role(egui::accesskit::Role::TextInput).label(label).value(VARIES).predicate(|node| !node.is_hidden());
         h.get(radius()).focus();
         h.run_steps(2);
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
@@ -2874,6 +2899,36 @@ mod tests {
         let mut h = palette(app);
         type_into_first_varies(&mut h, "7");
         assert_eq!(selected_radii(h.state()), vec![7.0, 7.0, 7.0], "all three circles take the typed radius");
+    }
+
+    /// Objects with different addresses show the marker in the Hyperlink row; typing the marker's own
+    /// text there is an address like any other and reaches every object, while a field left
+    /// untouched changes nothing.
+    #[test]
+    fn the_marker_text_can_be_typed_as_an_address_over_differing_links() {
+        let mut app = CadApp::new(Session::default(), Services::default());
+        let handles = circles(&mut app, &[4, 4], json!({}));
+        for (handle, address) in handles.iter().zip(["a.html", "b.html"]) {
+            app.run("properties.set", json!({ "handles": [handle], "hyperlink": address })).unwrap();
+        }
+        app.run("select", json!({ "handles": handles.clone() })).unwrap();
+        let address = |h: &egui_kittest::Harness<'static, CadApp>, handle: &str| {
+            let h0 = cadcraft_engine::doc::Handle::parse_hex(handle).unwrap();
+            h.state().session.doc().unwrap().entity(h0).and_then(|e| e.common.hyperlink().map(|l| l.address()))
+        };
+        let mut h = palette(app);
+        h.get(
+            egui_kittest::kittest::by().role(egui::accesskit::Role::TextInput).label("Hyperlink").value(VARIES).predicate(|node| !node.is_hidden()),
+        )
+        .focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(address(&h, &handles[0]).as_deref(), Some("a.html"), "an untouched field keeps each object's own address");
+        assert_eq!(address(&h, &handles[1]).as_deref(), Some("b.html"));
+        type_into_varies(&mut h, "Hyperlink", VARIES);
+        assert_eq!(address(&h, &handles[0]).as_deref(), Some(VARIES), "the marker text typed in is the address");
+        assert_eq!(address(&h, &handles[1]).as_deref(), Some(VARIES));
     }
 
     /// The edit to several objects is one undo step.

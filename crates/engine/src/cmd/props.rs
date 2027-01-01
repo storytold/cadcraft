@@ -36,7 +36,8 @@ pub fn specs() -> Vec<CommandSpec> {
              multileaders: text?, style?, height?, dogleg? (attached text and block move with the landing's end), arrowSize?, \
              leaders: arrow?: bool, arrowSize? (an override of the leader's dimension style), clearOverrides?, clear?: [variable], \
              polylines: closed?, width? (not on 3D ones), 3D polylines: vertex?: index from 0, with vertexX/Y/Z?, \
-             xdata?: {\"APP\": [[code, value], …] | null} (replaces or removes that application's extended data; codes 1000–1071, points as [1010, [x, y, z]])} \
+             xdata?: {\"APP\": [[code, value], …] | null} (replaces or removes that application's extended data; codes 1000–1071, points as [1010, [x, y, z]]), \
+             hyperlink?: an address (or \"#\" and a layout or view of this drawing; \"\" takes the link away) | {url?, location?, description?} (as HYPERLINK)} \
              → {changed: objects that took at least one key, locked, message?, ignored: keys no selected object took} (the keys are those of `properties.describe` rows): objects on locked layers \
              (and, during REFEDIT, outside the working set) are left out, and `message` says how many",
         ),
@@ -141,6 +142,9 @@ pub(super) fn entity_props(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity) 
     {
         o.insert("annotative".into(), json!(cadcraft_doc::is_annotative(e)));
         o.insert("annotativeScales".into(), json!(e.common.anno_scales.iter().map(|s| s.name.clone()).collect::<Vec<_>>()));
+    }
+    if let (Some(link), Some(o)) = (e.common.hyperlink(), v.as_object_mut()) {
+        o.insert("hyperlink".into(), super::hyperlink::link_json(&link));
     }
     if let (Some(x), Some(o)) = (xdata::xdata_json(&e.common.xdata), v.as_object_mut()) {
         o.insert("xdata".into(), x);
