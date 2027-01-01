@@ -2,6 +2,7 @@
 //! RENAME.
 
 mod change;
+pub(crate) use change::common_elevation;
 mod chprop;
 mod dash_units;
 mod matchprop;
@@ -14,7 +15,7 @@ pub(in crate::cmd) use set::LeftOut;
 use set::run_set;
 
 use cadcraft_color::Color;
-use cadcraft_doc::{EntityKind, Lineweight, Transparency};
+use cadcraft_doc::{EntityKind, Lineweight, TableStyle, Transparency};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, always, bad, bool_or, f64_req, find_command, ok, point_req, str_param, targets};
@@ -23,7 +24,7 @@ use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, St
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        CommandSpec::new("properties", "Properties", run_get).menu(&["Modify", "Properties"]).alias(&["pr", "props", "ch"]).params("{handles?} → properties of the selection").noundo(),
+        CommandSpec::new("properties", "Properties", run_get).menu(&["Modify", "Properties"]).alias(&["pr", "props", "ch"]).params("{handles?} → properties of the selection").noundo().report_only(),
         CommandSpec::new("properties.set", "Set Properties", run_set).params(
             "{handles?, layer?, color?, linetype?, lineweight?, ltscale?, thickness?, transparency?: \"ByLayer\" | \"ByBlock\" | 0..90, visible?, annotative?, \
              <geometry fields: radius, center, start, end, text, height, rotation…>, text: style?, justify?, oblique?, backwards?, upsideDown?, positionX/Y/Z?, alignmentX/Y?, \
@@ -32,8 +33,11 @@ pub fn specs() -> Vec<CommandSpec> {
              layout viewport: locked?, scale?: paper units per model unit | \"1:50\" (a viewport's only when every object of the call is a viewport, \
              refused while one of them is locked, unless `locked` is false), \
              <dimension style variables (field or DIM* name, e.g. textHeight / DIMTXT) set as overrides of each dimension>, clearOverrides?, clear?: [variable], \
-             multileaders: text?, height?, dogleg? (attached text and block move with the landing's end), arrowSize?, \
-             xdata?: {\"APP\": [[code, value], …] | null} (replaces or removes that application's extended data; codes 1000–1071, points as [1010, [x, y, z]])} \
+             multileaders: text?, style?, height?, dogleg? (attached text and block move with the landing's end), arrowSize?, \
+             leaders: arrow?: bool, arrowSize? (an override of the leader's dimension style), clearOverrides?, clear?: [variable], \
+             polylines: closed?, width? (not on 3D ones), 3D polylines: vertex?: index from 0, with vertexX/Y/Z?, \
+             xdata?: {\"APP\": [[code, value], …] | null} (replaces or removes that application's extended data; codes 1000–1071, points as [1010, [x, y, z]]), \
+             hyperlink?: an address (or \"#\" and a layout or view of this drawing; \"\" takes the link away) | {url?, location?, description?} (as HYPERLINK)} \
              → {changed: objects that took at least one key, locked, message?, ignored: keys no selected object took} (the keys are those of `properties.describe` rows): objects on locked layers \
              (and, during REFEDIT, outside the working set) are left out, and `message` says how many",
         ),
@@ -48,7 +52,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .params(
                 "{handles?, type?: one of the `types` names, to describe only those objects} → {types: [{type, count}], filter?, count, \
                  groups: [{name, rows: [{key, label, kind, value, varies, display, editable, note?, overridden?, options?: [{value, label}], quick?}]}]} \
-                 (each row's `key` is the `properties.set` key that changes it; text, mtext, dimensions and layout viewports have their own groups)",
+                 (each row's `key` is the `properties.set` key that changes it; text, mtext, dimensions, leaders and layout viewports have their own groups)",
             )
             .noundo(),
         CommandSpec::new("matchprop", "Match Properties", matchprop::run_matchprop)
@@ -57,7 +61,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .params("{source, targets?: [hex] (default: selection), properties?: [name] | {name: bool} (default: all; names: color, layer, linetype, ltscale, lineweight, transparency, thickness, plotStyle, dimension, text, hatch, polyline, viewport, table, multileader)} → {changed}")
             .interactive(|_| Ok(Box::new(matchprop::MatchPropM::new()))),
         CommandSpec::new("color", "Color...", run_color).menu(&["Format", "Color..."]).alias(&["col", "colour"]).params("{color: \"ByLayer\" | \"red\" | 1..255 | \"r,g,b\"}"),
-        CommandSpec::new("linetype", "Linetype...", run_linetype).menu(&["Format", "Linetype..."]).alias(&["lt", "ltype"]).params("{current?: name, load?: name | \"*\" (with a file: comma-separated names, wildcards), file?: path to a .lin file | text?: its contents, reload?: bool}"),
+        CommandSpec::new("linetype", "Linetype...", run_linetype).menu(&["Format", "Linetype..."]).alias(&["lt", "ltype"]).params("{current?: name, load?: name | \"*\" (with a file: comma-separated names, wildcards), file?: path to a .lin file | text?: its contents, reload?: bool} or {define: {name, description?, pattern?: [number], replace?: bool}} or {rename: {from: unused name, to: name}} or {delete: exact unused name}"),
         CommandSpec::new("hatch.patterns", "Hatch Patterns", super::hatch::run_patterns)
             .params("{file?: path to a .pat file | text?: its contents, clear?: bool} → {standard, user, added, warnings} (HATCH also takes patternFile | patternText)")
             .enabled(always)
@@ -99,7 +103,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("dimstyle.delete", "Delete Dimension Style", run_dimstyle_delete).params("{name} (not Standard, the current style or one in use)"),
         CommandSpec::new("dimstyle.current", "Set Current Dimension Style", run_dimstyle_current).params("{name}"),
         CommandSpec::new("dimstyle.override", "Dimension Style Override", dim_override)
-            .params("{handles?, <style fields or DIM* variables: values>, clear?: bool} (per-dimension overrides)"),
+            .params("{handles?, <style fields or DIM* variables: values>, clear?: bool} (per-dimension overrides; `dimoverride` also takes leaders)"),
         CommandSpec::new("tablestyle", "Table Style...", run_tablestyle)
             .menu(&["Format", "Table Style..."])
             .alias(&["ts"])
@@ -138,6 +142,9 @@ pub(super) fn entity_props(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity) 
     {
         o.insert("annotative".into(), json!(cadcraft_doc::is_annotative(e)));
         o.insert("annotativeScales".into(), json!(e.common.anno_scales.iter().map(|s| s.name.clone()).collect::<Vec<_>>()));
+    }
+    if let (Some(link), Some(o)) = (e.common.hyperlink(), v.as_object_mut()) {
+        o.insert("hyperlink".into(), super::hyperlink::link_json(&link));
     }
     if let (Some(x), Some(o)) = (xdata::xdata_json(&e.common.xdata), v.as_object_mut()) {
         o.insert("xdata".into(), x);
@@ -286,32 +293,126 @@ fn set_current_color(d: &mut cadcraft_doc::Drawing, c: Color) {
 mod linfile;
 
 fn run_linetype(s: &mut Session, p: &Value) -> Result<Value> {
+    if let Some(delete) = p.get("delete") {
+        let name = delete.as_str().ok_or_else(|| bad("linetype", "delete requires an exact linetype name"))?;
+        return super::blocks::purge::delete_linetype(s, name);
+    }
+    if let Some(rename) = p.get("rename") {
+        use super::blocks::purge::{Kind, candidates};
+        let from = str_param(rename, "from").ok_or_else(|| bad("linetype", "rename requires the existing name"))?;
+        let to = str_param(rename, "to").ok_or_else(|| bad("linetype", "rename requires a new name"))?;
+        if !candidates(s.doc()?, Kind::Linetypes).iter().any(|n| n.eq_ignore_ascii_case(from)) {
+            return Err(bad("linetype", "the linetype is current, reserved, in use or does not exist"));
+        }
+        return run_rename(s, &json!({"table":"linetype","from":from,"to":to}));
+    }
+    if let Some(define) = p.get("define") {
+        return define_linetype(s, define);
+    }
     if linfile::has_file(p) {
         return linfile::run(s, p);
     }
-    let d = s.doc_mut()?;
+    let d = s.doc()?;
+    let mut additions = Vec::new();
     if let Some(load) = str_param(p, "load") {
-        let lib = cadcraft_doc::library::standard_linetypes_for(d);
-        let mut n = 0;
-        for lt in lib {
-            if (load == "*" || lt.name.eq_ignore_ascii_case(load)) && d.linetype(&lt.name).is_none() {
-                d.linetypes.push(lt);
-                n += 1;
-            }
-        }
-        if n == 0 && load != "*" && d.linetype(load).is_none() {
+        additions = cadcraft_doc::library::standard_linetypes_for(d)
+            .into_iter()
+            .filter(|lt| (load == "*" || lt.name.eq_ignore_ascii_case(load)) && d.linetype(&lt.name).is_none())
+            .collect();
+        if additions.is_empty() && load != "*" && d.linetype(load).is_none() {
             return Err(bad("linetype", format!("linetype `{load}` not found in the library")));
         }
     }
-    if let Some(cur) = str_param(p, "current") {
-        if !["bylayer", "byblock"].contains(&cur.to_ascii_lowercase().as_str()) && d.linetype(cur).is_none() {
-            return Err(bad("linetype", format!("linetype `{cur}` is not loaded")));
-        }
-        d.header.set_str("CELTYPE", cur);
+    let current = str_param(p, "current");
+    if let Some(cur) = current
+        && !["bylayer", "byblock"].contains(&cur.to_ascii_lowercase().as_str())
+        && d.linetype(cur).is_none()
+        && !additions.iter().any(|lt| lt.name.eq_ignore_ascii_case(cur))
+    {
+        return Err(bad("linetype", format!("linetype `{cur}` is not loaded")));
     }
+    let change_current = current.filter(|cur| !d.header.str("CELTYPE", "ByLayer").eq_ignore_ascii_case(cur));
+    if !additions.is_empty() || change_current.is_some() {
+        let d = s.doc_mut()?;
+        d.linetypes.extend(additions);
+        if let Some(cur) = change_current {
+            d.header.set_str("CELTYPE", cur);
+        }
+    }
+    let d = s.doc()?;
     Ok(
         json!({ "loaded": d.linetypes.iter().map(|l| json!({"name": l.name, "description": l.description})).collect::<Vec<_>>(), "library": cadcraft_doc::library::standard_linetypes().iter().map(|l| l.name.clone()).collect::<Vec<_>>() }),
     )
+}
+
+fn define_linetype(s: &mut Session, p: &Value) -> Result<Value> {
+    let name = str_param(p, "name")
+        .map(str::trim)
+        .filter(|n| rename::valid_name(n) && !n.chars().any(char::is_control))
+        .ok_or_else(|| bad("linetype", "invalid linetype name"))?;
+    if ["ByLayer", "ByBlock", "Continuous"].iter().any(|n| name.eq_ignore_ascii_case(n)) {
+        return Err(bad("linetype", "reserved linetype name"));
+    }
+    let description = p
+        .get("description")
+        .map(|v| v.as_str().filter(|t| t.len() <= 255 && !t.chars().any(char::is_control)).ok_or_else(|| bad("linetype", "invalid description")))
+        .transpose()?;
+    let pattern = p
+        .get("pattern")
+        .map(|v| {
+            let a = v.as_array().filter(|a| !a.is_empty() && a.len() <= 128).ok_or_else(|| bad("linetype", "a pattern needs 1 to 128 elements"))?;
+            let values = a
+                .iter()
+                .map(|n| n.as_f64().filter(|x| x.is_finite() && x.abs() <= 1e12).ok_or_else(|| bad("linetype", "invalid pattern element")))
+                .collect::<Result<Vec<_>>>()?;
+            let total: f64 = values.iter().map(|x| x.abs()).sum();
+            if total <= 1e-12 || values.iter().all(|x| *x < 0.0) {
+                return Err(bad("linetype", "pattern needs a visible dash or dot and a nonzero period"));
+            }
+            Ok(values)
+        })
+        .transpose()?;
+    let replace = bool_or(p, "replace", false);
+    // A replacement names an existing record, so its stored name wins over the trimmed one: a file can
+    // define both `Gap` and ` Gap `, and the one asked for is the one to change.
+    let name = str_param(p, "name").filter(|raw| replace && *raw != name && s.doc().is_ok_and(|d| d.linetype(raw).is_some())).unwrap_or(name);
+    // Validate and construct the entire replacement before taking a mutable drawing.
+    // Even an unsuccessful doc_mut() would make a new undo snapshot and discard redo.
+    let previous = s.doc()?.linetype(name);
+    let updated = if let Some(old) = previous {
+        if !replace {
+            return Err(bad("linetype", "linetype already exists"));
+        }
+        let mut updated = old.clone();
+        if let Some(pattern) = pattern {
+            if old.pattern.iter().any(|e| e.shape.is_some() || e.text.is_some() || e.style.is_some()) {
+                return Err(bad("linetype", "cannot replace a complex pattern with a simple one"));
+            }
+            updated.pattern = pattern.into_iter().map(cadcraft_doc::DashElement::dash).collect();
+        }
+        if let Some(description) = description {
+            updated.description = description.into();
+        }
+        updated
+    } else {
+        if replace {
+            return Err(bad("linetype", "linetype no longer exists"));
+        }
+        if let Some(existing) = s.doc()?.linetypes.colliding(name) {
+            return Err(bad("linetype", format!("linetype `{}` already exists", existing.name)));
+        }
+        let pattern = pattern.ok_or_else(|| bad("linetype", "pattern is required"))?;
+        cadcraft_doc::Linetype::simple(name, description.unwrap_or_default(), &pattern)
+    };
+    if previous != Some(&updated) {
+        let d = s.doc_mut()?;
+        if let Some(slot) = d.linetypes.by_name_mut(name) {
+            *slot = updated;
+        } else {
+            d.linetypes.push(updated);
+        }
+    }
+    Ok(json!({"name":name}))
 }
 
 fn run_lweight(s: &mut Session, p: &Value) -> Result<Value> {
@@ -519,7 +620,7 @@ impl Interactive for LimitsM {
             None => {
                 if from_enter {
                     // Enter accepts the corner, so relative input next resolves from it (as a
-                    // typed `x,y` already does), with Z 0.
+                    // typed `x,y` already does), with the same Z.
                     s.set_last_point(p);
                 }
                 self.lower = Some(p);
@@ -609,6 +710,7 @@ pub(super) fn run_style(s: &mut Session, p: &Value) -> Result<Value> {
     // changed: their text changes with it. Only making it current keeps that geometry.
     if before.as_ref() != d.text_styles.get(idx) {
         regen_dims_using_text_style(d, &name)?;
+        super::table::refit_text_style(d, &name);
     }
     if bool_or(p, "current", true) {
         d.header.set_str("TEXTSTYLE", &name);
@@ -638,22 +740,28 @@ pub fn text_styles_in_use(d: &cadcraft_doc::Drawing) -> Vec<String> {
     let stores = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).chain(d.blocks.values().map(|b| &b.entities));
     for st in stores {
         for e in st.iter() {
-            out.extend(super::blocks::object_attribs(e).iter().flat_map(attrib_text_styles));
-            match &e.kind {
-                EntityKind::Text(t) => out.push(t.style.clone()),
-                EntityKind::MText(t) => out.push(t.style.clone()),
-                EntityKind::AttDef(a) => out.extend(attrib_text_styles(a)),
-                EntityKind::MLeader(m) => out.extend(m.text.iter().map(|t| t.style.clone())),
-                // A dimension's own text style (a DIMTXSTY override), which a rename follows too.
-                EntityKind::Dimension(dm) => out.extend(
-                    dm.overrides
-                        .iter()
-                        .filter(|(k, _)| cadcraft_doc::DimStyle::field_name(k) == Some("textStyle"))
-                        .filter_map(|(_, v)| super::blocks::purge::override_name(v)),
-                ),
-                _ => {}
-            }
+            out.extend(object_text_styles(e));
         }
+    }
+    out
+}
+
+/// The text styles object `e` names itself, its attributes' and its overrides' included.
+pub(in crate::cmd) fn object_text_styles(e: &cadcraft_doc::Entity) -> Vec<String> {
+    let mut out: Vec<String> = super::blocks::object_attribs(e).iter().flat_map(attrib_text_styles).collect();
+    match &e.kind {
+        EntityKind::Text(t) => out.push(t.style.clone()),
+        EntityKind::MText(t) => out.push(t.style.clone()),
+        EntityKind::AttDef(a) => out.extend(attrib_text_styles(a)),
+        EntityKind::MLeader(m) => out.extend(m.text.iter().map(|t| t.style.clone())),
+        // A dimension's own text style (a DIMTXSTY override), which a rename follows too.
+        EntityKind::Dimension(dm) => out.extend(
+            dm.overrides
+                .iter()
+                .filter(|(k, _)| cadcraft_doc::DimStyle::field_name(k) == Some("textStyle"))
+                .filter_map(|(_, v)| super::blocks::purge::override_name(v)),
+        ),
+        _ => {}
     }
     out
 }
@@ -666,6 +774,7 @@ fn attrib_text_styles(a: &cadcraft_doc::Attrib) -> impl Iterator<Item = String> 
 fn run_style_rename(s: &mut Session, p: &Value) -> Result<Value> {
     let from = str_param(p, "from").ok_or_else(|| bad("style.rename", "`from` is required"))?.to_string();
     let to = str_param(p, "to").map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("style.rename", "`to` is required"))?.to_string();
+    super::blocks::refedit::check_rename(s.doc()?, "style.rename", &from)?;
     let d = s.doc_mut()?;
     if from.eq_ignore_ascii_case("Standard") {
         return Err(bad("style.rename", "the Standard style cannot be renamed"));
@@ -721,6 +830,7 @@ fn run_style_rename(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
+    rename::released(d).iter_mut().for_each(|e| repoint(&mut e.kind));
     Ok(styles_json(d))
 }
 
@@ -912,6 +1022,7 @@ fn run_dimstyle_rename(s: &mut Session, p: &Value) -> Result<Value> {
     let from = str_param(p, "from").ok_or_else(|| bad("dimstyle.rename", "`from` is required"))?.to_string();
     let to = str_param(p, "to").map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("dimstyle.rename", "`to` is required"))?.to_string();
     let to = super::dimstyle_cli::check_name(&to).map_err(|_| bad("dimstyle.rename", "bad style name"))?;
+    super::blocks::refedit::check_rename(s.doc()?, "dimstyle.rename", &from)?;
     let d = s.doc_mut()?;
     if from.eq_ignore_ascii_case("Standard") {
         return Err(bad("dimstyle.rename", "the Standard style cannot be renamed"));
@@ -940,6 +1051,14 @@ fn run_dimstyle_rename(s: &mut Session, p: &Value) -> Result<Value> {
                 EntityKind::Leader(l) => l.style = to.clone(),
                 _ => {}
             });
+        }
+    }
+    for e in rename::released(d) {
+        match &mut e.kind {
+            EntityKind::Dimension(dm) if dm.style.eq_ignore_ascii_case(&from) => dm.style = to.clone(),
+            EntityKind::Leader(l) if l.style.eq_ignore_ascii_case(&from) => l.style = to.clone(),
+            EntityKind::Tolerance(t) if t.style.eq_ignore_ascii_case(&from) => t.style = to.clone(),
+            _ => {}
         }
     }
     Ok(dimstyles_json(d))
@@ -985,42 +1104,58 @@ fn dim_overrides(p: &Value) -> Result<serde_json::Map<String, Value>> {
     Ok(o)
 }
 
-/// Per-dimension style overrides (DIMOVERRIDE): merge fields, or `clear` them. A dimension on a
-/// locked layer, or outside the working set of a reference edited in place, is left as it is and
-/// counted in `locked`.
+/// Per-dimension style overrides (`dimstyle.override`): merge fields, or `clear` them. A dimension
+/// on a locked layer, or outside the working set of a reference edited in place, is left as it is
+/// and counted in `locked`. Leaders among the targets are passed over and not counted.
 pub(super) fn dim_override(s: &mut Session, p: &Value) -> Result<Value> {
+    override_styles(s, p, false)
+}
+
+/// [`dim_override`] for DIMOVERRIDE and its clear, which take leaders too: they have a dimension
+/// style and overrides of their own.
+pub(super) fn dim_and_leader_override(s: &mut Session, p: &Value) -> Result<Value> {
+    override_styles(s, p, true)
+}
+
+fn override_styles(s: &mut Session, p: &Value, leaders: bool) -> Result<Value> {
     let all = targets(s, p)?;
     // A handle that names no object is an error here, as it was when every target was written to
-    // (`split_dimensions` passes over what is no dimension, and would pass over this too).
+    // (the split passes over what is no dimension, or leader, and would pass over this too).
     let d = s.doc()?;
     if let Some(h) = all.iter().copied().find(|h| d.entity(*h).is_none()) {
         return Err(cadcraft_doc::DocError::NoEntity(h).into());
     }
-    let (hs, left_out) = LeftOut::split_dimensions(s, all)?;
+    let (hs, left_out) = if leaders { LeftOut::split_dimensions_and_leaders(s, all)? } else { LeftOut::split_dimensions(s, all)? };
     let clear = bool_or(p, "clear", false);
-    let fields: serde_json::Map<String, Value> = p
+    let mut fields: serde_json::Map<String, Value> = p
         .as_object()
         .map(|o| o.iter().filter(|(k, _)| !matches!(k.as_str(), "handles" | "handle" | "clear")).map(|(k, v)| (k.clone(), v.clone())).collect())
         .unwrap_or_default();
+    // Whether a style is annotative is the style's alone: no object overrides it, as in
+    // `properties.set` and `dimstyle.overrides`.
+    let mut rejected: Vec<String> = fields.keys().filter(|k| cadcraft_doc::DimStyle::field_name(k) == Some("annotative")).cloned().collect();
+    fields.retain(|k, _| cadcraft_doc::DimStyle::field_name(k) != Some("annotative"));
     // Validate against a scratch style; store canonical field names.
     let mut scratch = cadcraft_doc::DimStyle::default();
-    let rejected = scratch.apply_fields(&fields);
+    rejected.extend(scratch.apply_fields(&fields));
+    // Looked up once per key: one variable may come in many spellings, all refused together.
+    let refused: std::collections::HashSet<&String> = rejected.iter().collect();
     let good: serde_json::Map<String, Value> = fields
         .iter()
-        .filter(|(k, _)| !rejected.contains(k))
+        .filter(|(k, _)| !refused.contains(k))
         .filter_map(|(k, v)| cadcraft_doc::DimStyle::field_name(k).map(|f| (f.to_string(), v.clone())))
         .collect();
     if !clear && good.is_empty() {
         return Err(bad("dimoverride", format!("no valid dimension variables given (ignored: {})", rejected.join(", "))));
     }
     let mut n = 0;
-    // With no dimension to change the drawing is not touched: taking it for writing alone makes
+    // With nothing to change the drawing is not touched: taking it for writing alone makes
     // an undo step, and that drops what could be redone.
     if !hs.is_empty() {
         let d = s.doc_mut()?;
         for h in &hs {
-            d.modify_entity(*h, |e| {
-                if let EntityKind::Dimension(dm) = &mut e.kind {
+            d.modify_entity(*h, |e| match &mut e.kind {
+                EntityKind::Dimension(dm) => {
                     if clear {
                         dm.overrides.clear();
                     }
@@ -1033,6 +1168,16 @@ pub(super) fn dim_override(s: &mut Session, p: &Value) -> Result<Value> {
                     dm.block = None;
                     n += 1;
                 }
+                EntityKind::Leader(l) => {
+                    if clear {
+                        l.overrides.clear();
+                    }
+                    for (k, v) in &good {
+                        set::replace_override(&mut l.overrides, k, v.clone());
+                    }
+                    n += 1;
+                }
+                _ => {}
             })?;
         }
     }
@@ -1042,34 +1187,28 @@ pub(super) fn dim_override(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn run_tablestyle(s: &mut Session, p: &Value) -> Result<Value> {
-    let d = s.doc_mut()?;
     if let Some(name) = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()) {
-        let idx = match d.table_styles.iter().position(|t| t.name.eq_ignore_ascii_case(name)) {
-            Some(i) => i,
-            None => {
-                d.table_styles.push(cadcraft_doc::TableStyle { name: name.to_string(), ..Default::default() });
-                d.table_styles.len() - 1
-            }
-        };
-        if let Some(st) = d.table_styles.get_mut(idx) {
-            if let Some(h) = p.get("textHeight").and_then(Value::as_f64).filter(|h| h.is_finite() && *h > 0.0) {
-                st.text_height = h;
-            }
-            if let Some(m) = p.get("margin").and_then(Value::as_f64).filter(|h| h.is_finite() && *h >= 0.0) {
-                st.margin = m;
-            }
-            if let Some(b) = p.get("title").and_then(Value::as_bool) {
-                st.title = b;
-            }
-            if let Some(b) = p.get("header").and_then(Value::as_bool) {
-                st.header = b;
-            }
+        let d = s.doc()?;
+        let idx = d.table_styles.iter().position(|t| t.name.eq_ignore_ascii_case(name));
+        let before = idx.map(|i| d.table_styles[i].clone()).unwrap_or_else(|| TableStyle { name: name.to_string(), ..Default::default() });
+        let mut next = before.clone();
+        if let Some(h) = p.get("textHeight").and_then(Value::as_f64).filter(|h| h.is_finite() && *h > 0.0) {
+            next.text_height = h;
         }
-        super::table::tablestyle_cell_style(d, name, p)?;
-        if bool_or(p, "current", true) {
-            d.header.set_str("CTABLESTYLE", name);
+        if let Some(m) = p.get("margin").and_then(Value::as_f64).filter(|h| h.is_finite() && *h >= 0.0) {
+            next.margin = m;
         }
+        if let Some(b) = p.get("title").and_then(Value::as_bool) {
+            next.title = b;
+        }
+        if let Some(b) = p.get("header").and_then(Value::as_bool) {
+            next.header = b;
+        }
+        let cell_style = super::table::tablestyle_cell_style(&mut next, p)?;
+        let current = bool_or(p, "current", true) && !d.header.str("CTABLESTYLE", "Standard").eq_ignore_ascii_case(name);
+        super::table::restyle_tables(s, idx, before, next, cell_style, current.then_some(name))?;
     }
+    let d = s.doc()?;
     Ok(json!({ "current": d.header.str("CTABLESTYLE", "Standard"), "styles": serde_json::to_value(&d.table_styles).unwrap_or(Value::Null) }))
 }
 
@@ -1140,6 +1279,7 @@ fn run_rename(s: &mut Session, p: &Value) -> Result<Value> {
     let table = str_param(p, "table").unwrap_or("layer").to_ascii_lowercase();
     let from = str_param(p, "from").ok_or_else(|| bad("rename", "`from` is required"))?.to_string();
     let to = str_param(p, "to").ok_or_else(|| bad("rename", "`to` is required"))?.to_string();
+    super::blocks::refedit::check_rename(s.doc()?, "rename", &from)?;
     match table.as_str() {
         "layer" => {
             // The command body, not `execute`: RENAME records the one undo step.
@@ -1160,47 +1300,27 @@ fn run_rename(s: &mut Session, p: &Value) -> Result<Value> {
         "linetype" | "ltype" => {
             // Stored trimmed, as -RENAME types it: lookups compare names untrimmed.
             let to = to.trim().to_string();
-            if !rename::valid_name(&to) {
+            if !rename::valid_name(&to) || to.chars().any(char::is_control) {
                 return Err(bad("rename", format!("`{to}` is not a valid linetype name")));
             }
-            let d = s.doc_mut()?;
+            let d = s.doc()?;
             if ["ByBlock", "ByLayer", "Continuous"].iter().any(|n| from.eq_ignore_ascii_case(n)) {
                 return Err(bad("rename", format!("the {from} linetype cannot be renamed")));
             }
-            if d.linetype(&to).is_some() && !to.eq_ignore_ascii_case(&from) {
+            let old = d.linetype(&from).ok_or_else(|| bad("rename", "no such linetype"))?;
+            if ["ByBlock", "ByLayer", "Continuous"].iter().any(|n| to.eq_ignore_ascii_case(n))
+                || d.linetypes.colliding_on_rename(&old.name, &to).is_some()
+            {
                 return Err(bad("rename", format!("a linetype `{to}` already exists")));
             }
+            if old.name == to {
+                return ok();
+            }
+            let d = s.doc_mut()?;
             let st = d.linetypes.by_name_mut(&from).ok_or_else(|| bad("rename", "no such linetype"))?;
             st.name = to.clone();
             cadcraft_doc::foreign::Foreign::rename_shared(&mut d.foreign, &["LTYPE"], &from, &to);
-            // References follow the new name.
-            let fix = |n: &mut String| {
-                if n.eq_ignore_ascii_case(&from) {
-                    *n = to.clone();
-                }
-            };
-            d.layers.iter_mut().for_each(|l| fix(&mut l.linetype));
-            d.layer_states.iter_mut().flat_map(|s| s.layers.iter_mut()).for_each(|l| fix(&mut l.linetype));
-            if d.header.str("CELTYPE", "ByLayer").eq_ignore_ascii_case(&from) {
-                d.header.set_str("CELTYPE", &to);
-            }
-            let users = |st: &cadcraft_doc::EntityStore| -> Vec<cadcraft_doc::Handle> {
-                st.iter().filter(|e| e.common.linetype.eq_ignore_ascii_case(&from)).map(|e| e.handle).collect()
-            };
-            let mut hs = users(&d.model);
-            hs.extend(d.layouts.iter().flat_map(|l| users(&l.entities)));
-            for h in hs {
-                d.modify_entity(h, |e| fix(&mut e.common.linetype))?;
-            }
-            for block in d.blocks.values_mut() {
-                let hs = users(&block.entities);
-                if !hs.is_empty() {
-                    let b = std::sync::Arc::make_mut(block);
-                    for h in hs {
-                        b.entities.modify(h, |e| fix(&mut e.common.linetype));
-                    }
-                }
-            }
+            rename::linetype_uses(d, &from, &to)?;
             d.rename_proxy_linetype(&from, &to);
         }
         _ => return Err(bad("rename", "unsupported table")),
@@ -1261,6 +1381,239 @@ mod tests {
         }
         s.execute("rename", &json!({ "table": "linetype", "from": "DASHED", "to": " DASH2 " })).unwrap();
         assert!(s.doc().unwrap().linetype("DASH2").is_some());
+    }
+
+    #[test]
+    fn linetype_manager_edits_simple_patterns_and_preserves_complex_ones() {
+        let mut s = Session::new();
+        s.execute("linetype", &json!({"define":{"name":"CUSTOM","pattern":[10,-5,0]}})).unwrap();
+        s.execute("linetype", &json!({"define":{"name":"CUSTOM","replace":true,"pattern":[20,-3]}})).unwrap();
+        let custom = s.doc().unwrap().linetype("CUSTOM").unwrap();
+        assert_eq!(custom.pattern.iter().map(|e| e.length).collect::<Vec<_>>(), [20.0, -3.0]);
+        s.execute("linetype", &json!({"load":"FENCELINE1"})).unwrap();
+        let original = s.doc().unwrap().linetype("FENCELINE1").unwrap().pattern.clone();
+        s.execute("linetype", &json!({"define":{"name":"FENCELINE1","replace":true,"description":"Fence"}})).unwrap();
+        let fence = s.doc().unwrap().linetype("FENCELINE1").unwrap();
+        assert_eq!(fence.description, "Fence");
+        assert_eq!(fence.pattern, original);
+        s.execute("linetype", &json!({"rename":{"from":"CUSTOM","to":"CUSTOM2"}})).unwrap();
+        s.execute("linetype", &json!({"delete":"CUSTOM2"})).unwrap();
+        assert!(s.doc().unwrap().linetype("CUSTOM2").is_none());
+        s.undo().unwrap();
+        assert!(s.doc().unwrap().linetype("CUSTOM2").is_some());
+        s.redo().unwrap();
+        assert!(s.doc().unwrap().linetype("CUSTOM2").is_none());
+    }
+
+    #[test]
+    fn linetype_manager_rejections_preserve_drawing_and_redo() {
+        let mut s = Session::new();
+        s.execute("linetype", &json!({"load":"FENCELINE1"})).unwrap();
+        s.execute("linetype", &json!({"load":"DASHED"})).unwrap();
+        s.execute("layer.new", &json!({"name":"GUIDE","linetype":"DASHED"})).unwrap();
+        s.execute("layerstate.save", &json!({"name":"S"})).unwrap();
+        s.execute("layer.set", &json!({"name":"GUIDE","linetype":"Continuous"})).unwrap();
+        s.execute("linetype", &json!({"define":{"name":"REDO_ME","pattern":[2,-1]}})).unwrap();
+        assert!(s.undo().unwrap().is_some());
+        let before = s.doc().unwrap().clone();
+        for params in [
+            json!({"define":{"name":"DASHED","pattern":[1,-1]}}),
+            json!({"define":{"name":"MISSING","replace":true,"pattern":[1,-1]}}),
+            json!({"define":{"name":"MISSING","description":"No pattern"}}),
+            json!({"define":{"name":"FENCELINE1","replace":true,"pattern":[2,-1]}}),
+            json!({"define":{"name":"Continuous","pattern":[1,-1]}}),
+            json!({"define":{"name":"INVALID","pattern":[-2,-1]}}),
+            json!({"delete":"DASHED"}),
+            json!({"delete":"Continuous"}),
+            json!({"delete":"*"}),
+            json!({"rename":{"from":"DASHED","to":"OLD"}}),
+            json!({"rename":{"from":"FENCELINE1","to":"Continuous"}}),
+            json!({"load":"MISSING"}),
+            json!({"load":"DOT","current":"MISSING"}),
+            json!({"text":"*OTHER,Other\nA,1,-1\n","current":"MISSING"}),
+        ] {
+            assert!(s.execute("linetype", &params).is_err(), "{params}");
+            assert_eq!(s.doc().unwrap(), &before, "{params}");
+        }
+        // Read-only and no-op loads must not consume the outstanding redo step either.
+        s.execute("linetype", &json!({})).unwrap();
+        s.execute("linetype", &json!({"load":"DASHED"})).unwrap();
+        s.execute("linetype", &json!({"text":"*DASHED,Other\nA,1,-1\n"})).unwrap();
+        assert!(s.redo().unwrap().is_some());
+        assert!(s.doc().unwrap().linetype("REDO_ME").is_some());
+    }
+
+    #[test]
+    fn linetype_manager_purge_ignores_deleted_layers_in_saved_copies() {
+        let mut s = Session::new();
+        s.execute("linetype", &json!({"load":"DASHED"})).unwrap();
+        s.execute("layer.new", &json!({"name":"GUIDE","linetype":"DASHED"})).unwrap();
+        s.execute("layerstate.save", &json!({"name":"S"})).unwrap();
+        s.execute("layer.current", &json!({"name":"GUIDE"})).unwrap();
+        s.execute("layer.current", &json!({"name":"0"})).unwrap();
+        assert!(s.execute("linetype", &json!({"delete":"DASHED"})).is_err());
+        s.execute("purge", &json!({"type":"all"})).unwrap();
+        assert!(s.doc().unwrap().layer("GUIDE").is_none());
+        assert!(s.doc().unwrap().linetype("DASHED").is_none());
+    }
+
+    #[test]
+    fn linetype_replace_changes_the_record_it_names_when_a_padded_twin_exists() {
+        let mut s = Session::new();
+        let d = s.doc_mut().unwrap();
+        d.linetypes.push(cadcraft_doc::Linetype::simple("Gap", "plain", &[2.0, -1.0]));
+        d.linetypes.push(cadcraft_doc::Linetype::simple(" Gap ", "padded", &[2.0, -1.0]));
+        let plain = s.doc().unwrap().linetypes.iter().find(|t| t.name == "Gap").unwrap().clone();
+        s.execute("linetype", &json!({"define":{"name":" Gap ","replace":true,"description":"changed"}})).unwrap();
+        let d = s.doc().unwrap();
+        assert_eq!(d.linetypes.iter().find(|t| t.name == " Gap ").unwrap().description, "changed");
+        assert_eq!(d.linetypes.iter().find(|t| t.name == "Gap").unwrap(), &plain);
+    }
+
+    #[test]
+    fn linetype_manager_ignores_the_layiso_copy_as_a_use() {
+        let mut s = Session::new();
+        s.execute("linetype", &json!({"load":"DASHED"})).unwrap();
+        s.execute("layer.new", &json!({"name":"GUIDE","linetype":"DASHED"})).unwrap();
+        s.execute("line", &json!({"points":[[0,0],[10,0]]})).unwrap();
+        let h = s.doc().unwrap().model.last().unwrap().handle.hex();
+        s.execute("layiso", &json!({"handles":[h]})).unwrap();
+        s.execute("layuniso", &json!({})).unwrap();
+        s.execute("layer.set", &json!({"name":"GUIDE","linetype":"Continuous"})).unwrap();
+        // Still named by the copy LAYERP restores from.
+        assert!(s.execute("linetype", &json!({"delete":"DASHED"})).is_err());
+        s.execute("layer.set", &json!({"name":"GUIDE","description":"later"})).unwrap();
+        // The LAYISO copy still names it, but LAYUNISO gives no layer a linetype back.
+        assert!(s.doc().unwrap().header.str("CADCRAFT_LAYISO", "").contains("DASHED"));
+        s.execute("linetype", &json!({"delete":"DASHED"})).unwrap();
+        assert!(s.doc().unwrap().linetype("DASHED").is_none());
+    }
+
+    #[test]
+    fn linetype_manager_removes_purged_references_from_all_saved_layers() {
+        for mode in ["manager", "purge", "wblock"] {
+            let mut s = Session::new();
+            s.execute("linetype", &json!({"load":"DASHED"})).unwrap();
+            s.execute("layer.new", &json!({"name":"GUIDE","linetype":"DASHED","locked":true})).unwrap();
+            s.execute("layerstate.save", &json!({"name":"S"})).unwrap();
+            s.execute("line", &json!({"points":[[0,0],[10,0]]})).unwrap();
+            let h = s.doc().unwrap().model.last().unwrap().handle.hex();
+            s.execute("layiso", &json!({"handles":[h]})).unwrap();
+            match mode {
+                "manager" => {
+                    s.execute("layer.delete", &json!({"name":"GUIDE"})).unwrap();
+                    s.execute("linetype", &json!({"delete":"DASHED"})).unwrap();
+                    s.undo().unwrap();
+                    assert!(s.doc().unwrap().linetype("DASHED").is_some());
+                    assert_eq!(s.doc().unwrap().layer_states[0].layers.iter().find(|l| l.name == "GUIDE").unwrap().linetype, "DASHED");
+                    s.redo().unwrap();
+                }
+                "purge" => {
+                    s.execute("purge", &json!({"type":"all"})).unwrap();
+                }
+                _ => super::super::blocks::purge::purge_unused(s.doc_mut().unwrap()),
+            }
+            assert!(s.doc().unwrap().layer("GUIDE").is_none(), "{mode}");
+            assert!(s.doc().unwrap().linetype("DASHED").is_none(), "{mode}");
+            for copy in ["CADCRAFT_LAYERP", "CADCRAFT_LAYISO"] {
+                assert!(!s.doc().unwrap().header.str(copy, "").contains("DASHED"), "{mode}: {copy}");
+            }
+            s.execute("layer.new", &json!({"name":"guide"})).unwrap();
+            for restore in ["layerp", "layerstate.restore", "layuniso"] {
+                s.execute(restore, &json!({"name":"S"})).unwrap();
+                let d = s.doc().unwrap();
+                let layer = d.layer("GUIDE").unwrap();
+                assert!(d.linetype(&layer.linetype).is_some(), "{mode}: {restore}");
+                // Deleting or purging a layer drops it from the LAYERP copy too, so the new layer keeps its own settings.
+                let locked = !(restore == "layerp" && mode != "wblock");
+                assert_eq!(layer.locked, locked, "unrelated saved settings survive: {mode}: {restore}");
+            }
+        }
+    }
+
+    #[test]
+    fn linetype_manager_protects_dimension_style_names_with_whitespace() {
+        let mut s = Session::new();
+        for name in ["CUSTOM_DIM", "CUSTOM_EXT1", "CUSTOM_EXT2", "CUSTOM_VAR"] {
+            s.execute("linetype", &json!({"define":{"name":name,"pattern":[2,-1]}})).unwrap();
+        }
+        let d = s.doc_mut().unwrap();
+        d.dim_styles[0].dim_linetype = " CUSTOM_DIM ".into();
+        d.dim_styles[0].ext_linetype1 = " CUSTOM_EXT1 ".into();
+        d.dim_styles[0].ext_linetype2 = " CUSTOM_EXT2 ".into();
+        d.header.set_str("DIMLTYPE", " CUSTOM_VAR ");
+        s.execute("linetype", &json!({"define":{"name":"CUSTOM_ML","pattern":[2,-1]}})).unwrap();
+        let d = s.doc_mut().unwrap();
+        d.mline_styles.push(cadcraft_doc::MLineStyle {
+            name: "PADDED".into(),
+            elements: vec![cadcraft_doc::MLineElement { linetype: " CUSTOM_ML ".into(), ..Default::default() }],
+            ..Default::default()
+        });
+        for name in ["CUSTOM_DIM", "CUSTOM_EXT1", "CUSTOM_EXT2", "CUSTOM_VAR", "CUSTOM_ML"] {
+            let before = s.doc().unwrap().clone();
+            assert!(s.execute("linetype", &json!({"delete":name})).is_err(), "{name}");
+            assert!(s.execute("linetype", &json!({"rename":{"from":name,"to":"FREE"}})).is_err(), "{name}");
+            assert_eq!(s.doc().unwrap(), &before);
+        }
+        s.execute("purge", &json!({"type":"linetypes"})).unwrap();
+        for name in ["CUSTOM_DIM", "CUSTOM_EXT1", "CUSTOM_EXT2", "CUSTOM_VAR", "CUSTOM_ML"] {
+            assert!(s.doc().unwrap().linetype(name).is_some(), "{name}");
+        }
+    }
+
+    #[test]
+    fn linetype_manager_protects_dimension_variables_and_plot_styles() {
+        let mut s = Session::new();
+        for (var, name) in [("DIMLTYPE", "CUSTOM_DIM"), ("DIMLTEX1", "CUSTOM_EXT1"), ("DIMLTEX2", "CUSTOM_EXT2")] {
+            s.execute("linetype", &json!({"define":{"name":name,"pattern":[2,-1]}})).unwrap();
+            s.execute("setvar", &json!({"name":var,"value":name})).unwrap();
+        }
+        s.execute("linetype", &json!({"define":{"name":"CUSTOM_PLOT","pattern":[2,-1]}})).unwrap();
+        s.doc_mut().unwrap().plot_style_tables.push(cadcraft_doc::PlotStyleTable::named(
+            "Custom.stb",
+            "",
+            vec![cadcraft_doc::PlotStyle { name: "Special".into(), linetype: Some("CUSTOM_PLOT".into()), ..Default::default() }],
+        ));
+        for name in ["CUSTOM_DIM", "CUSTOM_EXT1", "CUSTOM_EXT2", "CUSTOM_PLOT"] {
+            let before = s.doc().unwrap().clone();
+            assert!(s.execute("linetype", &json!({"delete":name})).is_err());
+            assert!(s.execute("linetype", &json!({"rename":{"from":name,"to":"FREE"}})).is_err());
+            assert_eq!(s.doc().unwrap(), &before);
+        }
+        s.execute("purge", &json!({"type":"linetypes"})).unwrap();
+        for name in ["CUSTOM_DIM", "CUSTOM_EXT1", "CUSTOM_EXT2", "CUSTOM_PLOT"] {
+            assert!(s.doc().unwrap().linetype(name).is_some(), "{name}");
+        }
+    }
+
+    #[test]
+    fn linetype_manager_rejects_unicode_name_collisions_without_losing_redo() {
+        let mut s = Session::new();
+        for name in ["Étage", "CUSTOM", "REDO_ME"] {
+            s.execute("linetype", &json!({"define":{"name":name,"pattern":[2,-1]}})).unwrap();
+        }
+        s.undo().unwrap();
+        let before = s.doc().unwrap().clone();
+        assert!(s.execute("linetype", &json!({"define":{"name":"étage","pattern":[2,-1]}})).is_err());
+        assert!(s.execute("linetype", &json!({"rename":{"from":"CUSTOM","to":"étage"}})).is_err());
+        assert_eq!(s.doc().unwrap(), &before);
+        assert!(s.redo().unwrap().is_some());
+        s.execute("linetype", &json!({"rename":{"from":"Étage","to":"étage"}})).unwrap();
+        assert!(s.doc().unwrap().linetype("étage").is_some());
+    }
+
+    #[test]
+    fn linetype_manager_unchanged_reload_keeps_redo() {
+        let mut s = Session::new();
+        let text = "*CUSTOM,Custom\nA,2,-1\n";
+        s.execute("linetype", &json!({"text":text})).unwrap();
+        s.execute("linetype", &json!({"define":{"name":"REDO_ME","pattern":[2,-1]}})).unwrap();
+        s.undo().unwrap();
+        let before = s.doc().unwrap().clone();
+        let result = s.execute("linetype", &json!({"text":text,"reload":true})).unwrap();
+        assert_eq!(result["reloaded"], json!(["CUSTOM"]));
+        assert_eq!(s.doc().unwrap(), &before);
+        assert!(s.redo().unwrap().is_some());
     }
 
     #[test]

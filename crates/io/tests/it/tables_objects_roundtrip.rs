@@ -84,6 +84,40 @@ fn multileader_styles_and_current_style_round_trip() {
     assert_eq!(r.header.str("CMLEADERSTYLE", ""), "Callout");
 }
 
+/// A DWG holds the current table style only in its variable dictionary, which is kept as read: it
+/// is read from there, and a later change is written there.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn current_table_style_round_trips_through_dwg() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let reopen = |d: &Drawing| cadcraft_io::read(&cadcraft_io::write(d, "t.dwg").expect("save"), "t.dwg").expect("reopen");
+    let mut d = Drawing::new_metric();
+    d.table_styles.push(TableStyle { name: "Doors".into(), ..TableStyle::default() });
+    d.table_styles.push(TableStyle { name: "Rooms".into(), ..TableStyle::default() });
+    d.header.set_str("CTABLESTYLE", "Doors");
+    let mut back = reopen(&d);
+    assert_eq!(back.header.str("CTABLESTYLE", ""), "Doors");
+    back.header.set_str("CTABLESTYLE", "Rooms");
+    let back = reopen(&back);
+    assert_eq!(back.header.str("CTABLESTYLE", ""), "Rooms");
+    // A header an earlier CADCraft wrote comes before the dictionary, which can be older.
+    let saved = write_dxf(&back);
+    let written = saved.replacen("  9\r\n$CLAYER\r\n", "  9\r\n$CTABLESTYLE\r\n  7\r\nRooms\r\n  9\r\n$CLAYER\r\n", 1);
+    assert_ne!(written, saved);
+    let var = |style: &str| format!("DictionaryVariables\r\n280\r\n0\r\n  1\r\n{style}\r\n");
+    let dxf = written.replace(&var("Rooms"), &var("Doors"));
+    assert_ne!(dxf, written);
+    for dxf in [dxf.replace("$CTABLESTYLE", "$ctablestyle"), dxf.clone()] {
+        assert_eq!(read_dxf(dxf.as_bytes()).expect("reopen").header.str("CTABLESTYLE", ""), "Rooms");
+    }
+    // A header that names no style of the file leaves it to the dictionary.
+    let at = dxf.find("$CTABLESTYLE").expect("header variable");
+    for name in ["", "Windows"] {
+        let unknown = format!("{}{}", &dxf[..at], dxf[at..].replacen("Rooms", name, 1));
+        assert_eq!(read_dxf(unknown.as_bytes()).expect("reopen").header.str("CTABLESTYLE", ""), "Doors", "{name:?}");
+    }
+}
+
 #[test]
 fn current_table_style_round_trips() {
     let mut d = Drawing::new_imperial();
@@ -91,6 +125,30 @@ fn current_table_style_round_trips() {
     d.header.set_str("CTABLESTYLE", "TS");
     let r = round_trip(&d);
     assert_eq!(r.header.str("CTABLESTYLE", ""), "TS");
+}
+
+/// #3972: a DXF keeps the current table style in the variable dictionary, not in HEADER, also when
+/// the dictionary it was read with had no record for it.
+#[test]
+fn current_table_style_is_kept_in_the_variable_dictionary() {
+    let mut d = Drawing::new_metric();
+    d.table_styles.push(TableStyle { name: "Doors".into(), ..TableStyle::default() });
+    d.header.set_str("CTABLESTYLE", "Doors");
+    let dxf = write_dxf(&d);
+    assert!(!dxf.contains("$CTABLESTYLE"));
+    assert!(dxf.contains("AcDbDictionaryVar\r\n"), "the record's class is declared");
+    let mut back = read_dxf(dxf.as_bytes()).expect("reopen");
+    assert_eq!(back.header.str("CTABLESTYLE", ""), "Doors");
+
+    // A dictionary that lists another variable only: it keeps that one and takes the style.
+    let foreign = std::sync::Arc::make_mut(&mut back.foreign);
+    let listed = foreign.objects.iter_mut().flat_map(|o| o.tags.iter_mut()).find(|t| t.code == 3 && t.value == "CTABLESTYLE");
+    listed.expect("entry").value = "OTHERVARIABLE".into();
+    let dxf = write_dxf(&back);
+    let again = read_dxf(dxf.as_bytes()).expect("reopen");
+    assert_eq!(again.header.str("CTABLESTYLE", ""), "Doors");
+    assert!(dxf.contains("OTHERVARIABLE"));
+    assert_eq!(dxf.matches("\r\nAcDbVariableDictionary\r\n").count(), 1);
 }
 
 #[test]
@@ -107,6 +165,8 @@ fn layout_page_setup_and_paper_view_round_trip() {
     second.page.scale = 0.25;
     second.page.lineweights = false;
     second.page.plot_area = "window".into();
+    // The plot origin offset (groups 46, 47) comes back as saved (#3821).
+    second.page.plot_offset = [12.5, -3.0];
     second.page.device = "DWG To PDF.pc3".into();
     let r = round_trip(&d);
     for (a, b) in d.layouts.iter().zip(&r.layouts) {
@@ -123,6 +183,71 @@ fn layout_page_setup_and_paper_view_round_trip() {
         assert_eq!(a.view, b.view, "{}", a.name);
     }
     assert_eq!(r.layouts.len(), d.layouts.len());
+}
+
+/// `text` with the value of the one group `code` holding `old` replaced by `new`.
+fn set_group(text: &str, code: &str, old: f64, new: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let hits: Vec<usize> =
+        (0..lines.len() - 1).filter(|&i| lines[i].trim() == code && lines[i + 1].trim().parse::<f64>().ok() == Some(old)).collect();
+    assert_eq!(hits.len(), 1, "group {code} = {old}");
+    let mut out = lines.iter().map(|l| l.to_string()).collect::<Vec<_>>();
+    out[hits[0] + 1] = new.into();
+    out.join("\n") + "\n"
+}
+
+/// Whether `text` holds a group `code` whose value is written exactly `raw`.
+fn has_raw_group(text: &str, code: &str, raw: &str) -> bool {
+    let lines: Vec<&str> = text.lines().collect();
+    (0..lines.len() - 1).any(|i| lines[i].trim() == code && lines[i + 1].trim() == raw)
+}
+
+/// Whether `text` holds a group `code` with the number `value`.
+fn has_group(text: &str, code: &str, value: f64) -> bool {
+    let lines: Vec<&str> = text.lines().collect();
+    (0..lines.len() - 1).any(|i| lines[i].trim() == code && lines[i + 1].trim().parse::<f64>().ok() == Some(value))
+}
+
+/// A plot offset with one value no plot accepts reads as none, as a pair (not 12.5 and 0), and a
+/// setup left alone is written back as the file had it, bad value included (#3821).
+#[test]
+fn a_plot_offset_pair_with_a_bad_value_reads_as_none_and_is_written_back_unchanged() {
+    let mut d = Drawing::new_imperial();
+    d.layouts.get_mut(0).expect("Layout1").page.plot_offset = [12.5, 3.25];
+    let text = write_dxf(&d);
+    let bad = set_group(&text, "47", 3.25, "1e12");
+    let r = read_dxf(bad.as_bytes()).expect("reopen");
+    assert_eq!(r.layouts[0].page.plot_offset, [0.0, 0.0], "a pair with a bad value is no offset");
+    let again = write_dxf(&r);
+    assert!(has_group(&again, "46", 12.5) && has_group(&again, "47", 1e12), "the file's own values are kept");
+    // A good pair is read whole.
+    let good = read_dxf(text.as_bytes()).expect("reopen");
+    assert_eq!(good.layouts[0].page.plot_offset, [12.5, 3.25]);
+    // A negative value past the limit reads as none too.
+    let past_limit = read_dxf(set_group(&text, "46", 12.5, "-1e12").as_bytes()).expect("reopen");
+    assert_eq!(past_limit.layouts[0].page.plot_offset, [0.0, 0.0]);
+    // A value that is there but is not a finite number drops the pair too, whichever group holds
+    // it; an unchanged setup writes the file's own text back.
+    for raw in ["nan", "inf", "-inf", "abc"] {
+        for code in ["46", "47"] {
+            let (old, other) = if code == "46" { (12.5, ("47", 3.25)) } else { (3.25, ("46", 12.5)) };
+            let file = set_group(&text, code, old, raw);
+            let r = read_dxf(file.as_bytes()).expect("reopen");
+            assert_eq!(r.layouts[0].page.plot_offset, [0.0, 0.0], "group {code} = {raw}");
+            let again = write_dxf(&r);
+            assert!(has_raw_group(&again, code, raw) && has_group(&again, other.0, other.1), "group {code} = {raw} is written back as it was");
+        }
+    }
+    // A changed offset is written whatever the file held, also where one value equals the zero the
+    // bad pair read as.
+    for file in [&bad, &set_group(&text, "47", 3.25, "nan"), &set_group(&text, "46", 12.5, "inf")] {
+        for set in [[5.0, 0.0], [0.0, 3.25], [7.0, 8.0]] {
+            let mut r = read_dxf(file.as_bytes()).expect("reopen");
+            r.layouts[0].page.plot_offset = set;
+            let back = read_dxf(write_dxf(&r).as_bytes()).expect("reopen");
+            assert_eq!(back.layouts[0].page.plot_offset, set, "the offset set after reading a bad pair");
+        }
+    }
 }
 
 #[test]
@@ -275,4 +400,59 @@ fn foreign_and_hostile_tables_objects() {
     let again = round_trip(&d);
     assert_eq!(again.groups, d.groups);
     assert_eq!(again.views, d.views);
+}
+
+fn soft_insulation_roundtrip(dwg: bool) {
+    use cadcraft_render::{Kind, Options, build};
+    let mut d = Drawing::new_metric();
+    let lt = library::standard_linetypes_for(&d).into_iter().find(|l| l.name == "SOFT_INSULATION_100").unwrap();
+    let name = lt.name.clone();
+    let length = lt.pattern_length() * 11.7;
+    d.linetypes.push(lt);
+    d.add(
+        &Space::Model,
+        Common { linetype: name.clone(), ..Default::default() },
+        EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(length, 0.0, 0.0) }),
+    )
+    .unwrap();
+    let reopened = if dwg {
+        cadcraft_io::dwg_worker::allow_in_process();
+        let bytes =
+            cadcraft_io::write_with(&d, "insulation.dwg", &cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2018), binary: false })
+                .unwrap();
+        cadcraft_io::read(&bytes, "insulation.dwg").unwrap()
+    } else {
+        let dxf = write_dxf(&d);
+        assert!(dxf.contains(library::SOFT_INSULATION_SHAPE_FILE));
+        read_dxf(dxf.as_bytes()).unwrap()
+    };
+    let pat = &reopened.linetype(&name).unwrap().pattern;
+    assert!(pat[0].length == 0.0 && library::is_soft_insulation_gap(&pat[1]));
+    let marks = |d: &Drawing| {
+        let l = build(d, &Space::Model, &Options::default());
+        l.prims
+            .iter()
+            .filter(|p| p.kind == Kind::Polyline)
+            .map(|p| l.points(p))
+            .filter(|pts| pts.iter().any(|p| p.y.abs() > 1e-6))
+            .map(|pts| cadcraft_doc::geom::Bounds2::from_points(pts.iter().copied()))
+            .collect::<Vec<_>>()
+    };
+    let before = marks(&d);
+    let after = marks(&reopened);
+    assert_eq!(before.len(), 11);
+    assert_eq!(before.len(), after.len());
+    for (a, b) in before.iter().zip(&after) {
+        assert!((a.min - b.min).len() < 1e-6 && (a.max - b.max).len() < 1e-6);
+    }
+}
+
+#[test]
+fn soft_insulation_dxf_roundtrip_keeps_shape_reference_and_rendering() {
+    soft_insulation_roundtrip(false);
+}
+
+#[test]
+fn soft_insulation_dwg_roundtrip_keeps_shape_reference_and_rendering() {
+    soft_insulation_roundtrip(true);
 }

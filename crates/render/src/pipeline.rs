@@ -1,9 +1,10 @@
+use super::blocks::draws_past_box;
 use super::display::{DisplayList, Kind, NO_LAYER, PlotText, VIEWPORT_CONTENT};
-use super::draw::entity;
-use super::viewports::{MAX_VIEWPORTS, viewport};
+use super::draw::{entity, would_draw};
+use super::viewports::{MAX_VIEWPORTS, viewport, viewport_clip, viewport_shown, views_model};
 use super::{
-    Bounds2, Builder, Color, Ctx, Drawing, Entity, EntityKind, Fade, Handle, Lineweight, MAX_DASH_ELEMENTS, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS,
-    Mat3, Space, Vec2, paper, pen, plotstyle, point,
+    Bounds2, Builder, Color, Ctx, Cull, Drawing, Entity, EntityKind, Fade, Handle, Lineweight, MAX_DASH_ELEMENTS, MAX_DISPLAY_POINTS,
+    MAX_DISPLAY_PRIMS, Mat3, Space, Vec2, paper, pen, plotstyle, point,
 };
 
 /// Build options.
@@ -11,6 +12,9 @@ use super::{
 pub struct Options {
     /// Chord tolerance in world units (about half a pixel at the current zoom).
     pub tolerance: f64,
+    /// How many times flatter than `tolerance` a hatch's arcs may be sampled, in the order tried,
+    /// when its loops are otherwise too many to fill or to test for islands. Empty = never.
+    pub coarser_hatches: &'static [f64],
     /// Two pixels in world units: shorter dashes are continuous and filled font text uses
     /// screen-size detail. Zero keeps full detail (plots and image/vector exports).
     pub min_dash: f64,
@@ -29,9 +33,16 @@ pub struct Options {
     /// Plot style table to draw with. When `None`, [`build`] of a layout whose page setup has
     /// "Display plot styles" on uses the layout's table; [`build_plot`] uses none.
     pub plot_style_table: Option<std::sync::Arc<cadcraft_doc::PlotStyleTable>>,
-    /// The area being looked at (world units of the space being built), for on-screen builds:
-    /// hatch patterns are only generated inside it. `None` = everywhere (plots, exports, most picks;
-    /// a pick near a point of a huge block reference sets it, [`build_entities_near`]).
+    /// Paper units per drawing unit when a layout is plotted at a scale (1 = full size); on screen,
+    /// the scale its page setup saves. The layout's pens are drawn for it, so they keep their width
+    /// on paper.
+    pub plot_scale: f64,
+    /// The area being looked at (world units of the space being built): hatch patterns are only
+    /// generated inside it. `None` = everywhere (non-window plots, exports, most picks; a pick near
+    /// a point of a huge block reference sets it, [`build_entities_near`]). A PDF window plot passes
+    /// the window grown by the reach of its widest stroke, and a model-space [`build_plot`] also
+    /// leaves out what cannot reach it (#1455): plain shapes, at the top level and in blocks, and
+    /// the attributes of an arrayed reference's copies.
     pub view: Option<Bounds2>,
     /// Draw objects with their transparency ([`DPrim::transparency`]). Off by default: the screen
     /// follows TRANSPARENCYDISPLAY, plots the page setup's "Plot transparency".
@@ -46,12 +57,19 @@ pub struct Options {
     /// rebuild the view no longer needs). A cancelled build returns a partial list, which the
     /// caller must discard; see [`Options::cancelled`].
     pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Draw every XCLIP boundary's frame, whatever XCLIPFRAME says: picking selects a clipped
+    /// reference by its boundary also where the frame is hidden. Off by default.
+    pub clip_frames: bool,
     /// Model-space plot only: rotate the built points by this view twist (radians,
     /// counterclockwise) about `view_center`, as a model plot shows the saved view
     /// (DXF VPORT group 51). Zero (every other build) leaves the list in plan.
     pub view_twist: f64,
     /// Centre of the view-twist rotation, in the space being built.
     pub view_center: Vec2,
+    /// Plots only: draw stroke-font text (SHX too) with only the points this chord tolerance needs
+    /// (world units; curves follow `tolerance`). For a picture shown at the scale it was chosen
+    /// for; `None`, the default, keeps every point.
+    pub thin_text: Option<f64>,
 }
 
 impl Options {
@@ -65,6 +83,7 @@ impl Default for Options {
     fn default() -> Self {
         Options {
             tolerance: 0.001,
+            coarser_hatches: &[],
             min_dash: 0.0,
             text: true,
             linetypes: true,
@@ -72,13 +91,16 @@ impl Default for Options {
             lineweights: false,
             view_height: 0.0,
             plot_style_table: None,
+            plot_scale: 1.0,
             view: None,
             skip_viewport: None,
             transparency: false,
             on_screen: false,
             cancel: None,
+            clip_frames: false,
             view_twist: 0.0,
             view_center: Vec2::ZERO,
+            thin_text: None,
         }
     }
 }
@@ -113,6 +135,7 @@ pub(crate) fn top_ctx<'a>(d: &'a Drawing, xf: Mat3, top: Handle, frozen: &'a [St
         block_transparency: 0,
         block: None,
         dim_block: false,
+        proxy: false,
     }
 }
 
@@ -122,7 +145,7 @@ fn build_space(d: &Drawing, space: &Space, opts: &Options, plotting: bool) -> Di
 
 /// The layers frozen in a layout's paper-space viewport (id 1), which hide the layout's own
 /// objects; empty when the layout has no such viewport.
-fn main_viewport_frozen(store: &cadcraft_doc::EntityStore) -> Vec<String> {
+pub(crate) fn main_viewport_frozen(store: &cadcraft_doc::EntityStore) -> Vec<String> {
     store
         .iter()
         .find_map(|e| match &e.kind {
@@ -157,6 +180,7 @@ pub(crate) fn build_space_within(
     let styler = style_table(d, space, opts, plotting).map(|t| plotstyle::Styler::new(d, t));
     let (points, prims, dashes) =
         (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+    let thinned = std::sync::atomic::AtomicUsize::new(0);
     let loops = std::sync::OnceLock::new();
     let fade = Fade::of(d);
     let mut b = Builder {
@@ -170,6 +194,7 @@ pub(crate) fn build_space_within(
         transparency: 0,
         own_transparency: 0,
         points: &points,
+        thinned: &thinned,
         max_points,
         prims: &prims,
         max_prims,
@@ -187,9 +212,17 @@ pub(crate) fn build_space_within(
         let paper_frozen = if paper { main_viewport_frozen(store) } else { Vec::new() };
         #[cfg(not(target_arch = "wasm32"))]
         if !paper && !plotting && b.styles.is_none() && store.len() >= 2 * PARALLEL_CHUNK {
-            build_parallel(&mut b, d, store);
+            build_parallel(&mut b, d, &store.iter().collect::<Vec<_>>());
+            b.list.dash_elements = dashes.load(std::sync::atomic::Ordering::Relaxed);
             return b.list;
         }
+        // The window of a model-space plot. Its margin is for a view that is the bare window and for
+        // rounding; the caller adds the reach of its strokes. A layout builds all its own objects,
+        // and each of its viewports has a window of its own.
+        let cull = opts.view.filter(|_| plotting && !paper).map(|view| {
+            let window = view.expand(view.width().max(view.height()) * PLOT_MARGIN);
+            Cull::with(d, window, &Mat3::IDENTITY, d.linetypes.iter().any(crate::decorated))
+        });
         let mut viewports = 0usize;
         for e in store.iter() {
             if paper && let EntityKind::Viewport(vp) = &e.kind {
@@ -199,21 +232,40 @@ pub(crate) fn build_space_within(
                     if plotting {
                         take_viewport_layers(&mut b.list);
                     }
+                } else if viewport_shown(d, e, vp) {
+                    // Past the limit neither its model space nor its border is drawn. A clipped
+                    // viewport has no border of its own: the clip boundary draws itself.
+                    let border = top_ctx(d, Mat3::IDENTITY, e.handle, &[], &[]);
+                    let lost = (vp.on && views_model(vp)) || (viewport_clip(d, e.handle, vp).is_none() && would_draw(&border, e, &b));
+                    b.list.truncated |= lost;
+                    b.list.left_out |= lost;
                 }
                 continue;
             }
+            let ctx = Ctx { cull: cull.as_ref(), ..top_ctx(d, Mat3::IDENTITY, e.handle, &paper_frozen, &[]) };
+            // As for the objects in a block: what may draw past its box is built and clipped later.
+            if cull.as_ref().is_some_and(|c| !c.reaches(e, &ctx.xf, ctx.depth)) && !draws_past_box(&b, &ctx, e) {
+                continue;
+            }
             b.opts = paper_point_opts.as_ref().unwrap_or(opts);
-            entity(&mut b, &top_ctx(d, Mat3::IDENTITY, e.handle, &paper_frozen, &[]), e);
+            entity(&mut b, &ctx, e);
             b.opts = opts;
         }
     }
     // A layout is drawn in paper units, so its pens become geometry now.
     if let Some(sheet) = b.list.sheet {
-        pen::apply_within(&mut b.list, sheet.unit_mm, b.max_points);
+        pen::apply_within(&mut b.list, sheet.unit_mm * opts.plot_scale, b.max_points);
     }
     twist_view(&mut b.list, opts);
+    b.list.thinned = thinned.load(std::sync::atomic::Ordering::Relaxed) > 0;
+    if *space == Space::Model {
+        b.list.dash_elements = dashes.load(std::sync::atomic::Ordering::Relaxed);
+    }
     b.list
 }
+
+/// Margin around a plot's view, as a fraction of its larger side, within which objects are built.
+const PLOT_MARGIN: f64 = 0.02;
 
 /// Rotate a model-space plot by the saved view twist, as AutoCAD plots the model
 /// tab in its current view: display point = centre + R(twist)(point - centre)
@@ -284,15 +336,16 @@ pub(crate) const PARALLEL_CHUNK: usize = 256;
 /// Build model space for the screen on all cores: the entities are split into chunks built
 /// side by side, then joined in drawing order, so the list is the same as a one-thread build.
 /// The canvas rebuilds the whole list at every 2x zoom step (in the background since zooming
-/// stopped blocking the UI) and after every edit; one core made both slow on real drawings. Plots, layouts and plot styles keep the one-thread
-/// path (they run once, and their pens and per-primitive layers are built along the way).
+/// stopped blocking the UI) and after an edit that reaches past the objects it changed (see
+/// [`crate::rebuild_changed`]); one core made both slow on real drawings. Plots, layouts and plot
+/// styles keep the one-thread path (they run once, and their pens and per-primitive layers are
+/// built along the way).
 #[cfg(not(target_arch = "wasm32"))]
-fn build_parallel(b: &mut Builder, d: &Drawing, store: &cadcraft_doc::EntityStore) {
+fn build_parallel(b: &mut Builder, d: &Drawing, ents: &[&std::sync::Arc<Entity>]) {
     use rayon::prelude::*;
-    let ents: Vec<&std::sync::Arc<Entity>> = store.iter().collect();
     let budget = std::sync::atomic::AtomicUsize::new(0);
-    let (opts, plotting, straight, points, max_points, prims, max_prims, dashes, max_dashes, loops, fade) =
-        (b.opts, b.plotting, b.straight, b.points, b.max_points, b.prims, b.max_prims, b.dashes, b.max_dashes, b.loops, b.fade);
+    let (opts, plotting, straight, points, thinned, max_points, prims, max_prims, dashes, max_dashes, loops, fade) =
+        (b.opts, b.plotting, b.straight, b.points, b.thinned, b.max_points, b.prims, b.max_prims, b.dashes, b.max_dashes, b.loops, b.fade);
     let parts: Vec<DisplayList> = ents
         .par_chunks(PARALLEL_CHUNK)
         .map(|chunk| {
@@ -307,6 +360,7 @@ fn build_parallel(b: &mut Builder, d: &Drawing, store: &cadcraft_doc::EntityStor
                 transparency: 0,
                 own_transparency: 0,
                 points,
+                thinned,
                 max_points,
                 prims,
                 max_prims,
@@ -327,6 +381,52 @@ fn build_parallel(b: &mut Builder, d: &Drawing, store: &cadcraft_doc::EntityStor
     b.list.verts.reserve(parts.iter().map(|p| p.verts.len()).sum::<usize>().min(b.max_points));
     b.list.tris.reserve(parts.iter().map(|p| p.tris.len()).sum::<usize>().min(b.max_points));
     b.join(parts);
+}
+
+/// Build `ents`, objects of model space, for the screen as [`build`] builds each of them, in the
+/// order given.
+pub(crate) fn build_model_objects(d: &Drawing, ents: &[&std::sync::Arc<Entity>], opts: &Options) -> DisplayList {
+    let opts = &with_point_view(d, &Space::Model, opts);
+    let (points, prims, dashes) =
+        (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+    let thinned = std::sync::atomic::AtomicUsize::new(0);
+    let loops = std::sync::OnceLock::new();
+    let fade = Fade::of(d);
+    let mut b = Builder {
+        list: DisplayList::default(),
+        opts,
+        plotting: false,
+        straight: false,
+        styles: None,
+        named: None,
+        shared_budget: None,
+        transparency: 0,
+        own_transparency: 0,
+        points: &points,
+        thinned: &thinned,
+        max_points: MAX_DISPLAY_POINTS,
+        prims: &prims,
+        max_prims: MAX_DISPLAY_PRIMS,
+        dashes: &dashes,
+        max_dashes: MAX_DASH_ELEMENTS,
+        loops: &loops,
+        fade: fade.as_ref(),
+        ole_keys: Default::default(),
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let parallel = ents.len() >= 2 * PARALLEL_CHUNK;
+    #[cfg(target_arch = "wasm32")]
+    let parallel = false;
+    if parallel {
+        #[cfg(not(target_arch = "wasm32"))]
+        build_parallel(&mut b, d, ents);
+    } else {
+        for e in ents {
+            entity(&mut b, &top_ctx(d, Mat3::IDENTITY, e.handle, &[], &[]), e);
+        }
+    }
+    b.list.dash_elements = dashes.load(std::sync::atomic::Ordering::Relaxed);
+    b.list
 }
 
 /// The plot style table a build draws with: the one in `opts`, else (on screen) the layout's
@@ -385,6 +485,7 @@ pub fn build_entities_near<'a, I: IntoIterator<Item = &'a Entity>>(
     win: Bounds2,
     kept: &mut crate::BlockBoxes,
 ) -> DisplayList {
+    kept.builds += 1;
     build_entities_with(d, ents, opts, frozen, false, Some((win, kept)))
 }
 
@@ -423,6 +524,7 @@ fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
     };
     let (points, prims, dashes) =
         (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+    let thinned = std::sync::atomic::AtomicUsize::new(0);
     let loops = std::sync::OnceLock::new();
     let fade = Fade::of(d);
     let mut b = Builder {
@@ -436,6 +538,7 @@ fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
         transparency: 0,
         own_transparency: 0,
         points: &points,
+        thinned: &thinned,
         max_points: MAX_DISPLAY_POINTS,
         prims: &prims,
         max_prims: MAX_DISPLAY_PRIMS,

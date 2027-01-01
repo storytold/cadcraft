@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 use crate::cmd::curves::KW;
 use crate::cmd::machines::{SelOutcome, SelectPhase};
 use crate::cmd::qselect::wildcard;
+use crate::cmd::text_contents::{attmode_of, drawn};
 use crate::cmd::{CommandSpec, bad, str_param, targets};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -20,7 +21,7 @@ pub(super) fn attedit_spec() -> CommandSpec {
     CommandSpec::new("attedit", "Single...", run)
         .menu(&["Modify", "Object", "Attribute", "Single..."])
         .alias(&["ate", "eattedit"])
-        .params("{handle | handles (every block reference gets the values), values?: {TAG: value} (tags in any case; every attribute with the tag), at?: {index: value} (one attribute, by its place in the reference, for repeated tags; with one `handle`, or `handles` that are one reference); constant attributes are left alone; among several `handles` the references on locked layers (`locked`) and, during REFEDIT, outside the working set (`outside`) are left out and multiline attributes, attributes whose value has line breaks and values with line breaks are left alone; no handle: the first selected object} → {changed, locked?, outside?, unknownTags?, constantTags?, multilineTags?}")
+        .params("{handle | handles (every block reference gets the values), values?: {TAG: value} (tags in any case; every attribute with the tag), at?: {index: value} (one attribute, by its place in the reference, for repeated tags; with one `handle`, or `handles` that are one reference); constant attributes are left alone; among several `handles` the references on locked layers (`locked`) and, during REFEDIT, outside the working set (`outside`) are left out and multiline attributes, attributes whose value has line breaks and values with line breaks are left alone; no handle: the first selected object} → {changed, locked?, outside?, unknownTags?, constantTags?, multilineTags?, warnings?: a line break given to a single-line attribute, which saving makes a space}")
         .interactive(|_| Ok(Box::new(AtteditM::default())))
 }
 
@@ -28,7 +29,7 @@ pub(super) fn dash_attedit_spec() -> CommandSpec {
     CommandSpec::new("-attedit", "Global", run_global)
         .menu(&["Modify", "Object", "Attribute", "Global"])
         .alias(&["-ate", "atte"])
-        .params("{find, replace?, block?, tag?, value? (wildcard specifications, default *), handles? (default: every block reference in the current space); references on locked layers (`locked`) and, during REFEDIT, outside the working set (`outside`) are left out} → {changed, locked, outside}")
+        .params("{find, replace? (without it, lists the matches and changes nothing, as FIND; replace:\"\" deletes the match), block?, tag?, value? (wildcard specifications, default *), handles? (default: every block reference in the current space); references on locked layers (`locked`) and, during REFEDIT, outside the working set (`outside`) are left out} → {changed, locked, outside} with replace; {matches: [{handle, block, tag, value}], total, locked, outside} without")
         .interactive(|_| Ok(Box::new(DashAtteditM::default())))
 }
 
@@ -50,7 +51,7 @@ fn text_of(v: &Value) -> Option<String> {
 
 /// `r` with `unknownTags`: the keys of `values` that block reference `h` has no attribute for
 /// (left out when there are none).
-pub(super) fn with_unknown_tags(s: &Session, h: Handle, values: &Map<String, Value>, mut r: Value) -> Value {
+fn with_unknown_tags(s: &Session, h: Handle, values: &Map<String, Value>, mut r: Value) -> Value {
     let tags: Vec<&str> = match s.doc().ok().and_then(|d| d.entity(h)).map(|e| &e.kind) {
         Some(EntityKind::Insert(i)) => i.attribs.iter().map(|a| a.tag.as_str()).collect(),
         _ => Vec::new(),
@@ -81,9 +82,39 @@ fn with_unknown_tags_of_all(s: &Session, hs: &[Handle], values: &Map<String, Val
     r
 }
 
+/// Say in `r` and on the command line that the single-line attributes `tags` were given a line break
+/// (nothing when there are none): a drawing file has none in them, so saving makes it a space.
+fn warn_line_breaks(s: &mut Session, h: Handle, r: &mut Value, mut tags: Vec<String>) {
+    // ROOMTAG already replaced this value. After ATTEDIT the same calculation runs at the end of the command.
+    if !tags.is_empty()
+        && let Some(field) = s.try_doc().and_then(|d| super::roomtag::refreshed_field(d, h))
+    {
+        tags.retain(|tag| !tag.eq_ignore_ascii_case(&field));
+    }
+    if !tags.is_empty() {
+        let note = format!("A single-line attribute can't keep a line break: saving the drawing makes it a space. Attributes: {}", tags.join(", "));
+        crate::cmd::file::report_notes(s, r, vec![note]);
+    }
+}
+
+/// `r` as INSERT answers for the new block reference `h`, given `values`: with [`with_unknown_tags`],
+/// and [`warn_line_breaks`] for the values given.
+pub(super) fn inserted(s: &mut Session, h: Handle, values: &Map<String, Value>, r: Value) -> Value {
+    let mut r = with_unknown_tags(s, h, values, r);
+    let tags: Vec<String> = match s.doc().ok().and_then(|d| d.entity(h)).map(|e| &e.kind) {
+        Some(EntityKind::Insert(i)) => {
+            let broken = |a: &&Attrib| a.multiline.is_none() && value_for(values, &a.tag).is_some_and(|v| v.contains(['\n', '\r']));
+            i.attribs.iter().filter(broken).map(|a| a.tag.clone()).collect()
+        }
+        _ => Vec::new(),
+    };
+    warn_line_breaks(s, h, &mut r, tags);
+    r
+}
+
 /// An attribute a batch edit leaves alone: a multiline attribute (its text is drawn from the multiline
 /// content, which a value edit does not reach) or a value with line breaks.
-fn keeps_lines(a: &Attrib) -> bool {
+pub(super) fn keeps_lines(a: &Attrib) -> bool {
     a.multiline.is_some() || a.text.value.contains(['\n', '\r'])
 }
 
@@ -170,11 +201,15 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("attedit", "every reference is on a locked layer or not in the working set"));
     }
     let mut n = 0;
+    let mut broken: Vec<String> = Vec::new();
     for h in &free {
         s.doc_mut()?.modify_entity(*h, |e| {
             if let EntityKind::Insert(i) = &mut e.kind {
                 for (j, a) in i.attribs.iter_mut().enumerate().filter(|(j, a)| !a.constant && !kept(*j, a)) {
                     if let Some(v) = given(j, &a.tag) {
+                        if a.multiline.is_none() && v.contains(['\n', '\r']) {
+                            broken.push(a.tag.clone());
+                        }
                         set_value(&mut a.text, v);
                         n += 1;
                     }
@@ -203,6 +238,9 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         && let Some(o) = r.as_object_mut()
     {
         o.insert("multilineTags".into(), json!(multiline));
+    }
+    if let [h] = free.as_slice() {
+        warn_line_breaks(s, *h, &mut r, broken);
     }
     Ok(r)
 }
@@ -260,7 +298,7 @@ pub fn attributes(d: &cadcraft_doc::Drawing, h: Handle) -> Vec<AttributeRow> {
 
 /// A block name, tag or value specification: comma-separated wildcard patterns, any case. For
 /// values, `\` matches an empty value.
-fn spec_matches(spec: &str, text: &str) -> bool {
+pub(crate) fn spec_matches(spec: &str, text: &str) -> bool {
     spec.split(',').any(|p| if p.trim() == "\\" { text.is_empty() } else { wildcard(p.trim(), text) })
 }
 
@@ -318,11 +356,10 @@ impl LeftOut {
 
 /// The attributes of block references `hs` that match `specs`, as (block reference, attribute
 /// index), and how many references with a matching attribute were left out. A reference given more
-/// than once is taken once. Invisible attributes count only with `invisible` (or while ATTMODE
-/// shows them).
-fn matching(s: &Session, hs: &[Handle], specs: &Specs, invisible: bool) -> Result<(Vec<(Handle, usize)>, LeftOut)> {
+/// than once is taken once. Attributes that are not drawn count only with `undrawn`.
+fn matching(s: &Session, hs: &[Handle], specs: &Specs, undrawn: bool) -> Result<(Vec<(Handle, usize)>, LeftOut)> {
     let d = s.doc()?;
-    let invisible = invisible || d.header.i64("ATTMODE", 1) == 2;
+    let attmode = attmode_of(d);
     let mut out = Vec::new();
     let mut left = LeftOut::default();
     let mut seen = std::collections::HashSet::new();
@@ -332,7 +369,7 @@ fn matching(s: &Session, hs: &[Handle], specs: &Specs, invisible: bool) -> Resul
             continue;
         }
         let found = ins.attribs.iter().enumerate().filter(|(_, a)| {
-            !a.constant && (invisible || !a.invisible) && spec_matches(&specs.tag, &a.tag) && spec_matches(&specs.value, &a.text.value)
+            !a.constant && (undrawn || drawn(a, attmode)) && spec_matches(&specs.tag, &a.tag) && spec_matches(&specs.value, &a.text.value)
         });
         match barred(d, *h) {
             Some(Barred::Outside) => left.outside += usize::from(found.count() > 0),
@@ -345,7 +382,7 @@ fn matching(s: &Session, hs: &[Handle], specs: &Specs, invisible: bool) -> Resul
 
 /// Refuse to change block reference `h` when it can no longer be changed: it was erased, or, since
 /// it was chosen, its layer was locked or a reference edit in place left it out of the working set.
-fn editable(s: &Session, h: Handle) -> Result<()> {
+pub(super) fn editable(s: &Session, h: Handle) -> Result<()> {
     let d = s.doc()?;
     let why = match (d.entity(h), barred(d, h)) {
         (None, _) => "the reference was erased",
@@ -536,13 +573,30 @@ fn replace_all(s: &mut Session, items: &[(Handle, usize)], find: &str, with: &st
 
 fn run_global(s: &mut Session, p: &Value) -> Result<Value> {
     let find = str_param(p, "find").filter(|f| !f.is_empty()).ok_or_else(|| bad("-attedit", "`find` (a non-empty string) is required"))?;
-    let with = str_param(p, "replace").unwrap_or("");
+    let with = str_param(p, "replace");
     let spec = |k| str_param(p, k).unwrap_or("*").to_string();
     let specs = Specs { block: spec("block"), tag: spec("tag"), value: spec("value") };
     let hs = if p.get("handles").is_some() || p.get("handle").is_some() { targets(s, p)? } else { all_in_space(s)? };
     let (items, left) = matching(s, &hs, &specs, true)?;
-    let (find, with) = (find.to_string(), with.to_string());
-    Ok(json!({ "changed": replace_all(s, &items, &find, &with)?, "locked": left.locked, "outside": left.outside }))
+    let find = find.to_string();
+    match with {
+        Some(with) => Ok(json!({ "changed": replace_all(s, &items, &find, with)?, "locked": left.locked, "outside": left.outside })),
+        // Without `replace`, list the matches and change nothing, as FIND does (#4577): the
+        // empty string used to delete every match silently. Deleting takes replace:"" now.
+        None => {
+            let d = s.doc()?;
+            let matches: Vec<Value> = items
+                .iter()
+                .filter_map(|(h, k)| {
+                    let EntityKind::Insert(ins) = &d.entity(*h)?.kind else { return None };
+                    let a = ins.attribs.get(*k)?;
+                    a.text.value.contains(&find).then(|| json!({ "handle": h.hex(), "block": ins.block, "tag": a.tag, "value": a.text.value }))
+                })
+                .collect();
+            let total = matches.len();
+            Ok(json!({ "matches": matches, "total": total, "locked": left.locked, "outside": left.outside }))
+        }
+    }
 }
 
 // ---------------- ATTEDIT / EATTEDIT ----------------
@@ -748,7 +802,7 @@ impl Interactive for DashAtteditM {
                 }
             }
             Stage::Style => {
-                let p = Prompt::new("Enter new text style", Accept::TEXT);
+                let p = Prompt::new("Enter new text style", Accept::TEXT).quoted_name();
                 match cur_text {
                     Some(t) => p.default(t.style),
                     None => p,
@@ -757,7 +811,7 @@ impl Interactive for DashAtteditM {
             Stage::ValueKind => Prompt::new("Enter type of value modification", KW).kw(&["Change", "Replace"]).default("R"),
             Stage::NewValue => Prompt::new("Enter new attribute value", Accept::TEXT),
             Stage::Layer => {
-                let p = Prompt::new("Enter new layer name", Accept::TEXT);
+                let p = Prompt::new("Enter new layer name", Accept::TEXT).quoted_name();
                 match cur {
                     Some((layer, _)) => p.default(layer),
                     None => p,

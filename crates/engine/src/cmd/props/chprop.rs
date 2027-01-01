@@ -73,7 +73,7 @@ impl ChpropM {
     /// The selection's common elevation, or "varies" (as a line between two heights does alone).
     fn common_elevation(&self, s: &Session) -> String {
         let Ok(d) = s.doc() else { return String::new() };
-        let zs: Vec<Option<f64>> = self.handles.iter().filter_map(|h| d.entity(*h)).filter_map(|e| super::change::elevation_of(&e.kind)).collect();
+        let zs: Vec<Option<f64>> = self.handles.iter().filter_map(|h| d.entity(*h)).filter_map(|e| super::change::elevation_of(e)).collect();
         match zs.first() {
             None => format!("{:.4}", 0.0),
             Some(Some(z)) if zs.iter().all(|o| *o == Some(*z)) => format!("{z:.4}"),
@@ -107,6 +107,9 @@ impl ChpropM {
     fn answer(&mut self, s: &mut Session, ask: Ask, t: &str) -> Result<bool> {
         let t = t.trim();
         let word = t.strip_prefix('_').unwrap_or(t);
+        // A quoted layer name is looked up as typed first, then without the `_` keyword prefix; a
+        // quoted linetype name is taken as typed.
+        let quoted = s.quoted_name_prefix_len.is_some();
         match ask {
             Ask::Color => match color(word) {
                 Some(c) => self.apply(s, json!({ "color": color_json(c) }))?,
@@ -122,16 +125,24 @@ impl ChpropM {
                     return Ok(false);
                 }
             },
-            Ask::Layer => match s.doc()?.layer(word).map(|l| l.name.clone()) {
-                Some(name) => self.apply(s, json!({ "layer": name }))?,
-                None => {
-                    s.echo(format!("Cannot find layer \"{word}\"."));
-                    return Ok(false);
+            Ask::Layer => {
+                let d = s.doc()?;
+                let found = quoted.then(|| d.layer(t)).flatten().or_else(|| d.layer(word)).map(|l| l.name.clone());
+                match found {
+                    Some(name) => self.apply(s, json!({ "layer": name }))?,
+                    None => {
+                        s.echo(format!("Cannot find layer \"{word}\"."));
+                        return Ok(false);
+                    }
                 }
-            },
+            }
             Ask::Linetype => {
+                // A quoted name is taken as typed: the `_` keyword prefix is not dropped.
+                let word = if quoted { t } else { word };
                 let by = ["ByLayer", "ByBlock"].into_iter().find(|b| b.eq_ignore_ascii_case(word));
+                let exact = if quoted { s.doc()?.linetype(t).map(|l| l.name.clone()) } else { None };
                 let name = match by {
+                    _ if exact.is_some() => exact,
                     Some(b) => Some(b.to_string()),
                     None => {
                         // Not loaded yet: load it from the standard linetypes, as AutoCAD does.
@@ -301,8 +312,10 @@ impl Interactive for ChpropM {
                 Prompt::new("New color", Accept::TEXT).kw(&["Truecolor"]).default(self.current(s, |e| e.common.color.name().to_ascii_uppercase()))
             }
             Ask::TrueColor => Prompt::new("Red,Green,Blue", Accept::TEXT),
-            Ask::Layer => Prompt::new("Enter new layer name", Accept::TEXT).default(self.current(s, |e| e.common.layer.clone())),
-            Ask::Linetype => Prompt::new("Enter new linetype name", Accept::TEXT).default(self.current(s, |e| e.common.linetype.clone())),
+            Ask::Layer => Prompt::new("Enter new layer name", Accept::TEXT).quoted_name().default(self.current(s, |e| e.common.layer.clone())),
+            Ask::Linetype => {
+                Prompt::new("Enter new linetype name", Accept::TEXT).quoted_name().default(self.current(s, |e| e.common.linetype.clone()))
+            }
             Ask::LtScale => {
                 Prompt::new("Specify new linetype scale", Accept::NUMBER).default(self.current(s, |e| format!("{:.4}", e.common.ltscale)))
             }

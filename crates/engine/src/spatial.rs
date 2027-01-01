@@ -15,12 +15,14 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex};
 
-use cadcraft_doc::{Block, BlockBoundsCache, DimStyle, Drawing, Entity, EntityKind, EntityStore, Space, entity_bounds_cached};
+use cadcraft_doc::{Block, BlockBoundsCache, DimStyle, Drawing, Entity, EntityKind, EntityStore, Space, TextStyle, entity_bounds_cached};
 use cadcraft_geom::Bounds2;
+use cadcraft_render::DimensionRoom;
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, Envelope, RTree, RTreeObject};
 
-/// Spaces with fewer entities than this are scanned directly (building an index costs more).
+/// Spaces with fewer entities than this, and fewer inside their block references, are scanned
+/// directly (building an index costs more).
 pub const MIN_INDEXED: usize = 256;
 /// Indexes kept alive (open drawings × spaces, plus a few undo states).
 const CACHE_SIZE: usize = 4;
@@ -57,7 +59,9 @@ fn touches(b: &Bounds2, env: &AABB<[f64; 2]>) -> bool {
 }
 
 impl ChunkIx {
-    fn build(d: &Drawing, key: usize, items: &[Arc<Entity>]) -> ChunkIx {
+    /// The chunk `key` of `items`; `room` keeps what the dimensions in blocks take past their
+    /// boxes, measured for the chunks built before it from the same drawing.
+    fn build(d: &Drawing, key: usize, items: &[Arc<Entity>], room: &mut DimensionRoom) -> ChunkIx {
         let mut infinite = Vec::new();
         // One block-bounds cache for the chunk: references to the same block measure it once.
         let mut cache = BlockBoundsCache::default();
@@ -69,7 +73,7 @@ impl ChunkIx {
                     infinite.push(u32::try_from(i).unwrap_or(u32::MAX));
                 }
                 let b = entity_bounds_cached(d, e, 0, &mut cache);
-                crate::select::pick_bounds(d, e, b)
+                crate::select::pick_bounds_with(d, e, b, |ins, paper| cadcraft_render::dimension_room(d, ins, paper, room))
             })
             .collect::<Vec<_>>();
         let envelope = bounds.iter().filter_map(rect).reduce(|a, b| a.merged(&b));
@@ -96,9 +100,14 @@ struct Context {
     anno: (u64, bool),
     /// Layers turned off or frozen: block contents on them take no room in their inserts.
     hidden_layers: Vec<String>,
-    /// TEXTSIZE and the text styles' fixed heights: a text stored without a height measures at
-    /// them ([`Drawing::text_height`]).
-    text_heights: Vec<u64>,
+    /// TEXTSIZE: with the text styles' fixed heights, what a text stored without a height measures
+    /// at ([`Drawing::text_height`]).
+    textsize: u64,
+    text_styles: Vec<TextStyle>,
+    /// The fonts found ([`cadcraft_fonts::ttf::revision`]): a dimension drawn from its definition
+    /// whose text can stand past its box (also inside a block reference), and a tolerance frame,
+    /// measure as drawn ([`crate::select::pick_bounds`]).
+    fonts: [u64; 3],
     /// The OLE objects whose pictures were loaded ([`cadcraft_doc::Rasters::ole_keys`]): an OLE
     /// frame is measured by its frame once its picture is loaded, by its proxy graphics before.
     /// A drawing's pictures load just after it opens, while its index may be building ([`warm`]).
@@ -114,7 +123,9 @@ impl Context {
             attmode: d.header.i64("ATTMODE", 1),
             anno: anno_key(d),
             hidden_layers: hidden_layers(d).map(str::to_owned).collect(),
-            text_heights: text_heights(d).collect(),
+            textsize: textsize(d),
+            text_styles: d.text_styles.to_vec(),
+            fonts: cadcraft_fonts::ttf::revision(),
             ole: d.rasters.ole_keys().collect(),
         }
     }
@@ -128,7 +139,9 @@ impl Context {
             && self.dim_styles == *d.dim_styles
             && self.anno == anno_key(d)
             && self.hidden_layers.iter().map(String::as_str).eq(hidden_layers(d))
-            && self.text_heights.iter().copied().eq(text_heights(d))
+            && self.textsize == textsize(d)
+            && self.text_styles == *d.text_styles
+            && self.fonts == cadcraft_fonts::ttf::revision()
             && self.ole.iter().copied().eq(d.rasters.ole_keys())
     }
 }
@@ -148,10 +161,8 @@ pub struct SpatialIndex {
     len: usize,
 }
 
-/// What the bounds of text stored without a height depend on: TEXTSIZE and each text style's
-/// fixed height.
-fn text_heights(d: &Drawing) -> impl Iterator<Item = u64> + '_ {
-    std::iter::once(d.header.f64("TEXTSIZE", 2.5).to_bits()).chain(d.text_styles.iter().map(|s| s.height.to_bits()))
+fn textsize(d: &Drawing) -> u64 {
+    d.header.f64("TEXTSIZE", 2.5).to_bits()
 }
 
 /// What annotative objects' bounds depend on besides the objects themselves.
@@ -192,8 +203,10 @@ impl SpatialIndex {
     }
 
     /// Build, reusing `prev` for chunks the two stores share (only when the bounds context —
-    /// blocks, dimension styles, DIMSCALE, ATTMODE, hidden layers, text heights — is the same).
+    /// blocks, dimension styles, DIMSCALE, ATTMODE, hidden layers, text styles, fonts — is the same).
     fn build_from(d: &Drawing, store: &EntityStore, prev: Option<&SpatialIndex>) -> SpatialIndex {
+        // Taken before measuring: a font found meanwhile makes the index stale.
+        let context = Context::of(d);
         let prev = prev.filter(|p| p.context.is_of(d));
         let old: std::collections::HashMap<usize, Arc<ChunkIx>> =
             prev.map(|p| p.chunks.iter().map(|(_, c)| (c.key, c.clone())).collect()).unwrap_or_default();
@@ -201,6 +214,7 @@ impl SpatialIndex {
         let mut fresh = Vec::new();
         let mut kept = std::collections::HashSet::new();
         let mut offset = 0u32;
+        let mut room = DimensionRoom::default();
         for (key, items) in store.chunk_slices() {
             let c = match old.get(&key) {
                 Some(c) if c.ents.len() == items.len() => {
@@ -208,7 +222,7 @@ impl SpatialIndex {
                     c.clone()
                 }
                 _ => {
-                    let c = Arc::new(ChunkIx::build(d, key, items));
+                    let c = Arc::new(ChunkIx::build(d, key, items, &mut room));
                     fresh.push(c.clone());
                     c
                 }
@@ -225,7 +239,7 @@ impl SpatialIndex {
         let tree = patched.unwrap_or_else(|| RTree::bulk_load(chunks.iter().flat_map(|(_, c)| c.items()).collect()));
         let offsets = chunks.iter().map(|(off, c)| (c.serial, *off)).collect();
         let infinite = chunks.iter().flat_map(|(off, c)| c.infinite.iter().map(move |i| off + i)).collect();
-        SpatialIndex { store: store.clone(), context: Context::of(d), chunks, offsets, tree, infinite, len: offset as usize }
+        SpatialIndex { store: store.clone(), context, chunks, offsets, tree, infinite, len: offset as usize }
     }
 
     fn matches(&self, d: &Drawing, store: &EntityStore) -> bool {
@@ -373,13 +387,35 @@ impl<'a> Iterator for TopDown<'a> {
     }
 }
 
+/// Whether `store` holds [`MIN_INDEXED`] entities or more, itself or inside its block references.
+/// A scan measures a reference by the objects of its block, nested ones too, so a sheet of a few
+/// objects with a large XREF attached is no small space. The count stops at the limit: it stays
+/// cheap, and ends for blocks that refer to each other in a circle.
+fn worth_indexing(d: &Drawing, store: &EntityStore) -> bool {
+    /// `n` and the entities inside the block references of `store`, up to [`MIN_INDEXED`].
+    fn inside(d: &Drawing, store: &EntityStore, mut n: usize) -> usize {
+        for e in store.iter() {
+            if n >= MIN_INDEXED {
+                break;
+            }
+            if let EntityKind::Insert(i) = &e.kind
+                && let Some(b) = d.block(&i.block)
+            {
+                n = inside(d, &b.entities, n.saturating_add(b.entities.len().max(1)));
+            }
+        }
+        n
+    }
+    store.len() >= MIN_INDEXED || inside(d, store, 0) >= MIN_INDEXED
+}
+
 static CACHE: Mutex<Vec<Arc<SpatialIndex>>> = Mutex::new(Vec::new());
 
 /// The cached index for a space, building it when the space changed. `None` when the space
 /// doesn't exist or is small enough to scan directly.
 pub fn index(d: &Drawing, space: &Space) -> Option<Arc<SpatialIndex>> {
     let store = d.space(space)?;
-    if store.len() < MIN_INDEXED {
+    if !worth_indexing(d, store) {
         return None;
     }
     Some(index_store(d, store))
@@ -406,7 +442,7 @@ pub fn index_store(d: &Drawing, store: &EntityStore) -> Arc<SpatialIndex> {
 /// to index.
 pub fn cached_index(d: &Drawing, space: &Space) -> Option<Arc<SpatialIndex>> {
     let store = d.space(space)?;
-    (store.len() >= MIN_INDEXED).then(|| cached(d, store)).flatten()
+    worth_indexing(d, store).then(|| cached(d, store)).flatten()
 }
 
 /// The cached index of `store` in `d`, made the most recent.
@@ -418,11 +454,12 @@ fn cached(d: &Drawing, store: &EntityStore) -> Option<Arc<SpatialIndex>> {
     Some(ix)
 }
 
-/// An index of `store` built afresh. The most recent index is the likeliest ancestor of this
-/// store (one edit ago): its unchanged chunks are reused. Built outside the lock so other
+/// An index of `store` built afresh. The most recent index that measures as `d` does is the
+/// likeliest ancestor of this store (one edit ago): its unchanged chunks are reused. The very last
+/// one may measure at another annotation scale ([`crate::DocState::pick_doc`]). Built outside the lock so other
 /// threads aren't blocked.
 fn build(d: &Drawing, store: &EntityStore) -> SpatialIndex {
-    let prev = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).last().cloned();
+    let prev = CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().rev().find(|ix| ix.context.is_of(d)).cloned();
     SpatialIndex::build_from(d, store, prev.as_deref())
 }
 
@@ -492,7 +529,7 @@ pub fn warm(d: &Arc<Drawing>) -> Option<std::thread::JoinHandle<std::sync::Weak<
         }
     }
     let store = &d.model;
-    if store.len() < MIN_INDEXED {
+    if !worth_indexing(d, store) {
         return None;
     }
     let ended = Arc::new(Ended::default());
@@ -1054,6 +1091,49 @@ mod tests {
         let d = drawing(1, MIN_INDEXED - 1);
         assert!(index(&d, &Space::Model).is_none());
         assert!(index(&d, &Space::Paper("nope".into())).is_none());
+    }
+
+    /// A sheet with one XREF attached: the space holds a single reference, but each scan measures
+    /// everything inside it, nested blocks too.
+    #[test]
+    fn a_few_references_to_large_blocks_are_indexed() {
+        let refer = |name: &str| {
+            EntityKind::Insert(Insert {
+                block: name.into(),
+                insert: Vec3::default(),
+                scale: Vec3::new(1.0, 1.0, 1.0),
+                rotation: 0.0,
+                attribs: Vec::new(),
+                cols: 1,
+                rows: 1,
+                col_spacing: 0.0,
+                row_spacing: 0.0,
+                clip: None,
+            })
+        };
+        let sheet = |lines: usize| {
+            let mut d = Drawing::new_metric();
+            let mut plan = Block::new("PLAN");
+            for i in 0..lines {
+                let x = i as f64;
+                let line = cadcraft_doc::Line { a: v3(x, 0.0), b: v3(x, 1.0) };
+                plan.entities.push(Entity::new(cadcraft_doc::Handle(1_000_000 + i as u64), EntityKind::Line(line)));
+            }
+            let mut xref = Block::new("XREF");
+            xref.entities.push(Entity::new(cadcraft_doc::Handle(2_000_000), refer("PLAN")));
+            d.blocks.insert("PLAN".into(), Arc::new(plan));
+            d.blocks.insert("XREF".into(), Arc::new(xref));
+            d.add(&Space::Model, Common::default(), refer("XREF")).unwrap();
+            d
+        };
+        assert!(index(&sheet(MIN_INDEXED), &Space::Model).is_some());
+        assert!(index(&sheet(3), &Space::Model).is_none(), "small blocks are scanned");
+        // Blocks that refer to each other end the count too.
+        let mut circle = sheet(3);
+        let mut plan = Block::new("PLAN");
+        plan.entities.push(Entity::new(cadcraft_doc::Handle(3_000_000), refer("XREF")));
+        circle.blocks.insert("PLAN".into(), Arc::new(plan));
+        assert!(index(&circle, &Space::Model).is_some());
     }
 
     #[test]

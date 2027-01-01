@@ -11,6 +11,7 @@
 
 use std::sync::Arc;
 
+use cadcraft_doc::foreign::Foreign;
 use cadcraft_doc::{Drawing, EntityKind, Space, VportConfig, VportTile};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
@@ -349,13 +350,14 @@ fn run_vports(s: &mut Session, p: &Value) -> Result<Value> {
             if pats.is_empty() {
                 return Err(bad("-vports", "`names` is required"));
             }
+            let editing_block = s.state()?.edited_key().is_some();
             let d = s.doc_mut()?;
             let gone: Vec<String> =
                 d.vports.iter().filter(|c| !c.is_active() && pats.iter().any(|q| wildcard(q, &c.name))).map(|c| c.name.clone()).collect();
             if gone.is_empty() {
                 return Err(EngineError::Other("No matching viewport configurations found.".into()));
             }
-            d.vports.retain(|c| !gone.contains(&c.name));
+            delete_configs(d, &gone, editing_block);
             return Ok(json!({ "deleted": gone, "message": format!("{} viewport configuration(s) deleted.", gone.len()) }));
         }
         "list" | "?" => {
@@ -385,6 +387,20 @@ fn run_vports(s: &mut Session, p: &Value) -> Result<Value> {
         _ => return Err(bad("-vports", "option must be single, 2, 3, 4, join, save, restore, delete or list")),
     }
     summary(s)
+}
+
+/// Deleting a saved configuration retires the extra data tied to its name. A later
+/// configuration with that name must not inherit the deleted one's data. In the Block
+/// Editor, BCLOSE restores the drawing's configurations, so their data must stay.
+fn delete_configs(d: &mut Drawing, gone: &[String], editing_block: bool) {
+    d.vports.retain(|c| c.is_active() || !gone.contains(&c.name));
+    if !editing_block {
+        // Kept data is shared by configurations with the same name ignoring case.
+        let left = &d.vports;
+        Foreign::forget_shared(&mut d.foreign, &["VPORT"], |name| {
+            gone.iter().any(|old| name.eq_ignore_ascii_case(old.trim())) && !left.iter().any(|c| name.eq_ignore_ascii_case(c.name.trim()))
+        });
+    }
 }
 
 fn run_activate(s: &mut Session, p: &Value) -> Result<Value> {
@@ -417,7 +433,8 @@ fn run_named(s: &mut Session, p: &Value) -> Result<Value> {
         .map(|c| c.name.clone())
         .ok_or_else(|| EngineError::Other(format!("Could not find viewport configuration \"{}\".", name.chars().take(64).collect::<String>())))?;
     if delete {
-        s.doc_mut()?.vports.retain(|c| c.is_active() || c.name != saved);
+        let editing_block = s.state()?.edited_key().is_some();
+        delete_configs(s.doc_mut()?, std::slice::from_ref(&saved), editing_block);
         return Ok(json!({ "deleted": saved, "message": format!("Viewport configuration \"{saved}\" deleted.") }));
     }
     if s.layout_space() != Space::Model || p.get("layout").is_some() {
@@ -564,8 +581,8 @@ impl Interactive for VportsM {
             Stage::Arrange(_) => Prompt::new("Enter a configuration option", Accept::TEXT)
                 .kw(&["Horizontal", "Vertical", "Above", "Below", "Left", "Right"])
                 .default("Right"),
-            Stage::Save => Prompt::new("Enter name for new viewport configuration", Accept::TEXT).kw(&["?"]),
-            Stage::Restore => Prompt::new("Enter name of viewport configuration to restore", Accept::TEXT).kw(&["?"]),
+            Stage::Save => Prompt::new("Enter name for new viewport configuration", Accept::TEXT).quoted_name().kw(&["?"]),
+            Stage::Restore => Prompt::new("Enter name of viewport configuration to restore", Accept::TEXT).quoted_name().kw(&["?"]),
             Stage::Delete => Prompt::new("Enter name(s) of viewport configurations to delete", Accept::TEXT).default("none"),
             Stage::List => Prompt::new("Enter name(s) of viewport configurations to list", Accept::TEXT).default("*"),
             Stage::Dominant => Prompt::new(DOMINANT_PROMPT, Accept::POINT_OR_NUMBER).default("current viewport"),

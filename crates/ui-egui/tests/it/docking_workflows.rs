@@ -2,7 +2,7 @@
 
 use cadcraft_engine::Session;
 use cadcraft_ui_egui::{CadApp, Services, UiState, docking::Panel, menus};
-use craft_behavior::dock::{Action, Column, DockEdge, Layout, Node};
+use craft::behavior::dock::{Action, Column, DockEdge, Layout, Node};
 use egui::{Event, Modifiers, PointerButton, Rect, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -120,6 +120,41 @@ fn default_layout_is_tool_sets_left_and_the_palettes_right_in_dock_columns() {
     assert!(layers.left() >= drawing.right() - 1.0 && properties.left() >= drawing.right() - 1.0, "{layers:?} {properties:?} {drawing:?}");
     // Layers keeps most of its own height above Properties.
     assert!(properties.top() - layers.bottom() > 200.0, "{layers:?} {properties:?}");
+}
+
+#[test]
+fn text_style_manager_opens_as_a_native_panel() {
+    let mut h = harness(None, 1280.0, 1.0);
+    h.state_mut().run("ui.panel.textstyles", serde_json::Value::Null).unwrap();
+    h.run_steps(4);
+    assert!(h.state().ui.docking.layout().contains(&Panel::TextStyles));
+    assert!(h.state().ui.dialog.is_none());
+    tab(&h, "Text Style Manager");
+    h.state_mut().run("ui.dock", json!({"operation":"close","panel":"textStyles"})).unwrap();
+    h.run_steps(4);
+    assert!(!h.state().ui.docking.layout().contains(&Panel::TextStyles));
+    h.state_mut().run("ui.panel.textstyles", serde_json::Value::Null).unwrap();
+    h.run_steps(4);
+    tab(&h, "Text Style Manager");
+}
+
+#[test]
+fn linetype_manager_command_and_menu_reopen_the_same_panel() {
+    let mut h = harness(None, 1280.0, 1.0);
+    h.state_mut().start("lt");
+    h.run_steps(4);
+    assert!(h.state().ui.docking.layout().contains(&Panel::Linetypes));
+    assert!(h.state().ui.dialog.is_none());
+    tab(&h, "Linetype Manager");
+    h.state_mut().run("ui.dock", json!({"operation":"float","panel":"linetypes","rect":[400,160,350,480]})).unwrap();
+    h.run_steps(4);
+    h.state_mut().run("ui.dock", json!({"operation":"close","panel":"linetypes"})).unwrap();
+    h.run_steps(4);
+    assert!(!h.state().ui.docking.layout().contains(&Panel::Linetypes));
+    menus::activate(h.state_mut(), "ui.panel.linetypes");
+    h.run_steps(4);
+    assert!(h.state().ui.docking.layout().floating.iter().any(|group| group.contains(&Panel::Linetypes)));
+    assert!(h.state().ui.dialog.is_none());
 }
 
 #[test]
@@ -249,7 +284,7 @@ fn automation_reaches_column_and_group_resizes_tab_reorder_and_minimize_through_
 #[test]
 fn grouped_restore_preserves_order_and_rectangle_in_both_close_orders_after_reload() {
     use cadcraft_ui_egui::docking::{default_workspace, permissions, reveal_panel};
-    use craft_behavior::dock::DockPlacement;
+    use craft::behavior::dock::DockPlacement;
     for order in [[Panel::Layers, Panel::Properties], [Panel::Properties, Panel::Layers]] {
         let mut workspace = default_workspace();
         let rect = Rect::from_min_size(egui::pos2(50.0, 60.0), vec2(320.0, 400.0));
@@ -362,7 +397,7 @@ fn explicit_properties_open_restores_closed_panel_and_activates_inactive_tab() {
     harness.run_steps(3);
     let location = harness.state().ui.docking.layout().location(&Panel::Properties).unwrap();
     assert_eq!(location.anchor, Some(Panel::Layers));
-    assert_eq!(harness.state().ui.docking.layout().panel_state(&Panel::Properties), craft_behavior::dock::PanelState::Front);
+    assert_eq!(harness.state().ui.docking.layout().panel_state(&Panel::Properties), craft::behavior::dock::PanelState::Front);
 }
 
 #[test]
@@ -415,7 +450,7 @@ fn properties_typed_in_rendered_command_line_reopens_and_selects_actual_workspac
     h.run_steps(3);
     type_command(&mut h, "PROPERTIES");
     assert!(h.state().ui.docking.layout().floating.iter().any(|group| group.contains(&Panel::Properties)));
-    assert_eq!(h.state().ui.docking.layout().panel_state(&Panel::Properties), craft_behavior::dock::PanelState::Front);
+    assert_eq!(h.state().ui.docking.layout().panel_state(&Panel::Properties), craft::behavior::dock::PanelState::Front);
     assert_eq!(h.state().session.doc().unwrap(), &drawing);
 }
 

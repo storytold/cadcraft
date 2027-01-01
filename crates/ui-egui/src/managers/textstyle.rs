@@ -4,6 +4,10 @@
 //! effects. Edits wait for Apply, and leaving a style with edits not applied asks first, as
 //! AutoCAD does.
 
+use craft::behavior::ColumnWidth;
+use craft::theme::variant::Tone;
+use craft::ui::layout::GridFit;
+use craft::ui::layout_components::{Grid, Row};
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -11,12 +15,23 @@ use std::sync::Arc;
 use cadcraft_engine::doc::{Common, Drawing, EntityKind, Space, Text, TextStyle};
 use cadcraft_fonts::BUILTIN_FONT;
 use cadcraft_fonts::ttf::FontEntry;
-use egui::{RichText, vec2};
+use craft::ui::buttons::Button;
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer, TooltipSpec};
+use craft::ui::dialog::Dialog;
+use craft::ui::display::{Shade, Text as UiText};
+use craft::ui::menu::MenuItem;
+use craft::ui::pickers::Select;
+use craft::ui::runtime::focus::{self, FocusRequest, FocusTarget};
+use craft::ui::runtime::overlay::{self, CloseReason};
+use craft::ui::style::TypeRole;
+use craft::ui::text::TextField;
+use egui::vec2;
 use serde_json::{Value, json};
 
 use crate::CadApp;
 use crate::icons::{self, Icon};
-use crate::parametric::expr_commit;
+use crate::parametric::retained_expr_commit;
 use crate::theme::Tokens;
 
 const STATE: &str = "textstyle_dialog";
@@ -45,24 +60,29 @@ struct State {
     base: TextStyle,
     /// Why the last entry in a number field was refused, shown until the next one is accepted.
     bad_input: Option<String>,
+    /// In-progress text, even when the numeric editors are not being drawn.
+    numbers: NumberBuffers,
     /// Asking whether to apply the edits before doing this.
     confirm: Option<After>,
     /// The name being typed for New.
     new_name: Option<String>,
     /// (style, new name) while renaming.
     renaming: Option<(String, String)>,
-    font_filter: String,
     /// Use Big Font ticked while no big font is named yet.
     big_font_on: bool,
     /// The control to take the focus on the next frame: the dialog has just opened, or its page changed.
     take_focus: bool,
     /// What had the focus when the dialog opened, to give it back when the dialog closes.
     focus_before: Option<egui::Id>,
-    /// The pass that last drew the dialog: a gap means it was closed or replaced and has just
-    /// opened again.
+    /// The pass that last drew the current surface: a gap means it was hidden or replaced.
     last_pass: Option<u64>,
     /// The dialog's window layer, to tell whether the focus or a click is in it.
     layer: Option<egui::LayerId>,
+    /// Docked bodies can share a layer with the drawing and other panels.
+    bounds: Option<egui::Rect>,
+    /// Root of the panel's widget subtree in its last pass.
+    panel_root: Option<egui::Id>,
+    in_panel: bool,
     /// Whether the keys are the dialog's: the focus is in it, or was and nothing has taken it.
     /// egui drops the focus when an Escape arrives, before this code runs, when a control goes
     /// away and on a click on blank space; a list or menu holds it for a while. So only the focus
@@ -86,6 +106,13 @@ struct State {
     sent: Option<Sent>,
     /// A rename sent this pass, until the style command takes it.
     renamed: Option<Renamed>,
+}
+
+#[derive(Clone, Default)]
+struct NumberBuffers {
+    height: Option<String>,
+    width: Option<String>,
+    oblique: Option<String>,
 }
 
 /// A rename on its way to the style command: the action's place in the pass's list, and the names.
@@ -128,14 +155,63 @@ fn page(st: &State) -> Page {
     }
 }
 
+/// The fallback dialog and the panel share one draft, but not their focus state.
+fn switch_surface(st: &mut State, panel: bool) {
+    if st.in_panel != panel {
+        st.in_panel = panel;
+        st.take_focus = false;
+        st.focus_before = None;
+        st.last_pass = None;
+        st.layer = None;
+        st.bounds = None;
+        st.panel_root = None;
+        st.has_keys = false;
+        st.popup_was = false;
+        st.last_focus = None;
+        st.restore_to = None;
+        st.popup_closed = 0;
+        st.rename_focus = st.renaming.is_some();
+    }
+}
+
+fn owns_widget(ctx: &egui::Context, st: &State, widget: &egui::Response) -> bool {
+    if Some(widget.layer_id) != st.layer {
+        return false;
+    }
+    if !st.in_panel {
+        return true;
+    }
+    // Craft's measured controls can live under the dock's shared body.
+    // Their hit rectangle is clipped to this tab. For scrolled-out controls
+    // there is no hit rectangle, so follow the egui ancestry below.
+    if widget.interact_rect.is_positive() && st.bounds.is_some_and(|bounds| bounds.contains(widget.interact_rect.center())) {
+        return true;
+    }
+    let Some(root) = st.panel_root else { return false };
+    let mut id = widget.id;
+    // Follow the actual widget ancestry instead of its visible rectangle: a focused control
+    // may have been scrolled outside the panel, and other docked panels share its layer.
+    for _ in 0..64 {
+        if id == root {
+            return true;
+        }
+        let Some(rect) = ctx.widget_rect_last_pass(id) else { return false };
+        if rect.parent_id == id {
+            break;
+        }
+        id = rect.parent_id;
+    }
+    false
+}
+
 /// Follows who has the keys (see `State::has_keys`) from where the focus and the pointer are.
 fn track_keys(ctx: &egui::Context, st: &mut State, popup_open: bool, pass: u64) {
-    let focus_layer = ctx.memory(|memory| memory.focused()).and_then(|id| ctx.read_response(id)).map(|widget| widget.layer_id);
-    match focus_layer {
-        Some(layer) if Some(layer) == st.layer => st.has_keys = true,
+    let focus = ctx.memory(|memory| memory.focused()).and_then(|id| ctx.read_response(id));
+    match &focus {
+        Some(widget) if owns_widget(ctx, st, widget) => st.has_keys = true,
         // A list or menu: opened from the dialog or from anywhere else, so nothing changes. One that
         // has just closed still shows its item as focused for a pass or two.
-        Some(layer) if layer.order == egui::Order::Foreground && (popup_open || pass <= st.popup_closed.saturating_add(2)) => {}
+        Some(widget) if widget.layer_id.order == egui::Order::Foreground && (popup_open || pass <= st.popup_closed.saturating_add(2)) => {}
         // The drawing, the command line, another window, or an editor over the drawing.
         Some(_) => st.has_keys = false,
         None => {}
@@ -145,9 +221,20 @@ fn track_keys(ctx: &egui::Context, st: &mut State, popup_open: bool, pass: u64) 
         // list or menu changes nothing, anything else (another window, the drawing, a bar) takes
         // them away, even when a list is open and the click closes it.
         match ctx.layer_id_at(at) {
-            Some(layer) if Some(layer) == st.layer => st.has_keys = true,
+            Some(layer) if Some(layer) == st.layer && st.bounds.is_none_or(|rect| rect.contains(at)) => st.has_keys = true,
             Some(layer) if layer.order == egui::Order::Foreground && popup_open => {}
-            _ => st.has_keys = false,
+            _ => {
+                st.has_keys = false;
+                // The old stop can survive the click for one more pass on a
+                // window title, where no other control takes the keyboard.
+                if focus.as_ref().is_some_and(|w| owns_widget(ctx, st, w)) {
+                    ctx.memory_mut(|memory| {
+                        if let Some(id) = memory.focused() {
+                            memory.surrender_focus(id);
+                        }
+                    });
+                }
+            }
         }
     }
 }
@@ -217,8 +304,8 @@ fn send(st: &mut State, saved: &TextStyle, e: TextStyle, actions: &mut Vec<(&'st
 
 /// The style command took a rename: the selection and the edits waiting for Apply belong to the
 /// style under its new name.
-fn follow_rename(ctx: &egui::Context, r: &Renamed) {
-    let mut st: State = super::temp(ctx, STATE).unwrap_or_default();
+fn follow_rename(ctx: &egui::Context, state: &str, r: &Renamed) {
+    let mut st: State = super::temp(ctx, state).unwrap_or_default();
     if st.selected == r.from {
         if let Some(e) = &mut st.edit {
             e.name.clone_from(&r.to);
@@ -226,13 +313,13 @@ fn follow_rename(ctx: &egui::Context, r: &Renamed) {
         }
         st.selected.clone_from(&r.to);
     }
-    super::set_temp(ctx, STATE, st);
+    super::set_temp(ctx, state, st);
 }
 
 /// The style command refused the edits sent: they wait again on their style, the dialog stays
 /// open (a Close that asked first included), and it says why.
-fn keep_draft(ctx: &egui::Context, sent: Sent, why: &str, open: &mut bool) {
-    let mut st: State = super::temp(ctx, STATE).unwrap_or_default();
+fn keep_draft(ctx: &egui::Context, state: &str, sent: Sent, why: &str, open: &mut bool) {
+    let mut st: State = super::temp(ctx, state).unwrap_or_default();
     st.selected = sent.selected;
     st.edit = Some(sent.edit);
     st.base = sent.base;
@@ -240,7 +327,7 @@ fn keep_draft(ctx: &egui::Context, sent: Sent, why: &str, open: &mut bool) {
     st.new_name = None;
     st.bad_input = Some(crate::tf!("The changes were not applied: {reason}", reason = why));
     *open = true;
-    super::set_temp(ctx, STATE, st);
+    super::set_temp(ctx, state, st);
 }
 
 /// "style1", "style2", … : the first name not taken, as AutoCAD offers.
@@ -282,7 +369,7 @@ fn in_use(ctx: &egui::Context, app: &CadApp) -> Arc<Used> {
 
 /// The installed fonts, listed again only when the font set changes (a font folder added or
 /// removed, a rescan).
-fn fonts(ctx: &egui::Context) -> Arc<Vec<FontEntry>> {
+pub(crate) fn fonts(ctx: &egui::Context) -> Arc<Vec<FontEntry>> {
     let id = egui::Id::unique("textstyle_fonts");
     let generation = cadcraft_fonts::ttf::generation();
     if let Some((g, v)) = ctx.data(|m| m.get_temp::<(u64, Arc<Vec<FontEntry>>)>(id))
@@ -293,6 +380,47 @@ fn fonts(ctx: &egui::Context) -> Arc<Vec<FontEntry>> {
     let v = Arc::new(cadcraft_fonts::ttf::installed_fonts());
     ctx.data_mut(|m| m.insert_temp(id, (generation, v.clone())));
     v
+}
+
+/// SHX names are separate from the installed outline families and have no variants.
+fn shx_fonts(ctx: &egui::Context) -> Arc<Vec<String>> {
+    let id = egui::Id::unique("textstyle_shx_fonts");
+    let generation = cadcraft_fonts::shx::generation();
+    if let Some((g, v)) = ctx.data(|m| m.get_temp::<(u64, Arc<Vec<String>>)>(id))
+        && g == generation
+    {
+        return v;
+    }
+    let v: Arc<Vec<String>> = Arc::new(cadcraft_fonts::shx::installed().into_iter().map(|stem| format!("{stem}.shx")).collect());
+    ctx.data_mut(|m| m.insert_temp(id, (generation, v.clone())));
+    v
+}
+
+/// Cached Select entries for the Text Style font picker (built-in stroke font, installed SHX fonts,
+/// and deduplicated outline families), rebuilt only when the installed fonts change.
+fn font_name_entries(ctx: &egui::Context, fonts: &[FontEntry], shx: &[String]) -> Arc<Vec<Entry<String>>> {
+    let id = egui::Id::unique("textstyle_font_entries");
+    let key = (cadcraft_fonts::ttf::generation(), cadcraft_fonts::shx::generation());
+    if let Some((g, entries)) = ctx.data(|m| m.get_temp::<((u64, u64), Arc<Vec<Entry<String>>>)>(id))
+        && g == key
+    {
+        return entries;
+    }
+    let mut families: Vec<&str> = Vec::new();
+    for e in fonts {
+        if families.last() != Some(&e.family.as_str()) {
+            families.push(&e.family);
+        }
+    }
+    let entries: Arc<Vec<Entry<String>>> = Arc::new(
+        std::iter::once(BUILTIN_FONT)
+            .chain(shx.iter().map(String::as_str))
+            .chain(families)
+            .map(|family| Entry::new(family.to_owned(), family.to_owned()))
+            .collect(),
+    );
+    ctx.data_mut(|m| m.insert_temp(id, (key, entries.clone())));
+    entries
 }
 
 fn is_builtin(font: &str) -> bool {
@@ -319,29 +447,7 @@ fn face_of<'a>(font: &str, fonts: &'a [FontEntry]) -> Option<&'a FontEntry> {
         .or_else(|| fonts.iter().filter(|e| e.family.eq_ignore_ascii_case(&f)).min_by_key(|e| !e.style.eq_ignore_ascii_case("Regular")))
 }
 
-pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> super::Action {
-    let used = in_use(ctx, app);
-    let fonts = fonts(ctx);
-    let Ok(doc_state) = app.session.state() else {
-        super::no_drawing(ctx, crate::tl!("Text Style"), open);
-        return None;
-    };
-    let d = &*doc_state.doc;
-    let mut st: State = super::temp(ctx, STATE).unwrap_or_default();
-    // The first pass of an opening: the dialog takes the focus, and remembers what had it, so
-    // closing gives it back. It is drawn on every pass while it is open, so a gap means it was
-    // closed (by any route, or replaced by another dialog) and has opened again.
-    let pass = ctx.cumulative_pass_nr();
-    let opening = st.last_pass.is_none_or(|last| last.saturating_add(1) < pass);
-    st.last_pass = Some(pass);
-    // Read before the dialog draws: a popup closes itself on an Escape while it is drawn.
-    let popup_open = st.popup_was || egui::Popup::is_any_open(ctx);
-    track_keys(ctx, &mut st, popup_open, pass);
-    if opening {
-        st.focus_before = ctx.memory(|memory| memory.focused());
-        st.has_keys = true;
-        st.bad_input = None;
-    }
+fn restore_popup_focus(ctx: &egui::Context, st: &mut State, pass: u64) {
     // The focus a closed list or menu owes back: only to a control that is still there and
     // enabled (the choice may have turned a button off, hidden a row or deleted a style); else the
     // chosen style takes it. A focus request already waiting is not overridden.
@@ -352,94 +458,26 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
         // Not when the person has moved the focus to another control of the dialog meanwhile.
         let moved = ctx
             .memory(|memory| memory.focused())
-            .is_some_and(|now| now != id && ctx.read_response(now).is_some_and(|widget| Some(widget.layer_id) == st.layer));
+            .is_some_and(|now| now != id && ctx.read_response(now).is_some_and(|widget| owns_widget(ctx, st, &widget)));
         if st.has_keys && !moved {
-            if !st.take_focus && ctx.read_response(id).is_some_and(|widget| widget.enabled()) {
-                ctx.memory_mut(|memory| memory.request_focus(id));
+            if !st.take_focus && ctx.read_response(id).is_some_and(|widget| widget.enabled() && owns_widget(ctx, st, &widget)) {
+                focus::request(ctx, FocusTarget::Id(id));
             } else {
                 st.take_focus = true;
             }
         }
     }
-    if st.doc_uid != doc_state.uid {
-        // A drawing switch starts the page state again. What the dialog remembers about the focus
-        // belongs to the dialog, not to the drawing, and a field of the old drawing that held the
-        // focus is gone: the styles take it when the dialog has the keys.
-        st = State {
-            doc_uid: doc_state.uid,
-            focus_before: st.focus_before,
-            last_pass: st.last_pass,
-            layer: st.layer,
-            has_keys: st.has_keys,
-            popup_was: st.popup_was,
-            last_focus: st.last_focus,
-            take_focus: st.has_keys,
-            ..State::default()
-        };
-    }
-    let current = d.header.str("TEXTSTYLE", "Standard");
-    if d.text_style(&st.selected).is_none() {
-        st.selected = current.clone();
-        st.edit = None;
-    }
-    let saved = d.text_style(&st.selected).cloned().unwrap_or_default();
-    let mut actions: Vec<(&'static str, Value)> = Vec::new();
-    let mut keep = true;
-    let page_before = page(&st);
-    let shown = egui::Window::new(crate::tl!("Text Style"))
-        .id(egui::Id::unique(STATE))
-        .open(&mut keep)
-        .default_size(vec2(720.0, 400.0))
-        .resizable(true)
-        .collapsible(false)
-        .show(ctx, |ui| {
-            if let Some(after) = st.confirm.clone() {
-                confirm_page(ui, d, &mut st, &saved, after, &mut actions, open);
-            } else if st.new_name.is_some() {
-                new_page(ui, d, &mut st, &saved, &mut actions);
-            } else {
-                main_page(ui, d, &mut st, &saved, &current, &used, &fonts, &mut actions, open);
-            }
-        });
-    if let Some(window) = &shown {
-        st.layer = Some(window.response.layer_id);
-    }
-    if !keep {
-        request(d, &mut st, After::Close, &mut actions, open);
-    }
-    // Escape cancels the innermost thing first: a question (keeping the edits), the New page or a
-    // rename. Only the plain styles page closes on it, asking first when edits wait. A popup with
-    // the keys (the font list) takes the Escape itself, so it closes the list, not the dialog; and
-    // an Escape meant for something else (a command running in the drawing) is left to it.
-    if *open && keep && st.has_keys && !popup_open && crate::framework::escape_pressed(ctx) {
-        if st.confirm.is_some() {
-            st.confirm = None;
-        } else if st.new_name.is_some() {
-            st.new_name = None;
-        } else if st.renaming.take().is_some() {
-            st.take_focus = true;
-        } else {
-            request(d, &mut st, After::Close, &mut actions, open);
-        }
-    }
-    // A page that has just appeared takes the focus: the question, the name field, or the styles.
-    if opening || page(&st) != page_before {
-        st.take_focus = true;
-    }
-    if !*open {
-        // The focus goes back only when the dialog had the keys and the control is still there (a
-        // menu item that opened the dialog is gone): not taken from what the person moved to since.
-        let there = |id: &egui::Id| ctx.read_response(*id).is_some();
-        if let Some(id) = st.focus_before.take().filter(|id| st.has_keys && there(id)) {
-            ctx.memory_mut(|memory| memory.request_focus(id));
-        }
-    }
+}
+
+fn remember_popup_focus(ctx: &egui::Context, st: &mut State, popup_open: bool, pass: u64) {
     // A list or menu of the dialog that a key closed (Escape, or Enter or Space on an item) gives
     // the focus back to the control that opened it, while the dialog has the keys. egui drops the
     // focus as an Escape arrives and takes a chosen item's focus with the list, so nothing else
     // would hold it.
-    let by_key = crate::framework::escape_pressed(ctx) || ctx.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
-    let popup_now = egui::Popup::is_any_open(ctx);
+    let by_key = !craft::ui::runtime::keys::escape_places(ctx).is_empty()
+        || crate::framework::escape_pressed(ctx)
+        || ctx.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
+    let popup_now = egui::Popup::is_any_open(ctx) || !overlay::open_popups(ctx).is_empty();
     if popup_open
         && !popup_now
         && by_key
@@ -455,15 +493,228 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
     if popup_open && !popup_now && by_key {
         st.popup_closed = pass;
     }
-    st.popup_was = popup_now;
-    if let Some(id) =
-        ctx.memory(|memory| memory.focused()).filter(|id| ctx.read_response(*id).is_some_and(|widget| Some(widget.layer_id) == st.layer))
+    // A searchable list can keep its search field through the closing frames.
+    // When the field disappears, return to the opener only if focus is vacant
+    // and the dialog still owns the keyboard.
+    if popup_open
+        && !popup_now
+        && st.has_keys
+        && ctx.memory(|m| m.focused().is_none())
+        && let Some(id) = st.last_focus
+        && ctx.read_response(id).is_none_or(|widget| widget.enabled())
     {
+        focus::request(ctx, FocusTarget::Id(id));
+    }
+    st.popup_was = popup_now;
+    if let Some(id) = ctx.memory(|memory| memory.focused()).filter(|id| ctx.read_response(*id).is_some_and(|widget| owns_widget(ctx, st, &widget))) {
         st.last_focus = Some(id);
     }
+}
+
+fn reset_for_drawing(st: &mut State, uid: u64) {
+    if st.doc_uid != uid {
+        // A drawing switch starts the page state again. What the dialog remembers about the focus
+        // belongs to the dialog, not to the drawing, and a field of the old drawing that held the
+        // focus is gone: the styles take it when the dialog has the keys.
+        *st = State {
+            doc_uid: uid,
+            focus_before: st.focus_before,
+            last_pass: st.last_pass,
+            layer: st.layer,
+            bounds: st.bounds,
+            panel_root: st.panel_root,
+            in_panel: st.in_panel,
+            has_keys: st.has_keys,
+            popup_was: st.popup_was,
+            last_focus: st.last_focus,
+            take_focus: st.has_keys,
+            ..State::default()
+        };
+    }
+}
+
+/// Drops the draft and field buffers once another drawing is active, whether or not the editor is
+/// drawn: a draft kept while the panel is hidden must not come back after a visit to another
+/// drawing. Run on every logic pass.
+pub(crate) fn forget_draft_of_other_drawing(app: &CadApp, ctx: &egui::Context) {
+    let Ok(doc_state) = app.session.state() else { return };
+    let Some(mut st) = super::temp::<State>(ctx, STATE) else { return };
+    if st.doc_uid != doc_state.uid {
+        reset_for_drawing(&mut st, doc_state.uid);
+        super::set_temp(ctx, STATE, st);
+    }
+}
+
+// A Craft name field consumes Escape before the enclosing page sees it.
+fn editor_escape(ctx: &egui::Context, st: &State) -> bool {
+    crate::framework::escape_pressed(ctx)
+        || ((st.new_name.is_some() || st.renaming.is_some()) && !craft::ui::runtime::keys::escape_places(ctx).is_empty())
+}
+
+/// Escape dismisses only the innermost editor page, preserving pending style edits.
+fn cancel_inner_page(st: &mut State) -> bool {
+    if st.confirm.take().is_some() || st.new_name.take().is_some() || st.renaming.take().is_some() {
+        st.take_focus = true;
+        true
+    } else {
+        false
+    }
+}
+
+pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> super::Action {
+    let used = in_use(ctx, app);
+    let fonts = fonts(ctx);
+    let Ok(doc_state) = app.session.state() else {
+        super::no_drawing(ctx, crate::tl!("Text Style"), open);
+        return None;
+    };
+    let d = &*doc_state.doc;
+    let mut st: State = super::temp(ctx, STATE).unwrap_or_default();
+    switch_surface(&mut st, false);
+    // The first pass of an opening: the dialog takes the focus, and remembers what had it, so
+    // closing gives it back. It is drawn on every pass while it is open, so a gap means it was
+    // closed (by any route, or replaced by another dialog) and has opened again.
+    let pass = ctx.cumulative_pass_nr();
+    let opening = st.last_pass.is_none_or(|last| last.saturating_add(1) < pass);
+    st.last_pass = Some(pass);
+    // Read before the dialog draws: a popup closes itself on an Escape while it is drawn.
+    let popup_open = st.popup_was || egui::Popup::is_any_open(ctx) || !overlay::open_popups(ctx).is_empty();
+    track_keys(ctx, &mut st, popup_open, pass);
+    if opening {
+        st.focus_before = ctx.memory(|memory| memory.focused());
+        st.has_keys = true;
+        st.bad_input = None;
+    }
+    restore_popup_focus(ctx, &mut st, pass);
+    reset_for_drawing(&mut st, doc_state.uid);
+    let current = d.header.str("TEXTSTYLE", "Standard");
+    if d.text_style(&st.selected).is_none() {
+        st.selected = current.clone();
+        st.edit = None;
+        st.numbers = NumberBuffers::default();
+    }
+    let saved = d.text_style(&st.selected).cloned().unwrap_or_default();
+    let mut actions: Vec<(&'static str, Value)> = Vec::new();
+    // Asked to close from outside (⌘W): as its ×, which asks first when edits wait.
+    let mut keep = std::mem::replace(open, true);
+    let page_before = page(&st);
+    let dialog = Dialog::new(crate::tl!("Text Style")).opened(Bind::bound(&mut keep));
+    // The name and confirmation prompts should fit their contents, even after resizing the editor.
+    let (id, dialog) = match page_before {
+        Page::Main => (egui::Id::unique(STATE), dialog.resizable(true).overlay(|layer| layer.size(vec2(720.0, 412.0)))),
+        Page::New => (egui::Id::unique((STATE, "new")), dialog.resizable(true).overlay(|layer| layer.size(vec2(354.0, 154.0)))),
+        Page::Confirm => (egui::Id::unique((STATE, "confirm")), dialog.resizable(true).overlay(|layer| layer.size(vec2(410.0, 162.0)))),
+    };
+    crate::dialogs::tool(ctx, id, dialog, |ui| {
+        st.layer = Some(ui.layer_id());
+        if let Some(after) = st.confirm.clone() {
+            confirm_page(ui, d, &mut st, &saved, after, &mut actions, open);
+        } else if st.new_name.is_some() {
+            new_page(ui, d, &mut st, &saved, &mut actions);
+        } else {
+            main_page(ui, d, &mut st, &saved, &current, &used, &fonts, &mut actions, open, false);
+        }
+    });
+    if !keep {
+        request(d, &mut st, After::Close, &mut actions, open);
+    }
+    // Escape cancels the innermost thing first: a question (keeping the edits), the New page or a
+    // rename. Only the plain styles page closes on it, asking first when edits wait. A popup with
+    // the keys (the font list) takes the Escape itself, so it closes the list, not the dialog; and
+    // an Escape meant for something else (a command running in the drawing) is left to it.
+    if *open && keep && st.has_keys && !popup_open && editor_escape(ctx, &st) && !cancel_inner_page(&mut st) {
+        request(d, &mut st, After::Close, &mut actions, open);
+    }
+    // A page that has just appeared takes the focus: the question, the name field, or the styles.
+    if opening || page(&st) != page_before || actions.iter().any(|(command, _)| *command == "style.delete") {
+        st.take_focus = true;
+    }
+    if !*open {
+        // The focus goes back only when the dialog had the keys and the control is still there (a
+        // menu item that opened the dialog is gone): not taken from what the person moved to since.
+        let there = |id: &egui::Id| ctx.read_response(*id).is_some();
+        if let Some(id) = st.focus_before.take().filter(|id| st.has_keys && there(id)) {
+            ctx.memory_mut(|memory| memory.request_focus(id));
+        }
+    }
+    remember_popup_focus(ctx, &mut st, popup_open, pass);
+    finish(app, ctx, STATE, st, actions, open);
+    None
+}
+
+/// The same editor in a native dock. Its draft survives hiding the tab and opening the
+/// fallback dialog; a drawing switch resets it, just as in STYLE.
+pub(crate) fn panel(app: &mut CadApp, ui: &mut egui::Ui, raised: bool) {
+    if app.ui.dialog.as_deref() == Some("textstyle") {
+        UiText::new(crate::tl!("Editing text styles in the dialog.")).show(ui);
+        return;
+    }
+    let ctx = ui.ctx().clone();
+    let used = in_use(&ctx, app);
+    let fonts = fonts(&ctx);
+    let Ok(doc_state) = app.session.state() else {
+        UiText::new(crate::tl!("No drawing open.")).show(ui);
+        return;
+    };
+    let d = &*doc_state.doc;
+    let mut st: State = super::temp(&ctx, STATE).unwrap_or_default();
+    switch_surface(&mut st, true);
+    let pass = ctx.cumulative_pass_nr();
+    // A hidden or replaced tab cannot own a popup or recover its old focus.
+    if st.last_pass.is_none_or(|last| last.saturating_add(1) < pass) {
+        st.has_keys = false;
+        st.last_focus = None;
+        st.restore_to = None;
+        st.popup_was = false;
+    }
+    st.last_pass = Some(pass);
+    st.layer = Some(ui.layer_id());
+    st.bounds = Some(ui.max_rect().intersect(ui.clip_rect()));
+    let popup_open = st.popup_was || egui::Popup::is_any_open(&ctx) || !overlay::open_popups(&ctx).is_empty();
+    track_keys(&ctx, &mut st, popup_open, pass);
+    st.panel_root = Some(ui.unique_id());
+    reset_for_drawing(&mut st, doc_state.uid);
+    if raised {
+        st.has_keys = true;
+        st.take_focus = true;
+    }
+    restore_popup_focus(&ctx, &mut st, pass);
+    let current = d.header.str("TEXTSTYLE", "Standard");
+    if d.text_style(&st.selected).is_none() {
+        st.selected = current.clone();
+        st.edit = None;
+        st.numbers = NumberBuffers::default();
+    }
+    let saved = d.text_style(&st.selected).cloned().unwrap_or_default();
+    let mut actions = Vec::new();
+    let mut open = true;
+    let page_before = page(&st);
+    egui::ScrollArea::both().id_salt("textstyle_panel_scroll").auto_shrink([false, false]).show(ui, |ui| {
+        if let Some(after) = st.confirm.clone() {
+            confirm_page(ui, d, &mut st, &saved, after, &mut actions, &mut open);
+        } else if st.new_name.is_some() {
+            new_page(ui, d, &mut st, &saved, &mut actions);
+        } else {
+            main_page(ui, d, &mut st, &saved, &current, &used, &fonts, &mut actions, &mut open, true);
+        }
+    });
+    if open && st.has_keys && !popup_open && editor_escape(&ctx, &st) {
+        cancel_inner_page(&mut st);
+    }
+    if page(&st) != page_before || actions.iter().any(|(command, _)| *command == "style.delete") {
+        st.take_focus = true;
+    }
+    remember_popup_focus(&ctx, &mut st, popup_open, pass);
+    finish(app, &ctx, STATE, st, actions, &mut open);
+    if !open {
+        let _ = crate::docking::command(app, false, &json!({"operation":"close", "panel":"textStyles"}));
+    }
+}
+
+fn finish(app: &mut CadApp, ctx: &egui::Context, state: &str, mut st: State, actions: Vec<(&'static str, Value)>, open: &mut bool) {
     let sent = st.sent.take();
     let renamed = st.renamed.take();
-    super::set_temp(ctx, STATE, st);
+    super::set_temp(ctx, state, st);
     // Errors are echoed on the command line by `run`; a failed step stops the rest, and edits it
     // refused are kept.
     for (i, (cmd, p)) in actions.into_iter().enumerate() {
@@ -471,23 +722,22 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
         match app.run(cmd, p) {
             Ok(_) => {
                 if let Some(r) = rename {
-                    follow_rename(ctx, r);
+                    follow_rename(ctx, state, r);
                 }
             }
             Err(e) => {
                 if let Some(sent) = sent.filter(|sent| sent.at == i) {
-                    keep_draft(ctx, sent, &e.to_string(), open);
+                    keep_draft(ctx, state, sent, &e.to_string(), open);
                 }
                 if rename.is_some() {
-                    let mut st: State = super::temp(ctx, STATE).unwrap_or_default();
+                    let mut st: State = super::temp(ctx, state).unwrap_or_default();
                     st.bad_input = Some(crate::tf!("The style was not renamed: {reason}", reason = e.to_string()));
-                    super::set_temp(ctx, STATE, st);
+                    super::set_temp(ctx, state, st);
                 }
                 break;
             }
         }
     }
-    None
 }
 
 /// Do `after` now, or ask first when the chosen style has edits not applied.
@@ -504,6 +754,7 @@ fn perform(d: &Drawing, st: &mut State, after: After, actions: &mut Vec<(&'stati
         After::Select(name) => {
             st.selected = name;
             st.edit = None;
+            st.numbers = NumberBuffers::default();
             st.bad_input = None;
             st.big_font_on = false;
         }
@@ -520,6 +771,7 @@ fn perform(d: &Drawing, st: &mut State, after: After, actions: &mut Vec<(&'stati
             st.renaming = None;
             // Nor on a refusal from before: the fields show the saved values again.
             st.bad_input = None;
+            st.numbers = NumberBuffers::default();
             *open = false;
         }
     }
@@ -534,10 +786,10 @@ fn confirm_page(
     actions: &mut Vec<(&'static str, Value)>,
     open: &mut bool,
 ) {
-    ui.label(crate::tf!("The style {style} has been modified. Do you want to save your changes?", style = saved.name));
+    UiText::new(crate::tf!("The style {style} has been modified. Do you want to save your changes?", style = saved.name)).show(ui);
     ui.add_space(8.0);
     ui.horizontal(|ui| {
-        let yes = ui.button(crate::tl!("Yes"));
+        let yes = Button::new(crate::tl!("Yes")).show(ui).response;
         if st.take_focus {
             yes.request_focus();
             st.take_focus = false;
@@ -550,12 +802,13 @@ fn confirm_page(
             st.confirm = None;
             perform(d, st, after.clone(), actions, open);
         }
-        if ui.button(crate::tl!("No")).clicked() {
+        if Button::new(crate::tl!("No")).show(ui).clicked() {
             st.edit = None;
+            st.numbers = NumberBuffers::default();
             st.confirm = None;
             perform(d, st, after.clone(), actions, open);
         }
-        if ui.button(crate::tl!("Cancel")).clicked() {
+        if Button::new(crate::tl!("Cancel")).show(ui).clicked() {
             st.confirm = None;
         }
     });
@@ -563,33 +816,35 @@ fn confirm_page(
 
 fn new_page(ui: &mut egui::Ui, d: &Drawing, st: &mut State, saved: &TextStyle, actions: &mut Vec<(&'static str, Value)>) {
     let mut name = st.new_name.clone().unwrap_or_default();
-    ui.label(RichText::new(crate::tl!("New Text Style")).strong());
+    UiText::new(crate::tl!("New Text Style")).role(TypeRole::BodyStrong).show(ui);
     let mut enter = false;
     ui.horizontal(|ui| {
-        let caption = ui.label(crate::tl!("Style Name"));
-        let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(220.0)).labelled_by(caption.id);
-        if st.take_focus {
-            r.request_focus();
-            st.take_focus = false;
+        let caption = UiText::new(crate::tl!("Style Name")).show(ui);
+        let mut field = TextField::new(crate::tl!("Style Name"), Bind::bound(&mut name)).limit(None).width_chars(25).submits();
+        if std::mem::take(&mut st.take_focus) {
+            field = field.request_focus(FocusRequest::Take);
         }
-        enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let r = field.show(ui);
+        r.response.labelled_by(caption.id);
+        enter = r.submitted;
     });
     let trimmed = name.trim().to_string();
     let taken = d.text_style(&trimmed).is_some();
     let bad = bad_name(&trimmed);
     if taken {
-        ui.label(RichText::new(crate::tl!("A text style with this name already exists.")).color(Tokens::get().text_dim));
+        UiText::new(crate::tl!("A text style with this name already exists.")).shade(Shade::Muted).show(ui);
     }
     ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        if (ui.add_enabled(!taken && !bad, egui::Button::new(crate::tl!("OK"))).clicked() || enter && !taken && !bad) && st.new_name.is_some() {
+    Row::new().show(ui, |ui, _| {
+        if (Button::new(crate::tl!("OK")).enabled(!taken && !bad).show(ui).clicked() || enter && !taken && !bad) && st.new_name.is_some() {
             // The new style starts with the chosen style's settings.
             actions.push(("style", apply_params(&trimmed, saved)));
             st.selected = trimmed.clone();
             st.edit = None;
+            st.numbers = NumberBuffers::default();
             st.new_name = None;
         }
-        if ui.button(crate::tl!("Cancel")).clicked() {
+        if Button::new(crate::tl!("Cancel")).show(ui).clicked() {
             st.new_name = None;
         }
     });
@@ -609,9 +864,9 @@ fn main_page(
     fonts: &[FontEntry],
     actions: &mut Vec<(&'static str, Value)>,
     open: &mut bool,
+    compact: bool,
 ) {
-    let t = Tokens::get();
-    ui.label(RichText::new(crate::tf!("Current text style: {style}", style = current)).color(t.text_dim));
+    UiText::new(crate::tf!("Current text style: {style}", style = current)).shade(Shade::Muted).show(ui);
     ui.add_space(4.0);
     // The draft's changes over the style as it is now: a field it did not touch shows its current value.
     if let Some(e) = &mut st.edit {
@@ -622,32 +877,28 @@ fn main_page(
     let before = st.selected.clone();
     let mut deleted = false;
     let mut pending = None;
-    ui.horizontal_top(|ui| {
+    let sections = |ui: &mut egui::Ui| {
         // The styles and the preview.
         ui.vertical(|ui| {
             ui.set_width(200.0);
-            let styles = ui.label(RichText::new(crate::tl!("Styles")).strong());
+            let styles = UiText::new(crate::tl!("Styles")).role(TypeRole::BodyStrong).show(ui);
             let focus_target = style_list(ui, d, st, current, used, actions, &mut pending);
-            let filter = egui::ComboBox::from_id_salt("textstyle_list_filter")
-                .selected_text(if st.in_use_only { crate::tl!("Styles in use") } else { crate::tl!("All styles") })
-                .show_ui(ui, |ui| {
-                    // A choice made with Enter or Space closes the list, as a click does.
-                    for (value, label) in [(false, crate::tl!("All styles")), (true, crate::tl!("Styles in use"))] {
-                        if ui.selectable_value(&mut st.in_use_only, value, label).clicked() {
-                            ui.close();
-                        }
-                    }
-                });
-            // Named by the heading over it: its own text is the answer it shows.
-            let filter = filter.response.labelled_by(styles.id);
+            let filters = [Entry::new(false, crate::tl!("All styles")), Entry::new(true, crate::tl!("Styles in use"))];
+            let pick = Select::new(crate::tl!("Styles"), Bind::given(st.in_use_only), &filters).no_wheel_when_focused().show(ui);
+            if let Some(&in_use_only) = pick.events.committed()
+                && in_use_only != st.in_use_only
+            {
+                st.in_use_only = in_use_only;
+            }
+            let filter = pick.response.labelled_by(styles.id);
             // The dialog opens on the chosen style, so a keyboard user starts there rather than in
             // the document behind it; the filter takes the focus when it hides every style.
             if st.take_focus {
-                focus_target.unwrap_or(filter).request_focus();
-                st.take_focus = false;
+                let target = focus_target.unwrap_or(filter);
+                st.take_focus = !focus::request(ui.ctx(), FocusTarget::Id(target.id));
             }
             ui.add_space(6.0);
-            ui.label(RichText::new(crate::tl!("Preview")).strong());
+            UiText::new(crate::tl!("Preview")).role(TypeRole::BodyStrong).show(ui);
             preview(ui, d, &v, vec2(200.0, 70.0));
         });
         ui.add_space(12.0);
@@ -656,40 +907,61 @@ fn main_page(
             ui.set_width(330.0);
             font_group(ui, st, &mut v, fonts);
             ui.add_space(6.0);
-            size_group(ui, d, &mut v, st.doc_uid, &mut st.bad_input);
+            size_group(ui, d, &mut v, st);
             ui.add_space(6.0);
-            effects_group(ui, &mut v, st.doc_uid, &mut st.bad_input);
+            effects_group(ui, &mut v, st);
             if let Some(why) = &st.bad_input {
                 // The field went back to its value: say why. Focus stays in the field's row, so
                 // a screen reader is told through a live region.
-                let shown = ui.label(RichText::new(why.as_str()).color(t.warn));
+                let shown = UiText::new(why.as_str().to_string()).tone(Tone::Warn).show(ui);
                 ui.ctx().accesskit_node_builder(shown.id, |node| node.set_live(egui::accesskit::Live::Polite));
             }
         });
         // The buttons.
         ui.vertical(|ui| {
-            let w = vec2(110.0, 22.0);
-            if ui.add_enabled(!st.selected.eq_ignore_ascii_case(current), egui::Button::new(crate::tl!("Set Current")).min_size(w)).clicked() {
+            ui.set_width(110.0);
+            if Button::new(crate::tl!("Set Current"))
+                .enabled(!st.selected.eq_ignore_ascii_case(current))
+                .sizing(craft::ui::contract::Sizing::FillWidth)
+                .show(ui)
+                .clicked()
+            {
                 pending = Some(After::SetCurrent(st.selected.clone()));
             }
-            if ui.add(egui::Button::new(crate::tl!("New...")).min_size(w)).clicked() {
+            if Button::new(crate::tl!("New...")).sizing(craft::ui::contract::Sizing::FillWidth).show(ui).clicked() {
                 pending = Some(After::New);
             }
             // The list's context menu has Rename for the pointer; this is the way by the keyboard.
-            if ui.add_enabled(!st.selected.eq_ignore_ascii_case("Standard"), egui::Button::new(crate::tl!("Rename")).min_size(w)).clicked() {
+            if Button::new(crate::tl!("Rename"))
+                .enabled(!st.selected.eq_ignore_ascii_case("Standard"))
+                .sizing(craft::ui::contract::Sizing::FillWidth)
+                .show(ui)
+                .clicked()
+            {
                 st.renaming = Some((st.selected.clone(), st.selected.clone()));
                 st.rename_focus = true;
             }
-            if ui.add_enabled(deletable(&st.selected, current, used), egui::Button::new(crate::tl!("Delete")).min_size(w)).clicked() {
+            if Button::new(crate::tl!("Delete"))
+                .enabled(deletable(&st.selected, current, used))
+                .sizing(craft::ui::contract::Sizing::FillWidth)
+                .show(ui)
+                .clicked()
+            {
                 actions.push(("style.delete", json!({ "name": st.selected })));
                 deleted = true;
             }
         });
-    });
+    };
+    if compact {
+        ui.vertical(sections);
+    } else {
+        ui.horizontal_top(sections);
+    }
     // An edit made this frame, or none when it is back to the saved style (kept as it was when
     // another style was chosen or a question is waiting).
     if deleted {
         st.edit = None;
+        st.numbers = NumberBuffers::default();
         st.take_focus = true;
     } else if st.selected == before && st.confirm.is_none() && st.new_name.is_none() && v != shown {
         // What changed this pass goes over the draft, which is measured from the style as the
@@ -702,9 +974,9 @@ fn main_page(
     if let Some(after) = pending {
         request(d, st, after, actions, open);
     }
-    ui.separator();
+    crate::dialogs::rule(ui);
     ui.horizontal(|ui| {
-        if ui.add_enabled(st.edit.is_some(), egui::Button::new(crate::tl!("Apply"))).clicked()
+        if Button::new(crate::tl!("Apply")).enabled(st.edit.is_some()).show(ui).clicked()
             && let Some(e) = st.edit.take()
         {
             send(st, saved, e, actions);
@@ -712,7 +984,7 @@ fn main_page(
             // Apply disables itself: the focus goes to the styles, not nowhere.
             st.take_focus = true;
         }
-        if ui.button(crate::tl!("Close")).clicked() {
+        if Button::new(crate::tl!("Close Text Style")).painted(crate::tl!("Close")).show(ui).clicked() {
             request(d, st, After::Close, actions, open);
         }
     });
@@ -742,11 +1014,8 @@ fn style_list(
                     if s.annotative {
                         icons::paint(ui.painter(), r, Icon::Annotative, false);
                     }
-                    let mut label = RichText::new(&s.name);
-                    if is_current {
-                        label = label.strong();
-                    }
-                    let resp = ui.selectable_label(st.selected == s.name, label);
+                    let row = crate::dialogs::choice(ui, &s.name, st.selected == s.name, is_current);
+                    let resp = row.edit.response;
                     // The painted mark is also in the name, which starts with the visible style name.
                     let resp = if s.annotative { resp.accessible_name(crate::tf!("{style} (annotative)", style = s.name)) } else { resp };
                     // The bold current style is told apart from the other unselected rows by its description
@@ -757,25 +1026,20 @@ fn style_list(
                         chosen = Some(resp.clone());
                     }
                     first.get_or_insert_with(|| resp.clone());
-                    if resp.clicked() && st.selected != s.name {
+                    if row.clicks > 0 && st.selected != s.name {
                         *pending = Some(After::Select(s.name.clone()));
                     }
-                    resp.context_menu(|ui| {
-                        if ui.add_enabled(!is_current, egui::Button::new(crate::tl!("Set Current"))).clicked() {
+                    crate::framework::context_menu(ui, s.name.clone(), &resp, s.name.as_str(), |ui| {
+                        if MenuItem::new(crate::tl!("Set Current")).enabled(!is_current).show(ui).ran {
                             // As the button beside the list: edits not applied are asked about first.
                             *pending = Some(After::SetCurrent(s.name.clone()));
-                            ui.close();
                         }
-                        if ui.add_enabled(!s.name.eq_ignore_ascii_case("Standard"), egui::Button::new(crate::tl!("Rename"))).clicked() {
+                        if MenuItem::new(crate::tl!("Rename")).enabled(!s.name.eq_ignore_ascii_case("Standard")).show(ui).ran {
                             st.renaming = Some((s.name.clone(), s.name.clone()));
                             st.rename_focus = true;
-                            ui.close();
                         }
-                        if ui.add_enabled(deletable(&s.name, current, used), egui::Button::new(crate::tl!("Delete"))).clicked() {
+                        if MenuItem::new(crate::tl!("Delete")).enabled(deletable(&s.name, current, used)).show(ui).ran {
                             actions.push(("style.delete", json!({ "name": s.name })));
-                            // The row goes: the focus goes to the styles, not nowhere.
-                            st.take_focus = true;
-                            ui.close();
                         }
                     });
                 });
@@ -786,17 +1050,17 @@ fn style_list(
         let from = from.clone();
         let mut done = false;
         ui.horizontal(|ui| {
-            let r = ui.add(egui::TextEdit::singleline(to).desired_width(120.0)).accessible_name(crate::tl!("Name"));
-            if st.rename_focus {
-                r.request_focus();
-                st.rename_focus = false;
+            let mut field = TextField::new(crate::tl!("Name"), Bind::bound(to)).limit(None).width_chars(13).submits();
+            if std::mem::take(&mut st.rename_focus) {
+                field = field.request_focus(FocusRequest::Take);
             }
+            let r = field.show(ui);
             let name = to.trim().to_string();
             // Only a name the rename takes: a refused one would leave the selection on no style
             // (and drop the edits waiting for Apply).
             let usable = !bad_name(&name) && d.text_style(&name).is_none_or(|t| t.name.eq_ignore_ascii_case(&from));
-            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if ui.add_enabled(usable, egui::Button::new(crate::tl!("OK"))).clicked() || enter && usable {
+            let enter = r.submitted;
+            if Button::new(crate::tl!("OK")).enabled(usable).show(ui).clicked() || enter && usable {
                 if name != from {
                     // The selection and the edits waiting for Apply follow the new name only once
                     // the rename is taken (`follow_rename`); a refused one leaves them as they are
@@ -817,20 +1081,14 @@ fn style_list(
 }
 
 fn heading(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).strong());
+    UiText::new(text.to_string()).role(TypeRole::BodyStrong).show(ui);
 }
 
 fn font_group(ui: &mut egui::Ui, st: &mut State, v: &mut TextStyle, fonts: &[FontEntry]) {
     heading(ui, crate::tl!("Font"));
     let face = face_of(&v.font, fonts).cloned();
-    let mut families: Vec<&str> = Vec::new();
-    for e in fonts {
-        if families.last() != Some(&e.family.as_str()) {
-            families.push(&e.family);
-        }
-    }
-    egui::Grid::new("textstyle_font").num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
-        let font_label = ui.label(crate::tl!("Font Name"));
+    Grid::new(&[ColumnWidth::Content; 2]).fit(GridFit::Fixed).id_salt("textstyle_font").show(ui, |ui, _| {
+        let font_label = UiText::new(crate::tl!("Font Name")).show(ui);
         let shown = match &face {
             Some(f) => f.family.clone(),
             None if is_builtin(&v.font) => BUILTIN_FONT.to_string(),
@@ -838,73 +1096,102 @@ fn font_group(ui: &mut egui::Ui, st: &mut State, v: &mut TextStyle, fonts: &[Fon
             None if cadcraft_fonts::ttf::available(&v.font) => v.font.clone(),
             None => crate::tf!("{font} (not installed)", font = v.font),
         };
-        let font_name = egui::ComboBox::from_id_salt("textstyle_font_name")
-            .selected_text(shown)
-            .width(220.0)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .show_ui(ui, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut st.font_filter).hint_text(crate::tl!("Search fonts")).desired_width(200.0))
-                    .accessible_name(crate::tl!("Search fonts"));
-                let filter = st.font_filter.trim().to_lowercase();
-                egui::ScrollArea::vertical().id_salt("textstyle_font_list").max_height(280.0).show(ui, |ui| {
-                    if (filter.is_empty() || BUILTIN_FONT.to_lowercase().contains(&filter))
-                        && ui.selectable_label(is_builtin(&v.font), BUILTIN_FONT).clicked()
-                    {
-                        v.font = BUILTIN_FONT.to_string();
-                        ui.close();
-                    }
-                    for fam in families.iter().filter(|f| filter.is_empty() || f.to_lowercase().contains(&filter)) {
-                        if ui.selectable_label(face.as_ref().is_some_and(|f| f.family == *fam), *fam).clicked() {
-                            // The same style in the new family when it has one, else Regular.
-                            let want = face.as_ref().map_or("Regular", |f| f.style.as_str());
-                            let in_family = || fonts.iter().filter(|e| e.family == *fam);
-                            let pick = in_family()
-                                .find(|e| e.style.eq_ignore_ascii_case(want))
-                                .or_else(|| in_family().find(|e| e.style.eq_ignore_ascii_case("Regular")))
-                                .or_else(|| in_family().next());
-                            if let Some(p) = pick {
-                                v.font = p.file.clone();
-                            }
-                            ui.close();
-                        }
-                    }
-                });
-            });
+        let shx = shx_fonts(ui.ctx());
+        let names = font_name_entries(ui.ctx(), fonts, &shx);
+        // A modeless tool can lose focus to another window while a list
+        // remains open. Its search field must leave that transfer intact.
+        let font_id = ui.scope_id().with("font_name");
+        let ctx = ui.ctx().clone();
+        // The dock and other panels share a layer, so remember the actual
+        // opener before the search field takes keyboard focus.
+        if st.in_panel && !craft::ui::runtime::measure::active(&ctx) && focus::is_focused(&ctx, font_id) {
+            st.has_keys = true;
+            st.last_focus = Some(font_id);
+        }
+        let mut other = None;
+        if !st.has_keys
+            && let Some(opener) = ctx.read_response(font_id)
+            && let Some((popup, anchor, _)) = overlay::open_popups(&ctx).last()
+            && anchor.contains(opener.rect.center())
+        {
+            other = ctx.memory(|m| m.focused());
+            if crate::framework::escape_pressed(&ctx) || !craft::ui::runtime::keys::escape_places(&ctx).is_empty() {
+                overlay::request_close(&ctx, *popup, CloseReason::Escape);
+            }
+        }
+        let font_name = Select::new(crate::tl!("Font Name"), Bind::given(shown.clone()), &names)
+            .id(font_id)
+            .searchable()
+            .search_label(crate::tl!("Search fonts"))
+            .unlisted_label(shown)
+            .no_wheel_when_focused()
+            .show(ui);
+        // A closed search popup can leave the dock without a focused child.
+        if st.in_panel
+            && !craft::ui::runtime::measure::active(&ctx)
+            && st.has_keys
+            && st.popup_was
+            && overlay::open_popups(&ctx).is_empty()
+            && st.last_focus == Some(font_id)
+            && ctx.memory(|m| m.focused().is_none())
+        {
+            focus::request(&ctx, FocusTarget::Id(font_id));
+        }
+        if let Some(id) = other {
+            ctx.memory_mut(|m| m.request_focus(id));
+        }
+        if let Some(family) = font_name.events.committed() {
+            if family == BUILTIN_FONT || shx.contains(family) {
+                v.font.clone_from(family);
+            } else {
+                // Keep the style when the new family has it, then prefer Regular.
+                let want = face.as_ref().map_or("Regular", |f| f.style.as_str());
+                let in_family = || fonts.iter().filter(|e| e.family == *family);
+                let pick = in_family()
+                    .find(|e| e.style.eq_ignore_ascii_case(want))
+                    .or_else(|| in_family().find(|e| e.style.eq_ignore_ascii_case("Regular")))
+                    .or_else(|| in_family().next());
+                if let Some(p) = pick {
+                    v.font = p.file.clone();
+                }
+            }
+        }
         font_name.response.labelled_by(font_label.id);
-        ui.end_row();
-        let style_label = ui.label(crate::tl!("Font Style"));
-        ui.label_inputs_by(style_label.id, |ui| match &face {
-            Some(f) => {
-                egui::ComboBox::from_id_salt("textstyle_font_style").selected_text(&f.style).width(220.0).show_ui(ui, |ui| {
-                    for e in fonts.iter().filter(|e| e.family == f.family) {
-                        if ui.selectable_label(e.style == f.style, &e.style).clicked() {
-                            v.font = e.file.clone();
-                            ui.close();
-                        }
-                    }
-                });
-            }
-            None => {
-                ui.add_enabled_ui(false, |ui| {
-                    egui::ComboBox::from_id_salt("textstyle_font_style_off").selected_text(crate::tl!("Regular")).width(220.0).show_ui(ui, |_| {});
-                });
-            }
-        });
-        ui.end_row();
+
+        let style_label = UiText::new(crate::tl!("Font Style")).show(ui);
+        let styles = fonts
+            .iter()
+            .filter(|e| face.as_ref().is_some_and(|f| f.family == e.family))
+            .map(|e| Entry::new(e.file.clone(), e.style.clone()))
+            .collect::<Vec<_>>();
+        let style = Select::new(crate::tl!("Font Style"), Bind::given(face.as_ref().map(|f| f.file.clone()).unwrap_or_default()), &styles)
+            .enabled(face.is_some())
+            .unlisted_label(crate::tl!("Regular"))
+            .no_wheel_when_focused()
+            .show(ui);
+        style.response.labelled_by(style_label.id);
+        if let Some(file) = style.events.committed() {
+            v.font = file.clone();
+        }
     });
     // A big font extends an SHX font with Asian characters.
     let shx = face.is_none() && cadcraft_fonts::is_shx_name(&v.font);
     let mut use_big = shx && (!v.big_font.is_empty() || st.big_font_on);
-    if ui.add_enabled(shx, egui::Checkbox::new(&mut use_big, crate::tl!("Use Big Font"))).changed() {
+    if Checkbox::new(Bind::bound(&mut use_big)).label(crate::tl!("Use Big Font")).enabled(shx).show(ui).response.changed() {
         st.big_font_on = use_big;
         if !use_big {
             v.big_font.clear();
         }
     }
     if use_big {
-        ui.horizontal(|ui| {
-            let caption = ui.label(crate::tl!("Big Font"));
-            ui.add(egui::TextEdit::singleline(&mut v.big_font).desired_width(160.0)).labelled_by(caption.id);
+        Row::new().show(ui, |ui, _| {
+            let caption = UiText::new(crate::tl!("Big Font")).show(ui);
+            TextField::new(crate::tl!("Big Font"), Bind::bound(&mut v.big_font))
+                .limit(None)
+                .width_chars(18)
+                .show(ui)
+                .response
+                .labelled_by(caption.id);
         });
     }
 }
@@ -917,29 +1204,43 @@ fn checked_field<T>(
     id: egui::Id,
     shown: &str,
     label: egui::Id,
+    buffer: &mut Option<String>,
     note: &mut Option<String>,
-    accept: impl FnOnce(&str) -> Option<T>,
-    refused: impl FnOnce() -> String,
+    validate: impl FnOnce(&str) -> Result<T, String>,
 ) -> Option<T> {
     // An emptied field is an entry too: refused with the reason, not silently put back.
-    let entered = expr_commit(ui, id, shown, Some(label))?;
-    let value = accept(&entered);
-    *note = if value.is_some() { None } else { Some(refused()) };
-    value
+    let entered = retained_expr_commit(ui, id, shown, Some(label), buffer)?;
+    match validate(&entered) {
+        Ok(value) => {
+            *note = None;
+            Some(value)
+        }
+        Err(why) => {
+            *note = Some(why);
+            None
+        }
+    }
 }
 
-fn size_group(ui: &mut egui::Ui, d: &Drawing, v: &mut TextStyle, doc_uid: u64, note: &mut Option<String>) {
+fn size_group(ui: &mut egui::Ui, d: &Drawing, v: &mut TextStyle, st: &mut State) {
     heading(ui, crate::tl!("Size"));
-    ui.checkbox(&mut v.annotative, crate::tl!("Annotative"));
-    ui.add_enabled(false, egui::Checkbox::new(&mut false, crate::tl!("Match text orientation to layout")))
-        .on_disabled_hover_text(crate::tl!("Not available yet: CADCraft doesn't keep this setting."));
+    Checkbox::new(Bind::bound(&mut v.annotative)).label(crate::tl!("Annotative")).show(ui);
+    Checkbox::new(Bind::bound(&mut false))
+        .label(crate::tl!("Match text orientation to layout"))
+        .enabled(false)
+        .tooltip(TooltipSpec::new("").disabled_text(crate::tl!("Not available yet: CADCraft doesn't keep this setting.")))
+        .show(ui);
     let (lu, lp) = (d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4));
     ui.horizontal(|ui| {
-        let label = ui.label(if v.annotative { crate::tl!("Paper Text Height") } else { crate::tl!("Height") });
+        let label = UiText::new((if v.annotative { crate::tl!("Paper Text Height") } else { crate::tl!("Height") }).to_string()).show(ui);
         let shown = cadcraft_engine::units::format_distance(v.height, lu, lp);
-        let id = egui::Id::unique(("textstyle_height", doc_uid, &v.name));
-        let accept = |t: &str| cadcraft_engine::units::parse_distance(t).filter(|h| h.is_finite() && *h >= 0.0);
-        if let Some(h) = checked_field(ui, id, &shown, label.id, note, accept, || crate::tl!("The height must be a number, 0 or more.").to_string()) {
+        let id = egui::Id::unique(("textstyle_height", st.doc_uid, &v.name));
+        let validate = |t: &str| {
+            cadcraft_engine::units::parse_distance(t)
+                .filter(|h| h.is_finite() && *h >= 0.0)
+                .ok_or_else(|| crate::tl!("The height must be a number, 0 or more.").to_string())
+        };
+        if let Some(h) = checked_field(ui, id, &shown, label.id, &mut st.numbers.height, &mut st.bad_input, validate) {
             v.height = h;
         }
     })
@@ -954,35 +1255,47 @@ fn trimmed(v: f64) -> String {
     if s == "-0" { "0".into() } else { s.to_string() }
 }
 
-fn effects_group(ui: &mut egui::Ui, v: &mut TextStyle, doc_uid: u64, note: &mut Option<String>) {
+fn effects_group(ui: &mut egui::Ui, v: &mut TextStyle, st: &mut State) {
     heading(ui, crate::tl!("Effects"));
-    egui::Grid::new("textstyle_effects").num_columns(2).spacing(vec2(16.0, 6.0)).show(ui, |ui| {
-        ui.checkbox(&mut v.upside_down, crate::tl!("Upside down"));
-        ui.horizontal(|ui| {
-            let label = ui.label(crate::tl!("Width Factor"));
-            let id = egui::Id::unique(("textstyle_width", doc_uid, &v.name));
-            let accept = |t: &str| t.trim().parse::<f64>().ok().filter(|w| w.is_finite() && *w > 0.0 && *w <= 100.0);
-            let why = || crate::tl!("The width factor must be above 0 and at most 100.").to_string();
-            if let Some(w) = checked_field(ui, id, &trimmed(v.width_factor), label.id, note, accept, why) {
+    Grid::new(&[ColumnWidth::Content; 2]).fit(GridFit::Fixed).id_salt("textstyle_effects").show(ui, |ui, _| {
+        Checkbox::new(Bind::bound(&mut v.upside_down)).label(crate::tl!("Upside down")).show(ui);
+        Row::new().show(ui, |ui, _| {
+            let label = UiText::new(crate::tl!("Width Factor")).show(ui);
+            let id = egui::Id::unique(("textstyle_width", st.doc_uid, &v.name));
+            let validate = |t: &str| {
+                t.trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|w| w.is_finite() && *w > 0.0 && *w <= 100.0)
+                    .ok_or_else(|| crate::tl!("The width factor must be above 0 and at most 100.").to_string())
+            };
+            if let Some(w) = checked_field(ui, id, &trimmed(v.width_factor), label.id, &mut st.numbers.width, &mut st.bad_input, validate) {
                 v.width_factor = w;
             }
         });
-        ui.end_row();
-        ui.checkbox(&mut v.backwards, crate::tl!("Backwards"));
-        ui.horizontal(|ui| {
-            let label = ui.label(crate::tl!("Oblique Angle"));
-            let id = egui::Id::unique(("textstyle_oblique", doc_uid, &v.name));
-            let accept = |t: &str| t.trim().parse::<f64>().ok().filter(|a| a.is_finite() && a.abs() <= 85.0);
-            let why = || crate::tl!("The oblique angle must be between -85 and 85 degrees.").to_string();
-            if let Some(a) = checked_field(ui, id, &trimmed(v.oblique.to_degrees()), label.id, note, accept, why) {
+
+        Checkbox::new(Bind::bound(&mut v.backwards)).label(crate::tl!("Backwards")).show(ui);
+        Row::new().show(ui, |ui, _| {
+            let label = UiText::new(crate::tl!("Oblique Angle")).show(ui);
+            let id = egui::Id::unique(("textstyle_oblique", st.doc_uid, &v.name));
+            let validate = |t: &str| {
+                t.trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|a| a.is_finite() && a.abs() <= 85.0)
+                    .ok_or_else(|| crate::tl!("The oblique angle must be between -85 and 85 degrees.").to_string())
+            };
+            if let Some(a) = checked_field(ui, id, &trimmed(v.oblique.to_degrees()), label.id, &mut st.numbers.oblique, &mut st.bad_input, validate) {
                 v.oblique = a.to_radians();
             }
         });
-        ui.end_row();
+
         let mut vertical = v.vertical;
-        ui.add_enabled(false, egui::Checkbox::new(&mut vertical, crate::tl!("Vertical")))
-            .on_disabled_hover_text(crate::tl!("Vertical text isn't available yet."));
-        ui.end_row();
+        Checkbox::new(Bind::bound(&mut vertical))
+            .label(crate::tl!("Vertical"))
+            .enabled(false)
+            .tooltip(TooltipSpec::new("").disabled_text(crate::tl!("Vertical text isn't available yet.")))
+            .show(ui);
     });
 }
 
@@ -1011,7 +1324,7 @@ fn preview(ui: &mut egui::Ui, d: &Drawing, style: &TextStyle, size: egui::Vec2) 
     match tex {
         Some(t) => {
             // A drawn surface: named by the heading over it.
-            ui.image((t.id(), size)).accessible_name(crate::tl!("Preview"));
+            crate::framework::preview(ui, &t, size);
         }
         None => {
             ui.allocate_space(size);
@@ -1057,6 +1370,101 @@ fn sample(d: &Drawing, style: &TextStyle, w: u32, h: u32, bg: egui::Color32) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn textstyle_panel_owns_a_clipped_control_but_not_a_sibling_panel() {
+        let ctx = egui::Context::default();
+        let mut st = State { in_panel: true, ..State::default() };
+        let mut clipped = None;
+        let mut other = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.vertical(|ui| {
+                st.layer = Some(ui.layer_id());
+                st.panel_root = Some(ui.unique_id());
+                let bounds = egui::Rect::from_min_size(ui.min_rect().min, vec2(150.0, 25.0));
+                st.bounds = Some(bounds);
+                ui.set_clip_rect(bounds);
+                ui.add_space(80.0);
+                clipped = Some(ui.button("Clipped control"));
+            });
+            other = Some(ui.button("Other panel control"));
+        })
+        .drop_without_applying_deltas();
+        let clipped = clipped.unwrap();
+        let other = other.unwrap();
+        assert!(!st.bounds.unwrap().intersects(clipped.rect));
+        assert_eq!(clipped.layer_id, other.layer_id, "shared layer");
+        assert!(owns_widget(&ctx, &st, &clipped), "scrolling cannot take keyboard ownership");
+        assert!(!owns_widget(&ctx, &st, &other), "a different panel must not take ownership");
+    }
+
+    #[test]
+    fn textstyle_panel_keeps_the_draft_while_hidden_and_applies_through_the_command() {
+        use egui_kittest::kittest::Queryable;
+        let app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        let mut h = egui_kittest::Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(vec2(500.0, 1000.0))
+            .build_ui_state(|ui, app: &mut CadApp| panel(app, ui, false), app);
+        h.run();
+        h.get_by_label("Upside down").click();
+        h.run();
+        assert!(!h.state().session.doc().unwrap().text_style("Standard").unwrap().upside_down);
+        h.state_mut().ui.dialog = Some("textstyle".into());
+        h.run();
+        h.state_mut().ui.dialog = None;
+        h.run();
+        h.get_by_label("Apply").click();
+        h.run();
+        assert!(h.state().session.doc().unwrap().text_style("Standard").unwrap().upside_down);
+        h.state_mut().session.undo().unwrap();
+        assert!(!h.state().session.doc().unwrap().text_style("Standard").unwrap().upside_down);
+    }
+
+    #[test]
+    fn textstyle_panel_and_fallback_share_the_draft_through_rename() {
+        use egui_kittest::kittest::{Queryable, by};
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.run("style", json!({"name":"Spare", "current":false})).unwrap();
+        let mut h =
+            egui_kittest::Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1000.0, 1000.0)).build_ui_state(
+                |ui, app: &mut CadApp| {
+                    if app.ui.dialog.as_deref() == Some("textstyle") {
+                        let mut open = true;
+                        dialog(app, ui.ctx(), &mut open);
+                        if !open {
+                            app.ui.dialog = None;
+                        }
+                    } else {
+                        panel(app, ui, false);
+                    }
+                },
+                app,
+            );
+        h.run_steps(3);
+        h.get(by().label("Spare").role(egui::accesskit::Role::Button)).click();
+        h.run_steps(3);
+        h.get_by_label("Upside down").click();
+        h.run_steps(2);
+        assert!(!h.state().session.doc().unwrap().text_style("Spare").unwrap().upside_down);
+        h.state_mut().ui.dialog = Some("textstyle".into());
+        h.run_steps(4);
+        h.get(by().label("Rename").role(egui::accesskit::Role::Button)).click();
+        h.run_steps(3);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(1);
+        h.input_mut().events.push(egui::Event::Text("Renamed".into()));
+        h.run_steps(2);
+        h.get(by().label("OK").role(egui::accesskit::Role::Button)).click();
+        h.run_steps(3);
+        assert!(h.state().session.doc().unwrap().text_style("Spare").is_none());
+        // The fallback is replaced while the same drawing remains active, as when opening is cancelled.
+        h.state_mut().ui.dialog = None;
+        h.run_steps(3);
+        h.get_by_label("Apply").click();
+        h.run_steps(3);
+        assert!(h.state().session.doc().unwrap().text_style("Renamed").unwrap().upside_down);
+    }
 
     #[test]
     fn a_font_named_without_its_extension_is_found_in_any_case() {

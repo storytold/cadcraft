@@ -22,7 +22,11 @@ pub(super) fn run_splinedit(s: &mut Session, p: &Value) -> Result<Value> {
     let EntityKind::Spline(sp) = &e.kind else { return Err(other("Object selected is not a spline.")) };
     let opt = str_param(p, "option").ok_or_else(|| bad("splinedit", "`option` is required"))?.to_ascii_lowercase();
     if opt == "join" {
-        let others = targets(s, &json!({ "handles": p.get("handles2").cloned().unwrap_or(Value::Null) }))?;
+        let mut others = targets(s, &json!({ "handles": p.get("handles2").cloned().unwrap_or(Value::Null) }))?;
+        // With no `handles2` the partners are the selection, which can span spaces.
+        if p.get("handles2").is_none_or(Value::is_null) {
+            others = super::pedit::join_selection(s.doc()?, h, &others)?;
+        }
         let removed = join(s, h, sp, &others)?;
         return Ok(json!({ "handle": h.hex(), "joined": removed.len() }));
     }
@@ -102,6 +106,8 @@ fn spline_close(sp: &Spline) -> Spline {
         // The open ends' tangents don't carry over: the closed curve takes its own where it closes.
         let opts = cadcraft_geom::FitOptions { start_tangent: None, end_tangent: None, ..sp.fit_opts };
         Spline::fit_with_end_derivatives(&sp.fit, true, opts)
+    } else if let Some(own) = close_keeping_knots(sp) {
+        own
     } else {
         let mut c = sp.control.clone();
         c.extend(sp.control.first().copied());
@@ -111,9 +117,49 @@ fn spline_close(sp: &Spline) -> Spline {
     out
 }
 
+/// A spline without fit points and with knots of its own (not the evenly spaced ones
+/// `Spline::from_control` makes, as at the joins of a chain of Béziers), closed without moving
+/// any of its curve: when its ends meet it is the same spline, else a straight piece from its end
+/// back to its start follows it. Knots that are not clamped are clamped first, as only then do the
+/// first and last control points lie on the curve. `None` for any other spline, which is rebuilt
+/// from its control points, and where the pieces cannot be joined (weights, a degree too high to
+/// edit).
+fn close_keeping_knots(sp: &Spline) -> Option<Spline> {
+    if !has_own_knots(sp) {
+        return None;
+    }
+    let open = sp.clamped()?;
+    let (start, end) = (*open.control.first()?, *open.control.last()?);
+    if start.near(end, 1e-9) { Some(open) } else { open.joined(&Spline::from_line(end, start, open.degree)) }
+}
+
+/// A valid spline without weights whose knots are not the evenly spaced ones
+/// `Spline::from_control` makes for its control points (as at the joins of a chain of Béziers).
+fn has_own_knots(sp: &Spline) -> bool {
+    sp.is_valid() && sp.weights.is_empty() && sp.knots != Spline::from_control(sp.control.clone(), sp.degree).knots
+}
+
 fn spline_open(sp: &Spline) -> Spline {
     if !sp.closed {
         return sp.clone();
+    }
+    // Remove the last span of a closed chain, leaving the curve before it as it was.
+    if sp.fit.len() < 2
+        && !sp.wraps()
+        && has_own_knots(sp)
+        && let Some(clamped) = sp.clamped()
+    {
+        let (lo, hi) = clamped.domain();
+        let start = clamped.eval(lo);
+        if !start.near(clamped.eval(hi), 1e-9) {
+            return Spline { closed: false, ..clamped };
+        }
+        if let Some(last_inner) = clamped.knots.iter().rev().copied().find(|&k| lo < k && k < hi)
+            && let Some((open, _)) = clamped.split_at(last_inner)
+            && !start.near(open.eval(last_inner), 1e-9)
+        {
+            return open;
+        }
     }
     let trim = |v: &[Vec2]| -> Vec<Vec2> {
         let mut v = v.to_vec();
@@ -125,7 +171,7 @@ fn spline_open(sp: &Spline) -> Spline {
     if sp.fit.len() >= 2 { sp.refit(&trim(&sp.fit), false) } else { Spline::from_control(trim(&sp.control), sp.degree) }
 }
 
-fn spline_to_poly(sp: &Spline, precision: usize) -> LwPolyline {
+pub(super) fn spline_to_poly(sp: &Spline, precision: usize) -> LwPolyline {
     let (lo, hi) = sp.domain();
     let n = (precision.clamp(1, 99) * sp.control.len().max(2)).min(MAX_GEN);
     let mut vs = (0..=n).map(|i| PolyVertex::new(sp.eval(lo + (hi - lo) * i as f64 / n as f64))).collect::<Vec<_>>();
@@ -351,18 +397,32 @@ fn join(s: &mut Session, h: Handle, sp: &Spline, others: &[Handle]) -> Result<Ve
         return Err(other("Select objects to join to the spline."));
     }
     let d = s.doc()?;
+    crate::cmd::modify::check_join_space(d, &hs)?;
     let before: Vec<(Space, Entity)> = hs.iter().skip(1).filter_map(|o| Some((d.space_of(*o)?, (**d.entity(*o)?).clone()))).collect();
     super::join_curves(s, &hs)?;
     let d = s.doc()?;
     Ok(before.into_iter().filter(|(_, e)| d.entity(e.handle).is_none()).collect())
 }
 
+/// How far inside an end of the range, as a part of the range, Add puts the knot for a pick at
+/// that end: far enough to be another number than the end, near enough to be the end to the eye.
+const END_INSET: f64 = 1e-13;
+
 /// A control point added by inserting a knot where the curve passes nearest `at`; the curve
 /// keeps its shape. Control points that wrap round are clamped at the seam first.
 fn add_control(sp: &Spline, at: Vec2) -> Result<Spline> {
-    let base = if sp.wraps() { sp.clamped().ok_or_else(|| other("Cannot add a control point to this spline."))? } else { sp.clone() };
-    let t = curves::spline_param_of(&base, at);
-    let mut out = base.insert_knot(t).ok_or_else(|| other("Cannot add a control point to this spline."))?;
+    let refused = || other("Cannot add a control point to this spline.");
+    let base = if sp.wraps() { sp.clamped().ok_or_else(refused)? } else { sp.clone() };
+    // The knot goes strictly inside the range. For a pick at an end, or past it, the nearest
+    // parameter is the end itself, and a knot there would repeat the end knot once too often: the
+    // curve would then end at the origin. Such a pick gets its knot a hair inside the end.
+    let (lo, hi) = base.domain();
+    let inset = (hi - lo) * END_INSET;
+    let t = curves::spline_param_of(&base, at).max(lo + inset).min(hi - inset);
+    if !(t > lo && t < hi) {
+        return Err(refused());
+    }
+    let mut out = base.insert_knot(t).ok_or_else(refused)?;
     out.closed = sp.closed;
     Ok(out)
 }
@@ -563,11 +623,12 @@ impl SplineditM {
             SelOutcome::Done(handles) => {
                 self.sub = Sub::Main;
                 let before = curves::entity(s, h)?.kind;
-                let removed = join(s, h, sp, &handles)?;
+                let result = super::pedit::join_selection(s.doc()?, h, &handles).and_then(|partners| join(s, h, sp, &partners));
+                s.set_selection(vec![h]);
+                let removed = result?;
                 self.history.push(before);
                 s.echo(format!("{} object(s) joined into the spline", removed.len()));
                 self.joined.push((self.history.len(), removed));
-                s.set_selection(vec![h]);
             }
         }
         Ok(())

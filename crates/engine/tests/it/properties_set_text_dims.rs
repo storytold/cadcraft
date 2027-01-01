@@ -299,6 +299,29 @@ fn edits_of_a_dimension_read_from_a_file_redraw_it() {
 }
 
 #[test]
+fn a_clear_list_that_names_no_variable_keeps_redo() {
+    let mut s = Session::new();
+    s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [10, 0], "at": [5, 3] })).unwrap();
+    let dm = last(&s);
+    set(&mut s, &dm, json!({ "DIMGAP": 0.5 }));
+    s.execute("line", &json!({ "points": [[0, 9], [50, 9]] })).unwrap();
+    s.execute("undo", &json!({})).unwrap();
+    let steps = |s: &Session| (s.state().unwrap().undo.len(), s.state().unwrap().redo.len());
+    let (undo, redo) = steps(&s);
+    assert!(redo > 0);
+    for names in [json!([]), json!([null]), json!(["unknown"])] {
+        let r = set(&mut s, &dm, json!({ "clear": names }));
+        assert_eq!((&r["changed"], &r["ignored"]), (&json!(0), &json!(["clear"])), "{names}");
+        assert_eq!(steps(&s), (undo, redo), "{names}");
+    }
+    // One known name among others is enough for the list to be taken.
+    let r = set(&mut s, &dm, json!({ "clear": ["unknown", "DIMGAP"] }));
+    assert_eq!(r["changed"], 1);
+    assert_eq!(steps(&s), (undo + 1, 0));
+    assert!(dim(&s, &dm).overrides.is_empty());
+}
+
+#[test]
 fn style_edits_redraw_dimensions_read_from_a_file() {
     let mut s = Session::new();
     s.execute("style", &json!({ "name": "DimText", "current": false })).unwrap();

@@ -3,14 +3,21 @@
 //! picks go through HATCHPICK, and OK runs one HATCH, GRADIENT or HATCHEDIT call.
 
 use cadcraft_color::Color;
-use cadcraft_doc::{Drawing, EntityKind, Handle, Space};
+use cadcraft_doc::{Drawing, EntityKind, Handle, HatchLoop, Space};
 use cadcraft_engine::{HatchPicks, PickMode};
+use craft::theme::variant::Tone;
+use craft::ui::buttons::Button;
+use craft::ui::choice::{Checkbox, Radio, RadioGroup};
+use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer, Sizing};
+use craft::ui::dialog::Dialog;
+use craft::ui::display::Text;
+use craft::ui::layout_components::Row;
+use craft::ui::style::TypeRole;
+use craft::ui::text::{NumberField, NumberFit, TextField};
+use egui::vec2;
 use serde_json::{Value, json};
 
-use egui::vec2;
-
 use crate::CadApp;
-use crate::theme::Tokens;
 
 /// The gradient shapes the dialog offers; each can also be inverted (`INV` + name).
 pub(crate) const SHAPES: [&str; 5] = ["LINEAR", "CYLINDER", "CURVED", "SPHERICAL", "HEMISPHERICAL"];
@@ -58,6 +65,8 @@ pub struct HatchDlgState {
     /// Internal points and boundary objects picked so far (create mode).
     pub points: Vec<[f64; 2]>,
     pub handles: Vec<Handle>,
+    /// Object outlines shown while picking, before running the combined boundary request.
+    object_loops: Vec<HatchLoop>,
     /// The loops of the first edited hatch; geometry edits require exactly one hatch.
     pub loop_outer: Vec<bool>,
     /// Zero-based loop numbers to remove on OK.
@@ -180,6 +189,7 @@ pub fn create_state(d: &Drawing, uid: u64, gradient: bool) -> HatchDlgState {
         separate: h.i64("HPSEPARATE", 0) != 0,
         points: Vec::new(),
         handles: Vec::new(),
+        object_loops: Vec::new(),
         loop_outer: Vec::new(),
         remove_loops: Vec::new(),
         picking: None,
@@ -351,10 +361,14 @@ pub fn merge_picks(st: &mut HatchDlgState, picks: HatchPicks) {
     match picks.mode {
         PickMode::Points | PickMode::TileRect | PickMode::Objects => {
             st.points.extend(picks.points.iter().map(|q| [q.x, q.y]));
+            let before = st.handles.len();
             for h in picks.handles {
                 if !st.handles.contains(&h) {
                     st.handles.push(h);
                 }
+            }
+            if st.handles.len() > before {
+                st.object_loops.extend(picks.object_loops);
             }
         }
         PickMode::Origin => {
@@ -366,6 +380,34 @@ pub fn merge_picks(st: &mut HatchDlgState, picks: HatchPicks) {
         PickMode::Hatch => {}
     }
     st.error = None;
+}
+
+fn check_staged_picks(st: &HatchDlgState, s: &cadcraft_engine::Session, p: &Value) -> Result<(), String> {
+    if st.object_loops.is_empty() {
+        return Ok(());
+    }
+    let state = s.state().map_err(|e| e.to_string())?;
+    if state.uid != st.uid || state.edit_space() != st.space {
+        return Err(crate::tl!("The boundary picks belong to another drawing or space.").to_owned());
+    }
+    cadcraft_engine::check_hatch_dialog_picks(s, p, !st.edit.is_empty(), &st.object_loops).map_err(|e| e.to_string())
+}
+
+fn stage_picks(st: &mut HatchDlgState, s: &cadcraft_engine::Session, picks: HatchPicks) {
+    let check = !picks.handles.is_empty() || (!st.edit.is_empty() && !picks.points.is_empty());
+    let (points, handles, loops) = (st.points.len(), st.handles.len(), st.object_loops.len());
+    merge_picks(st, picks);
+    if check && !st.object_loops.is_empty() {
+        let params = if st.edit.is_empty() { Some(json!({ "handles": hexes(&st.handles) })) } else { ok_call(st).map(|(_, p)| p) };
+        if let Some(p) = params
+            && let Err(e) = check_staged_picks(st, s, &p)
+        {
+            st.points.truncate(points);
+            st.handles.truncate(handles);
+            st.object_loops.truncate(loops);
+            st.error = Some(e);
+        }
+    }
 }
 
 /// Whether typed or menu HATCH and GRADIENT open the dialog (HPDLGMODE, default 1).
@@ -476,7 +518,7 @@ pub fn resume(app: &mut CadApp) {
                 }
             }
         } else {
-            merge_picks(&mut st, p);
+            stage_picks(&mut st, &app.session, p);
         }
     }
     app.hatch_dlg = Some(st);
@@ -491,6 +533,12 @@ pub fn ok(app: &mut CadApp) -> bool {
         app.hatch_dlg = None;
         return true;
     };
+    if let Some(st) = app.hatch_dlg.as_mut()
+        && let Err(e) = check_staged_picks(st, &app.session, &p)
+    {
+        st.error = Some(e);
+        return false;
+    }
     let authored = p["pattern"].as_str().zip(p["patternText"].as_str()).map(|(n, t)| (n.to_owned(), t.to_owned()));
     match app.run(cmd, p) {
         Ok(_) => {
@@ -579,8 +627,20 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     };
     let title = if st.edit.is_empty() { crate::tl!("Hatch and Gradient") } else { crate::tl!("Hatch Edit") };
     // Esc cancels, as the Cancel button does.
-    let mut action = if crate::framework::escape_pressed(ctx) { Action::Cancel } else { Action::None };
-    egui::Window::new(title).id(egui::Id::unique("hatch_dialog")).open(open).collapsible(false).resizable(false).show(ctx, |ui| {
+    let mut action = Action::None;
+    let ready = std::cell::Cell::new(false);
+    let mut picked = None;
+    let dialog = Dialog::new(title.to_string()).opened(Bind::bound(open)).footer(|ui, _| {
+        Row::new().fill_width().show(ui, |ui, _| {
+            if Button::new(crate::tl!("OK")).enabled(ready.get()).show(ui).clicked() {
+                picked = Some(Action::Ok);
+            }
+            if Button::new(crate::tl!("Cancel")).show(ui).clicked() {
+                picked = Some(Action::Cancel);
+            }
+        });
+    });
+    let window = crate::dialogs::tool(ctx, egui::Id::unique("hatch_dialog"), dialog, |ui| {
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(340.0);
@@ -598,20 +658,23 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             });
         });
         if let Some(e) = &st.error {
-            ui.colored_label(Tokens::get().warn, e);
+            Text::new(e.to_string()).tone(Tone::Warn).show(ui);
         }
-        ui.separator();
-        ui.horizontal(|ui| {
-            let valid = st.fill.gradient || st.custom.as_ref().is_none_or(|draft| draft.encode().is_some());
-            let ready = valid && (!st.edit.is_empty() || !(st.points.is_empty() && st.handles.is_empty()));
-            if ui.add_enabled(ready, egui::Button::new(crate::tl!("OK"))).clicked() {
-                action = Action::Ok;
-            }
-            if ui.button(crate::tl!("Cancel")).clicked() {
-                action = Action::Cancel;
-            }
-        });
+        let valid = st.fill.gradient || st.custom.as_ref().is_none_or(|draft| draft.encode().is_some());
+        ready.set(valid && (!st.edit.is_empty() || !(st.points.is_empty() && st.handles.is_empty())));
+        // OK is greyed until there is something to fill: say what is missing (#3512).
+        if st.edit.is_empty() && st.points.is_empty() && st.handles.is_empty() {
+            // The buttons are named as they are labelled, in the interface language.
+            let hint = Text::new(crate::tf!(
+                "Add a boundary to enable OK: use {pick} or {select}.",
+                pick = crate::tl!("Add: Pick points"),
+                select = crate::tl!("Add: Select objects"),
+            ))
+            .show(ui);
+            ui.ctx().accesskit_node_builder(hint.id, |node| node.set_live(egui::accesskit::Live::Polite));
+        }
     });
+    let action = picked.unwrap_or(if window.escaped { Action::Cancel } else { action });
     app.hatch_dlg = Some(st);
     match action {
         Action::Ok => {
@@ -635,12 +698,13 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
 
 fn custom_pattern_ui(ui: &mut egui::Ui, custom: &mut Option<CustomPattern>, capture_tile: &mut bool, action: &mut Action) {
     let mut enabled = custom.is_some();
-    if ui.checkbox(&mut enabled, crate::tl!("Create a custom hatch pattern")).changed() {
+    if Checkbox::new(Bind::bound(&mut enabled)).label(crate::tl!("Create a custom hatch pattern")).show(ui).response.changed() {
         *custom = enabled.then(CustomPattern::default);
     }
     let Some(draft) = custom else { return };
-    if ui
-        .button(crate::tl!("Capture square tile from drawing"))
+    if Button::new(crate::tl!("Capture square tile from drawing"))
+        .show(ui)
+        .response
         .on_hover_text(crate::tl!("Pick two opposite corners to define the repeating tile"))
         .clicked()
     {
@@ -649,21 +713,44 @@ fn custom_pattern_ui(ui: &mut egui::Ui, custom: &mut Option<CustomPattern>, capt
         *capture_tile = true;
         *action = Action::Pick(PickMode::TileRect);
     }
-    let name = ui.label(crate::tl!("Pattern name"));
-    ui.add(egui::TextEdit::singleline(&mut draft.name).char_limit(31)).labelled_by(name.id);
-    ui.label(crate::tl!("Use spaces between dashes: positive draws, negative skips, zero marks a dot."));
+    let name = Text::new(crate::tl!("Pattern name")).show(ui);
+    TextField::new(crate::tl!("Pattern name"), Bind::bound(&mut draft.name)).limit(31).show(ui).response.labelled_by(name.id);
+    Text::new(crate::tl!("Use spaces between dashes: positive draws, negative skips, zero marks a dot.")).show(ui);
     let mut remove = None;
     egui::ScrollArea::vertical().id_salt("custom-hatch-families").max_height(125.0).show(ui, |ui| {
         for (index, family) in draft.families.iter_mut().enumerate() {
             ui.push_id(index, |ui| {
                 ui.horizontal(|ui| {
-                    let angle = ui.label(crate::tl!("Angle"));
-                    ui.add(egui::DragValue::new(&mut family.angle).suffix("°")).labelled_by(angle.id);
-                    let spacing = ui.label(crate::tl!("Spacing"));
-                    ui.add(egui::DragValue::new(&mut family.spacing).range(0.0001..=1e6).clamp_existing_to_range(false)).labelled_by(spacing.id);
-                    let dashes = ui.label(crate::tl!("Dashes"));
-                    ui.add(egui::TextEdit::singleline(&mut family.dashes).char_limit(120).desired_width(70.0)).labelled_by(dashes.id);
-                    if ui.small_button("×").on_hover_text(crate::tl!("Remove")).clicked() {
+                    let angle = Text::new(crate::tl!("Angle")).show(ui);
+                    NumberField::named(crate::tl!("Angle"), Bind::bound(&mut family.angle))
+                        .step_keeps_decimals()
+                        .max_decimals(9)
+                        .unit("°")
+                        .sizing(Sizing::Content)
+                        .fit(NumberFit::Value)
+                        .show(ui)
+                        .edit
+                        .response
+                        .labelled_by(angle.id);
+                    let spacing = Text::new(crate::tl!("Spacing")).show(ui);
+                    NumberField::named(crate::tl!("Spacing"), Bind::bound(&mut family.spacing))
+                        .step_keeps_decimals()
+                        .max_decimals(9)
+                        .range(0.0001..=1e6)
+                        .sizing(Sizing::Content)
+                        .fit(NumberFit::Value)
+                        .show(ui)
+                        .edit
+                        .response
+                        .labelled_by(spacing.id);
+                    let dashes = Text::new(crate::tl!("Dashes")).show(ui);
+                    TextField::new(crate::tl!("Dashes"), Bind::bound(&mut family.dashes))
+                        .limit(120)
+                        .width_chars(7)
+                        .show(ui)
+                        .response
+                        .labelled_by(dashes.id);
+                    if Button::new("×").size(craft::theme::ControlSize::Sm).show(ui).response.on_hover_text(crate::tl!("Remove")).clicked() {
                         remove = Some(index);
                     }
                 })
@@ -675,52 +762,53 @@ fn custom_pattern_ui(ui: &mut egui::Ui, custom: &mut Option<CustomPattern>, capt
     {
         draft.families.remove(index);
     }
-    if ui.add_enabled(draft.families.len() < 16, egui::Button::new(crate::tl!("Add line family"))).clicked() {
+    if Button::new(crate::tl!("Add line family")).enabled(draft.families.len() < 16).show(ui).clicked() {
         draft.families.push(PatternFamily::default());
     }
     let valid = draft.encode().is_some();
-    if ui.add_enabled(valid, egui::Button::new(crate::tl!("Save pattern"))).clicked() {
+    if Button::new(crate::tl!("Save pattern")).enabled(valid).show(ui).clicked() {
         *action = Action::SavePattern;
     }
     if !valid {
-        ui.colored_label(Tokens::get().warn, crate::tl!("Check the pattern name, spacing and dash values."));
+        Text::new(crate::tl!("Check the pattern name, spacing and dash values.")).tone(Tone::Warn).show(ui);
     }
 }
 
 /// Pattern/gradient fill selector and its controls; an origin pick is reported through `action`.
 fn fill_ui(ui: &mut egui::Ui, f: &mut Fill, choices: &[cadcraft_engine::PatternChoice], saved_source: &mut Option<String>, action: &mut Action) {
-    ui.horizontal(|ui| {
-        ui.selectable_value(&mut f.gradient, false, crate::tl!("Pattern"));
-        ui.selectable_value(&mut f.gradient, true, crate::tl!("Gradient"));
-    });
-    ui.separator();
+    f.gradient = crate::dialogs::page_tabs(ui, crate::tl!("Hatch"), usize::from(f.gradient), [crate::tl!("Pattern"), crate::tl!("Gradient")]) == 1;
+    crate::dialogs::rule(ui);
     if f.gradient {
-        egui::Grid::new("hatch_gradient").num_columns(2).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
-            ui.label(crate::tl!("Color 1"));
+        egui::Grid::new("hatch_gradient").num_columns(2).min_col_width(48.0).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
+            Text::new(crate::tl!("Color 1")).show(ui);
             if let Some(c) = crate::layers::color_button(ui, egui::Id::unique("hatch_color1"), f.color1, false, 160.0) {
                 f.color1 = c;
             }
             ui.end_row();
-            ui.label(crate::tl!("Color 2"));
+            Text::new(crate::tl!("Color 2")).show(ui);
             if let Some(c) = crate::layers::color_button(ui, egui::Id::unique("hatch_color2"), f.color2, false, 160.0) {
                 f.color2 = c;
             }
             ui.end_row();
-            ui.label(crate::tl!("Shape"));
-            egui::ComboBox::from_id_salt("hatch_shape").selected_text(shape_label(&f.shape)).show_ui(ui, |ui| {
-                for name in SHAPES {
-                    ui.selectable_value(&mut f.shape, name.to_string(), shape_label(name));
-                }
-            });
+            Text::new(crate::tl!("Shape")).show(ui);
+            let choices = SHAPES.map(|k| Entry::new(k.to_string(), shape_label(k)));
+            crate::framework::select(crate::tl!("Shape"), Bind::bound(&mut f.shape), &choices).show(ui);
             ui.end_row();
-            ui.label("");
-            ui.checkbox(&mut f.inverted, crate::tl!("Inverted"));
+            Text::new("").show(ui);
+            Checkbox::new(Bind::bound(&mut f.inverted)).label(crate::tl!("Inverted")).show(ui);
             ui.end_row();
-            ui.label("");
-            ui.checkbox(&mut f.centered, crate::tl!("Centered"));
+            Text::new("").show(ui);
+            Checkbox::new(Bind::bound(&mut f.centered)).label(crate::tl!("Centered")).show(ui);
             ui.end_row();
-            ui.label(crate::tl!("Angle"));
-            ui.add(egui::DragValue::new(&mut f.angle).speed(1.0).range(-360.0..=360.0).clamp_existing_to_range(false).suffix("°"));
+            Text::new(crate::tl!("Angle")).show(ui);
+            NumberField::named(crate::tl!("Angle"), Bind::bound(&mut f.angle))
+                .step_keeps_decimals()
+                .max_decimals(9)
+                .range(-360.0..=360.0)
+                .unit("°")
+                .sizing(Sizing::Content)
+                .fit(NumberFit::Value)
+                .show(ui);
             ui.end_row();
         });
     } else {
@@ -729,54 +817,76 @@ fn fill_ui(ui: &mut egui::Ui, f: &mut Fill, choices: &[cadcraft_engine::PatternC
             f.pattern = name;
         }
         egui::Grid::new("hatch_pattern").num_columns(2).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
-            ui.label(crate::tl!("Angle"));
-            ui.add(egui::DragValue::new(&mut f.angle).speed(1.0).range(-360.0..=360.0).clamp_existing_to_range(false).suffix("°"));
+            Text::new(crate::tl!("Angle")).show(ui);
+            NumberField::named(crate::tl!("Angle"), Bind::bound(&mut f.angle))
+                .step_keeps_decimals()
+                .max_decimals(9)
+                .range(-360.0..=360.0)
+                .unit("°")
+                .sizing(Sizing::Content)
+                .fit(NumberFit::Value)
+                .show(ui);
             ui.end_row();
-            ui.label(crate::tl!("Scale"));
-            ui.add(egui::DragValue::new(&mut f.scale).speed(0.05).range(0.0001..=1.0e6).clamp_existing_to_range(false));
+            Text::new(crate::tl!("Scale")).show(ui);
+            NumberField::named(crate::tl!("Scale"), Bind::bound(&mut f.scale))
+                .step_keeps_decimals()
+                .max_decimals(9)
+                .step(0.05)
+                .range(0.0001..=1e6)
+                .sizing(Sizing::Content)
+                .fit(NumberFit::Value)
+                .show(ui);
             ui.end_row();
         });
     }
-    ui.separator();
-    ui.strong(crate::tl!("Hatch origin"));
-    ui.radio_value(&mut f.specified, false, crate::tl!("Use current origin"));
-    ui.radio_value(&mut f.specified, true, crate::tl!("Specified origin"));
+    crate::dialogs::rule(ui);
+    Text::new(crate::tl!("Hatch origin")).role(TypeRole::BodyStrong).show(ui);
+    RadioGroup::new(crate::tl!("Hatch origin"), Bind::bound(&mut f.specified)).show(ui, |ui, _| {
+        Radio::new(false).label(crate::tl!("Use current origin")).show(ui);
+        Radio::new(true).label(crate::tl!("Specified origin")).show(ui);
+    });
     ui.add_enabled_ui(f.specified, |ui| {
-        if ui.button(crate::tl!("Click to set new origin")).clicked() {
+        if Button::new(crate::tl!("Click to set new origin")).show(ui).clicked() {
             *action = Action::Pick(PickMode::Origin);
         }
         if let Some([x, y]) = f.origin {
-            ui.label(crate::tf!("Origin: {x}, {y}", x = num(x), y = num(y)));
+            Text::new(crate::tf!("Origin: {x}, {y}", x = num(x), y = num(y))).show(ui);
         }
         let mut extents = f.origin.is_none();
-        if ui.add_enabled(f.origin.is_some(), egui::Checkbox::new(&mut extents, crate::tl!("Default to boundary extents"))).changed() && extents {
+        if Checkbox::new(Bind::bound(&mut extents))
+            .label(crate::tl!("Default to boundary extents"))
+            .enabled(f.origin.is_some())
+            .show(ui)
+            .response
+            .changed()
+            && extents
+        {
             f.origin = None;
         }
         ui.add_enabled_ui(f.origin.is_none(), |ui| {
-            egui::ComboBox::from_id_salt("hatch_origin_mode").selected_text(origin_label(&f.origin_mode)).show_ui(ui, |ui| {
-                for m in ORIGIN_MODES {
-                    ui.selectable_value(&mut f.origin_mode, m.to_string(), origin_label(m));
-                }
-            });
+            let choices = ORIGIN_MODES.map(|k| Entry::new(k.to_string(), origin_label(k)));
+            crate::framework::select(crate::tl!("Origin"), Bind::bound(&mut f.origin_mode), &choices).show(ui);
         });
     });
 }
 
 fn options_ui(ui: &mut egui::Ui, st: &mut HatchDlgState, action: &mut Action) {
     if st.edit.is_empty() || st.edit.len() == 1 {
-        ui.strong(crate::tl!("Boundaries"));
-        if ui.button(crate::tl!("Add: Pick points")).clicked() {
+        Text::new(crate::tl!("Boundaries")).role(TypeRole::BodyStrong).show(ui);
+        if Button::new(crate::tl!("Add: Pick points")).show(ui).clicked() {
             *action = Action::Pick(PickMode::Points);
         }
-        if ui.button(crate::tl!("Add: Select objects")).clicked() {
+        if Button::new(crate::tl!("Add: Select objects")).show(ui).clicked() {
             *action = Action::Pick(PickMode::Objects);
         }
-        ui.horizontal(|ui| {
-            ui.label(crate::tf!("Boundaries picked: {n}", n = st.points.len() + st.handles.len()));
+        Row::new().show(ui, |ui, _| {
+            Text::new(crate::tf!("Boundaries picked: {n}", n = st.points.len() + st.handles.len())).show(ui);
             let any = !(st.points.is_empty() && st.handles.is_empty());
-            if ui.add_enabled(any, egui::Button::new(crate::tl!("Clear"))).clicked() {
+            if Button::new(crate::tl!("Clear")).enabled(any).show(ui).clicked() {
                 st.points.clear();
                 st.handles.clear();
+                st.object_loops.clear();
+                st.error = None;
             }
         });
         if !st.edit.is_empty() {
@@ -784,7 +894,7 @@ fn options_ui(ui: &mut egui::Ui, st: &mut HatchDlgState, action: &mut Action) {
                 for (i, outer) in st.loop_outer.iter().enumerate() {
                     let mut remove = st.remove_loops.contains(&i);
                     let label = format!("{} {} ({})", crate::tl!("Boundary"), i + 1, if *outer { crate::tl!("Outer") } else { crate::tl!("Island") });
-                    if ui.checkbox(&mut remove, label).changed() {
+                    if Checkbox::new(Bind::bound(&mut remove)).label(label.to_string()).show(ui).response.changed() {
                         if remove {
                             st.remove_loops.push(i);
                         } else {
@@ -793,19 +903,21 @@ fn options_ui(ui: &mut egui::Ui, st: &mut HatchDlgState, action: &mut Action) {
                     }
                 }
             });
-            ui.label(crate::tl!("Select boundaries to remove"));
+            Text::new(crate::tl!("Select boundaries to remove")).show(ui);
         }
-        ui.separator();
+        crate::dialogs::rule(ui);
     }
-    ui.strong(crate::tl!("Options"));
-    ui.checkbox(&mut st.fill.associative, crate::tl!("Associative"));
+    Text::new(crate::tl!("Options")).role(TypeRole::BodyStrong).show(ui);
+    Checkbox::new(Bind::bound(&mut st.fill.associative)).label(crate::tl!("Associative")).show(ui);
     if st.edit.is_empty() {
-        ui.checkbox(&mut st.separate, crate::tl!("Create separate hatches"));
+        Checkbox::new(Bind::bound(&mut st.separate)).label(crate::tl!("Create separate hatches")).show(ui);
     }
-    ui.label(crate::tl!("Island detection"));
-    ui.radio_value(&mut st.fill.style, 0, crate::tl!("Normal"));
-    ui.radio_value(&mut st.fill.style, 1, crate::tl!("Outer"));
-    ui.radio_value(&mut st.fill.style, 2, crate::tl!("Ignore"));
+    Text::new(crate::tl!("Island detection")).show(ui);
+    RadioGroup::new(crate::tl!("Island detection"), Bind::bound(&mut st.fill.style)).show(ui, |ui, _| {
+        Radio::new(0_u8).label(crate::tl!("Normal")).show(ui);
+        Radio::new(1_u8).label(crate::tl!("Outer")).show(ui);
+        Radio::new(2_u8).label(crate::tl!("Ignore")).show(ui);
+    });
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@ use super::{
     Accept, EntityKind, Handle, Input, Interactive, Polyline, Prompt, RayLine, Result, Session, Step, Value, Vec2, added, bad, bool_or, curves,
     f64_req, number, other, point_param, point_req, v3,
 };
+use crate::cmd::inquiry::fmt_d;
 
 // =====================================================================================
 // XLINE with Hor/Ver/Ang/Bisect/Offset
@@ -109,6 +110,9 @@ pub(crate) struct XlineM2 {
 }
 
 impl Interactive for XlineM2 {
+    fn holds_point(&self) -> bool {
+        self.base.is_some() || !self.bis.is_empty() || self.mode == XMode::OffSide
+    }
     fn name(&self) -> &'static str {
         "XLINE"
     }
@@ -129,11 +133,7 @@ impl Interactive for XlineM2 {
             },
             XMode::OffDist => {
                 let d = s.try_doc().map(|d| d.header.f64("OFFSETDIST", 1.0)).unwrap_or(1.0);
-                Prompt::new("Specify offset distance", Accept::NUMBER).kw(&["Through"]).default(if d < 0.0 {
-                    "Through".into()
-                } else {
-                    format!("{d:.4}")
-                })
+                Prompt::new("Specify offset distance", Accept::NUMBER).kw(&["Through"]).default(if d < 0.0 { "Through".into() } else { fmt_d(s, d) })
             }
             XMode::OffSelect => Prompt::new("Select a line object", Accept::POINT),
             XMode::OffSide => Prompt::new(if self.offset.is_some() { "Specify side to offset" } else { "Specify through point" }, Accept::POINT),
@@ -150,8 +150,8 @@ impl Interactive for XlineM2 {
             (_, Input::Enter) => Ok(Step::Done),
             (XMode::Two, Input::Keyword(k)) => {
                 self.mode = match k.as_str() {
-                    "Hor" => XMode::Fixed(0.0),
-                    "Ver" => XMode::Fixed(std::f64::consts::FRAC_PI_2),
+                    "Hor" => XMode::Fixed(s.input_ucs().rotation()),
+                    "Ver" => XMode::Fixed(s.input_ucs().rotation() + std::f64::consts::FRAC_PI_2),
                     "Ang" => XMode::AngAsk,
                     "Bisect" => XMode::Bisect,
                     _ => XMode::OffDist,

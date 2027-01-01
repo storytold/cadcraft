@@ -722,6 +722,102 @@ fn unknown_entities_in_model_paper_and_blocks_are_kept() {
 }
 
 #[test]
+fn unknown_entity_keeps_an_applications_own_102_group() {
+    let widget = "0 ACME_WIDGET\n5 30\n";
+    let groups = "102 {ACME_DATA\n300 payload\n340 42\n102 }\n102 {ACAD_REACTORS\n330 42\n102 }\n";
+    let entities = ENTITIES.replace(widget, &format!("{widget}{groups}"));
+    assert_ne!(entities, ENTITIES, "fixture edit");
+    let (_, a, b) = saves(&dxf(&[HEADER, TABLES, BLOCKS, &entities, OBJECTS].concat()));
+    for o in [&a, &b] {
+        let model = entity_by_text(o, "ACME_WIDGET", "widget-in-model");
+        let data = group(model, "ACME_DATA");
+        assert_eq!(data.len(), 2, "{data:?}");
+        assert_eq!(data[0], "payload");
+        assert_eq!(o.handle(&data[1]).map(|r| r.0), Some("ACME_OBJECT"), "a handle in the group follows its object");
+        // Recognised groups are regenerated once, not copied beside the regenerated ones.
+        let opened = |name: &str| model.iter().filter(|t| t.code == 102 && t.str() == format!("{{{name}")).count();
+        assert_eq!(opened("ACME_DATA"), 1);
+        assert_eq!(opened("ACAD_REACTORS"), 1, "the reactor group is kept exactly once");
+    }
+}
+
+#[test]
+fn unknown_entity_ends_a_102_group_at_a_named_closer() {
+    let widget = "0 ACME_WIDGET\n5 30\n";
+    let entities = ENTITIES.replace(widget, &format!("{widget}102 {{ACME_DATA\n300 payload\n102 ACME_DATA}}\n"));
+    assert_ne!(entities, ENTITIES, "fixture edit");
+    let (_, a, b) = saves(&dxf(&[HEADER, TABLES, BLOCKS, &entities, OBJECTS].concat()));
+    for o in [&a, &b] {
+        let model = entity_by_text(o, "ACME_WIDGET", "widget-in-model");
+        assert!(model.iter().any(|t| t.code == 102 && t.str() == "ACME_DATA}"), "the closer is kept");
+        // The tags after the group are the entity's own again, not copied beside the written ones.
+        assert_eq!(model.iter().filter(|t| t.code == 330).count(), 1, "one owner");
+        assert_eq!(model.iter().filter(|t| t.code == 8).count(), 1, "one layer");
+    }
+}
+
+/// Any 102 value that doesn't open a group ends it, as in the scans of the written tags, so a `5`
+/// after one is the entity's own (dropped for the written handle), not group data.
+#[test]
+fn unknown_entity_ends_a_102_group_at_any_102_value_that_opens_none() {
+    let widget = "0 ACME_WIDGET\n5 30\n";
+    let entities = ENTITIES.replace(widget, &format!("{widget}102 {{ACME_DATA\n300 payload\n102 opaque\n5 DEADBEEF\n102 }}\n"));
+    assert_ne!(entities, ENTITIES, "fixture edit");
+    let (_, a, b) = saves(&dxf(&[HEADER, TABLES, BLOCKS, &entities, OBJECTS].concat()));
+    for o in [&a, &b] {
+        let model = entity_by_text(o, "ACME_WIDGET", "widget-in-model");
+        assert_eq!(group(model, "ACME_DATA"), ["payload"]);
+        assert_eq!(model.iter().filter(|t| t.code == 5).count(), 1, "one handle");
+        assert!(!model.iter().any(|t| t.str() == "DEADBEEF"), "the handle after the group is not written");
+        assert_eq!(model.iter().filter(|t| t.code == 330).count(), 1, "one owner");
+    }
+}
+
+/// The DWG bridge's reader skips a group it doesn't know up to a plain `102 }`, so neither a named
+/// closer nor a missing one may hide the entities that follow.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn dwg_keeps_the_entities_after_an_unknown_entity_with_a_102_group() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let widget = "0 ACME_WIDGET\n5 30\n";
+    for closer in ["102 ACME_DATA}\n", ""] {
+        let entities = ENTITIES.replace(widget, &format!("{widget}102 {{ACME_DATA\n300 payload\n{closer}"));
+        assert_ne!(entities, ENTITIES, "fixture edit");
+        let d = read_dxf(dxf(&[HEADER, TABLES, BLOCKS, &entities, OBJECTS].concat()).as_bytes()).expect("read fixture");
+        let back = cadcraft_io::read(&cadcraft_io::write(&d, "x.dwg").expect("write DWG"), "x.dwg").expect("read DWG");
+        assert!(back.model.iter().any(|e| matches!(e.kind, EntityKind::Insert(_))), "the block reference after the widget");
+        if closer.is_empty() {
+            let o = Out::new(&write_dxf(&d));
+            let model = entity_by_text(&o, "ACME_WIDGET", "widget-in-model");
+            assert!(model.iter().rfind(|t| t.code == 102).is_some_and(|t| t.str() == "}"), "a DXF save closes the group");
+        }
+    }
+}
+
+/// The reactors and extension dictionary groups are recognised in any case, so their handles are
+/// kept and written again under the usual names.
+#[test]
+fn lowercase_reactor_and_extension_dictionary_groups_are_kept() {
+    let widget = "0 ACME_WIDGET\n5 30\n";
+    let entities = ENTITIES
+        .replacen("{ACAD_REACTORS", "{acad_reactors", 1)
+        .replacen("{ACAD_XDICTIONARY", "{acad_xdictionary", 1)
+        .replace(widget, &format!("{widget}102 {{acad_reactors\n330 42\n102 }}\n"));
+    assert_eq!(entities.matches("{acad_").count(), 3, "fixture edit");
+    let (_, a, b) = saves(&dxf(&[HEADER, TABLES, BLOCKS, &entities, OBJECTS].concat()));
+    for o in [&a, &b] {
+        let line = o.handle("2A").expect("line").1;
+        let model = entity_by_text(o, "ACME_WIDGET", "widget-in-model");
+        let cases = [(line, "ACAD_REACTORS", "ACME_OBJECT"), (line, "ACAD_XDICTIONARY", "DICTIONARY"), (model, "ACAD_REACTORS", "ACME_OBJECT")];
+        for (record, name, kind) in cases {
+            let handles = group(record, name);
+            assert_eq!(handles.len(), 1, "{name}: {handles:?}");
+            assert_eq!(o.handle(&handles[0]).map(|r| r.0), Some(kind), "{name}");
+        }
+    }
+}
+
+#[test]
 fn unknown_objects_in_named_and_nested_dictionaries_are_kept() {
     let (_, a, b) = saves(&fixture());
     for o in [&a, &b] {
@@ -807,6 +903,160 @@ fn an_xdata_handle_to_no_object_is_saved_as_read() {
         let o = Out::new(std::str::from_utf8(&bytes).expect("UTF-8"));
         assert_eq!(xdata(o.handle("2A").expect("line").1, "APP"), read, "{version:?}");
     }
+}
+
+/// An xdata handle (1005) to an attribute whose reference is erased since is saved as read, like one
+/// to any erased object (#4177): only a table record or a block that is gone becomes the null handle.
+#[test]
+fn an_xdata_handle_to_an_erased_attribute_is_saved_as_read() {
+    let src = dxf("
+        0 SECTION
+        2 HEADER
+        9 $ACADVER
+        1 AC1018
+        9 $HANDSEED
+        5 80000
+        0 ENDSEC
+        0 SECTION
+        2 BLOCKS
+        0 BLOCK
+        5 20
+        8 0
+        2 B
+        70 0
+        10 0
+        20 0
+        30 0
+        0 ENDBLK
+        5 21
+        8 0
+        0 ENDSEC
+        0 SECTION
+        2 ENTITIES
+        0 LINE
+        5 2A
+        100 AcDbEntity
+        8 0
+        100 AcDbLine
+        10 0
+        20 0
+        30 0
+        11 10
+        21 0
+        31 0
+        1001 APP
+        1005 50
+        0 INSERT
+        5 40
+        100 AcDbEntity
+        8 0
+        100 AcDbBlockReference
+        66 1
+        2 B
+        10 0
+        20 0
+        30 0
+        0 ATTRIB
+        5 50
+        100 AcDbEntity
+        8 0
+        100 AcDbText
+        10 0
+        20 0
+        30 0
+        40 1
+        1 V
+        100 AcDbAttribute
+        2 TAG
+        70 0
+        0 SEQEND
+        5 51
+        0 ENDSEC
+        0 EOF
+    ");
+    let mut d = read_dxf(src.as_bytes()).expect("read");
+    let line = cadcraft_doc::Handle::parse_hex("2A").expect("handle");
+    let insert = cadcraft_doc::Handle::parse_hex("40").expect("handle");
+    d.remove_entity(insert).expect("erase the reference");
+    let read = vec![(1005, "50".to_string())];
+    let o = Out::new(&write_dxf(&d));
+    assert!(o.handle("40").is_none(), "the reference is erased");
+    assert_eq!(xdata(o.handle(&line.hex()).expect("line").1, "APP"), read);
+}
+
+/// An xdata handle (1005) to an annotation scale that is deleted since is saved as read too: a
+/// scale is an object, not a table record that a purge drops (#4177).
+#[test]
+fn an_xdata_handle_to_a_deleted_scale_is_saved_as_read() {
+    let src = dxf("
+        0 SECTION
+        2 HEADER
+        9 $ACADVER
+        1 AC1021
+        9 $HANDSEED
+        5 80000
+        0 ENDSEC
+        0 SECTION
+        2 ENTITIES
+        0 LINE
+        5 2A
+        100 AcDbEntity
+        8 0
+        100 AcDbLine
+        10 0
+        20 0
+        30 0
+        11 10
+        21 0
+        31 0
+        1001 APP
+        1005 12
+        0 ENDSEC
+        0 SECTION
+        2 OBJECTS
+        0 DICTIONARY
+        5 C
+        330 0
+        100 AcDbDictionary
+        281 1
+        3 ACAD_SCALELIST
+        350 10
+        0 DICTIONARY
+        5 10
+        330 C
+        100 AcDbDictionary
+        281 1
+        3 A0
+        350 11
+        3 A1
+        350 12
+        0 SCALE
+        5 11
+        330 10
+        100 AcDbScale
+        70 0
+        300 1:1
+        140 1
+        141 1
+        290 1
+        0 SCALE
+        5 12
+        330 10
+        100 AcDbScale
+        70 0
+        300 1:2
+        140 1
+        141 2
+        290 0
+        0 ENDSEC
+        0 EOF
+    ");
+    let mut d = read_dxf(src.as_bytes()).expect("read");
+    let before = d.scales.len();
+    d.scales.retain(|s| s.name != "1:2");
+    assert_eq!(d.scales.len() + 1, before, "the scale is deleted");
+    let o = Out::new(&write_dxf(&d));
+    assert_eq!(xdata(o.handle("2A").expect("line").1, "APP"), vec![(1005, "12".to_string())]);
 }
 
 /// Arbitrary handles (320–329) in an XRECORD are the application's data, "taken as is" by the DXF
