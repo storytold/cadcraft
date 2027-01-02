@@ -205,6 +205,7 @@ pub(crate) fn multiline_attributes() -> Vec<Case> {
                         ..super::geometry::mtext()
                     },
                     read_as: "first\nsecond".into(),
+                    single_line: None,
                 });
             };
             let handles: Vec<_> = case.drawing.model.iter().map(|e| e.handle).collect();

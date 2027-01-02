@@ -179,6 +179,11 @@ pub(super) fn parse_entities(
             "SEQEND" => continue,
             _ => {}
         }
+        if rx.from_dwg
+            && let Some((_, k)) = kindent.as_mut()
+        {
+            super::drop_single_lines(k);
+        }
         // After the arms above: the POLYLINE one replaces the common properties.
         if let Some((c, _)) = kindent.as_mut()
             && let Some(n) = entity_plot_style(tags, rx)

@@ -78,7 +78,7 @@ fn definition(tag: &str, x: f64, modes: AttribModes, invisible: bool, multiline:
             columns: None,
             background: None,
         };
-        MultilineAttrib { mtext, read_as: format!("{tag}\nTWO") }
+        MultilineAttrib { mtext, read_as: format!("{tag}\nTWO"), single_line: None }
     });
     Attrib { tag: tag.into(), text, invisible, constant: false, prompt: tag.into(), props: Default::default(), multiline, modes }
 }

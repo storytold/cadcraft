@@ -119,7 +119,7 @@ fn a_mirrored_attribute_is_placed_by_what_it_draws() {
 fn make_multiline(s: &mut Session, h: Handle) {
     let at = insert(s, h).attribs[0].text.insert;
     let mtext = json!({ "insert": at, "height": 4, "width": 0, "attach": 1, "rotation": 0, "style": "Standard", "contents": "F1\\PF22" });
-    let multiline = MultilineAttrib { mtext: serde_json::from_value::<MText>(mtext).unwrap(), read_as: "F2".into() };
+    let multiline = MultilineAttrib { mtext: serde_json::from_value::<MText>(mtext).unwrap(), read_as: "F2".into(), single_line: None };
     s.doc_mut()
         .unwrap()
         .modify_entity(h, |e| {

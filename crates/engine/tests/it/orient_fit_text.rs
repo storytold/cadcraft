@@ -197,7 +197,7 @@ fn torient_turns_mtext_about_its_lines_and_attributes_each_by_itself() {
         .unwrap()
         .modify_entity(i, |e| {
             let EntityKind::Insert(i) = &mut e.kind else { panic!() };
-            i.attribs[0].multiline = Some(MultilineAttrib { mtext: ml, read_as: "HIH".into() });
+            i.attribs[0].multiline = Some(MultilineAttrib { mtext: ml, read_as: "HIH".into(), single_line: None });
         })
         .unwrap();
     let lines = |s: &Session| {

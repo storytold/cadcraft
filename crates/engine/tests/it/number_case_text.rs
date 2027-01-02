@@ -270,7 +270,7 @@ fn multiline_attributes_keep_their_formatting() {
     change(&mut s, &at, |k| {
         let EntityKind::Insert(i) = k else { panic!() };
         i.attribs[0].text.value = "hall\nroom".into();
-        i.attribs[0].multiline = Some(cadcraft_doc::MultilineAttrib { mtext, read_as: "hall\nroom".into() });
+        i.attribs[0].multiline = Some(cadcraft_doc::MultilineAttrib { mtext, read_as: "hall\nroom".into(), single_line: None });
     });
     s.execute("tcase", &json!({"handles": [at], "case": "title"})).unwrap();
     s.execute("tcount", &json!({"handles": [at]})).unwrap();

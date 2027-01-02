@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 use super::common::{T, common, entity_groups, first_outside_app, ocs_n, outside_app};
-use super::{Attrib, AttribModes, AttribProps, Common, HAlign, MText, MultilineAttrib, Tag, Text, VAlign, Vec2, Vec3, mtext_dxf};
+use super::{Attrib, AttribModes, AttribProps, Common, EntityKind, HAlign, MText, MultilineAttrib, Tag, Text, VAlign, Vec2, Vec3, mtext_dxf};
 
 /// The properties an ATTRIB carries itself: those it has groups for, its layer (group 8) among
 /// them even when it is its block reference's, as its definition may be on another layer. Layer
@@ -62,7 +62,64 @@ pub(super) fn attrib_text_groups(own: &[Tag], multiline: bool) -> Cow<'_, [Tag]>
 pub(super) fn multiline_attrib(embedded: Option<&[Tag]>, c: &Common) -> Option<MultilineAttrib> {
     let mtext = mtext_from(embedded.filter(|e| !e.is_empty())?, c);
     let read_as = cadcraft_fonts::plain_mtext(&mtext.contents);
-    Some(MultilineAttrib { mtext, read_as })
+    Some(MultilineAttrib { mtext, read_as, single_line: None })
+}
+
+/// The extrusion (groups 210, 220 and 230) of an attribute's own groups `tags`: not one inside an
+/// application-defined group (`102 {` to `102 }`), which is the application's. The plane the text
+/// is mirrored or mapped from ([`text_from`], [`flatten_tilted`]) and the one the single-line
+/// fields are kept for ([`keep_single_line`]) are this one.
+fn own_extrusion(tags: &[Tag]) -> Vec3 {
+    let group = |code: i32, d: f64| outside_app(tags).find(|(_, t)| t.code == code).map_or(d, |(_, t)| t.f64());
+    Vec3::new(group(210, 0.0), group(220, 0.0), group(230, 1.0))
+}
+
+/// Keep a multiline attribute's single-line fields as read with it (#4174): its string (group 1
+/// of its own groups `own`) and the alignment point of its multiline part (the 11 after the 71 of
+/// its attribute subclass), with its `text` as read. Only for one in the XY plane, whose points
+/// are written as read. Groups inside application-defined groups (`102 {` to `102 }`) are not its.
+pub(super) fn keep_single_line(m: &mut MultilineAttrib, own: &T, text: &Text) {
+    let n = own_extrusion(own.0);
+    let own: Vec<Tag> = outside_app(own.0).map(|(_, t)| t.clone()).collect();
+    let own = T(&own);
+    if n.x != 0.0 || n.y != 0.0 || n.z <= 0.0 {
+        return;
+    }
+    let sub = own.0.iter().position(|t| t.code == 100 && t.str().trim().starts_with("AcDbAttribute"));
+    let rest = sub.and_then(|i| own.0.get(i..)).unwrap_or_default();
+    let after_flag = rest.iter().position(|t| t.code == 71).and_then(|i| rest.get(i + 1..)).map(T);
+    let align = after_flag.filter(|t| t.f(11).is_some()).map(|t| t.p(11));
+    m.single_line = Some(Box::new(cadcraft_doc::SingleLineAsRead {
+        line: mtext_dxf::decode_line(&own.s(1).unwrap_or_default()),
+        align,
+        text: text.clone(),
+        mtext: m.mtext.clone(),
+    }));
+}
+
+/// Whether an attribute of `k` (an ATTDEF, or a block reference's ATTRIBs) keeps single-line
+/// fields as read.
+pub(crate) fn has_single_lines(k: &EntityKind) -> bool {
+    let attribs = match k {
+        EntityKind::AttDef(a) => std::slice::from_ref(a),
+        EntityKind::Insert(i) => i.attribs.as_slice(),
+        _ => &[],
+    };
+    attribs.iter().any(|a| a.multiline.as_ref().is_some_and(|m| m.single_line.is_some()))
+}
+
+/// Drop the single-line fields `k`'s attributes were read with (#4174), which are kept only as
+/// read from a DXF file: a DWG's converted groups or an AutoLISP list are not as AutoCAD saved
+/// them, and AutoLISP sees an attribute's whole value as its group 1.
+pub(crate) fn drop_single_lines(k: &mut EntityKind) {
+    let attribs = match k {
+        EntityKind::AttDef(a) => std::slice::from_mut(a),
+        EntityKind::Insert(i) => i.attribs.as_mut_slice(),
+        _ => &mut [],
+    };
+    for m in attribs.iter_mut().filter_map(|a| a.multiline.as_mut()) {
+        m.single_line = None;
+    }
 }
 
 /// Multiline text from MTEXT groups (an MTEXT entity's, or a multiline attribute's embedded ones).
@@ -174,7 +231,7 @@ pub(super) fn text_from(t: &T, attribute: bool) -> Text {
         backwards: generation & 2 != 0,
         upside_down: generation & 4 != 0,
     };
-    let n = Vec3::new(t.fd(210, 0.0), t.fd(220, 0.0), t.fd(230, 1.0));
+    let n = own_extrusion(t.0);
     if n.z < 0.0 {
         mirror_text(&mut text, align.map(|a| ocs_n(n, a)), ocs_n(n, t.p(10)));
     }
@@ -226,7 +283,7 @@ fn mirror_text(t: &mut Text, align: Option<Vec3>, insert: Vec3) {
 /// the Z axis (within the `Mat4::ocs` tolerance) the OCS is the WCS, and an extrusion too short for
 /// `Vec3::normalized` names no plane (`Mat4::ocs` takes it as the Z axis): nothing changes for those.
 pub(super) fn flatten_tilted(text: &mut Text, t: &T) -> bool {
-    let n = Vec3::new(t.fd(210, 0.0), t.fd(220, 0.0), t.fd(230, 1.0));
+    let n = own_extrusion(t.0);
     let unit = n.normalized();
     if unit.z < 0.0 || (unit.x.abs() < 1e-12 && unit.y.abs() < 1e-12) {
         return false;
@@ -246,15 +303,16 @@ pub(super) fn flatten_tilted(text: &mut Text, t: &T) -> bool {
 pub(super) fn attdef(tags: &[Tag], c: &mut Common) -> Attrib {
     // A multiline definition has its text as embedded MTEXT after its own groups.
     let (own, embedded) = split_embedded(tags);
-    let multiline = multiline_attrib(embedded, c);
+    let mut multiline = multiline_attrib(embedded, c);
     let text_groups = attrib_text_groups(own, multiline.is_some());
     let own = T(own);
     let mut text = text_from(&T(&text_groups), true);
     if flatten_tilted(&mut text, &own) {
         c.extrusion = Vec3::Z;
     }
-    if let Some(m) = &multiline {
+    if let Some(m) = &mut multiline {
         text.value.clone_from(&m.read_as);
+        keep_single_line(m, &own, &text);
     }
     Attrib {
         tag: own.s(2).unwrap_or_default(),

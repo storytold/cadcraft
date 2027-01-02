@@ -156,8 +156,11 @@ DXF file holds for the object, plus `-1` (its name) and `410` (its layout). Angl
 are in radians, as in AutoCAD, where the file holds degrees; `entmake`, `entmod` and `ssget`
 filters take radians too. A block reference's list doesn't hold its attributes, and `entmod` of
 it keeps them and their values. `entlast` and `entnext` see every change a routine makes, its
-own `entmake`, `entmod` and `entdel` included. `(getvar "HANDSEED")` is the next handle the
-drawing gives out, in hex.
+own `entmake`, `entmod` and `entdel` included. One list differs from a file read unchanged: a
+multiline attribute's group 1 is its whole value, as `entmod` sets it, and the group 11 after its
+`71` is made from its placement, where a DXF file of version 2007 or later keeps the first line
+and the point AutoCAD saved. `(getvar "HANDSEED")` is the next handle the drawing gives out, in
+hex.
 
 `entmake` and `entmod` take a group 6 linetype only when it is ByLayer, ByBlock or a linetype
 the drawing has, and answer nil otherwise: load a linetype before naming it. This includes

@@ -373,7 +373,7 @@ fn dash_attedit_edits_a_multiline_attributes_text() {
         columns: None,
         background: None,
     };
-    set_t(&mut s, h, |a| a.multiline = Some(MultilineAttrib { mtext: mtext.clone(), read_as: "abc".into() }));
+    set_t(&mut s, h, |a| a.multiline = Some(MultilineAttrib { mtext: mtext.clone(), read_as: "abc".into(), single_line: None }));
     let before = attrib_t(&s, h).text.insert;
     type_lines(&mut s, &["-attedit", "y", "", "T", "", "105,0", "", "p", "10,20", "h", "2.5", "a", "10,30", "n"]);
     assert!(s.running.is_none(), "{}", s.prompt_text());
@@ -411,7 +411,7 @@ fn dash_attedit_defaults_of_a_multiline_attribute_come_from_its_multiline_text()
         a.text.height = 1.25;
         a.text.rotation = 0.0;
         a.text.style = "Standard".into();
-        a.multiline = Some(MultilineAttrib { mtext: mtext.clone(), read_as: "abc".into() });
+        a.multiline = Some(MultilineAttrib { mtext: mtext.clone(), read_as: "abc".into(), single_line: None });
     });
     type_lines(&mut s, &["-attedit", "y", "", "T", "", "105,0", "", "h"]);
     assert!(s.prompt_text().contains("<3.5000>"), "{}", s.prompt_text());
