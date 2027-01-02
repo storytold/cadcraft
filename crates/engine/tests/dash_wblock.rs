@@ -326,3 +326,12 @@ fn the_replace_prompt_says_nothing_about_a_file_outside_the_roots() {
         assert!(!s.prompt_text().contains("already exists"), "{}", s.prompt_text());
     });
 }
+
+/// The written file draws the objects as the drawing does, in whatever order they were selected.
+#[test]
+fn the_written_objects_keep_their_draw_order() {
+    let (mut s, a, b, c) = drawing();
+    let dir = TempDir::new("wblock-order");
+    s.execute("wblock", &json!({ "path": file(&dir, "order.dwg"), "handles": [b.hex(), c.hex(), a.hex()] })).unwrap();
+    assert_eq!(read(&file(&dir, "order.dwg")), ["LINE 0,0", "CIRCLE", "LINE 0,20"]);
+}

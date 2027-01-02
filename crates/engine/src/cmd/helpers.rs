@@ -1,7 +1,20 @@
 //! Shared geometry helpers for commands.
 
-use cadcraft_doc::{EntityKind, Line};
+use cadcraft_doc::{Drawing, EntityKind, Handle, Line};
 use cadcraft_geom::{PolyVertex, Vec2, Vec3};
+
+/// How high `h` is in the draw order of its space.
+pub fn place(d: &Drawing, h: Handle) -> Option<(usize, usize)> {
+    d.space(&d.space_of(h)?)?.place(h)
+}
+
+/// `hs` from the bottom of the draw order up, for a command that adds objects made from them one
+/// by one: added in the order they were selected, a hatch could cover the text that is over it.
+pub fn in_draw_order(d: &Drawing, hs: &[Handle]) -> Vec<Handle> {
+    let mut out = hs.to_vec();
+    out.sort_by_cached_key(|h| place(d, *h));
+    out
+}
 
 pub fn v3(p: Vec2) -> Vec3 {
     p.to3(0.0)

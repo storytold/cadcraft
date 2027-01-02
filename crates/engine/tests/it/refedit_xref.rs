@@ -1757,7 +1757,8 @@ fn a_hatch_drawn_in_an_xref_edit_is_tied_to_its_boundary_in_the_file() {
     let outline = hx(s.execute("rectang", &json!({ "p1": [100, 40], "p2": [110, 50] })).unwrap());
     s.execute("hatch", &json!({ "handles": [outline], "pattern": "SOLID", "associative": true })).unwrap();
     s.execute("refclose", &json!({ "option": "save" })).unwrap();
-    assert_eq!(hatches(&read(&file)), [(true, 0.0, vec![0.0]), (true, 40.0, vec![40.0])]);
+    // A new hatch goes behind the other objects, and is saved there.
+    assert_eq!(hatches(&read(&file)), [(true, 40.0, vec![40.0]), (true, 0.0, vec![0.0])]);
 }
 
 /// Review of #5117: a dimension drawn during the edit on an object of the host alone is written

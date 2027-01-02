@@ -14,7 +14,7 @@ use cadcraft_doc::{
 use cadcraft_geom::{Bounds2, Mat3, Vec2};
 use serde_json::{Value, json};
 
-use super::super::helpers::v3;
+use super::super::helpers::{in_draw_order, v3};
 use super::super::machines::{SelOutcome, SelectPhase, number};
 use super::super::{CommandSpec, bad, bool_or, point_param, targets};
 
@@ -158,7 +158,7 @@ fn block_from(s: &mut Session, h: Handle, hs: &[Handle], base: Vec2) -> Result<S
     let (ins, blk, p) = array_of(d, h)?;
     let m = ins.transform(blk.base.xy());
     let inv = m.inverse().ok_or_else(|| other("The array's scale is zero."))?;
-    let ents: Vec<Entity> = hs.iter().filter(|x| **x != h).filter_map(|x| d.entity(*x).map(|e| (**e).clone())).collect();
+    let ents: Vec<Entity> = in_draw_order(d, hs).iter().filter(|x| **x != h).filter_map(|x| d.entity(*x).map(|e| (**e).clone())).collect();
     if ents.is_empty() {
         return Err(other("Select objects other than the array."));
     }
@@ -359,7 +359,7 @@ fn close_source(s: &mut Session, save: bool) -> Result<Value> {
     let (ins, blk, mut p) = array_of(d, ed.array)?;
     let m = ins.transform(blk.base.xy()).then_before(item_place(&p, ed.item)?);
     let inv = m.inverse().ok_or_else(|| other("The array's scale is zero."))?;
-    let ents: Vec<Entity> = objs.iter().filter_map(|x| d.entity(*x).map(|e| (**e).clone())).collect();
+    let ents: Vec<Entity> = in_draw_order(d, &objs).iter().filter_map(|x| d.entity(*x).map(|e| (**e).clone())).collect();
     let er: Vec<&Entity> = ents.iter().collect();
     if nesting(d, &er, &mut Default::default(), 0) + 2 > MAX_BLOCK_DEPTH {
         return Err(other(format!("The objects nest block references too deeply (more than {MAX_BLOCK_DEPTH} levels).")));

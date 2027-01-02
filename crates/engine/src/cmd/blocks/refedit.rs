@@ -138,6 +138,17 @@ fn put(d: &mut Drawing, r: &RefEdit, e: Entity) -> Result<()> {
     Ok(())
 }
 
+/// [`put`] between the `neighbours` in the draw order of the copy `e` stands in for.
+fn put_between(d: &mut Drawing, r: &RefEdit, e: Entity, neighbours: Option<(Option<Handle>, Option<Handle>)>) -> Result<()> {
+    let h = e.handle;
+    put(d, r, e)?;
+    let (below, above) = neighbours.unwrap_or_default();
+    if let (Some(st), Some(beside)) = (d.space_mut(&r.space), below.or(above)) {
+        st.move_next_to(h, beside, below.is_some());
+    }
+    Ok(())
+}
+
 /// The block object each copy in the drawing stands for, working or faded.
 fn sources(r: &RefEdit) -> BTreeMap<Handle, Handle> {
     r.items.iter().filter_map(|i| Some((i.copy, i.source?))).chain(r.ghosts.iter().copied()).collect()
@@ -673,6 +684,7 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
             let src = r.ghosts.get(pos).map(|g| g.1);
             let Some(src) = src.filter(|src| blk.entities.get(*src).is_some()) else { continue };
             r.ghosts.remove(pos);
+            let between = doc.space(&r.space).and_then(|st| st.neighbours(*h));
             doc.remove_entity(*h);
             let cur = r.released.iter().find(|e| e.handle == src).or_else(|| blk.entities.get(src).map(AsRef::as_ref));
             if let Some(cur) = cur {
@@ -687,7 +699,7 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
                 let mut group: Vec<Entity> = std::iter::once(joined).chain(measured).collect();
                 crate::assoc::resnap(doc, &mut group);
                 if let Some(joined) = group.into_iter().next() {
-                    put(doc, &r, joined)?;
+                    put_between(doc, &r, joined, between)?;
                 }
                 relink_working(doc, &r, *h, c)?;
                 r.items.push(WorkItem { copy: c, source: Some(src), imported: false, attached: false });
@@ -714,9 +726,10 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
             // An object drawn during the edit has no handle in the block yet: a link to it keeps
             // naming its copy until REFCLOSE.
             follow_links(&mut kept.kind, &sources(&r));
+            let between = doc.space(&r.space).and_then(|st| st.neighbours(*h));
             doc.remove_entity(*h);
             let g = doc.new_handle();
-            put(doc, &r, to_host(&r.to_world, &kept, g))?;
+            put_between(doc, &r, to_host(&r.to_world, &kept, g), between)?;
             relink_working(doc, &r, *h, g)?;
             r.ghosts.push((g, src));
             if let Some(previous) = r.released.iter_mut().find(|e| e.handle == src) {
@@ -944,6 +957,13 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<Committed> {
         .map(|(key, blk)| (key.clone(), blk.clone()))
         .ok_or_else(|| bad("refclose", format!("block \"{}\" is gone; use REFCLOSE Discard", r.block)))?;
     let inv = r.to_world.inverse().ok_or_else(|| bad("refclose", "the reference can't be inverted; use REFCLOSE Discard"))?;
+    // Where the copy of each object of the block stands in the draw order of the edit: none for one
+    // moved to another space.
+    let place = |nd: &Drawing, copy: Handle| nd.space(&r.space)?.place(copy);
+    let mut places: HashMap<Handle, (usize, usize)> = sources(r).into_iter().filter_map(|(copy, src)| Some((src, place(nd, copy)?))).collect();
+    // The lowest place of an object drawn in the edit.
+    let mut lowest = None;
+    let mut imported = HashSet::new();
     let mut ents: Vec<Entity> = Vec::new();
     for e in blk.entities.iter() {
         match r.items.iter().find(|i| i.source == Some(e.handle)) {
@@ -979,6 +999,13 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<Committed> {
             if i.imported || i.attached {
                 added.insert(h);
             }
+            let at = place(nd, i.copy);
+            places.extend(at.map(|at| (h, at)));
+            if i.imported {
+                imported.insert(h);
+            } else {
+                lowest = [lowest, at].into_iter().flatten().min();
+            }
         }
     }
     let attached = ents.iter().filter(|e| matches!(&e.kind, EntityKind::Dimension(dm) if !dm.assoc.is_empty())).map(|e| e.handle).collect();
@@ -998,8 +1025,24 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<Committed> {
     }
     check_committed_images(&blk, r, nd, &ents)?;
     let n = ents.len();
-    let mut store = EntityStore::new();
+    // The objects stay in the order of the block, with those drawn in the edit over them, except
+    // that what the edit showed over one of these stays over it: a text over its new background.
+    // What came from the drawing goes over all, as it lay there.
+    // One without a place stays with the object it follows in the block.
+    let mut level = (0, None);
+    let mut ordered = Vec::with_capacity(n);
     for e in ents {
+        level = match places.get(&e.handle) {
+            at if imported.contains(&e.handle) => (2, at.copied()),
+            Some(at) if lowest.is_some_and(|l| *at >= l) => (1, Some(*at)),
+            Some(_) => (0, None),
+            None => level,
+        };
+        ordered.push((level, e));
+    }
+    ordered.sort_by_key(|(level, _)| *level);
+    let mut store = EntityStore::new();
+    for (_, e) in ordered {
         store.push(e);
     }
     let mut nb = (*blk).clone();
