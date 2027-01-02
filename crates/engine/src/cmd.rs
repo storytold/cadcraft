@@ -60,6 +60,8 @@ pub use layer::walk::{LayerWalk, WalkLayer};
 pub(crate) use props::UNIT_RANGES;
 pub use props::{MatchProps, text_styles_in_use};
 pub(crate) use props::{current_color_value, set_current_color_value};
+mod paste_special;
+pub use paste_special::{PasteAs, paste_formats, picture_before_text, text_lines as pasted_text_lines};
 mod qselect;
 mod selecttools;
 mod settings;
@@ -224,6 +226,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(file::alias_specs());
         v.extend(audit::specs());
         v.extend(edit::specs());
+        v.extend(paste_special::specs());
         v.extend(qselect::specs());
         v.extend(selecttools::specs());
         v.extend(view::specs());

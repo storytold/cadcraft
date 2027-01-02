@@ -241,6 +241,7 @@ pub fn install_io() {
 
 fn services() -> Services {
     Services {
+        clipboard_picture: Some(Box::new(cadcraft_ui_egui::clipboard::system_picture)),
         pick_open: Some(Box::new(|| file_dialog(&Pick::Open).pick_file().map(|p| p.to_string_lossy().to_string()))),
         pick_plot_style_open: Some(Box::new(|| file_dialog(&Pick::PlotStyleOpen).pick_file().map(|p| p.to_string_lossy().to_string()))),
         pick_plot_style_save: Some(Box::new(|name: &str| {

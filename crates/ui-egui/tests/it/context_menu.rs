@@ -38,6 +38,7 @@ fn context_menu_offers_the_clipboard() {
         "Clipboard/Paste",
         "Clipboard/Paste as Block",
         "Clipboard/Paste to Original Coordinates",
+        "Clipboard/Paste Special...",
         "Undo",
         "Redo",
         "Pan",

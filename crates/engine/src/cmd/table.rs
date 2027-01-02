@@ -10,7 +10,7 @@ mod paste;
 pub(crate) use cells::{recalc, restyle_tables, tablestyle_cell_style};
 use fit::{edit_tables, rows_resized_by};
 pub(crate) use fit::{fit_all_rows, fit_rows, refit_text_style};
-pub use paste::{MAX_PASTE_CELLS, is_tsv_table, parse_tsv};
+pub use paste::{MAX_PASTE_CELLS, is_tsv_table, parse_tsv, tsv_over_limit};
 
 use cadcraft_doc::{EntityKind, Handle, Table, TableCell};
 use cadcraft_geom::Vec2;

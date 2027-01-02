@@ -83,6 +83,7 @@ pub mod options;
 pub mod os_window;
 pub mod palettes;
 pub mod parametric;
+pub mod paste_special;
 pub mod plotstyles;
 pub mod quick;
 pub mod save_changed;
@@ -294,6 +295,9 @@ pub struct Services {
     /// Show a folder in the system's file manager, creating it first if needed. `None` where
     /// there is no file manager to open (the web).
     pub open_folder: Option<Box<dyn Fn(&str) -> Result<(), Box<dyn std::error::Error>>>>,
+    /// The picture on the system clipboard, also when there is text beside it (a paste of text
+    /// comes without it). `None` where only the browser's own paste gives one.
+    pub clipboard_picture: Option<Box<dyn Fn() -> Option<Result<egui::ColorImage, clipboard::TooLarge>>>>,
     /// The app binary's last step as the app leaves, run once at the end of its `on_exit`. On
     /// macOS every quit ends the process inside AppKit's terminate, after `on_exit`, so code
     /// after `eframe::run_native` never runs there (the Nightly session record is finished here).
@@ -483,6 +487,8 @@ pub struct CadApp {
     pub save_changed: Option<save_changed::Pending>,
     /// A template with several layouts, waiting for which to add ([`layout_template`]).
     pub layout_template: Option<layout_template::State>,
+    /// The Paste Special window, with what the clipboard held when it opened ([`paste_special`]).
+    pub(crate) paste_special: Option<paste_special::State>,
     /// Autosave (desktop; `None` until [`Self::enable_autosave`]).
     pub autosave: Option<cadcraft_engine::autosave::Autosaver>,
     /// Drawing Recovery: autosave files a crashed app left behind.
@@ -634,6 +640,7 @@ impl CadApp {
             save_loss_accepted: None,
             save_changed: None,
             layout_template: None,
+            paste_special: None,
             autosave: None,
             recovery: autosave::Recovery::default(),
             gpu_faults: std::sync::Arc::default(),
@@ -983,8 +990,8 @@ impl CadApp {
     }
 
     /// The command to repeat when repeating it opens a window or a file dialog again rather than
-    /// asking at the command line: the array, Layer Walk and Adjust Image windows, and a drawing
-    /// file picked for INSERT (its menu item) or XATTACH, which would ask for a block or file name
+    /// asking at the command line: the array, Paste Special, Layer Walk and Adjust Image windows, and
+    /// a drawing file picked for INSERT (its menu item) or XATTACH, which would ask for a block or file name
     /// to type. A routine of the drawing opens none.
     pub(crate) fn repeat_with_window(&self) -> Option<&str> {
         if self.session.repeat_routine().is_some() {
@@ -994,7 +1001,10 @@ impl CadApp {
         if name == "insert" && self.canvas.drawing_insert == Some(self.session.commands_started) {
             return Some(blocks_palette::INSERT_DRAWING);
         }
-        let window = arraydlg::owns_repeat(name) || name == laywalkdlg::DIALOG || (name == "imageadjust" && imagedlg::owns_repeat(self));
+        let window = arraydlg::owns_repeat(name)
+            || name == paste_special::COMMAND
+            || name == laywalkdlg::DIALOG
+            || (name == "imageadjust" && imagedlg::owns_repeat(self));
         (window || name == "xattach").then_some(name)
     }
 
@@ -1013,7 +1023,7 @@ impl CadApp {
         // one (Esc and `-IMAGEADJUST` arriving in the same frame): the new command has no window.
         imagedlg::resume(self);
         // Repeating the last command (empty line + Enter, or Space, which trims to empty) opens the
-        // window of a command that has one (ARRAYRECT, ARRAYPOLAR, IMAGEADJUST); every other empty submit keeps
+        // window of a command that has one (ARRAYRECT, ARRAYPOLAR, IMAGEADJUST, PASTESPEC); every other empty submit keeps
         // the engine's Enter repeat, so the Paste Table payload restore is untouched.
         if text.trim().is_empty()
             && !self.session.prompting()
@@ -1725,7 +1735,7 @@ impl CadApp {
     }
 
     /// Whether a modal dialog is up: the "Save changes?" prompt, the lossy-save warning, the
-    /// changed-file question, Layout from Template, Drawing Recovery or the alert for files that
+    /// changed-file question, Layout from Template, Paste Special, Drawing Recovery or the alert for files that
     /// could not be opened. The
     /// floating panels' own OS windows take no input meanwhile (egui's `Modal` blocks only the
     /// main window). The app's other dialogs are ordinary windows that leave the drawing usable.
@@ -1734,6 +1744,7 @@ impl CadApp {
             || self.save_loss.is_some()
             || self.save_changed.is_some()
             || self.layout_template.is_some()
+            || self.paste_special.is_some()
             || !self.recovery.items.is_empty()
             || self.opening.has_failures()
     }
@@ -1959,6 +1970,7 @@ impl CadApp {
         save_loss::prompt(self, ui);
         save_changed::prompt(self, ui);
         layout_template::prompt(self, ui.ctx());
+        paste_special::prompt(self, ui.ctx());
         opening::failed_alert(self, ui.ctx());
         autosave::show(self, ui);
         autosave::gpu_notice(self, ui.ctx());

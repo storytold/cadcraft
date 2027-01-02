@@ -531,6 +531,8 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
         || crate::keys::recording(ctx)
         || crate::mtext_editor::editing(app).is_some()
         || app.session.settings_dialog().is_some()
+        // It opens before this runs, and takes the keyboard only once it is drawn.
+        || app.paste_special.is_some()
         || crate::layers::delete_alert_open(app)
     {
         app.cmd.preedit.clear();

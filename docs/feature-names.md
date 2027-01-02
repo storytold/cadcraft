@@ -18,6 +18,8 @@ Express Tools → Additional Tools. This is a descriptive naming cleanup, not a 
 
 **Hyperlink** (`HYPERLINK`, 29 December 2026). The ordinary word for a link to a page or a file. BricsCAD and nanoCAD document a command of the same name for the same function, and word processors and browsers use the word the same way.
 
+**Paste Special...** (`PASTESPEC`, 29 December 2026). Microsoft Excel and Word, LibreOffice, Google Sheets and BricsCAD use the same words for choosing what the clipboard is pasted as. A web search for the name together with “trademark” and “USPTO” surfaced no mark of these words. The official registers were not searched directly.
+
 ## Compatibility boundary
 
 Command IDs, aliases, prompts, drawing data, DXF/DWG identifiers and interoperability references are unchanged. No assets, attribution, dependencies or rendering behavior change.
