@@ -67,6 +67,7 @@ pub use cmd::{CommandInfo, CommandSpec, command_specs, find_command};
 pub use cmd::{ImageAdjust, ImageSettings, LayerWalk, WalkLayer};
 pub use prompt::{Accept, AttribAsk, AttribEntry, DisplayOnly, Drag, EditorKind, Input, Interactive, Picker, Prompt, Step, TextEditor};
 
+mod dimblock;
 /// The most selected objects [`Session::selection_anno_others`] shows at their other scales (as
 /// grips, a big selection is drawn without them).
 pub const MAX_ANNO_OTHERS: usize = 200;

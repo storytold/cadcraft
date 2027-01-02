@@ -9,7 +9,8 @@ use super::{Color, Drawing, Entity, EntityKind, Handle, LineRole, Vec2, dim_draw
 ///
 /// The entities of the block of dimension `dm` on layer `layer`, with handle 0, measured as in
 /// paper space (`paper`) or model space. The DXF/DWG writer makes the blocks of a saved file
-/// with it.
+/// with it, and the engine the block of a dimension a command adds or changes, so both hold the
+/// same graphics.
 pub fn dim_block_entities(d: &Drawing, dm: &Dimension, layer: &str, paper: bool) -> Vec<Entity> {
     // The dimension as drawn: its overrides, DIMSCALE (0 = the drawing's) and text font.
     let style = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);

@@ -44,7 +44,7 @@ pub(super) fn styled_dimension(
 /// block is measured by the block. Selection measures what these draw, and a viewport does not
 /// cull them by their box.
 pub fn dimension_past_its_box(d: &Drawing, e: &Entity, shown: impl FnOnce() -> EntityKind) -> Option<cadcraft_doc::Dimension> {
-    let from_block = |dm: &cadcraft_doc::Dimension| dm.block.as_ref().is_some_and(|n| d.block(n).is_some());
+    let from_block = |dm: &cadcraft_doc::Dimension| d.dimension_picture(dm).is_some();
     let EntityKind::Dimension(stored) = &e.kind else { return None };
     if from_block(stored) && !cadcraft_doc::is_annotative(e) {
         return None;

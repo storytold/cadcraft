@@ -83,7 +83,7 @@ fn block_text_below_the_line_looks_as_the_dimension_draws_it() {
         assert!(!live.is_empty(), "{text:?}");
         let e = d.entity(h).unwrap().clone();
         let EntityKind::Dimension(dm) = &e.kind else { panic!("not a dimension: {:?}", e.kind) };
-        assert!(dm.block.is_none(), "drawn live, not from a block");
+        assert!(d.dimension_picture(dm).is_none(), "drawn live, not from a block");
         let mut block = Block::new("*D1");
         let mut written = Vec::new();
         for e in render::dim_block_entities(&d, dm, &e.common.layer, false) {

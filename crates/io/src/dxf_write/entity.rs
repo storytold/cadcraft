@@ -524,7 +524,8 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
         // Group 12: a block read from a file keeps the dimension's moved-by offset (AutoCAD
         // draws the block translated by it); regenerated geometry already sits where the
         // definition points place it, so it writes no offset.
-        if dm.block.is_some() && dm.insertion_point != Vec3::ZERO {
+        // A block made in the session is such a regenerated one (#2421).
+        if dm.block.as_ref().is_some_and(|n| d.block(n).is_none_or(|b| !b.generated)) && dm.insertion_point != Vec3::ZERO {
             w.p(12, dm.insertion_point);
         }
         let ty: i64 = match dm.kind {

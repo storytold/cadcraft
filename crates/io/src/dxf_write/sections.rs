@@ -1456,10 +1456,11 @@ fn in_paper(d: &Drawing, e: &Entity) -> bool {
 }
 
 /// An annotative dimension's blocks, one per annotation scale (its default scale's is the
-/// dimension's own); `None` when it has no scales.
+/// dimension's own); `None` when it has no scales. `own` is the block made for the dimension in
+/// the session, if it names one: the default scale's block is written under its name.
 fn annotative_dimension_blocks(
     d: &Drawing,
-    e: &Entity,
+    (e, own): (&Entity, Option<&Block>),
     n: &mut usize,
     taken: &HashSet<String>,
     w: &mut W,
@@ -1471,11 +1472,14 @@ fn annotative_dimension_blocks(
     }
     let (scales, default) = crate::dxf_anno::scales(d, e);
     let mut names = Vec::new();
-    for s in &scales {
+    for (i, s) in scales.iter().enumerate() {
         let at = crate::dxf_anno::at_scale(e, s.factor());
         let EntityKind::Dimension(sdm) = &at.kind else { continue };
         let ents = dim_block_entities(d, sdm, &e.common.layer, in_paper(d, e));
-        let name = fresh_dim_name(d, n, taken);
+        let name = match own {
+            Some(b) if i == default && !taken.contains(&b.name.to_ascii_uppercase()) => b.name.clone(),
+            _ => fresh_dim_name(d, n, taken),
+        };
         dim_defs.push((name.clone(), w.h(), ents));
         names.push(name);
     }
@@ -1537,9 +1541,10 @@ fn dimension_block_definitions(
     let mut reused_handles = std::collections::HashSet::new();
     for st in all_spaces {
         for e in st.iter() {
+            let own = dim_plan.reuse.get(&e.handle).map(|b| b.as_ref()).filter(|b| b.generated);
             if contexts
                 && crate::dxf_anno::has_contexts(e)
-                && let Some(names) = annotative_dimension_blocks(d, e, &mut n, taken, w, (cx, &mut dim_defs))
+                && let Some(names) = annotative_dimension_blocks(d, (e, own), &mut n, taken, w, (cx, &mut dim_defs))
             {
                 anno_dim_blocks.insert(e.handle, names);
                 continue;
@@ -1551,9 +1556,11 @@ fn dimension_block_definitions(
                 // (edits drop the link, and the screen draws that block): the block is written
                 // as read, so other programs show it as they drew it. A linked block whose
                 // name a layout holds is not reused under it (two definitions would clash):
-                // the dimension takes a fresh generated name instead.
+                // the dimension takes a fresh generated name instead. A block made in the session
+                // is not such a picture: it is written again from the dimension as it is now,
+                // under its name and with its handles.
                 let name = if let Some(b) = reused.filter(|b| !taken.contains(&b.name.to_ascii_uppercase())) {
-                    if b.entities.is_empty() {
+                    if b.entities.is_empty() || b.generated {
                         let mut fresh = dim_block_entities(d, dm, &e.common.layer, in_paper(d, e));
                         reuse_handles(&mut fresh, b, &mut reused_handles);
                         ents = fresh;
@@ -1567,7 +1574,7 @@ fn dimension_block_definitions(
                 } else if let Some(b) = reused {
                     // The linked picture's name is held by a layout: keep its
                     // contents (and as-read handling), only the name changes.
-                    if b.entities.is_empty() {
+                    if b.entities.is_empty() || b.generated {
                         let mut fresh = dim_block_entities(d, dm, &e.common.layer, in_paper(d, e));
                         reuse_handles(&mut fresh, b, &mut reused_handles);
                         ents = fresh;

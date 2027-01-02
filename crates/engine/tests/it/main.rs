@@ -95,6 +95,7 @@ mod dim_vars;
 mod dimassoc_clearance;
 mod dimassoc_mode;
 mod dimassoc_saved;
+mod dimension_block_at_creation;
 mod dimoverride_locked;
 mod dimstyle_cli;
 mod dimtedit_prompts;

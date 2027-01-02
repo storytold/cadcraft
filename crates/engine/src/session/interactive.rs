@@ -1143,11 +1143,14 @@ impl Session {
     /// The post-command passes, in order, run after every command — by [`Session::execute`] and
     /// when an interactive command finishes — so their edits land in the command's own undo step:
     /// group membership is pruned, constraints are inferred, purged and re-solved, and
-    /// associative dimensions, hatches and room labels follow their sources. A new pass is added here, once.
+    /// associative dimensions, hatches and room labels follow their sources, and the dimensions
+    /// the command added or changed get their blocks. A new pass is added here, once.
     ///
     /// `before` is the drawing the command started from; `uid` (when known) is the document it
     /// started in, so associativity is not applied across a document switch; `ok` is false for a
-    /// failed or non-undoable programmatic command, which skips the constraint pass; `id` is the
+    /// failed or non-undoable programmatic command, which skips the constraint pass and the
+    /// dimension blocks (UNDO and REDO bring a drawing back with the blocks it had; what a LISP
+    /// routine made or changed itself gets its blocks when the routine ends); `id` is the
     /// command.
     pub(super) fn after_command(&mut self, before: Option<&Arc<Drawing>>, uid: Option<u64>, ok: bool, id: &str) {
         let scale_xy = self.hatch_scale_xy.take();
@@ -1160,6 +1163,9 @@ impl Session {
         cmd::constraints::after_command(self, before, ok);
         assoc::after_command_with_scale(self, before, uid, scale_xy.as_ref());
         cmd::blocks::roomtag::after_command(self, before, uid);
+        if ok {
+            crate::dimblock::after_command(self, before, uid);
+        }
         // Last, so that what the passes above removed counts too.
         cmd::blocks::purge::after_command(self, before, uid, id);
     }

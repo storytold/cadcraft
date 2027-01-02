@@ -1316,7 +1316,7 @@ impl Sink<'_> {
     /// block when the drawing has one (read from a file), else the lines generated from it
     /// (Endpoint on their ends); Node on its definition points.
     fn dimension(&mut self, d: &Drawing, layer: &str, dm: &cadcraft_doc::Dimension, budget: &mut Budget, frozen: &[String]) {
-        match dm.block.as_ref().and_then(|n| d.block(n)) {
+        match d.dimension_picture(dm) {
             Some(blk) => {
                 block_leaves(d, &dimension_reference(blk, dm), layer, &Mat3::IDENTITY, None, 0, budget, Inside::snapped(frozen), &mut |be, m, _| {
                     self.object(&be.kind, Some(m))
@@ -1458,7 +1458,7 @@ pub(crate) fn block_leaves(
                     block_leaves(d, inner, layer, &mm, zz, depth + 1, budget, inside, f);
                 }
                 // A dimension draws its block, as at the top level.
-                EntityKind::Dimension(dm) if let Some(blk) = dm.block.as_ref().filter(|_| inside.expand).and_then(|n| d.block(n)) => {
+                EntityKind::Dimension(dm) if let Some(blk) = inside.expand.then(|| d.dimension_picture(dm)).flatten() => {
                     if inside.visit_expanded_dim {
                         f(be, &mm, z);
                     }

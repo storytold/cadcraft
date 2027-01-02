@@ -823,7 +823,8 @@ pub(crate) fn remeasure(dm: &mut Dimension, d: &Drawing, paper: bool) -> f64 {
 /// text anchor moved, which the offsets kept for one annotation scale take off again, as in
 /// [`recompute_carrying`].
 fn refresh_stale(prev: &Dimension, dm: &Dimension, d: &Drawing, paper: bool, refactored: bool) -> Option<(Dimension, Vec2)> {
-    if dm.block.is_some() || dm.measurement != prev.measurement {
+    // A block made in the session is no picture: the dimension is drawn from its points (#2421).
+    if dm.block.as_ref().is_some_and(|n| d.block(n).is_none_or(|b| !b.generated)) || dm.measurement != prev.measurement {
         return None;
     }
     // The largest coordinate before or after the edit, which sets the size of a rounding step.
