@@ -66,16 +66,16 @@ fn written_fit(s: &cadcraft_geom::Spline, bridge: bool) -> &[Vec2] {
 /// The note of [`super::dwg_notes`] on the splines a DWG keeps without their fit points
 /// ([`dwg_fit_reads_closed`]). Counted in what the writer saves: the drawing as before a block edit
 /// in progress, without the contents of xrefs ([`crate::dxf_xref::saved_view`]) and without the
-/// dimension blocks that are not written as they are ([`super::blocks::DimBlockPlan::skip`]).
+/// dimension blocks that nothing uses, which are not written. A block that a dimension is still
+/// written with ([`super::blocks::DimBlockPlan::reuse`]) is saved as it was read, and counts.
 pub(super) fn dwg_fit_note(d: &Drawing) -> Option<String> {
     let committed = d.committed();
     let d: &Drawing = &committed;
     let open = |e: &&Entity| matches!(&e.kind, EntityKind::Spline(s) if dwg_fit_reads_closed(s));
-    let left_out = super::blocks::dim_block_plan(d).skip;
-    let saved = d
-        .blocks
-        .values()
-        .filter(|b| b.xref_path.is_none() && !crate::dxf_xref::dependent(&b.name) && !left_out.contains(&b.name.to_ascii_uppercase()));
+    let plan = super::blocks::dim_block_plan(d);
+    let with_a_dimension: std::collections::HashSet<String> = plan.reuse.values().map(|b| b.name.to_ascii_uppercase()).collect();
+    let written = |name: &str| !plan.skip.contains(name) || with_a_dimension.contains(name);
+    let saved = d.blocks.values().filter(|b| b.xref_path.is_none() && !crate::dxf_xref::dependent(&b.name) && written(&b.name.to_ascii_uppercase()));
     let spaces = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).chain(saved.map(|b| &b.entities));
     match spaces.flat_map(|space| space.iter().map(|e| e.as_ref())).filter(open).count() {
         0 => None,
