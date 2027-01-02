@@ -240,7 +240,7 @@ file before restarting to resume saving workspace choices.
 
 Tool Sets, Layers, and Properties can be regrouped, split, floated within the app window, closed, and reopened. The drawing canvas stays visible and cannot be closed or turned into a tab. The document/session view is protected. Layouts, active tabs, panel visibility, and floating rectangles are saved with the app's existing UI preferences. These operations do not edit document contents.
 
-Panel IDs: `toolSets`, `layers`, `properties`, `externalReferences`, `textStyles`, `linetypes`, `layerManager`. The protected center is `canvas`.
+Panel IDs: `toolSets`, `quickCalc`, `layers`, `properties`, `externalReferences`, `blocks`, `plotStyles`, `textStyles`, `linetypes`, `layerManager`. The protected center is `canvas`.
 
 The Layer Properties Manager (`layerManager`) is an on-demand palette. Typed `LAYER`/`LA` and
 `ui.dialog.layers` open and activate it.

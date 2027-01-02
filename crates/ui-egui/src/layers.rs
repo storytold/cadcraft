@@ -273,9 +273,18 @@ pub(crate) fn natural_lower(s: &str) -> String {
     s.to_lowercase()
 }
 
+/// Open the manager as its panel. Panels are not drawn over the Start tab, so it gets the window.
+pub(crate) fn open_manager(app: &mut CadApp) -> Result<serde_json::Value, String> {
+    if app.ui.start_tab {
+        app.ui.dialog = Some("layers".into());
+        return Ok(serde_json::Value::Null);
+    }
+    crate::docking::command(app, false, &serde_json::json!({"operation":"open", "panel":"layerManager"}))
+}
+
 /// Whether the delete alert belongs to the open manager and its active drawing.
 pub(crate) fn delete_alert_open(app: &CadApp) -> bool {
-    app.ui.docking.layout().contains(&crate::docking::Panel::LayerManager)
+    (app.ui.docking.layout().contains(&crate::docking::Panel::LayerManager) || app.ui.dialog.as_deref() == Some("layers"))
         && app.layer_delete_refusal.as_ref().is_some_and(|(uid, _)| app.session.state().is_ok_and(|st| st.uid == *uid))
 }
 
@@ -1226,6 +1235,33 @@ mod tests {
         }
         assert!(h.state().close_prompt().is_none(), "Escape cancels Save Changes");
         assert!(h.query_by_label(alert).is_some(), "the alert under it stays");
+    }
+
+    /// Panels are drawn only with a drawing shown, so the Start tab gets the manager's window,
+    /// refusals included.
+    #[test]
+    fn the_layer_command_shows_the_manager_over_the_start_tab() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        app.ui.in_window_menu = false;
+        app.ui.start_tab = true;
+        app.run("layer", Value::Null).unwrap();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(1600.0, 1000.0))
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::theme::install_fonts(ctx, "en");
+            })
+            .with_accessibility_check(false)
+            .build_ui_state(|ui, app: &mut CadApp| app.ui(ui), app);
+        h.run_steps(4);
+        h.get_by_label("Defpoints").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Delete Layer").click();
+        h.run_steps(3);
+        let alert = "Layer \"Defpoints\" was not deleted: the Defpoints layer can't be deleted.";
+        assert!(h.query_by_label(alert).is_some(), "the alert says why");
     }
 
     /// A layer that only XDATA names is in use: Delete Layer offers the transfer, which takes the
