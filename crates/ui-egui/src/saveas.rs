@@ -169,7 +169,7 @@ pub fn save(app: &mut CadApp) -> Option<bool> {
     let saved = std::rc::Rc::new(std::cell::Cell::new(false));
     let flag = saved.clone();
     let name = st.suggested_name(&title);
-    let r = app.pick_then(crate::Pick::Save(name), move |app, path| {
+    let r = app.pick_then(crate::Pick::SaveAs(name), move |app, path| {
         let r = destination(&path, st.file_type.ext()).and_then(|p| {
             let params = st.params(&p);
             // Onto the drawing's own file, which another program changed: ask first.
@@ -253,7 +253,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             if !st.file_type.versioned() && st.file_type != FileType::Dwt {
                 note(ui, crate::tl!("An export of the drawing as shown: the drawing keeps its own file."));
             }
-            ui.separator();
+            crate::dialogs::rule(ui);
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     save_clicked = ui.button(crate::tl!("Save...")).clicked();
@@ -261,13 +261,26 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 });
             });
         });
-    app.saveas = Some(st);
+    app.saveas = Some(st.clone());
     // Closed once saved, or when there is no picker to ask (the command line says how to save).
     if cancel || (save_clicked && save(app) != Some(false)) {
         *open = false;
+        // A picker that answers later may still be cancelled.
+        if !cancel && let Some(pending) = &mut app.pending_pick {
+            pending.not_done = Some(Box::new(move |app| reopen(app, st)));
+        }
     }
     if !*open {
         app.saveas = None;
+    }
+}
+
+/// Show the window again with the choices `st` after a picker that saved nothing, unless another
+/// drawing or dialog has taken its place.
+fn reopen(app: &mut CadApp, st: SaveAsState) {
+    if app.ui.dialog.is_none() && st.drawing_uid == app.session.state().ok().map(|s| s.uid) {
+        app.saveas = Some(st);
+        app.ui.dialog = Some("saveas".into());
     }
 }
 

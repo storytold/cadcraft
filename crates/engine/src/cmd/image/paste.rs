@@ -33,7 +33,7 @@ pub(super) fn spec() -> crate::CommandSpec {
 }
 
 /// The picture `p` carries, checked: base64 text of a PNG file that decodes.
-fn picture(p: &Value) -> Result<Raster> {
+pub(crate) fn picture(p: &Value) -> Result<Raster> {
     let text = str_param(p, "data").ok_or_else(|| bad(ID, "`data` is required: the PNG file as base64"))?;
     if u64::try_from(text.len()).unwrap_or(u64::MAX) > MAX_IMAGE_TEXT {
         return Err(bad(ID, format!("`data` is larger than {} MB", MAX_IMAGE_BYTES >> 20)));
@@ -162,7 +162,7 @@ fn run_pasteimage(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// The prompts of PASTEIMAGE: the insertion point, with the picture's frame following the cursor.
-struct PasteImageM {
+pub(crate) struct PasteImageM {
     /// The PNG file as base64, handed to the command at the point.
     data: String,
     /// Its size in pixels.
@@ -206,11 +206,17 @@ impl Session {
     /// an insertion point, and the picture goes there. A picture that can't be used (not a PNG that
     /// reads) is refused here, before any point is asked for.
     pub fn start_paste_image(&mut self, png: &[u8]) -> Result<()> {
-        let data = base64_encode(png);
-        let r = picture(&json!({ "data": data }))?;
+        let machine = self.picture_to_paste(png)?;
         // Kept for repeating the command only once the picture is known to read: a refused one leaves the last good one.
         self.last_paste_image = Some(png.to_vec());
         let enabled = crate::find_command(ID).map_or((|_| Ok(())) as fn(&Session) -> std::result::Result<(), String>, |c| c.enabled);
-        self.launch_interactive(ID, enabled, Box::new(PasteImageM { data, pixels: (f64::from(r.width()), f64::from(r.height())) }))
+        self.launch_interactive(ID, enabled, Box::new(machine))
+    }
+
+    /// The prompts that place the picture `png`, once it is known to read.
+    pub(crate) fn picture_to_paste(&self, png: &[u8]) -> Result<PasteImageM> {
+        let data = base64_encode(png);
+        let r = picture(&json!({ "data": data }))?;
+        Ok(PasteImageM { data, pixels: (f64::from(r.width()), f64::from(r.height())) })
     }
 }

@@ -249,6 +249,47 @@ fn the_new_name_is_free_and_noted() -> TestResult {
     Ok(())
 }
 
+/// Both names share the key of what is kept. What came with `tag` alone goes with it under its new
+/// name; with no spelling noted it stays with `TAG`, which keeps the name.
+#[test]
+fn what_came_with_the_second_block_follows_it() -> TestResult {
+    let key = |name: &str| ("BLOCK_RECORD".to_string(), name.to_string());
+    for (came_with, has_it, has_none) in [(Some("tag"), "TAG_2", "TAG"), (Some("TAG"), "TAG", "TAG_2"), (None, "TAG", "TAG_2")] {
+        let mut d = siblings();
+        let foreign = Arc::make_mut(&mut d.foreign);
+        foreign.records.insert(key("TAG"), ForeignExtra { xdata: vec![raw(1001, "ACME"), raw(1000, "note")], ..ForeignExtra::default() });
+        foreign.record_spellings.extend(came_with.map(|name| (key("TAG"), name.to_string())));
+        let back = through_dwg(&d, Version::R2018)?;
+        assert_eq!([drawn(&back, "TAG"), drawn(&back, "tag_2")], ["line", "circle"]);
+        let note = |name: &str| back.foreign.records.get(&key(name)).is_some_and(|x| x.xdata.contains(&raw(1000, "note")));
+        assert_eq!([note(has_it), note(has_none)], [true, false], "{came_with:?}");
+    }
+    Ok(())
+}
+
+/// A DWG takes `ÄA`, `äA` and `äa` for one name, and the last two share the key of what is kept, as
+/// that goes by ASCII case only. Both get a new name, and what came with one of them goes with it;
+/// with no spelling noted it goes with the first of the two.
+#[test]
+fn what_came_with_one_of_two_renamed_blocks_follows_it() -> TestResult {
+    let key = |name: &str| ("BLOCK_RECORD".to_string(), name.to_ascii_uppercase());
+    let (first, second) = ("\u{e4}A_2", "\u{e4}a_3");
+    for (came_with, has_it, has_none) in [(Some("\u{e4}a"), second, first), (Some("\u{e4}A"), first, second), (None, first, second)] {
+        let mut d = Drawing::new_metric();
+        define(&mut d, "\u{c4}A", []);
+        define(&mut d, "\u{e4}A", [line()]);
+        define(&mut d, "\u{e4}a", [circle()]);
+        let foreign = Arc::make_mut(&mut d.foreign);
+        foreign.records.insert(key("\u{e4}a"), ForeignExtra { xdata: vec![raw(1001, "ACME"), raw(1000, "note")], ..ForeignExtra::default() });
+        foreign.record_spellings.extend(came_with.map(|name| (key(name), name.to_string())));
+        let back = through_dwg(&d, Version::R2018)?;
+        assert_eq!([drawn(&back, first), drawn(&back, second)], ["line", "circle"]);
+        let note = |name: &str| back.foreign.records.get(&key(name)).is_some_and(|x| x.xdata.contains(&raw(1000, "note")));
+        assert_eq!([note(has_it), note(has_none)], [true, false], "{came_with:?}");
+    }
+    Ok(())
+}
+
 /// The layers of an xref have its name before theirs, so the other block gets the new name.
 #[test]
 fn an_xref_keeps_its_name() {
@@ -371,4 +412,16 @@ fn an_xref_takes_the_layers_of_its_own_to_its_new_name() -> TestResult {
     let colors = ["É|WALLS", "é_3|WALLS"].map(|name| seen.layer(name).map(|l| l.color));
     assert_eq!(colors, [Some(Color::Index(3)), Some(Color::Index(1))]);
     Ok(())
+}
+
+/// Data kept under a name two blocks share goes with one of them in the file, so the note counts
+/// its shortened text once.
+#[test]
+fn a_shortened_text_of_a_shared_name_is_noted_once() {
+    let mut d = siblings();
+    let long = ForeignExtra { xdata: vec![raw(1001, "ACME"), raw(1000, &"x".repeat(300))], ..ForeignExtra::default() };
+    Arc::make_mut(&mut d.foreign).records.insert(("BLOCK_RECORD".into(), "TAG".into()), long);
+    let notes = dwg_notes(&d, Version::R2004);
+    let cut: Vec<_> = notes.iter().filter(|n| n.contains("shortened")).collect();
+    assert!(matches!(cut.as_slice(), [note] if note.matches("BLOCK_RECORD").count() == 1), "{notes:?}");
 }

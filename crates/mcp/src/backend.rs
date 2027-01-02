@@ -47,6 +47,8 @@ pub struct Remote {
     /// the challenge handshake and this token, which never crosses the wire. `None`: the `--control`
     /// server, which takes the token from its token file on every request.
     handshake: Option<String>,
+    /// How many connections have been opened: see [`Remote::connections`].
+    connections: u64,
 }
 
 /// The port component of a `HOST:PORT` address, for locating the token file.
@@ -163,7 +165,16 @@ impl Remote {
             hello_wait: HELLO_WAIT,
             opened: None,
             handshake: None,
+            connections: 0,
         }
+    }
+
+    /// How many connections this client has opened so far. A request after a dropped connection
+    /// (a restarted app, for one) opens a new one, and a read-only request, or one the app refused
+    /// unrun over its token, is resent that way without an error. A caller whose requests must all
+    /// reach one app session compares this after each call.
+    pub fn connections(&self) -> u64 {
+        self.connections
     }
 
     /// The per-session token for this port, read (and cached) from the owner-only token file
@@ -227,11 +238,16 @@ impl Remote {
                     self.conn = Some((BufReader::new(read), s));
                     self.opened = Some(Instant::now());
                     if let Some(token) = self.handshake.clone() {
-                        return self.sign_in(&token).inspect_err(|_| self.conn = None);
+                        self.sign_in(&token).inspect_err(|_| self.conn = None)?;
+                        self.connections += 1;
+                        return Ok(());
                     }
                     // A peer that can't prove it is the app gets nothing; another address may be.
                     match self.prove_server() {
-                        Ok(()) => return Ok(()),
+                        Ok(()) => {
+                            self.connections += 1;
+                            return Ok(());
+                        }
                         Err(e) => {
                             self.conn = None;
                             last = e;
@@ -583,7 +599,11 @@ const HEADLESS_METHODS: &[(&str, &str, &str)] = &[
     ),
     ("ui.render", "{path?, width?, height?, fit?, window?, background?, plot_style?}", "Render the drawing; replies pngBase64."),
     ("app.open", "{path}", "Open a drawing."),
-    ("app.save", "{path?}", "Save the drawing (Save As with a path)."),
+    (
+        "app.save",
+        "{path?, version?, binary?, portableFonts?, overwrite?}",
+        "Omit path to save in place. version, binary and portableFonts require a file path. A changed or locked drawing requires overwrite: true.",
+    ),
     ("control.methods", "", "This list."),
     ("ping", "", "Replies \"pong\"."),
 ];
@@ -746,7 +766,7 @@ impl Headless {
                 s.execute("open", &json!({ "path": path })).map_err(|e| e.to_string())
             }
             "app.save" => {
-                let id = if p.get("path").is_some() { "saveas" } else { "qsave" };
+                let id = cadcraft_engine::cmd::file::app_save_command(p)?;
                 s.execute(id, p).map_err(|e| e.to_string())
             }
             "ui.screenshot" => Err("no UI in headless mode; use render".into()),

@@ -59,3 +59,21 @@ pub(crate) async fn sleep(ms: i32) {
     });
     let _ = JsFuture::from(promise).await;
 }
+
+#[cfg(test)]
+#[wasm_bindgen_test::wasm_bindgen_test]
+fn a_new_page_rejects_the_previous_pages_selection() -> Result<(), wasm_bindgen::JsValue> {
+    use cadcraft_engine::Session;
+
+    let mut first = Session::new();
+    let mut second = Session::new();
+    // Two independently loaded pages start numbering drawings at the same value.
+    second.docs[0].uid = first.docs[0].uid;
+    let list = first.execute("document.list", &json!({})).map_err(|e| wasm_bindgen::JsValue::from_str(&e.to_string()))?;
+    let selection = json!({"index": 0, "uid": list["documents"][0]["uid"]});
+    assert!(first.execute("document.switch", &selection).is_ok());
+    assert!(second.execute("document.switch", &selection).is_err());
+    assert!(second.execute("close", &selection).is_err());
+    assert!(second.state().is_ok());
+    Ok(())
+}

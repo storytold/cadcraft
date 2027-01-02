@@ -3,9 +3,9 @@
 //! setting gives the window the desktop's frame instead, at once. craft-window decides the frame
 //! (`policy::decide_for`), as on macOS ([`crate::framework::frame_decision`]).
 
-use craft_host::target::Backend;
-use craft_ui::runtime::windows::WindowHost;
-use craft_window::policy::{self, Decision, TitleBarPref};
+use craft::host::target::Backend;
+use craft::ui::runtime::windows::WindowHost;
+use craft::window::policy::{self, Decision, TitleBarPref};
 
 use crate::CadApp;
 
@@ -49,7 +49,7 @@ impl TitleBar {
 #[must_use]
 pub fn decide(forced_x11: bool, system_title_bar: bool) -> Option<TitleBar> {
     let backend = if forced_x11 { Backend::X11 } else { Backend::from_env() };
-    let decide = |pref| policy::decide_for(craft_window::Prefix::new("CADCRAFT"), backend, pref);
+    let decide = |pref| policy::decide_for(craft::window::Prefix::new("CADCRAFT"), backend, pref);
     TitleBar::new(decide(TitleBarPref::Integrated), decide(TitleBarPref::System), system_title_bar)
 }
 
@@ -82,13 +82,13 @@ impl CadApp {
 #[cfg(test)]
 mod tests {
     use super::TitleBar;
-    use craft_host::target::Backend;
-    use craft_window::policy::{self, TitleBarPref};
+    use craft::host::target::Backend;
+    use craft::window::policy::{self, TitleBarPref};
 
     /// Both frames as GNOME on Wayland gives them: no server-side decorations and no override.
     fn gnome() -> (policy::Decision, policy::Decision) {
         let decide = |pref| {
-            let mut d = policy::decide_for(craft_window::Prefix::new("CADCRAFT_TEST_UNSET"), Backend::Wayland, pref);
+            let mut d = policy::decide_for(craft::window::Prefix::new("CADCRAFT_TEST_UNSET"), Backend::Wayland, pref);
             d.desktop.ssd = Some(false);
             d.overridden = None;
             d

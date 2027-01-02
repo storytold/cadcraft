@@ -7,7 +7,7 @@
 //! gone are dropped. Commands don't edit it, apart from RENAME re-keying what a renamed record
 //! carries ([`Foreign::rename`]) and renaming a kept material ([`Foreign::rename_material`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::{Handle, RawTag};
 
@@ -97,6 +97,111 @@ impl ForeignExtra {
     }
 }
 
+/// The [`Foreign::handles`] kind of an extension dictionary and what it lists, named by its owner
+/// and the keys down to it.
+pub const XDICT_ROLE: &str = "XDICT";
+
+/// The kind of an image definition's role ([`Foreign::handles`]).
+pub const IMAGE_ROLE: &str = "NOD/ACAD_IMAGE_DICT";
+
+/// The role of the image definition of `path` under `name`. A definition holds one file, so two
+/// files under one name are two roles: a definition keeps its handle only while its name still
+/// stands for its own file.
+pub fn image_role(name: &str, path: &str) -> ForeignKey {
+    (IMAGE_ROLE.to_string(), format!("{}\0{path}", up_name(name)))
+}
+
+/// The roles a change from `before` to `after` removed ([`Foreign::release_handles`]).
+pub fn removed_roles(before: &crate::Drawing, after: &crate::Drawing) -> HashSet<ForeignKey> {
+    let mut gone = record_roles(before);
+    for kept in record_roles(after) {
+        gone.remove(&kept);
+    }
+    // An image definition holds one file: when a name loses a file, the definition of that file
+    // under that name is gone, though another file's under the same name stays.
+    let lost: Vec<ForeignKey> =
+        gone.iter().filter(|k| k.0 == IMAGE_FILE).filter_map(|k| k.1.split_once('\0')).map(|(n, p)| image_role(n, p)).collect();
+    gone.extend(lost);
+    gone
+}
+
+/// An image's definition name and file, as [`record_roles`] compares them.
+const IMAGE_FILE: &str = "IMAGE_FILE";
+
+/// A name as a [`ForeignKey`] holds it.
+fn up_name(name: &str) -> String {
+    name.trim().to_ascii_uppercase()
+}
+
+/// The roles of the records `d` itself holds by name, of its references' attributes, of its
+/// linetypes' shape files and of its images' files: what a change is compared by to find the
+/// records it removed.
+fn record_roles(d: &crate::Drawing) -> HashSet<ForeignKey> {
+    let mut out: HashSet<ForeignKey> = HashSet::new();
+    let mut put = |kind: &str, name: &str| {
+        out.insert((kind.to_string(), up_name(name)));
+    };
+    d.layers.iter().for_each(|x| put("LAYER", &x.name));
+    d.linetypes.iter().for_each(|x| put("LTYPE", &x.name));
+    d.text_styles.iter().for_each(|x| put("STYLE", &x.name));
+    d.dim_styles.iter().for_each(|x| put("DIMSTYLE", &x.name));
+    d.views.iter().for_each(|x| put("VIEW", &x.name));
+    d.ucss.iter().for_each(|x| put("UCS", &x.name));
+    d.vports.iter().for_each(|x| put("VPORT", &x.name));
+    d.foreign.appids.iter().for_each(|x| put("APPID", x));
+    let blocks = d.blocks.values().map(|b| b.name.as_str());
+    for name in blocks.chain(d.layouts.iter().filter_map(|l| l.block_name.as_deref())) {
+        ["BLOCK_RECORD", "BLOCK", "ENDBLK"].iter().for_each(|kind| put(kind, name));
+    }
+    d.layouts.iter().for_each(|x| put("NOD/ACAD_LAYOUT", &x.name));
+    d.groups.iter().for_each(|x| put("NOD/ACAD_GROUP", &x.name));
+    d.mline_styles.iter().for_each(|x| put("NOD/ACAD_MLINESTYLE", &x.name));
+    d.mleader_styles.iter().for_each(|x| put("NOD/ACAD_MLEADERSTYLE", &x.name));
+    d.table_styles.iter().for_each(|x| put("NOD/ACAD_TABLESTYLE", &x.name));
+    d.page_setups.iter().for_each(|x| put("NOD/ACAD_PLOTSETTINGS", &x.name));
+    d.scales.iter().for_each(|x| put("SCALE", &x.name));
+    // A layer state: an entry under the LAYER table's extension dictionary.
+    d.layer_states.iter().for_each(|x| put(XDICT_ROLE, &format!("TABLE:LAYER/ACAD_LAYERSTATES/{}", up_name(&x.name))));
+    // The unnamed style of a shape file that no named text style stands for, one per file however
+    // many linetypes use it: the writer makes it from the linetypes' shape elements.
+    let shapes = d.linetypes.iter().flat_map(|l| &l.pattern).filter(|el| el.text.is_none() && el.shape.is_some());
+    for file in shapes.filter_map(|el| el.style.as_deref()).map(str::trim).filter(|f| !f.is_empty() && d.text_style(f).is_none()) {
+        put("SHAPE_STYLE", file);
+    }
+    let spaces = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).chain(d.blocks.values().map(|b| &b.entities));
+    // Each once, however many images share it.
+    let mut images: HashSet<(&str, &str)> = HashSet::new();
+    for e in spaces.flat_map(|s| s.iter()) {
+        let ins = match &e.kind {
+            crate::EntityKind::Insert(ins) => ins,
+            crate::EntityKind::Image(image) => {
+                images.insert((&image.name, &image.path));
+                continue;
+            }
+            _ => continue,
+        };
+        let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+        for a in &ins.attribs {
+            let tag = up_name(&a.tag);
+            let n = seen.entry(tag.clone()).or_insert(0);
+            put("ATTRIB", &format!("{}/{tag}/{n}", e.handle.hex()));
+            *n += 1;
+        }
+        // The sequence end goes with the attributes.
+        if !ins.attribs.is_empty() {
+            put("SEQEND", &e.handle.hex());
+        }
+        // The filter dictionary and the filter go with the clip; a changed boundary keeps them.
+        if ins.clip.is_some() {
+            let owner = e.handle.hex();
+            put(XDICT_ROLE, &format!("{owner}/ACAD_FILTER"));
+            put(XDICT_ROLE, &format!("{owner}/ACAD_FILTER/SPATIAL"));
+        }
+    }
+    out.extend(images.into_iter().map(|(name, path)| (IMAGE_FILE.to_string(), format!("{name}\0{path}"))));
+    out
+}
+
 /// Everything of a file CADCraft keeps without modelling it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Foreign {
@@ -126,6 +231,14 @@ pub struct Foreign {
     /// Extras of table records (`("LAYER", "WALLS")`), tables (`("TABLE", "LAYER")`) and blocks
     /// (`("BLOCK", "DOOR")`), by [`ForeignKey`].
     pub records: BTreeMap<ForeignKey, ForeignExtra>,
+    /// Blocks whose names differ only in case share a [`ForeignKey`]. Where only one of them came
+    /// with data for a key of [`Foreign::records`], its name as read: saving writes that data on
+    /// it alone, and RENAME moves it with it alone ([`Foreign::rename_block`]).
+    pub record_spellings: BTreeMap<ForeignKey, String>,
+    /// For a file handle in [`Foreign::targets`] under a key that such blocks shared in the file: the
+    /// name of the block whose record it was, followed through RENAME, so that saving and RENAME keep
+    /// a reference to it on that block.
+    pub target_spellings: BTreeMap<Handle, String>,
     /// The roles of the file handles the kept data refers to, for objects CADCraft rewrites.
     pub targets: BTreeMap<Handle, ForeignKey>,
     /// The upper-case names of the file's classes in its CLASSES order, kept when the file has
@@ -133,9 +246,14 @@ pub struct Foreign {
     /// here, and saving renumbers it to the written CLASSES (#1812).
     pub class_order: Vec<String>,
     /// The roles of every file handle of an object CADCraft writes itself (table records, tables,
-    /// blocks, the named object dictionary and its entries), so that AutoLISP names those objects
-    /// as the file did (`handent`). Saving gives them new handles; not part of [`Foreign::is_empty`].
+    /// blocks, the named object dictionary and its entries, attributes, vertices, sequence ends,
+    /// shape-file styles, image reactors and extension dictionaries), so that AutoLISP names those objects as the file did
+    /// (`handent`) and saving gives each the handle it had ([`Foreign::keep_handles`]). A removed
+    /// record's handle stays here with no role. Not part of [`Foreign::is_empty`].
     pub handles: BTreeMap<Handle, ForeignKey>,
+    /// Saving gives records and kept objects the handles the file had. Set by reading a file; a
+    /// drawing written from this one as another drawing (WBLOCK) gets new handles.
+    pub keep_handles: bool,
     /// The file's data store section (ACDSDATA, AutoCAD 2013 and later), as read: its groups
     /// after the section name. It holds the ACIS geometry of 3D solids, regions, bodies and
     /// surfaces, which from 2013 on those entities don't carry themselves: each `ACDSRECORD`
@@ -155,6 +273,10 @@ pub struct Foreign {
     /// Block references with kept annotation scale contexts, as they were read: what a context
     /// is brought up to date from (see [`KeptPlacement`]), by handle.
     pub placements: BTreeMap<Handle, KeptPlacement>,
+    /// Tables with a kept content object (TABLECONTENT, a second copy of their cells), as they
+    /// were read: a table that differs from it now is saved with its content brought up to date.
+    /// By handle.
+    pub tables: BTreeMap<Handle, std::sync::Arc<KeptTable>>,
     /// The file's registered applications (APPID names as read, in file order). Saving writes
     /// them all back, whether or not any xdata still names them.
     pub appids: Vec<String>,
@@ -183,6 +305,15 @@ pub struct KeptGroups {
     /// multileader's one part holds all its own groups; a hatch's parts are its boundary
     /// loops, by index; an MTEXT's holds its defined height and extents).
     pub parts: Vec<(usize, Vec<RawTag>)>,
+}
+
+/// A table with a kept content object as read, and the form of the values in that object, which
+/// what is written into it later keeps, in whichever drawing the table is by then.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeptTable {
+    pub table: crate::Table,
+    /// The values are in the form of DXF 2007 and later (with flags, a unit and a format).
+    pub modern_values: bool,
 }
 
 /// A block reference as read: its insertion point, rotation (radians) and scale, and each of its
@@ -245,6 +376,7 @@ impl Foreign {
                 self.records.insert(new.clone(), extra);
             }
             self.targets.values_mut().filter(|k| **k == old).for_each(|k| *k = new.clone());
+            self.handles.values_mut().filter(|k| **k == old).for_each(|k| *k = new.clone());
         }
     }
 
@@ -311,8 +443,63 @@ impl Foreign {
     /// [`Foreign::rename`] on a drawing's shared copy, which is cloned only when it keeps
     /// something for the renamed record and the name really changes (not only its case).
     pub fn rename_shared(this: &mut std::sync::Arc<Foreign>, kinds: &[&str], from: &str, to: &str) {
-        if !from.trim().eq_ignore_ascii_case(to.trim()) && this.names(kinds, from) {
+        let old = up_name(from);
+        let numbered = || this.handles.values().any(|k| k.1 == old && kinds.contains(&k.0.as_str()));
+        if !from.trim().eq_ignore_ascii_case(to.trim()) && (this.names(kinds, from) || numbered()) {
             std::sync::Arc::make_mut(this).rename(kinds, from, to);
+        }
+    }
+
+    /// [`Foreign::rename_shared`] for a block renamed from `from` to `to`. With `twin`, another
+    /// block's name differs from `from` only in case and goes on using the shared keys: only the
+    /// data that came with `from` ([`Foreign::record_spellings`]) and the file handles that named
+    /// it ([`Foreign::target_spellings`]) move.
+    pub fn rename_block(this: &mut std::sync::Arc<Foreign>, from: &str, to: &str, twin: bool) {
+        if from == to {
+            return;
+        }
+        const KINDS: [&str; 3] = ["BLOCK_RECORD", "BLOCK", "ENDBLK"];
+        let key = |kind: &str, name: &str| (kind.to_string(), name.trim().to_ascii_uppercase());
+        if !twin {
+            let old = KINDS.map(|kind| key(kind, from));
+            let named = |h: &Handle| this.targets.get(h).is_some_and(|k| old.contains(k));
+            let handles: Vec<Handle> = this.target_spellings.keys().copied().filter(named).collect();
+            Foreign::rename_shared(this, &KINDS, from, to);
+            let keys: Vec<ForeignKey> = KINDS.iter().flat_map(|kind| [key(kind, from), key(kind, to)]).collect();
+            if !handles.is_empty() || keys.iter().any(|k| this.record_spellings.contains_key(k)) {
+                let f = std::sync::Arc::make_mut(this);
+                keys.iter().for_each(|k| {
+                    f.record_spellings.remove(k);
+                });
+                f.target_spellings.extend(handles.into_iter().map(|h| (h, to.to_string())));
+            }
+            return;
+        }
+        let record = this.record_spellings.get(&key("BLOCK_RECORD", from)).cloned();
+        for kind in KINDS {
+            let (old, new) = (key(kind, from), key(kind, to));
+            // A kind without data of its own goes with the block record.
+            let owner = this.record_spellings.get(&old).or_else(|| record.as_ref().filter(|_| !this.records.contains_key(&old))).cloned();
+            let data = owner.as_deref() == Some(from);
+            // A handle whose block is not known goes with the data.
+            let named = |h: &Handle| this.target_spellings.get(h).or(owner.as_ref()).is_some_and(|name| name == from);
+            let handles: Vec<Handle> = this.targets.iter().filter(|(h, k)| **k == old && named(h)).map(|(h, _)| *h).collect();
+            if !data && handles.is_empty() {
+                continue;
+            }
+            let f = std::sync::Arc::make_mut(this);
+            if data {
+                if let Some(extra) = f.records.remove(&old) {
+                    f.records.insert(new.clone(), extra);
+                }
+                f.record_spellings.remove(&old);
+            }
+            for h in handles {
+                f.targets.insert(h, new.clone());
+                if let Some(name) = f.target_spellings.get_mut(&h) {
+                    to.clone_into(name);
+                }
+            }
         }
     }
 
@@ -322,12 +509,21 @@ impl Foreign {
     /// is cloned only when it keeps something for one of them.
     pub fn forget_shared(this: &mut std::sync::Arc<Foreign>, kinds: &[&str], gone: impl Fn(&str) -> bool) {
         let hit = |k: &ForeignKey| kinds.contains(&k.0.as_str()) && gone(&k.1);
+        Self::release_handles(this, hit);
         if this.records.keys().any(hit) || this.targets.values().any(hit) {
             let f = std::sync::Arc::make_mut(this);
             f.records.retain(|k, _| !hit(k));
             // The role stays, with the empty name no written record has: without a role the handle
             // would read as one that never named a record, and some of those are saved as they were.
             f.targets.values_mut().filter(|k| hit(k)).for_each(|k| k.1.clear());
+        }
+    }
+
+    /// The records with these roles were removed: their handles stay taken, so that nothing new
+    /// is given one, and a record made later under such a name is not saved with it.
+    pub fn release_handles(this: &mut std::sync::Arc<Foreign>, gone: impl Fn(&ForeignKey) -> bool) {
+        if this.handles.values().any(&gone) {
+            std::sync::Arc::make_mut(this).handles.values_mut().filter(|k| gone(k)).for_each(|k| *k = ForeignKey::default());
         }
     }
 
@@ -732,7 +928,7 @@ impl Foreign {
 
 /// The handle of the object that owns the one with these `tags`: its first group 330 outside the
 /// `102 {NAME` … `102 }` groups, which hold its reactors.
-fn owner_of(tags: &[RawTag]) -> Option<Handle> {
+pub fn owner_of(tags: &[RawTag]) -> Option<Handle> {
     let mut in_group = false;
     for t in tags {
         match t.code {

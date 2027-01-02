@@ -69,6 +69,9 @@ pub(crate) fn rename_refs(e: &mut Entity, f: &dyn Fn(Sym, &str) -> Option<String
     };
     fix(Sym::Layer, &mut e.common.layer);
     fix(Sym::Linetype, &mut e.common.linetype);
+    for layer in cadcraft_doc::xdata_layer_names_mut(&mut e.common.xdata) {
+        fix(Sym::Layer, layer);
+    }
     let attrib = |a: &mut Attrib| {
         fix(Sym::Style, &mut a.text.style);
         if let Some(l) = &mut a.props.layer {
@@ -116,6 +119,11 @@ pub(crate) fn rename_refs(e: &mut Entity, f: &dyn Fn(Sym, &str) -> Option<String
             }
         }
         EntityKind::Table(t) => fix(Sym::TableStyle, &mut t.style),
+        EntityKind::Unknown(u) => {
+            if let Some(to) = u.drawn_block().and_then(|b| f(Sym::Block, b)) {
+                u.set_drawn_block(&to);
+            }
+        }
         _ => {}
     }
 }
@@ -809,6 +817,7 @@ pub(crate) fn detach(d: &mut Drawing, key: &str) -> usize {
     let prefix = format!("{key}|");
     let mine = |n: &str| has_prefix(n, &prefix);
     d.layers.retain(|t| !mine(&t.name));
+    d.rename_xdata_layers(|n| mine(n).then(|| "0".to_string()));
     crate::cmd::layer::forget_in_copies(d, mine);
     d.linetypes.retain(|t| !mine(&t.name));
     d.text_styles.retain(|t| !mine(&t.name));

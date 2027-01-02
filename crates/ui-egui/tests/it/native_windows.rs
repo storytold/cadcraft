@@ -123,7 +123,7 @@ fn a_main_window_modifier_change_outlasts_keys_forwarded_meanwhile() {
 /// Shift (COPYBASE) is left to the forwarded key.
 #[test]
 fn copy_pressed_in_a_floating_panel_reaches_the_app() {
-    use craft_ui::runtime::commands::{CommandSet as _, EditCommands, FirePhase, FireSource, Fired};
+    use craft::ui::runtime::commands::{CommandSet as _, EditCommands, FirePhase, FireSource, Fired};
     let fired = |mods| Fired::new(EditCommands::Copy.id().into(), FireSource::Key, FirePhase::Press, 0.0).mods(mods);
 
     let ctx = egui::Context::default();
@@ -135,11 +135,11 @@ fn copy_pressed_in_a_floating_panel_reaches_the_app() {
     pump(&mut app, &ctx);
     assert!(app.session.clipboard.is_empty());
 
-    app.queue_fired_edits(&ctx, &[fired(craft_keymap::Mods { shift: true, ..craft_keymap::Mods::CMD })]);
+    app.queue_fired_edits(&ctx, &[fired(craft::keymap::Mods { shift: true, ..craft::keymap::Mods::CMD })]);
     pump(&mut app, &ctx);
     assert!(app.session.clipboard.is_empty(), "a chord with Shift is not edit.copy");
 
-    app.queue_fired_edits(&ctx, &[fired(craft_keymap::Mods::CMD)]);
+    app.queue_fired_edits(&ctx, &[fired(craft::keymap::Mods::CMD)]);
     pump(&mut app, &ctx);
     assert_eq!(app.session.clipboard.len(), 1, "copied once");
 }
@@ -148,7 +148,7 @@ fn copy_pressed_in_a_floating_panel_reaches_the_app() {
 /// `edit.paste` carrying the picture: the app asks for an insertion point, as it does for the main window's picture.
 #[test]
 fn a_picture_pasted_in_a_floating_panel_starts_the_picture_paste() {
-    use craft_ui::runtime::commands::{ClipContent, CommandSet as _, EditCommands, FirePhase, FireSource, Fired};
+    use craft::ui::runtime::commands::{ClipContent, CommandSet as _, EditCommands, FirePhase, FireSource, Fired};
     cadcraft_engine::cmd::file::set_image_decoder(|b| cadcraft_io::raster::decode(b).map_err(|e| e.to_string()));
     let ctx = egui::Context::default();
     cadcraft_ui_egui::framework::install_headless(&ctx);
@@ -158,7 +158,7 @@ fn a_picture_pasted_in_a_floating_panel_starts_the_picture_paste() {
 
     let mut content = ClipContent::default();
     content.image = Some(std::sync::Arc::new(egui::ColorImage::filled([4, 2], egui::Color32::RED)));
-    let mut paste = Fired::new(EditCommands::Paste.id().into(), FireSource::Key, FirePhase::Press, 0.0).mods(craft_keymap::Mods::CMD);
+    let mut paste = Fired::new(EditCommands::Paste.id().into(), FireSource::Key, FirePhase::Press, 0.0).mods(craft::keymap::Mods::CMD);
     paste.pasted = Some(content);
     app.queue_fired_edits(&ctx, &[paste]);
     pump(&mut app, &ctx);

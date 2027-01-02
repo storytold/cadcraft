@@ -229,3 +229,14 @@ fn undo_in_a_new_box_does_not_bring_back_another_objects_text() {
     assert_eq!(value(&h, d.attdef), "D1", "Ctrl+Z took another object's text");
     assert_eq!(value(&h, d.text), "WORLD");
 }
+
+#[test]
+fn an_image_drop_preserves_the_uncommitted_line() {
+    let (mut h, d) = harness();
+    double_click(&mut h, TEXT_AT);
+    type_text(&mut h, "DRAFT");
+    super::pdf_import_dialog::drop_files(&mut h, &[std::path::Path::new("site.png")]);
+    assert!(editor(&h).is_some());
+    press(&mut h, Key::Enter);
+    assert_eq!(value(&h, d.text), "DRAFT");
+}

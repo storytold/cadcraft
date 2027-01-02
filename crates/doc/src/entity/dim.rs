@@ -1,7 +1,7 @@
 use super::block::Insert;
 use super::common::Handle;
 use super::text::MText;
-use super::{Deserialize, GSpline, Serialize, Vec2, Vec3, one, standard, yes};
+use super::{Deserialize, GSpline, Mat3, Serialize, Vec2, Vec3, one, standard, yes};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -15,10 +15,46 @@ pub enum DimKind {
     Angular3P,
     Diameter,
     Radius,
+    /// The distance of `p13` from the datum `defpt` along the X axis (`x_type`) or the Y axis of
+    /// the UCS it was placed in, whose X axis runs at `rotation` (radians) in the world.
     Ordinate {
         x_type: bool,
+        #[serde(default)]
+        rotation: f64,
     },
     ArcLength,
+}
+
+impl DimKind {
+    /// Unequal scales can turn the two axes by different amounts. Transform the
+    /// measured one, then recover the stored X direction, accounting for reflections.
+    pub fn transform_ordinate_axis(&mut self, m: &Mat3) {
+        let Self::Ordinate { x_type, rotation } = self else { return };
+        let x = Vec2::from_angle(*rotation);
+        let from_x = m.apply_vec(x);
+        let y_perp = m.apply_vec(x.perp()).perp();
+        // Scale-aware reflection check: ignore determinant roundoff when a collapsed
+        // transform cancels a*d against b*c, while keeping genuine reflections at any scale.
+        let scale = m.a.abs().max(m.b.abs()).max(m.c.abs()).max(m.d.abs());
+        let mirrored = if scale > 0.0 {
+            let (a, b, c, d) = (m.a / scale, m.b / scale, m.c / scale, m.d / scale);
+            let (ad, bc) = (a * d, b * c);
+            ad - bc < -8.0 * f64::EPSILON * (ad.abs() + bc.abs())
+        } else {
+            false
+        };
+        let from_y = if mirrored { y_perp } else { -y_perp };
+        let (mut transformed_x, fallback) = if *x_type { (from_x, from_y) } else { (from_y, from_x) };
+        // A nested zero scale or edge-on projection can leave roundoff in both
+        // the measured axis and the determinant. Recover the turn from the other
+        // axis well below SCALE XY's minimum ratio (1e-6 / 1e6).
+        if transformed_x.len() <= 1e-14 * fallback.len() {
+            transformed_x = fallback;
+        }
+        if transformed_x != Vec2::ZERO {
+            *rotation = transformed_x.angle();
+        }
+    }
 }
 
 /// A dimension. Definition points follow DXF: `defpt` (10: dimension line point),
@@ -264,5 +300,34 @@ impl MLeader {
                 if self.spline && pts.len() > 2 { GSpline::from_fit_points(&pts).tessellate(1e-3) } else { pts }
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collapsed_ordinate_fallback_ignores_determinant_cancellation_roundoff() {
+        // Rotate -> collapse X -> rotate back: mathematically det == 0, but float roundoff can
+        // make det slightly negative at some angles. The fallback direction must stay consistent.
+        for i in 1..200 {
+            let theta = f64::from(i) * 0.015;
+            let m = Mat3::rotate(theta).then_before(Mat3::scale(0.0, 1.0)).then_before(Mat3::rotate(-theta));
+            let mut k = DimKind::Ordinate { x_type: true, rotation: theta };
+            k.transform_ordinate_axis(&m);
+            let DimKind::Ordinate { rotation, .. } = k else { panic!("expected Ordinate") };
+            let got = Vec2::from_angle(rotation);
+            let want = Vec2::from_angle(theta);
+            assert!(got.dot(want) > 0.999999, "theta={theta}: flipped to {rotation} (det={})", m.det());
+        }
+        // Small valid mirrored scales must still keep their reflection.
+        for (sx, sy) in [(1e-6, -1e-6), (1e-6, -1e6)] {
+            let m = Mat3::scale(sx, sy);
+            let mut k = DimKind::Ordinate { x_type: false, rotation: 0.0 };
+            k.transform_ordinate_axis(&m);
+            let DimKind::Ordinate { rotation, .. } = k else { panic!("expected Ordinate") };
+            assert!((Vec2::from_angle(rotation) - Vec2::new(1.0, 0.0)).len() < 1e-9, "({sx},{sy}): {rotation}");
+        }
     }
 }

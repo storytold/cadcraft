@@ -17,7 +17,7 @@ pub const STROKE_ADV_MAX: f64 = 6.0;
 
 /// Positions in `tags` of the groups outside application-defined `102 {` .. `102 }` groups, whose
 /// codes are the application's own and not the entity's.
-fn outside_app(tags: &[crate::RawTag]) -> impl Iterator<Item = usize> + '_ {
+pub(crate) fn outside_app(tags: &[crate::RawTag]) -> impl Iterator<Item = usize> + '_ {
     let mut in_app = false;
     tags.iter().enumerate().filter_map(move |(i, t)| {
         if t.code == 102 {
@@ -61,13 +61,28 @@ pub fn ole_frame(tags: &[crate::RawTag]) -> Option<[Vec2; 5]> {
     Some([a, Vec2::new(b.x, a.y), b, Vec2::new(a.x, b.y), a])
 }
 
+/// The Z of an OLE2FRAME: its first group 30 outside application groups, 0 when it has none (or an unreadable one).
+pub fn ole_frame_z(tags: &[crate::RawTag]) -> f64 {
+    outside_app(tags)
+        .filter_map(|i| tags.get(i))
+        .find(|t| t.code == 30)
+        .and_then(|t| t.value.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+        .unwrap_or(0.0)
+}
+
 /// The groups 310 that hold an OLE object's data: those after the `AcDbOle2Frame` marker when the entity has one (a DXF
 /// file also keeps the 310 groups of the entity's own section, which are not the object), else all outside
 /// application groups.
 fn data_groups(tags: &[crate::RawTag]) -> impl Iterator<Item = &crate::RawTag> {
+    data_group_places(tags).filter_map(|i| tags.get(i))
+}
+
+/// Where the groups of [`data_groups`] are.
+fn data_group_places(tags: &[crate::RawTag]) -> impl Iterator<Item = usize> {
     // The marker counts where the entity has it, not inside an application group (`102 {` .. `102 }`).
     let from = outside_app(tags).find(|&i| tags.get(i).is_some_and(|t| t.code == 100 && t.value.trim() == "AcDbOle2Frame")).map_or(0, |p| p + 1);
-    outside_app(tags).filter(move |&i| i >= from).filter_map(|i| tags.get(i)).filter(|t| t.code == 310)
+    outside_app(tags).filter(move |&i| i >= from && tags.get(i).is_some_and(|t| t.code == 310))
 }
 
 /// The value of a hexadecimal digit.
@@ -211,7 +226,7 @@ fn ole_data_transform(tags: &mut [crate::RawTag], new: [Vec2; 4], frame: [f64; 4
     let mut bytes: Vec<u8> = Vec::with_capacity(END);
     // The groups read, and how many leading bytes of each belong to the header.
     let mut spans: Vec<(usize, usize)> = Vec::new();
-    for i in outside_app(tags).filter(|&i| tags.get(i).is_some_and(|t| t.code == 310)) {
+    for i in data_group_places(tags) {
         if bytes.len() >= END {
             break;
         }
@@ -644,6 +659,13 @@ impl Counting {
         let zero_hidden = if e.common.layer == "0" { self.zero_hidden } else { d.layer(&e.common.layer).is_some_and(|l| !l.on) };
         Counting { zero_hidden, ..self }
     }
+
+    /// The box of one part of a block or a proxy as it goes into the whole: in the drawing's
+    /// extents a box that is not finite is left out here too ([`Drawing::extents`]). Joined and
+    /// then placed, it would lose only its infinite corners and leave a box that looks finite.
+    fn framed(self, part: Bounds2) -> Bounds2 {
+        if self.off_counts && !(part.min.is_finite() && part.max.is_finite()) { Bounds2::EMPTY } else { part }
+    }
 }
 
 /// Whether what lies on `layer` inside an insert counts: layer "0" takes the insert's layer, which
@@ -730,7 +752,8 @@ fn contents<'a, 'm>(
                     c.constants.push((a.tag.as_str(), constant_box(d, a, be.common.matches_layout_orientation())));
                 }
                 _ if in_block_visible(d, be, count, frozen) => {
-                    c.geometry = c.geometry.union(&bounds_in(d, be, depth + 1, blocks, in_drawing, count, frozen));
+                    let part = bounds_in(d, be, depth + 1, blocks, in_drawing, count, frozen);
+                    c.geometry = c.geometry.union(&count.framed(part));
                 }
                 _ => {}
             }
@@ -806,9 +829,21 @@ fn mtext_box_with(d: &Drawing, t: &crate::MText, ink: bool) -> Bounds2 {
         width_factor,
         oblique,
         column: t.width,
+        column_heights: t.columns.as_ref().map_or(&[], |c| c.dynamic_heights()),
     };
-    let cadcraft_geom::MTextSize { width: estimate, word, height: mut h, mut rise, mut fall, offset, lean_left, lean_right, attached, placed } =
-        cadcraft_geom::mtext_size(&t.contents, &setting);
+    let cadcraft_geom::MTextSize {
+        width: estimate,
+        word,
+        height: mut h,
+        mut rise,
+        mut fall,
+        offset,
+        lean_left,
+        lean_right,
+        attached,
+        placed,
+        columns,
+    } = cadcraft_geom::mtext_size(&t.contents, &setting);
     if t.width > 0.0 {
         // A text with a wrap width is never boxed shorter than one plain-height line per paragraph,
         // whatever heights its inline codes set.
@@ -848,7 +883,9 @@ fn mtext_box_with(d: &Drawing, t: &crate::MText, ink: bool) -> Bounds2 {
         // drawn past the first or the last one as it is past a single one.
         let left = (-anchor * t.width - x0).max(0.0);
         let right = (x1 - (1.0 - anchor) * t.width).max(0.0);
-        w = c.total_width(t.width);
+        // A DXF can give the actual count. The JSON and interactive defaults (1 and 2) can
+        // fall short, so keep the stored count as a minimum and allow the text to fill more.
+        w = c.width_of(columns.max(usize::from(c.count)), t.width);
         h = if c.max_height() > 0.0 { c.max_height() } else { h };
         (rise, fall) = (0.0, 0.0);
         x0 = -anchor * w - left;
@@ -863,10 +900,19 @@ fn mtext_box_with(d: &Drawing, t: &crate::MText, ink: bool) -> Bounds2 {
         7..=9 => h,
         _ => 0.0,
     };
+    let (mut high, mut low) = (top + rise, top - h - fall);
+    // A text frame is drawn round the wrap width, the border offset (DXF 45) outside the text.
+    if let Some(frame) = t.background.as_ref().filter(|_| ink && t.framed()) {
+        if t.width > 0.0 && t.width.is_finite() && t.columns.is_none() {
+            x0 = x0.min(-anchor * t.width);
+            x1 = x1.max((1.0 - anchor) * t.width);
+        }
+        let gap = (frame.scale - 1.0).clamp(0.0, 4.0) * t.height;
+        (x0, x1, high, low) = (x0 - gap, x1 + gap, high + gap, low - gap);
+    }
     let o = t.insert.xy();
     // Tall glyphs and runs may rise above the block's top, and descenders and underlines fall below its bottom, without moving the attachment.
-    let pts = [Vec2::new(x0, top + rise), Vec2::new(x1, top + rise), Vec2::new(x1, top - h - fall), Vec2::new(x0, top - h - fall)]
-        .map(|p| o + p.rotate(t.rotation));
+    let pts = [Vec2::new(x0, high), Vec2::new(x1, high), Vec2::new(x1, low), Vec2::new(x0, low)].map(|p| o + p.rotate(t.rotation));
     Bounds2::from_points(pts)
 }
 
@@ -1020,7 +1066,7 @@ fn unknown_bounds<'a>(
     u.graphics
         .iter()
         .filter(|g| in_block_visible(d, g, count, frozen))
-        .fold(Bounds2::EMPTY, |b, g| b.union(&bounds_in(d, g, depth + 1, blocks, in_drawing, count, frozen)))
+        .fold(Bounds2::EMPTY, |b, g| b.union(&count.framed(bounds_in(d, g, depth + 1, blocks, in_drawing, count, frozen))))
 }
 
 /// Bounds of a block reference (`Insert`), including any active XCLIP boundary, grid array, and
@@ -1143,10 +1189,12 @@ fn bounds_in<'a>(
         EntityKind::Text(t) if e.common.matches_layout_orientation() => {
             text_box(d, &crate::Text { rotation: 0.0, ..t.clone() }, drawn_text(&t.value))
         }
-        EntityKind::MText(t) if e.common.matches_layout_orientation() => mtext_box_with(d, &crate::MText { rotation: 0.0, ..t.clone() }, ink),
+        EntityKind::MText(t) if e.common.matches_layout_orientation() => {
+            mtext_box_with(d, &crate::MText { rotation: 0.0, ..e.mtext_as_drawn(t).into_owned() }, ink)
+        }
         EntityKind::Text(t) => text_box(d, t, drawn_text(&t.value)),
         EntityKind::AttDef(a) => text_box(d, &a.text, drawn_text(&a.tag)),
-        EntityKind::MText(t) => mtext_box_with(d, t, ink),
+        EntityKind::MText(t) => mtext_box_with(d, &e.mtext_as_drawn(t), ink),
         EntityKind::Insert(_) => insert_bounds(d, e, depth, blocks, in_drawing, count, frozen),
         EntityKind::Dimension(dm) => {
             let pts: Vec<Vec2> = match dm.kind {
@@ -1473,6 +1521,64 @@ mod tests {
         near(width(r"{\W2x;mmmmmm}"), plain * 2.0);
         // Formatting without a shown character still takes no room.
         assert_eq!(bounds(sized(r"{\H2x;\W2x;}")), Bounds2::EMPTY);
+    }
+
+    /// Extents of model space with a 10 x 10 line and one more entity of `kind`.
+    fn extents_with(kind: EntityKind) -> Bounds2 {
+        let mut d = Drawing::default();
+        let line = crate::Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(10.0, 10.0, 0.0) };
+        d.add(&crate::Space::Model, crate::Common::default(), EntityKind::Line(line)).unwrap();
+        d.add(&crate::Space::Model, crate::Common::default(), kind).unwrap();
+        d.extents(&crate::Space::Model)
+    }
+
+    /// Hostile but finite numbers whose box overflows (a centre plus a radius past `f64::MAX`)
+    /// must not make the drawing's extents infinite: ZOOM Extents would refuse to move (#166).
+    /// Far-apart finite geometry still counts, as in ZOOM Extents.
+    #[test]
+    fn extents_skip_boxes_that_overflow_but_keep_far_geometry() {
+        let unit = Bounds2::new(Vec2::new(0.0, 0.0), Vec2::new(10.0, 10.0));
+        let huge = crate::Circle { center: Vec3::new(1.5e308, 0.0, 0.0), radius: 1.5e308 };
+        assert_eq!(extents_with(EntityKind::Circle(huge)), unit);
+        let nan = crate::Circle { center: Vec3::new(5.0, 5.0, 0.0), radius: f64::NAN };
+        assert_eq!(extents_with(EntityKind::Circle(nan)), unit);
+        let far = crate::Circle { center: Vec3::new(0.0, -200_000.0, 0.0), radius: 1.0 };
+        let b = extents_with(EntityKind::Circle(far));
+        assert!(b.min.is_finite() && b.max.is_finite());
+        assert_eq!((b.min.y, b.max.y), (-200_001.0, 10.0), "far-off geometry stays in the extents");
+    }
+
+    /// The same with the overflowing circle in a block: it is left out of the block's box, and the
+    /// rest of the block still counts. Placed as it is, the box loses its infinite corners and
+    /// keeps a finite one that is not the block's.
+    #[test]
+    fn extents_skip_an_overflowing_part_of_a_block() {
+        let mut d = Drawing::default();
+        let mut b = crate::Block::new("B");
+        let line = crate::Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(10.0, 10.0, 0.0) };
+        let huge = crate::Circle { center: Vec3::new(1.5e308, 0.0, 0.0), radius: 1.5e308 };
+        b.entities.push(Entity::new(crate::Handle(1), EntityKind::Line(line)));
+        b.entities.push(Entity::new(crate::Handle(2), EntityKind::Circle(huge)));
+        d.blocks.insert("B".into(), std::sync::Arc::new(b));
+        let ins = crate::Insert { block: "B".into(), ..crate::Insert::default() };
+        d.add(&crate::Space::Model, crate::Common::default(), EntityKind::Insert(ins)).unwrap();
+        assert_eq!(d.extents(&crate::Space::Model), Bounds2::new(Vec2::new(0.0, 0.0), Vec2::new(10.0, 10.0)));
+    }
+
+    /// The same with proxy graphics: an overflowing one is left out and the finite one beside it
+    /// still counts, instead of the whole proxy being dropped from the extents.
+    #[test]
+    fn extents_skip_an_overflowing_proxy_graphic() {
+        let mut d = Drawing::default();
+        let line = crate::Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(5.0, 5.0, 0.0) };
+        let huge = crate::Circle { center: Vec3::new(1.5e308, 0.0, 0.0), radius: 1.5e308 };
+        let u = crate::Unknown {
+            dxf_type: "PROXY".into(),
+            tags: Vec::new(),
+            graphics: vec![Entity::new(crate::Handle(1), EntityKind::Line(line)), Entity::new(crate::Handle(2), EntityKind::Circle(huge))],
+        };
+        d.add(&crate::Space::Model, crate::Common::default(), EntityKind::Unknown(u)).unwrap();
+        assert_eq!(d.extents(&crate::Space::Model), Bounds2::new(Vec2::new(0.0, 0.0), Vec2::new(5.0, 5.0)));
     }
 
     #[test]

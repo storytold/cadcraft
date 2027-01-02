@@ -102,9 +102,11 @@ fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usi
     // and the block's base point for a block.
     let d = match what {
         Source::Whole => {
-            // The written drawing is a drawing of its own.
+            // The written drawing is a drawing of its own, and opens on Model: from a layout too,
+            // and whatever $TILEMODE the drawing was read with.
             let mut d = src.clone();
             d.detach_floor();
+            d.header.set_i64("TILEMODE", 1);
             d.blocks.remove(crate::blockedit::OUTSIDE);
             d
         }
@@ -138,6 +140,11 @@ fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usi
         crate::blockedit::copies::for_export(&mut d, name);
     }
     super::roomtag::refresh(&mut d);
+    // The written file is another drawing: its records get new handles.
+    if d.foreign.keep_handles {
+        let doc = std::sync::Arc::make_mut(&mut d);
+        std::sync::Arc::make_mut(&mut doc.foreign).keep_handles = false;
+    }
     let hooks = super::super::file::io().ok_or_else(|| bad(cmd, "file formats are not available in this build"))?;
     let bytes = (hooks.write)(&d, path).map_err(|e| bad(cmd, e))?;
     // Through a temporary file, as SAVE writes, so a failed write keeps the file it replaces.
@@ -172,6 +179,8 @@ fn echo_not_saved(s: &mut Session, path: &str, version: Version, lost: &BTreeMap
 fn with_objects(src: &Drawing, ents: impl Iterator<Item = Entity>) -> Drawing {
     let mut d = Drawing::new_imperial();
     d.header = src.header.clone();
+    // Its objects are all in model space: it opens there, whatever tab the drawing was saved on.
+    d.header.set_i64("TILEMODE", 1);
     d.layers = src.layers.clone();
     d.linetypes = src.linetypes.clone();
     d.text_styles = src.text_styles.clone();
@@ -286,6 +295,7 @@ fn relink_kind(kind: &mut EntityKind, copies: &BTreeMap<Handle, Handle>) {
                 }
             }
         }
+        EntityKind::Unknown(u) => u.relink_view_viewport(copies),
         _ => {}
     }
 }
@@ -368,10 +378,12 @@ impl Interactive for DashWblockM {
     }
     fn prompt(&self, _s: &Session) -> Prompt {
         match self.ask {
-            Ask::File => Prompt::new("Enter name of output file", Accept::TEXT),
+            Ask::File => Prompt::new("Enter name of output file", Accept::TEXT).quoted_name(),
             Ask::Replace => Prompt::new(format!("{} already exists, do you want to replace it?", self.path), KW).kw(&["Yes", "No"]).default("N"),
             Ask::Precision => Prompt::new("Enter decimal places of accuracy (0 to 16)", Accept::NUMBER).kw(&["Binary", "Preview"]).default("16"),
-            Ask::Block => Prompt::new("Enter name of existing block", Accept::TEXT).kw(&[SAME_NAME, WHOLE]).default("define new drawing"),
+            Ask::Block => {
+                Prompt::new("Enter name of existing block", Accept::TEXT).quoted_name().kw(&[SAME_NAME, WHOLE]).default("define new drawing")
+            }
             Ask::Base => Prompt::new("Specify insertion base point", Accept::POINT).kw(&["mOde"]),
             Ask::Mode => {
                 Prompt::new("Choose mode for selected object conversion", KW).kw(&["Convert to block", "Retain", "Delete"]).default("Delete")

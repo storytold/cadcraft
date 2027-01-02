@@ -527,10 +527,14 @@ fn path_output(path: &str) -> Option<PlotOutput> {
     PlotOutput::parse(&std::path::Path::new(path).extension()?.to_string_lossy())
 }
 
-/// Why `dev` cannot write the file `path`: the path's extension asks for another format than the
-/// device writes. `None` for a path the device can write (its own format, or an extension that
-/// names none).
-pub(crate) fn path_refusal(dev: &PlotterConfig, path: &str) -> Option<String> {
+/// A plot must not replace a drawing, even when the device or command fixes the format.
+/// A name with no extension is still allowed when the format is known.
+pub(crate) fn path_refusal(dev: Option<&PlotterConfig>, path: &str) -> Option<String> {
+    let file = std::path::Path::new(path.trim_end_matches([' ', '.']));
+    if file.extension().is_some() && cadcraft_doc::Format::from_path(file).is_some_and(cadcraft_doc::Format::is_drawing) {
+        return Some(format!("cannot plot to the drawing file `{path}`"));
+    }
+    let dev = dev?;
     let want = path_output(path)?;
     (dev.output != want).then(|| format!("plotter `{}` writes {}, but the path asks for {}", dev.name, dev.output.as_str(), want.as_str()))
 }
@@ -568,6 +572,10 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
     // The path's extension names the format, like EXPORT, unless a device is given; a given
     // device that writes another format is refused. EXPORTPDF always writes PDF.
     let by_path = if cmd == "exportpdf" { None } else { str_param(p, "path").and_then(path_output) };
+    let chosen = dev.as_ref().filter(|_| cmd == "plot" && given.is_some_and(|n| !n.is_empty()));
+    if let Some(why) = str_param(p, "path").and_then(|path| path_refusal(chosen, path)) {
+        return Err(bad(cmd, why));
+    }
     // A path whose extension names no format (or has none) would hold a PDF under that name:
     // refuse it, as EXPORT does, unless `output` or a device says what to write.
     if cmd == "plot"
@@ -580,11 +588,6 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
             cmd,
             format!("can't tell the format of `{path}`: give a path ending in .png, .jpg, .svg or .pdf, or set `output` to png, jpg, svg or pdf"),
         ));
-    }
-    if let (Some(_), Some(dev), true) = (by_path, &dev, given.is_some_and(|n| !n.is_empty()))
-        && let Some(why) = str_param(p, "path").and_then(|path| path_refusal(dev, path))
-    {
-        return Err(bad(cmd, why));
     }
     // An `output` that says another format than the path's extension is refused too, as a device
     // that does is: either way the file would not hold what its name says.
@@ -657,8 +660,11 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
             Some(pg) => pg.landscape,
             None => dev.orientation == Orientation::Landscape,
         });
-        let [l, b, r, t] = pp.margins;
-        o.insert("margins".into(), json!(if landscape { [t, l, b, r] } else { [l, b, r, t] }));
+        // Margins given with the call win over the paper's, as in PAGESETUP.
+        if p.get("margins").and_then(Value::as_array).is_none_or(|m| m.len() != 4) {
+            let [l, b, r, t] = pp.margins;
+            o.insert("margins".into(), json!(if landscape { [t, l, b, r] } else { [l, b, r, t] }));
+        }
         if p.get("landscape").is_none() && layout.is_none() {
             o.insert("landscape".into(), json!(landscape));
         }
@@ -680,7 +686,8 @@ pub(crate) fn plot_transparency(s: &Session, p: &Value) -> Option<bool> {
 
 fn run_plotwindow(s: &mut Session, p: &Value) -> Result<Value> {
     let (a, b) = (point_req("plotwindow", p, "p1")?, point_req("plotwindow", p, "p2")?);
-    set_plot_window(s, a, b)
+    let tab = s.space().tab_name().to_string();
+    set_plot_window(s, a, b, &tab)
 }
 
 /// The twist (radians) a plot of Model turns by (#3401): the Model tab's live view's, whatever tab
@@ -717,7 +724,27 @@ pub(crate) fn has_area(w: &Bounds2, twist: f64) -> bool {
     w.min.is_finite() && w.max.is_finite() && w.width() > tol && w.height() > tol && w.width().is_finite() && w.height().is_finite()
 }
 
-fn set_plot_window(s: &mut Session, a: Vec2, b: Vec2) -> Result<Value> {
+/// [`sheet_window`] when a plot can use it. A turned pick must have an area in its own view, where a
+/// flat one would be widened by the turn. An unturned window may be as small as one a file stores.
+pub(crate) fn sheet_area(a: Vec2, b: Vec2, twist: f64) -> Option<Bounds2> {
+    let w = sheet_window(a, b, twist);
+    let seen = twist == 0.0 || has_area(&Bounds2::new(a.rotate(twist), b.rotate(twist)), twist);
+    let sized = |v: f64| v.is_finite() && v > 0.0;
+    (seen && w.min.is_finite() && w.max.is_finite() && sized(w.width()) && sized(w.height())).then_some(w)
+}
+
+/// The rectangle of a layout's sheet around a window picked in a view turned by `twist` (radians).
+/// A sheet plots unturned, so all that the picked window holds is inside.
+pub fn sheet_window(a: Vec2, b: Vec2, twist: f64) -> Bounds2 {
+    if twist == 0.0 {
+        return Bounds2::new(a, b);
+    }
+    Bounds2::from_points(Bounds2::new(a.rotate(twist), b.rotate(twist)).corners().map(|p| p.rotate(-twist)))
+}
+
+/// Keep the window `a`..`b` for the Plot dialog, with the tab it was picked on: `first_tab` is the tab
+/// of the first corner. When the shown tab is another by the second corner, no tab owns the window.
+fn set_plot_window(s: &mut Session, a: Vec2, b: Vec2, first_tab: &str) -> Result<Value> {
     // The window as the view shows it; kept as its lower-left and upper-right corners.
     let t = screen_twist(s);
     let w = Bounds2::new(a.rotate(t), b.rotate(t));
@@ -729,6 +756,8 @@ fn set_plot_window(s: &mut Session, a: Vec2, b: Vec2) -> Result<Value> {
     if !(has_area(&w, t) && lo.is_finite() && hi.is_finite() && has_area(&rebuilt, tp)) {
         return Err(bad("plotwindow", "the window needs a width and a height"));
     }
+    let now = s.space().tab_name().to_string();
+    s.plot_window_tab = if now == first_tab { now } else { String::new() };
     s.plot_window = Some(([lo, hi], t));
     Ok(json!({ "window": [[lo.x, lo.y], [hi.x, hi.y]], "twist": t.to_degrees() }))
 }
@@ -737,6 +766,8 @@ fn set_plot_window(s: &mut Session, a: Vec2, b: Vec2) -> Result<Value> {
 #[derive(Default)]
 struct PlotWindowM {
     first: Option<Vec2>,
+    /// The tab that was shown when the first corner was picked.
+    first_tab: String,
 }
 
 impl Interactive for PlotWindowM {
@@ -755,10 +786,11 @@ impl Interactive for PlotWindowM {
         match (i, self.first) {
             (Input::Point(p), None) => {
                 self.first = Some(p);
+                self.first_tab = s.space().tab_name().to_string();
                 Ok(Step::Continue)
             }
             (Input::Point(p), Some(a)) => {
-                set_plot_window(s, a, p)?;
+                set_plot_window(s, a, p, &self.first_tab)?;
                 Ok(Step::Done)
             }
             (Input::Cancel, _) => Ok(Step::Cancel),
@@ -1082,11 +1114,11 @@ impl Interactive for PlotterManagerM {
     fn prompt(&self, _s: &Session) -> Prompt {
         match &self.stage {
             Stage::Option => Prompt::new("Enter a plotter option", KW).kw(OPTIONS).default("?"),
-            Stage::NewName => Prompt::new("Enter a name for the new plotter", Accept::TEXT),
+            Stage::NewName => Prompt::new("Enter a name for the new plotter", Accept::TEXT).quoted_name(),
             Stage::NewOutput(_) => Prompt::new("Enter the output", KW).kw(&["Pdf", "PNg", "Jpg", "Svg"]).default("Pdf"),
-            Stage::Delete => Prompt::new("Enter the plotter to delete", Accept::TEXT),
-            Stage::PaperDevice => Prompt::new("Enter the plotter to add a paper size to", Accept::TEXT),
-            Stage::PaperName(_) => Prompt::new("Enter the paper name", Accept::TEXT),
+            Stage::Delete => Prompt::new("Enter the plotter to delete", Accept::TEXT).quoted_name(),
+            Stage::PaperDevice => Prompt::new("Enter the plotter to add a paper size to", Accept::TEXT).quoted_name(),
+            Stage::PaperName(_) => Prompt::new("Enter the paper name", Accept::TEXT).quoted_name(),
             Stage::PaperSize(..) => Prompt::new("Enter the paper width,height in mm", Accept::TEXT),
         }
     }

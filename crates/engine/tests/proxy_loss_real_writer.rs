@@ -125,6 +125,59 @@ fn legacy_visualstyles_are_reported_where_the_file_leaves_them_out() {
     }
 }
 
+/// Saving an xref edited in place names what its older DWG shortens too, here the description of a
+/// layer the edit brings from the host.
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn refclose_names_the_description_the_xref_file_shortens() {
+    use cadcraft_engine::doc::{EntityKind, Layer, Line, Space, geom::Vec3};
+    install();
+    cadcraft_io::dwg_worker::allow_in_process();
+    let dir = TempDir::new(if cfg!(unix) { "refclose\nnotes" } else { "refclose-notes" });
+    let mut site = Drawing::new_metric();
+    let line = Line { a: Vec3::ZERO, b: Vec3::new(10.0, 0.0, 0.0) };
+    site.add(&Space::Model, Default::default(), EntityKind::Line(line)).unwrap();
+    let options = cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2004), binary: false };
+    std::fs::write(dir.path_str("site.dwg"), cadcraft_io::write_with(&site, "site.dwg", &options).unwrap()).unwrap();
+    let mut host = Drawing::new_metric();
+    host.layers.push(Layer { description: "x".repeat(300), ..Layer::new("WALLS") });
+    let mut s = Session::empty();
+    s.open_drawing(host, "host.dxf", Some(dir.path_str("host.dxf")));
+    let attached = s.execute("xattach", &json!({ "path": dir.path_str("site.dwg"), "at": [0, 0] })).unwrap();
+    s.execute("refedit", &json!({ "handle": attached["handle"] })).unwrap();
+    s.doc_mut().unwrap().header.set_str("CLAYER", "WALLS");
+    s.execute("line", &json!({ "points": [[0, 5], [10, 5]] })).unwrap();
+    let r = s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    let warnings = r["warnings"].to_string();
+    assert!(r["warnings"].as_array().unwrap().iter().all(|w| !w.as_str().unwrap().contains(char::is_control)), "{r}");
+    assert!(std::path::Path::new(r["file"].as_str().unwrap()).ends_with(dir.file_name().map(std::path::Path::new).unwrap().join("site.dwg")));
+    assert!(warnings.contains("WALLS") && warnings.contains("site.dwg"), "{r}");
+    assert!(s.log.iter().any(|l| l.contains("WALLS") && l.contains("shortened")), "{:?}", s.log);
+}
+
+/// A layer description longer than a DWG before 2007 holds is shortened in that file only, and the
+/// save says whose; the version asked for decides, not the drawing's own.
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn a_dwg_save_names_the_description_it_shortens() {
+    use cadcraft_engine::doc::Layer;
+    install();
+    cadcraft_io::dwg_worker::allow_in_process();
+    let dir = TempDir::new("long-text-notes");
+    let mut d = Drawing::new_metric();
+    let text = "x".repeat(300);
+    d.layers.push(Layer { description: text.clone(), ..Layer::new("WALLS") });
+    let mut s = Session::empty();
+    s.open_drawing(d, "walls.dxf", None);
+    for (version, noted) in [("2004", true), ("2018", false)] {
+        let n = s.log.len();
+        let r = s.execute("saveas", &json!({ "path": dir.path_str("out.dwg"), "version": version })).unwrap();
+        assert_eq!(r["warnings"].to_string().contains("WALLS"), noted, "{version}: {r}");
+        assert_eq!(s.log[n..].iter().any(|l| l.contains("WALLS")), noted, "{version}: {:?}", &s.log[n..]);
+        assert!(s.doc().unwrap().layers.iter().any(|l| l.description == text), "{version}: the open drawing changed");
+    }
+}
+
 /// A linetype with more dash elements than a DWG counts is saved with its first 255, and each
 /// way of writing a DWG says so in one note (#1923, F-05); a DXF keeps it whole and says nothing.
 #[test]

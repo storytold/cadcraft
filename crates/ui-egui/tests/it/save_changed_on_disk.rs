@@ -70,6 +70,91 @@ fn dirty(app: &CadApp) -> bool {
     app.session.state().is_ok_and(|st| st.is_dirty())
 }
 
+fn control(app: &mut CadApp, method: &str, params: serde_json::Value) -> serde_json::Value {
+    use cadcraft_ui_egui::control::{ControlRequest, Outcome, handle};
+
+    let (request, _reply) = ControlRequest::new(method, params);
+    let Outcome::Done(r) = handle(app, &egui::Context::default(), &request) else { panic!("expected a command reply") };
+    r
+}
+
+#[test]
+fn a_window_refuses_automated_saves_over_another_lock_but_a_person_can_save() {
+    let dir = Folder::new("disk-control-lock");
+    let (mut app, path) = opened(&dir, "plan.dxf", Services::default());
+    app.session.lock_instance = Some("this-window".into());
+    dir.file(".plan.dxf.cadcraft-lock", br#"{"user":"anna","host":"WS1","instance":"another-window","opened":1}"#);
+
+    for (method, params) in [
+        ("app.save", json!({})),
+        ("engine.execute", json!({"command": "saveas", "params": {"path": path}})),
+        ("engine.execute", json!({"command": "qsave"})),
+    ] {
+        let r = control(&mut app, method, params);
+        assert_eq!(r["ok"], false, "{r}");
+        assert!(r["error"].as_str().unwrap().contains("anna on WS1"), "{r}");
+        assert_eq!(on_disk(&path), MINE);
+        assert!(dirty(&app));
+    }
+
+    let typed = control(&mut app, "cmdline.input", json!({"text": "QSAVE"}));
+    assert!(typed.to_string().contains("anna on WS1"), "{typed}");
+    assert_eq!(on_disk(&path), MINE);
+    control(&mut app, "ui.menu.invoke", json!({"command": "qsave"}));
+    assert_eq!(on_disk(&path), MINE);
+    assert!(dirty(&app));
+
+    // An unconfined control client can also queue a shortcut, handled in the next frame.
+    let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
+    let before = app.session.log_mark();
+    assert_eq!(control(&mut app, "ui.key", json!({"key": "S", "cmd": true}))["ok"], true);
+    let mut raw = egui::RawInput::default();
+    app.raw_input_hook(&ctx, &mut raw);
+    app.before_input(&ctx);
+    let mut output = ctx.run_ui(raw, |ui| {
+        app.logic(ui.ctx());
+        app.ui(ui);
+    });
+    output.textures_delta.clear(); // This headless frame has no renderer.
+    assert!(app.session.log_since(before).iter().any(|line| line.contains("anna on WS1")));
+    assert_eq!(on_disk(&path), MINE);
+    assert!(dirty(&app));
+
+    // The failed request must not change the policy for the next action at the window.
+    let before = app.session.log_mark();
+    menus::activate(&mut app, "qsave");
+    assert_eq!(on_disk(&path), WRITTEN);
+    assert!(!dirty(&app));
+    assert!(app.session.log_since(before).iter().any(|line| line.contains("anna on WS1")));
+    app.run("line", json!({"points": [[1, 0], [1, 1]]})).unwrap();
+    let r = control(&mut app, "app.save", json!({"overwrite": true}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(!dirty(&app));
+}
+
+#[test]
+fn control_save_never_treats_an_invalid_save_as_request_as_an_in_place_save() {
+    let dir = Folder::new("disk-control-save");
+    let (mut app, path) = opened(&dir, "plan.dxf", Services::default());
+    for p in [
+        json!({"path": null}),
+        json!({"path": 42}),
+        json!({"path": " "}),
+        json!({"version": 2000}),
+        json!({"binary": false}),
+        json!({"portableFonts": true}),
+    ] {
+        let r = control(&mut app, "app.save", p);
+        assert_eq!(r["ok"], false, "{r}");
+        assert_eq!(on_disk(&path), MINE);
+        assert!(dirty(&app));
+    }
+    assert_eq!(control(&mut app, "app.save", json!({}))["ok"], true);
+    assert_eq!(on_disk(&path), WRITTEN);
+    assert!(!dirty(&app));
+}
+
 #[test]
 fn an_untouched_file_saves_without_asking() {
     let dir = Folder::new("disk-same");
@@ -228,4 +313,52 @@ fn overwrite_never_writes_to_a_file_the_question_did_not_name() {
     assert_eq!(on_disk(&other), elsewhere, "the drawing's new file was not named in the question");
     assert_eq!(on_disk(&path), THEIRS, "the file it named is no longer the drawing's");
     assert!(dirty(&app), "the drawing keeps its changes");
+}
+
+#[test]
+fn enter_does_not_answer_save_changed_or_save_loss_prompts() {
+    use egui::{Key, vec2};
+    use egui_kittest::Harness;
+
+    let run = |app: CadApp| {
+        let mut h =
+            Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(vec2(1000.0, 700.0)).build_ui_state(
+                |ui, app: &mut CadApp| {
+                    app.logic(&ui.ctx().clone());
+                    app.ui(ui);
+                },
+                app,
+            );
+        h.run_steps(5);
+        h
+    };
+
+    // 1. Changed-on-disk prompt ignores Enter and cancels on Escape.
+    let dir = Folder::new("disk-enter-off");
+    let (mut app, path) = opened(&dir, "plan.dxf", Services::default());
+    std::fs::write(&path, THEIRS).unwrap();
+    menus::activate(&mut app, "qsave");
+    assert!(app.save_changed.is_some());
+    let mut h = run(app);
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert!(h.state().save_changed.is_some(), "Enter must not pick Save As on changed-on-disk prompt");
+    h.key_press(Key::Escape);
+    h.run_steps(4);
+    assert!(h.state().save_changed.is_none(), "Escape cancels changed-on-disk prompt");
+
+    // 2. Content-loss prompt ignores Enter and cancels on Escape.
+    let dir2 = Folder::new("loss-enter-off");
+    let (mut app, _) = opened(&dir2, "plan.dwg", Services::default());
+    let mline = EntityKind::Unknown(Unknown { dxf_type: "MLINE".into(), tags: vec![RawTag { code: 8, value: "0".into() }], graphics: Vec::new() });
+    app.session.doc_mut().unwrap().add(&Space::Model, Common::default(), mline).unwrap();
+    menus::activate(&mut app, "qsave");
+    assert!(app.save_loss.is_some());
+    let mut h = run(app);
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert!(h.state().save_loss.is_some(), "Enter must not pick Save As on content-loss prompt");
+    h.key_press(Key::Escape);
+    h.run_steps(4);
+    assert!(h.state().save_loss.is_none(), "Escape cancels content-loss prompt");
 }
