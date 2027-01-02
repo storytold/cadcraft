@@ -267,7 +267,7 @@ impl Interactive for TextM {
             Some(TextAsk::Justify) => {
                 return justify_prompt();
             }
-            Some(TextAsk::Style) => return Prompt::new("Enter style name", Accept::TEXT).kw(&["?"]).default(self.style(s)),
+            Some(TextAsk::Style) => return Prompt::new("Enter style name", Accept::TEXT).quoted_name().kw(&["?"]).default(self.style(s)),
             Some(TextAsk::StyleList) => return Prompt::new("Enter text style(s) to list", Accept::TEXT).default("*"),
             None => {}
         }

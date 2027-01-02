@@ -355,7 +355,7 @@ pub(super) fn viewport_at(s: &Session, at: Vec2) -> Option<Handle> {
 }
 
 /// Like [`viewport_at`], also finding viewports that are turned off (MVIEW ON picks them).
-fn any_viewport_at(s: &Session, at: Vec2) -> Option<Handle> {
+pub(super) fn any_viewport_at(s: &Session, at: Vec2) -> Option<Handle> {
     let d = s.try_doc()?;
     let st = d.space(&s.layout_space())?;
     st.iter().filter(|e| matches!(&e.kind, EntityKind::Viewport(v) if v.id != 1 && contains(d, e.handle, v, at))).last().map(|e| e.handle)
@@ -664,7 +664,9 @@ impl Interactive for MviewM {
             Stage::Object => Prompt::new("Select object to clip viewport", Accept::POINT),
             Stage::Lock => Prompt::new("Lock the view of viewports?", curves::KW).kw(&["ON", "OFF"]),
             Stage::New(n) => n.prompt(s),
-            Stage::RestoreName => Prompt::new("Enter viewport configuration name", Accept::TEXT).kw(&["?"]).default(VportConfig::ACTIVE),
+            Stage::RestoreName => {
+                Prompt::new("Enter viewport configuration name", Accept::TEXT).quoted_name().kw(&["?"]).default(VportConfig::ACTIVE)
+            }
             Stage::RestoreCorner(_) => Prompt::new("Specify first corner", Accept::POINT).kw(&["Fit"]).default("Fit"),
             Stage::RestoreOpposite(_, a) => Prompt::new("Specify opposite corner", Accept::POINT).corner(*a),
             Stage::Select { .. } => Prompt::new("Select viewports", Accept::POINT),

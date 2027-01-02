@@ -273,7 +273,7 @@ pub fn interact(app: &mut CadApp, ui: &egui::Ui, xf: &Xf, inside: bool) -> bool 
         return false;
     }
     app.canvas.layout.refresh(&mut app.session);
-    let (pressed, released, double, secondary, hover, origin, esc) = ui.input(|i| {
+    let (pressed, released, double, secondary, hover, origin) = ui.input(|i| {
         (
             i.pointer.primary_pressed(),
             i.pointer.primary_released(),
@@ -281,9 +281,12 @@ pub fn interact(app: &mut CadApp, ui: &egui::Ui, xf: &Xf, inside: bool) -> bool 
             i.pointer.secondary_pressed(),
             i.pointer.interact_pos(),
             i.pointer.press_origin(),
-            i.key_pressed(egui::Key::Escape),
         )
     });
+    let esc = (app.canvas.layout.busy() || app.canvas.layout.assign.is_some())
+        && !app.esc_owned
+        && !crate::cmdline::esc_owned(app, ui.ctx())
+        && crate::framework::take_fresh_escape(ui.ctx());
     if esc || secondary {
         app.canvas.layout.cancel();
         return true;

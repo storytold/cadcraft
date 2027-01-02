@@ -348,6 +348,12 @@ pub fn pattern_for(d: &Drawing, name: &str) -> Option<HatchPattern> {
     Some(if d.header.i64("MEASUREMENT", 0) == 1 { scaled_pattern(p, 25.4) } else { p })
 }
 
+/// The line families a hatch with the pattern `name` and none of its own draws in `d`: the library
+/// pattern's, else ANSI31's.
+pub fn drawn_lines(d: &Drawing, name: &str) -> Vec<PatternLine> {
+    pattern_for(d, name).or_else(|| pattern_for(d, "ANSI31")).map(|p| p.lines).unwrap_or_default()
+}
+
 /// The pattern name of a user-defined hatch, as the DXF Reference writes it (group 2). Its families
 /// are not a named pattern's: a hatch stores them at unit scale, turned by its angle and spaced by
 /// its scale (groups 52, 41 and 77 of a DXF file), so [`user_defined_lines`] makes them for a file

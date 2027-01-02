@@ -119,6 +119,10 @@ fn rename_kept(d: &mut Drawing, sym: Sym, old: &str, new: &str, merge: bool) {
     if merge && d.foreign.records.contains_key(&key) {
         Arc::make_mut(&mut d.foreign).records.remove(&key);
     }
+    if merge {
+        // The host's own symbol keeps its file handle: the dependent one's is given up.
+        Foreign::release_handles(&mut d.foreign, |k| *k == key);
+    }
     Foreign::rename_shared(&mut d.foreign, &[kind], old, new);
 }
 
@@ -422,6 +426,8 @@ fn bind_one(
     }
     // As a reference finds its block: the exact name first.
     let get = |sym: Sym, n: &str| map.get(&(sym, n.to_string())).or_else(|| any_case.get(&(sym, n.to_ascii_uppercase()))).cloned();
+    // Objects outside the bound blocks can name the renamed layers in their XDATA.
+    d.rename_xdata_layers(|n| get(Sym::Layer, n));
     // The xref's layers that went into a layer the drawing already had, or into another of its own.
     let merged: HashMap<String, String> =
         bound_layers.iter().filter(|(old, _)| !renamed_layers.contains_key(*old)).map(|(old, new)| (old.clone(), new.clone())).collect();
@@ -462,6 +468,7 @@ fn bind_one(
                 let mut e = (**e).clone();
                 // Loaded objects keep source links for REFEDIT. Once bound they are host objects.
                 roomtag::cut(&mut e);
+                e.kind.forget_view_viewport();
                 rename_refs(&mut e, &get);
                 store.push(e);
             }
@@ -672,18 +679,25 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize, copied: &mut Ha
             let used: RefCell<BTreeSet<(Sym, String)>> = RefCell::default();
             for e in b.entities.iter() {
                 let mut e = (**e).clone();
+                // What the object itself is on or uses must be there. A layer only its XDATA
+                // names can be missing, with nothing to bind.
+                let xdata = std::mem::take(&mut e.common.xdata);
                 rename_refs(&mut e, &|s, n| {
                     if dep(n) {
                         used.borrow_mut().insert((s, n.to_string()));
                     }
                     None
                 });
+                for n in cadcraft_doc::xdata_layer_names(&xdata).filter(|n| dep(n) && taken(d, Sym::Layer, n)) {
+                    used.borrow_mut().insert((Sym::Layer, n.to_string()));
+                }
             }
             let mut map: HashMap<(Sym, String), String> = HashMap::new();
             for (s, n) in used.into_inner() {
-                // A file can lack the style its tables or multileaders name, or a linetype its objects
-                // name: they keep the name, as with XREF Bind.
-                if matches!(s, Sym::Linetype | Sym::MLeaderStyle | Sym::TableStyle) && !taken(d, s, &n) {
+                // A file can lack the style its tables or multileaders name, a linetype its objects
+                // name, or a block its dimensions, views or references name: they keep the name, as
+                // with XREF Bind.
+                if matches!(s, Sym::Linetype | Sym::MLeaderStyle | Sym::TableStyle | Sym::Block) && !taken(d, s, &n) {
                     continue;
                 }
                 let to = xbind_in(d, s, &n, depth + 1, copied)?;
@@ -703,6 +717,7 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize, copied: &mut Ha
                 .map(|e| {
                     let mut e = (**e).clone();
                     roomtag::cut(&mut e);
+                    e.kind.forget_view_viewport();
                     rename_refs(&mut e, &get);
                     e
                 })

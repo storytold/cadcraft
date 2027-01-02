@@ -147,3 +147,16 @@ fn a_missing_section_end_or_file_end_is_reported_even_when_the_other_is_present(
         }
     }
 }
+
+#[test]
+fn unreadable_coordinates_keep_the_line_and_raise_one_note() {
+    let groups = "0 SECTION\n2 ENTITIES\n0 LINE\n10 9,5\n20 bad\n11 3\n21 4\n0 ENDSEC\n0 EOF";
+    let d = cadcraft_io::read_dxf(&dxf(groups)).unwrap();
+    let EntityKind::Line(line) = &d.model.iter().next().unwrap().kind else { panic!("missing line") };
+    assert_eq!(
+        d.read_notes,
+        ["The DXF file had 2 unreadable numbers, starting at group 10 (tag 4). Some values may have been read as zero."],
+        "{line:?}"
+    );
+    assert!(d.skipped_records.is_empty());
+}

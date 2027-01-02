@@ -43,6 +43,16 @@ impl CadApp {
     /// [`CadApp::logic`] under the panic guard.
     pub fn guarded_logic(&mut self, ctx: &egui::Context) {
         let roots = self.agent_input_roots.clone();
+        // A long agent routine can span many heartbeats. Only maintain locks the window
+        // already owns here. Claims, releases and agent work stay inside the agent's roots.
+        #[cfg(not(target_arch = "wasm32"))]
+        if roots.is_some() && ctx.current_pass_index() == 0 {
+            self.guarded(ctx, |app| {
+                if let Some(saver) = &mut app.autosave {
+                    saver.refresh_held_drawing_locks();
+                }
+            });
+        }
         cadcraft_engine::file_access::confine(roots.as_ref(), || self.guarded(ctx, |app| app.logic(ctx)));
     }
 

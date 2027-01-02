@@ -169,7 +169,7 @@ fn stroke_fallback_metrics(g: &ttf::GlyphOutline, c: char, h: f64) -> (f64, f64)
 }
 
 /// Whether the stroke font draws `c` from a fallback font.
-fn draws_fallback(c: char) -> bool {
+pub(crate) fn draws_fallback(c: char) -> bool {
     stroke::glyph(c).is_none() && !c.is_whitespace() && ttf::fallback_glyph(c).is_some()
 }
 
@@ -210,6 +210,8 @@ pub fn shape_stroke_dir(text: &str, height: f64, width_factor: f64, oblique: f64
     // Retained fallback-outline points over the line, as the TrueType path caps them: a short string
     // repeating one detailed glyph would otherwise copy its outline per occurrence.
     let mut points_left = ttf::MAX_SHAPED_POINTS;
+    // The span of the last letter, which a combining mark from a fallback font is drawn on.
+    let mut base: Option<(f64, f64)> = None;
     // The simple path lays a line out left to right: one asked to run right to left goes through
     // the bidi path even without right-to-left letters.
     if (complex::needed(text) || base_rtl == Some(true))
@@ -222,31 +224,42 @@ pub fn shape_stroke_dir(text: &str, height: f64, width_factor: f64, oblique: f64
             continue;
         }
         let mut adv = char_advance(character) * normalized_height * scale_x;
+        let letter_gap = gap;
         gap = stroke::GAP * stroke_scale * scale_x;
+        // A combining mark from a fallback font is drawn on the letter before it, centred or at
+        // the side its combining class gives it (`ttf::mark_x`), and takes no width: its font's
+        // advance and ink position assume its own letters.
+        let mut on_base = None;
         match stroke::glyph(character) {
             Some((_, spec)) => draw_stroke_glyph(&mut out, spec, pen_x, stroke_scale, scale_x, shear),
             None if !character.is_whitespace() => match ttf::fallback_glyph(character) {
                 Some(glyph) => {
                     let (origin_y, scale) = stroke_fallback_metrics(&glyph, character, normalized_height);
+                    on_base = base.filter(|_| bidi::is_mark(character));
+                    let x = on_base.map_or(pen_x, |b| ttf::mark_origin_x(&glyph, character, b, scale, scale_x));
                     let contours = match points_left.checked_sub(glyph.points) {
                         Some(rest) => {
                             points_left = rest;
-                            ttf::place_glyph_at(&glyph, Vec2::new(pen_x, origin_y), scale, scale_x, shear)
+                            ttf::place_glyph_at(&glyph, Vec2::new(x, origin_y), scale, scale_x, shear)
                         }
                         None => Vec::new(),
                     };
                     if !contours.is_empty() {
                         out.push_glyph(
                             contours,
-                            ttf::text_glyph_at(&glyph, character, Vec2::new(pen_x + origin_y * shear, origin_y), scale, scale_x, shear),
+                            ttf::text_glyph_at(&glyph, character, Vec2::new(x + origin_y * shear, origin_y), scale, scale_x, shear),
                         );
                     }
-                    adv = glyph.advance * scale * scale_x;
-                    gap = 0.0;
+                    (adv, gap) = if on_base.is_some() { (0.0, letter_gap) } else { (glyph.advance * scale * scale_x, 0.0) };
                 }
                 None => missing_glyph_box(&mut out, pen_x, normalized_height, stroke_scale * scale_x),
             },
             None => {}
+        }
+        // A mark drawn on its letter leaves the pen, and any underline or overline, where the
+        // letter left them.
+        if on_base.is_some() {
+            continue;
         }
         // Decorations.
         match (under, under_start) {
@@ -264,6 +277,9 @@ pub fn shape_stroke_dir(text: &str, height: f64, width_factor: f64, oblique: f64
                 over_start = None;
             }
             _ => {}
+        }
+        if !bidi::is_mark(character) {
+            base = Some((pen_x, pen_x + adv - gap));
         }
         pen_x += adv;
     }
@@ -355,11 +371,18 @@ pub fn line_width(s: &str, height: f64, width_factor: f64) -> f64 {
             return sh.width;
         }
     }
-    let chars = decode_controls(s);
-    let n: f64 = chars.iter().map(|(c, _, _)| stroke_advance(*c, height, width_factor)).sum();
+    let (mut n, mut last, mut based) = (0.0, None, false);
+    for (c, _, _) in decode_controls(s) {
+        // A combining mark from a fallback font after a letter takes no width (`shape_stroke`).
+        if bidi::is_format_control(c) || (based && bidi::is_mark(c) && draws_fallback(c)) {
+            continue;
+        }
+        n += stroke_advance(c, height, width_factor);
+        last = Some(c);
+        based |= !bidi::is_mark(c);
+    }
     // The stroke font's gap after the last character isn't part of the line; a fallback glyph
     // has none.
-    let last = chars.iter().rev().map(|(c, _, _)| *c).find(|c| !bidi::is_format_control(*c));
     let gap = if last.is_some_and(draws_fallback) { 0.0 } else { stroke::GAP / stroke::CAP * height * width_factor };
     (n - gap).max(0.0)
 }
@@ -986,6 +1009,79 @@ mod tests {
         }
         let shaped = shape_stroke("Straße", 1.0, 1.0, 0.0);
         assert!(shaped.text.is_empty(), "a letter of Straße drawn from a fallback font");
+    }
+
+    /// A combining mark the stroke font lacks, from a fallback font that gives it a width of its
+    /// own with its ink right of its origin (a font that leaves marks to a shaper), is centred on
+    /// the letter before it and adds no width, measured or drawn (#5377).
+    #[test]
+    fn a_fallback_mark_sits_on_its_stroke_letter() {
+        let mark = ttf::synthetic_face(&[('\u{301}', 1000)]);
+        let (marked, measured) =
+            ttf::with_fallback_face("cadcraft-spacing-mark", &mark, || (shape_stroke("l\u{301}", 1.0, 1.0, 0.0), line_width("l\u{301}", 1.0, 1.0)));
+        let letter = shape_stroke("l", 1.0, 1.0, 0.0);
+        let accent = Bounds2::from_points(marked.glyphs.iter().flatten().flatten().copied());
+        assert!(!accent.is_empty(), "the mark is drawn from the fallback font");
+        let mid = (accent.min.x + accent.max.x) / 2.0;
+        assert!(mid > 0.0 && mid < letter.width, "the mark ({accent:?}) is over the letter (0 to {})", letter.width);
+        assert!((marked.width - letter.width).abs() < 1e-9, "the mark adds no width");
+        assert!((measured - marked.width).abs() < 1e-9);
+    }
+
+    /// COMBINING HORN, which attaches to the right of its letter, keeps that side when the stroke
+    /// font draws it from a fallback font, whether or not that font gives it a width: it is drawn
+    /// in the right of the letter, within its span, so it doesn't run into the letter after it.
+    /// It adds no width (#5377).
+    #[test]
+    fn a_fallback_horn_keeps_the_right_of_its_stroke_letter() {
+        // U+031B has Canonical_Combining_Class 216, Attached_Above_Right (UCD DerivedCombiningClass.txt).
+        // The test mark's ink is wider than the stroke font's o: on a wide letter, m, the side
+        // it is drawn at shows.
+        let letter = shape_stroke("m", 1.0, 1.0, 0.0).width;
+        let plain = shape_stroke("mn", 1.0, 1.0, 0.0).width;
+        // Where the n's pen is: its ink starts there or after.
+        let n = plain - shape_stroke("n", 1.0, 1.0, 0.0).width;
+        for advance in [1000, 0] {
+            // With no width, its font hangs its ink from the pen after its letter, left of its origin.
+            let mark = ttf::synthetic_face_at(&[('\u{31B}', advance)], if advance > 0 { 0 } else { -250 });
+            let (marked, measured) = ttf::with_fallback_face("cadcraft-side-mark", &mark, || {
+                (shape_stroke("m\u{31B}n", 1.0, 1.0, 0.0), line_width("m\u{31B}n", 1.0, 1.0))
+            });
+            let horn = Bounds2::from_points(marked.glyphs.iter().flatten().flatten().copied());
+            assert!(!horn.is_empty(), "advance {advance}: the mark is drawn from the fallback font");
+            assert!(horn.min.x > -1e-9 && horn.max.x < letter + 1e-9, "advance {advance}: the horn ({horn:?}) leaves the letter (0 to {letter})");
+            assert!(horn.max.x < n + 1e-9, "advance {advance}: the horn ({horn:?}) runs into the n at {n}");
+            assert!(horn.min.x > letter - horn.max.x, "advance {advance}: the horn ({horn:?}) isn't at the right of the letter (0 to {letter})");
+            assert!((marked.width - plain).abs() < 1e-9, "advance {advance}: the mark adds no width");
+            assert!((measured - marked.width).abs() < 1e-9);
+        }
+    }
+
+    /// Fallback marks with no letter before them have nothing to be drawn on: each keeps its
+    /// width, as in TrueType and SHX text, measured or drawn.
+    #[test]
+    fn fallback_marks_without_a_stroke_letter_keep_their_widths() {
+        let mark = ttf::synthetic_face(&[('\u{301}', 1000)]);
+        let (one, two, measured) = ttf::with_fallback_face("cadcraft-spacing-mark", &mark, || {
+            (shape_stroke("\u{301}", 1.0, 1.0, 0.0), shape_stroke("\u{301}\u{301}", 1.0, 1.0, 0.0), line_width("\u{301}\u{301}", 1.0, 1.0))
+        });
+        assert!(one.width > 0.0, "the mark is drawn with a width");
+        assert!((two.width - 2.0 * one.width).abs() < 1e-9, "width {} for two marks of {}", two.width, one.width);
+        assert!((measured - two.width).abs() < 1e-9);
+    }
+
+    /// An underline or overline toggled on or off at a combining mark drawn on its letter stays
+    /// inside the line, which the mark adds no width to (#5377).
+    #[test]
+    fn a_rule_at_a_fallback_mark_stays_in_the_line() {
+        let mark = ttf::synthetic_face(&[('\u{301}', 1000)]);
+        for s in ["l%%u\u{301}", "l%%o\u{301}", "%%ul%%u\u{301}", "%%ol%%o\u{301}"] {
+            let shaped = ttf::with_fallback_face("cadcraft-spacing-mark", &mark, || shape_stroke(s, 1.0, 1.0, 0.0));
+            let rules = shaped.strokes.iter().flatten().filter(|p| (p.y + 0.2).abs() < 1e-9 || (p.y - 1.2).abs() < 1e-9);
+            for p in rules {
+                assert!(p.x > -1e-9 && p.x < shaped.width + 1e-9, "{s:?}: a rule reaches {} outside 0 to {}", p.x, shaped.width);
+            }
+        }
     }
 
     #[test]

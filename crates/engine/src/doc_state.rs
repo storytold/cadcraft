@@ -47,6 +47,10 @@ pub struct DocState {
     pub selection_windowed: std::collections::HashSet<Handle>,
     pub previous_selection: Vec<Handle>,
     pub path: Option<String>,
+    /// Pin the resolved drawing path for the lifetime of this file binding. A successful
+    /// save can change the target without changing the spelling, e.g. through a symlink.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) lock_target: std::sync::OnceLock<std::path::PathBuf>,
     pub title: String,
     pub saved: Arc<Drawing>,
     pub revision: u64,
@@ -161,6 +165,8 @@ impl DocState {
             selection_windowed: std::collections::HashSet::new(),
             previous_selection: Vec::new(),
             path,
+            #[cfg(not(target_arch = "wasm32"))]
+            lock_target: std::sync::OnceLock::new(),
             title: title.into(),
             revision: 1,
             regens: 0,

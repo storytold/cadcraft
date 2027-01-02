@@ -66,6 +66,7 @@ fn replace(s: &mut Session, old: &str, new: &str, purge: bool) -> Result<(String
         return Err(bad(cmd, why));
     }
     let blk = d.block(&new).cloned().ok_or_else(|| bad(cmd, format!("Block \"{new}\" not found.")))?;
+    let blk = super::with_drawn_heights(d, &blk);
     let defs = attdefs(&blk);
     let scale = d.current_anno_scale();
     let d = s.doc_mut()?;
@@ -104,6 +105,7 @@ fn referenced(d: &Drawing, name: &str) -> bool {
             EntityKind::Dimension(dm) => dm.block.iter().cloned().chain(override_arrows(dm)).collect(),
             EntityKind::Leader(l) => leader_override_arrows(l).collect(),
             EntityKind::MLeader(m) => m.block.iter().map(|b| b.block.clone()).collect(),
+            EntityKind::Unknown(u) => u.drawn_block().map(str::to_string).into_iter().collect(),
             _ => Vec::new(),
         }
     };
@@ -190,10 +192,11 @@ impl Interactive for BlockreplaceM {
     }
     fn prompt(&self, _s: &Session) -> Prompt {
         match self.stage {
-            Stage::Old => Prompt::new("Enter the name of the block to replace", Accept::TEXT).kw(&["?", "Select"]).takes_block(),
-            Stage::New => {
-                Prompt::new(format!("Enter the name of the replacement block for {}", self.old), Accept::TEXT).kw(&["?", "Select"]).takes_block()
-            }
+            Stage::Old => Prompt::new("Enter the name of the block to replace", Accept::TEXT).quoted_name().kw(&["?", "Select"]).takes_block(),
+            Stage::New => Prompt::new(format!("Enter the name of the replacement block for {}", self.old), Accept::TEXT)
+                .quoted_name()
+                .kw(&["?", "Select"])
+                .takes_block(),
             Stage::Select => Prompt::new("Select a block reference", Accept::SELECT),
             Stage::Purge => Prompt::new(format!("Purge the unreferenced block definition {}?", self.old), KW).kw(&["Yes", "No"]).default("Yes"),
         }
