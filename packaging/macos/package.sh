@@ -3,6 +3,7 @@
 #
 #   $DIST/cadcraft-<version>-macos-<arch>.dmg          CADCraft.app on a drag-to-Applications DMG, with
 #                                                      cadcraft-cli in Contents/MacOS for the ArtCraft Launcher
+#                                                      and the Finder preview extensions in Contents/PlugIns
 #   $DIST/cadcraft-cli-<version>-macos-<arch>.zip      the headless CLI
 #
 # Usage: packaging/macos/package.sh [--arch universal|aarch64|x86_64] [--skip-build]
@@ -24,7 +25,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --arch) ARCH="$2"; shift 2 ;;
     --skip-build) SKIP_BUILD=1; shift ;;
-    -h | --help) sed -n '2,16p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,17p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -59,7 +60,7 @@ echo "==> CADCraft $VERSION for macOS ($ARCH), identity: $IDENTITY, notarize: $N
 if [[ "$SKIP_BUILD" = 0 ]]; then
   args=()
   for t in "${TARGETS[@]}"; do args+=(--target "$t"); done
-  (cd "$ROOT" && cargo build --release --locked -p cadcraft -p cadcraft-cli "${args[@]}")
+  (cd "$ROOT" && cargo build --release --locked -p cadcraft -p cadcraft-cli -p cadcraft-quicklook "${args[@]}")
 fi
 
 rm -rf "$WORK"
@@ -69,7 +70,7 @@ case "$ARCH" in
   aarch64)   want_archs="arm64" ;;
   x86_64)    want_archs="x86_64" ;;
 esac
-for bin in cadcraft cadcraft-cli; do
+for bin in cadcraft cadcraft-cli cadcraft-ql-thumbnail cadcraft-ql-preview; do
   inputs=()
   for t in "${TARGETS[@]}"; do inputs+=("$CARGO_TARGET_DIR/$t/release/$bin"); done
   if [[ "${#inputs[@]}" -eq 1 ]]; then
@@ -146,9 +147,21 @@ sed -e "s/@VERSION@/$VERSION/g" -e "s/@SHORT_VERSION@/$SHORT_VERSION/g" \
   "$HERE/Info.plist.in" >"$APP/Contents/Info.plist"
 plutil -lint "$APP/Contents/Info.plist"
 printf 'APPL????' >"$APP/Contents/PkgInfo"
+# Finder thumbnails and Space-bar previews of drawings (quicklook/README.md).
+for kind in Thumbnail Preview; do
+  appex="$APP/Contents/PlugIns/CADCraft$kind.appex/Contents"
+  mkdir -p "$appex/MacOS"
+  cp "$WORK/bin/cadcraft-ql-$(printf '%s' "$kind" | tr '[:upper:]' '[:lower:]')" "$appex/MacOS/CADCraft$kind"
+  sed -e "s/@SHORT_VERSION@/$SHORT_VERSION/g" "$HERE/quicklook/$kind-Info.plist.in" >"$appex/Info.plist"
+  plutil -lint "$appex/Info.plist"
+done
 
 # Sign inside-out: nested code first, then the bundle itself (no --deep on the final signature).
-# The nested code is the CLI and the main executable; frameworks/helpers would be signed here too.
+# The nested code is the Quick Look extensions, the CLI and the main executable; frameworks/helpers
+# would be signed here too.
+for appex in "$APP"/Contents/PlugIns/*.appex; do
+  sign --options runtime --entitlements "$HERE/quicklook/entitlements.plist" "$appex"
+done
 sign --options runtime "$APP/Contents/MacOS/cadcraft-cli"
 sign --options runtime --entitlements "$HERE/entitlements.plist" "$APP/Contents/MacOS/CADCraft"
 sign --options runtime --entitlements "$HERE/entitlements.plist" "$APP"

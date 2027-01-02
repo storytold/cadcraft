@@ -177,6 +177,15 @@ shared dependency. Their source and hashes are retained below; notices are in `N
 | `hayro-cmap 0.1.0 / assets/cmaps.brotli` | Adobe | https://github.com/storytold/pdfcraft/blob/a2ec27b4775f53c40cad3456936d9406611e3a8d/vendor/hayro-cmap/assets/cmaps.brotli | BSD-3-Clause | `ddf37af521d904d5646c2fc37b2b7e912dc1b56f0d210190b61f598154758e46` | Character-code mapping tables required to read CJK PDFs. Non-visual dependency data; existing embedding unchanged |
 | `hayro-interpret 0.7.0 / src/font/generated/metrics.rs` | Adobe (Core 14 AFM metrics, PDF specification encodings); tables by The Hayro Authors | https://github.com/storytold/pdfcraft/blob/7437bde378f43856eada40af25b983812e615e8a/vendor/hayro-interpret/src/font/generated/metrics.rs | MIT OR Apache-2.0 | `2ec9e608573eda459de1e1d9bda3bb494315e36bee885acc88912a11fe0caa41` | Glyph widths and encodings for non-embedded standard fonts. Non-visual dependency data; existing embedding unchanged |
 
+## Finder previews
+
+`apps/cadcraft-quicklook/src/mac/` and `packaging/macos/quicklook/` are adapted from VectorCraft's
+Finder extensions (https://github.com/storytold/vectorcraft, `apps/vectorcraft-ql` and
+`packaging/macos/quicklook` at commit 10c75ffafe8f342b1a561c149c8593931620151e, MIT OR Apache-2.0),
+by marr00n and ruchirguitar. The macOS build uses
+[objc2-quick-look-thumbnailing](https://crates.io/crates/objc2-quick-look-thumbnailing) and
+[objc2-quick-look-ui](https://crates.io/crates/objc2-quick-look-ui) under Zlib OR Apache-2.0 OR MIT.
+
 ## Dependency licence alternatives
 
 These crates offer a choice of licences that includes one not on the shared allowlist

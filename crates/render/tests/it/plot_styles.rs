@@ -105,6 +105,18 @@ fn layout_display_plot_styles_flag() {
 }
 
 #[test]
+fn a_layout_named_as_another_in_other_case_draws_with_its_own_styles() {
+    let space = Space::Paper("Layout1".into());
+    let mut d = drawing(&space);
+    let other = cadcraft_doc::Layout { name: "LAYOUT1".into(), ..d.layouts[0].clone() };
+    d.layouts[0].page.plot_style_table = "monochrome.ctb".into();
+    d.layouts[0].page.show_plot_styles = true;
+    d.layouts.insert(0, other);
+    let list = build(&d, &space, &Options::default());
+    assert!(!list.prims.is_empty() && list.prims.iter().all(|p| p.color != Rgb(255, 0, 0)));
+}
+
+#[test]
 fn hostile_tables_do_not_panic() {
     let d = drawing(&Space::Model);
     for styles in [Vec::new(), vec![PlotStyle { screening: 255, lineweight: Some(u16::MAX), linetype: Some("NOPE".into()), ..PlotStyle::default() }]]

@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Info.plist of CADCraft.app/Contents/PlugIns/CADCraftThumbnail.appex: Finder's thumbnails of drawings
+     (apps/cadcraft-quicklook). package.sh substitutes @SHORT_VERSION@. -->
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleDisplayName</key>
+  <string>CADCraft Thumbnail</string>
+  <key>CFBundleName</key>
+  <string>CADCraftThumbnail</string>
+  <key>CFBundleExecutable</key>
+  <string>CADCraftThumbnail</string>
+  <!-- Prefixed by the app's identifier, as an app extension's must be. -->
+  <key>CFBundleIdentifier</key>
+  <string>ai.storyteller.cadcraft.thumbnail</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundlePackageType</key>
+  <string>XPC!</string>
+  <key>CFBundleShortVersionString</key>
+  <string>@SHORT_VERSION@</string>
+  <key>CFBundleVersion</key>
+  <string>@SHORT_VERSION@</string>
+  <key>CFBundleSupportedPlatforms</key>
+  <array><string>MacOSX</string></array>
+  <key>LSMinimumSystemVersion</key>
+  <string>11.0</string>
+  <key>NSHumanReadableCopyright</key>
+  <string>Copyright © the CADCraft authors. MIT OR Apache-2.0.</string>
+  <key>NSExtension</key>
+  <dict>
+    <key>NSExtensionPointIdentifier</key>
+    <string>com.apple.quicklook.thumbnail</string>
+    <!-- Defined in Rust (apps/cadcraft-quicklook/src/mac/thumbnail.rs). -->
+    <key>NSExtensionPrincipalClass</key>
+    <string>CADCraftThumbnailProvider</string>
+    <key>NSExtensionAttributes</key>
+    <dict>
+      <!-- ../Info.plist.in's types and the ones other apps give .dwg and .dxf files: Quick Look
+           goes by the type a file has, which is another app's when one is installed. -->
+      <key>QLSupportedContentTypes</key>
+      <array>
+        <string>ai.storyteller.cadcraft.dxf</string>
+        <string>ai.storyteller.cadcraft.dwg</string>
+        <string>com.autodesk.autocad.dwg</string>
+        <string>com.autodesk.dwg</string>
+        <string>com.autodesk.dxf</string>
+        <string>org.libreoffice.dxf-document</string>
+      </array>
+      <key>QLThumbnailMinimumDimension</key>
+      <integer>16</integer>
+    </dict>
+  </dict>
+</dict>
+</plist>
