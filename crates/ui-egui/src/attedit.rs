@@ -76,7 +76,7 @@ fn selected_reference(app: &CadApp) -> Option<Handle> {
 }
 
 /// The name shown for block reference `h`: its dynamic block's, not its anonymous copy's.
-fn block_name(d: &Drawing, h: Handle) -> String {
+pub(crate) fn block_name(d: &Drawing, h: Handle) -> String {
     if let Some(r) = cadcraft_engine::doc::dynblock::reference(d, h) {
         return r.definition;
     }

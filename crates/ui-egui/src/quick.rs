@@ -461,7 +461,9 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
                         num_row(ui, "Text height", id("h"), tx.height, &mut set, "height");
                     }
                     Some(EntityKind::Insert(i)) => {
-                        ro_row(ui, "Name", i.block.clone());
+                        // A dynamic block's name, not its anonymous copy's (`*U12`).
+                        let custom = crate::palettes::custom_properties(ui, app, first.handle);
+                        ro_row(ui, "Name", custom.map_or_else(|| i.block.clone(), |(name, _)| name));
                         num_row(ui, "Rotation", id("rot"), angles.shown(i.rotation).to_degrees(), &mut set, "rotation");
                         num_row(ui, "Scale", id("sc"), i.scale.x, &mut set, "scale");
                     }
