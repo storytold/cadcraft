@@ -316,6 +316,7 @@ pub const NO_FILES: &[&str] = &[
     "breakatpoint",
     "join",
     "hyperlink",
+    "hyperlink.open",
     "justifytext",
     "tcase",
     "tcount",

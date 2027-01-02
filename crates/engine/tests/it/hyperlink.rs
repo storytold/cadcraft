@@ -1,7 +1,9 @@
 //! HYPERLINK, and the `hyperlink` of `properties.set`: links of objects set, changed, listed and
-//! taken away, from JSON and at the command line, and kept in a saved drawing.
+//! taken away, from JSON and at the command line, and kept in a saved drawing. HYPERLINK.OPEN:
+//! where a link leads, and what is refused.
 
 use cadcraft_engine::Session;
+use cadcraft_engine::cmd::{LinkTarget, link_target};
 use cadcraft_engine::doc::{Handle, Hyperlink};
 use serde_json::{Value, json};
 
@@ -387,12 +389,147 @@ fn a_link_is_kept_in_the_file() {
     s.execute("properties.set", &json!({ "handles": [h[0]], "xdata": { "ACME": [[1000, "D-07"]] }, "hyperlink": "https://example.com/門" })).unwrap();
     set(&mut s, json!({ "handles": [h[0]], "location": "p2" }));
     let want = to("https://example.com/門", "", "p2");
+    // Where relative links start: without it a saved link would lead somewhere else.
+    s.doc_mut().unwrap().header.set_str("HYPERLINKBASE", "details/門");
     cadcraft_io::dwg_worker::allow_in_process();
     for name in ["a.dxf", "a.dwg"] {
         let bytes = cadcraft_io::write(s.doc().unwrap(), name).unwrap();
         let read = cadcraft_io::read(&bytes, name).unwrap();
+        assert_eq!(read.header.str("HYPERLINKBASE", ""), "details/門", "{name}");
         let e = read.model.iter().next().unwrap();
         assert_eq!(e.common.hyperlink(), want, "{name}: an empty text keeps the place in its place");
         assert!(cadcraft_engine::doc::xdata_of(&e.common.xdata, "ACME").is_some(), "{name}");
+    }
+}
+
+/// Opens the link of the one object of a drawing saved at `path`: `(kind, address, place)`.
+fn opened(path: &str, base: &str, url: &str, location: &str) -> (String, String, String) {
+    let (s, h) = lines(1);
+    let mut d = s.doc().unwrap().clone();
+    d.header.set_str("HYPERLINKBASE", base);
+    let mut s = Session::empty();
+    s.open_drawing(d, "t.dxf", (!path.is_empty()).then(|| path.to_string()));
+    set(&mut s, json!({ "handles": [h[0]], "url": url, "location": location }));
+    let r = s.execute("hyperlink.open", &json!({ "handle": h[0] })).unwrap();
+    assert_eq!(r["opened"], false, "a page or a file is never opened: {r}");
+    let text = |k: &str| r[k].as_str().unwrap_or_default().to_string();
+    assert!(!text("message").is_empty());
+    (text("kind"), text("address"), text("place"))
+}
+
+#[test]
+fn a_link_to_a_place_shows_it() {
+    let (mut s, h) = lines(2);
+    let open = |s: &mut Session, h: &str| s.execute("hyperlink.open", &json!({ "handle": h }));
+    s.doc_mut().unwrap().ensure_layer("Walls");
+    s.execute("view", &json!({ "option": "save", "name": "North door", "layerSnapshot": true })).unwrap();
+    s.execute("layer.set", &json!({ "name": "Walls", "frozen": true })).unwrap();
+    set(&mut s, json!({ "handles": [h[0]], "url": "#layout1" }));
+    set(&mut s, json!({ "handles": [h[1]], "url": "#north DOOR" }));
+    assert_eq!(open(&mut s, &h[0]).unwrap()["opened"], true);
+    assert_eq!(s.space().layout(), Some("Layout1"));
+    assert_eq!(open(&mut s, &h[1]).unwrap()["kind"], "place");
+    assert_eq!(s.space().layout(), None, "the view is one of the model");
+    // The view put the layers back; that is a step of its own to undo.
+    let frozen = |s: &Session| s.doc().unwrap().layers.iter().find(|l| l.name == "Walls").unwrap().frozen;
+    assert!(!frozen(&s));
+    s.undo().unwrap();
+    assert!(frozen(&s) && link(&s, &h[1]).is_some());
+    set(&mut s, json!({ "handles": [h[0]], "url": "#Layout9" }));
+    assert!(open(&mut s, &h[0]).unwrap_err().to_string().contains("Layout9"));
+}
+
+#[test]
+fn one_link_is_opened_at_a_time() {
+    let (mut s, h) = lines(3);
+    set(&mut s, json!({ "handles": [h[0], h[1]], "url": "#Layout1" }));
+    s.execute("select", &json!({ "handles": h })).unwrap();
+    // An object without a link beside them doesn't matter, nor that two have the same one.
+    assert_eq!(s.execute("hyperlink.open", &json!({})).unwrap()["opened"], true);
+    set(&mut s, json!({ "handles": [h[1]], "url": "#Model" }));
+    s.execute("select", &json!({ "handles": h })).unwrap();
+    assert!(s.execute("hyperlink.open", &json!({})).is_err(), "two different links");
+    assert!(s.execute("hyperlink.open", &json!({ "handle": h[2] })).is_err(), "no link");
+}
+
+#[test]
+fn where_a_link_leads() {
+    let dir = std::env::temp_dir();
+    let at = |name: &str| dir.join(name).to_string_lossy().into_owned();
+    let doc = at("plan.dwg");
+    let kind = |k: &str, a: &str, p: &str| (k.to_string(), a.to_string(), p.to_string());
+    // Pages: a place on one is its fragment. A mail address has none.
+    assert_eq!(opened(&doc, "", "https://example.com/a", "p2"), kind("page", "https://example.com/a#p2", ""));
+    assert_eq!(opened(&doc, "", "www.example.com", ""), kind("page", "https://www.example.com", ""));
+    assert_eq!(opened(&doc, "", "mailto:a@example.com", "p2"), kind("page", "mailto:a@example.com", ""));
+    // Drawings, from the folder of this one or from the base.
+    assert_eq!(opened(&doc, "", "site.DWG", "Layout2"), kind("drawing", &at("site.DWG"), "Layout2"));
+    let (k, a, _) = opened(&doc, "details", "door.dxf", "");
+    assert_eq!((k.as_str(), std::path::Path::new(&a)), ("drawing", dir.join("details").join("door.dxf").as_path()));
+    // The top folder is a base too.
+    let top = opened(&doc, "/", "door.dxf", "");
+    assert_eq!(top.0, "drawing");
+    assert_eq!(top, opened(&doc, "", "/door.dxf", ""));
+    let file = std::path::Path::new(&top.1);
+    assert!(file.has_root() && file.ends_with("door.dxf") && file.parent().is_some_and(|p| p.parent().is_none()), "{file:?}");
+    assert_eq!(opened(&doc, "https://example.com/set/", "door.html", ""), kind("page", "https://example.com/set/door.html", ""));
+    // The base is for relative links only.
+    assert_eq!(opened(&doc, "https://example.com", &at("site.dwg"), "").0, "drawing");
+}
+
+/// The link and its base come with the drawing: what could run, or reach another computer, is
+/// named and no more.
+#[test]
+fn what_a_link_may_not_open() {
+    let doc = std::env::temp_dir().join("plan.dwg").to_string_lossy().into_owned();
+    for url in [
+        "javascript:alert(1)",
+        "data:text/html,x",
+        "ms-settings:display",
+        "ftp://example.com/a.dwg",
+        "https://",
+        "run.lsp",
+        "setup.exe",
+        "plan.dwg.exe",
+        "sheet.pdf",
+        "folder",
+        "\\\\server\\share\\a.dwg",
+        "//server/share/a.dwg",
+        "file://server/share/a.dwg",
+    ] {
+        assert_eq!(opened(&doc, "", url, "").0, "other", "{url}");
+    }
+    for base in ["\\\\server\\share", "//server/share", "file://server/share", "javascript:"] {
+        assert_eq!(opened(&doc, base, "a.dwg", "").0, "other", "{base}");
+    }
+    assert_eq!(opened("", "", "a.dwg", "").0, "other", "a drawing not saved has no folder");
+    // Longer than HYPERLINK takes, as only a file can bring it.
+    let link = Hyperlink { url: format!("{}.dwg", "a/".repeat(50_000)), ..Hyperlink::default() };
+    assert!(matches!(link_target(&link, Some(std::path::Path::new(&doc)), ""), LinkTarget::Other(..)));
+    // A web address that is within the limit alone, but not with its place, is too long, and no
+    // file path.
+    let path = std::path::Path::new(&doc);
+    for start in ["https://example.com/", "www.example.com/", "mailto:a@example.com?subject="] {
+        // The `www.` address gets `https://` in front, 8 bytes more.
+        let len = if start.starts_with("www.") { 2_035 } else { 2_040 };
+        let url = format!("{start}{}", "a".repeat(len - start.len()));
+        // With a base too: it is for relative links, and a web address is none.
+        for base in ["", "details"] {
+            let with =
+                |location: &str| link_target(&Hyperlink { url: url.clone(), location: location.into(), ..Hyperlink::default() }, Some(path), base);
+            assert!(matches!(with(""), LinkTarget::Page(_)), "{start} {base}: fits alone");
+            let mail = start.starts_with("mailto:");
+            match with("Layout10") {
+                LinkTarget::Page(_) if mail => {}
+                LinkTarget::Other(_, why) => assert_eq!(why, "The address is too long to open.", "{start} {base}"),
+                other => panic!("{start} {base}: {other:?}"),
+            }
+        }
+    }
+    // A `www.` address is within the limit only with its `https://` in front.
+    let url = format!("www.example.com/{}", "a".repeat(2_045 - "www.example.com/".len()));
+    for base in ["", "details"] {
+        let link = Hyperlink { url: url.clone(), ..Hyperlink::default() };
+        assert!(matches!(link_target(&link, Some(path), base), LinkTarget::Other(_, why) if why == "The address is too long to open."), "{base}");
     }
 }

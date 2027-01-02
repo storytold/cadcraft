@@ -845,6 +845,7 @@ dependencies = [
  "craft-cfb",
  "craft-dxf",
  "craft-image-codecs",
+ "craft-pdf",
  "serde",
  "serde_json",
  "thiserror 2.0.30",

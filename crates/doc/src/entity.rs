@@ -49,7 +49,7 @@ mod text;
 mod wipeout;
 mod xdata;
 
-pub use hyperlink::{HYPERLINK_APP, Hyperlink, check_hyperlink_text, hyperlink_in, set_hyperlink_in};
+pub use hyperlink::{HYPERLINK_APP, Hyperlink, MAX_WEB_ADDRESS, check_hyperlink_text, hyperlink_in, set_hyperlink_in, web_address};
 pub use xdata::{
     MAX_XDATA_APP_NAME, MAX_XDATA_CHUNK, MAX_XDATA_GROUPS, MAX_XDATA_STRING, RESERVED_XDATA_APPS, XdataError, check_xdata_app_name,
     check_xdata_groups, is_model_xdata, is_model_xdata_app, is_reserved_xdata_app, is_xdata_group, set_xdata_app, xdata_apps, xdata_of,

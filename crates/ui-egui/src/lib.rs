@@ -75,6 +75,7 @@ pub mod layers;
 pub mod layout_mode;
 pub mod layout_template;
 pub mod laywalkdlg;
+mod link_open;
 pub mod managers;
 pub mod menus;
 pub mod modal;
@@ -405,6 +406,7 @@ pub struct CadApp {
     pub saveas: Option<saveas::SaveAsState>,
     /// LISP files named at launch that wait for the drawings being read ([`Self::open_lisp_files_after_reads`]).
     launch_lisp: LaunchLisp,
+    link: link_open::State,
     /// The blank drawing standing in for files being read at launch ([`Self::mark_stand_in`]).
     stand_in: Option<stand_in::StandIn>,
     pub integrated_titlebar: bool,
@@ -603,6 +605,7 @@ impl CadApp {
             opening: opening::Opening::default(),
             saveas: None,
             launch_lisp: LaunchLisp::default(),
+            link: link_open::State::default(),
             stand_in: None,
             integrated_titlebar: false,
             title_bar: None,
@@ -1495,6 +1498,7 @@ impl CadApp {
                 if let (false, Err(e)) = (unattended, outcome) {
                     self.open_failed(e);
                 }
+                link_open::finished(self, &path);
                 continue;
             }
             // A recent file that is gone can never be opened again: drop it from the list. A path
@@ -1517,6 +1521,7 @@ impl CadApp {
             if let Some(uid) = spare.filter(|_| read) {
                 self.close_stand_in(uid);
             }
+            link_open::finished(self, &path);
         }
         self.opening.unattended = false;
         self.forget_stand_in_once_read();
@@ -1529,6 +1534,7 @@ impl CadApp {
     pub fn cancel_opening(&mut self) -> bool {
         let cancelled = self.opening.cancel_all();
         let Some(first) = cancelled.first() else { return false };
+        self.link.cancelled();
         self.forget_stand_in_once_read();
         let name = |p: &Path| p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().to_string();
         for p in &cancelled {
@@ -1987,6 +1993,7 @@ impl CadApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         updates_ui::show(self, ui.ctx());
+        link_open::show(self, ui.ctx());
         dialogs::show(self, ui.ctx());
         palettes::patterns::prompt_picker(self, ui.ctx());
         closing::prompt(self, ui);
