@@ -132,8 +132,10 @@ pub(crate) fn break_entity(s: &mut Session, h: Handle, p1: Vec2, p2: Vec2) -> Re
                     && a.domain().1 == b.domain().0
                     && !sp.fit.is_empty()
                 {
-                    for (i, piece) in [a, b].into_iter().enumerate() {
-                        match sp.piece_with_fit(piece) {
+                    // The original is checked against its own fit data once, for both pieces.
+                    let kept = sp.pieces_with_fit(&[(*a).clone(), (*b).clone()]);
+                    for (i, (piece, with_fit)) in [a, b].into_iter().zip(kept).enumerate() {
+                        match with_fit {
                             Some(with_fit) => *piece = with_fit,
                             None => lost_fit.push(i),
                         }

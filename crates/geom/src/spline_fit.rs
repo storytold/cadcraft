@@ -158,29 +158,51 @@ impl Spline {
     /// None for a spline whose fit data doesn't give its own curve (its control points were
     /// edited), nor for a rational one.
     pub fn piece_with_fit(&self, piece: &Spline) -> Option<Spline> {
-        let (first, last) = (*self.fit.first()?, *self.fit.last()?);
-        if self.closed || self.is_rational() || !self.is_valid() || !piece.is_valid() {
+        self.pieces_with_fit(std::slice::from_ref(piece)).pop().flatten()
+    }
+
+    /// [`Spline::piece_with_fit`] for each of `pieces`, in order. The check of this spline against
+    /// its own fit data, which depends on nothing else, is made once for all of them.
+    pub fn pieces_with_fit(&self, pieces: &[Spline]) -> Vec<Option<Spline>> {
+        let checked = self.own_fit_tolerance();
+        pieces.iter().map(|piece| checked.and_then(|(tol, noise)| self.piece_fit(piece, tol, noise))).collect()
+    }
+
+    /// The tolerance and the rounding noise a piece is compared by, if rebuilding this spline from
+    /// its own fit data gives this spline; `None` when that data can't be given to a piece at all.
+    fn own_fit_tolerance(&self) -> Option<(f64, f64)> {
+        if self.fit.is_empty() || self.closed || self.is_rational() || !self.is_valid() {
             return None;
         }
-        let ((lo, hi), (from, to)) = (self.domain(), piece.domain());
         // "The same" on the drawing: to a billionth of this spline's size. Far from the origin the
         // rounding of the coordinates can be more than that, and is then what is asked.
         let frame = Bounds2::from_points(self.control.iter().copied());
         let reach = frame.corners().iter().fold(0.0_f64, |m, c| m.max(c.x.abs()).max(c.y.abs()));
         let (tol, noise) = (1e-9 * frame.width().max(frame.height()), 64.0 * f64::EPSILON * reach);
-        if !self.refit(&self.fit, false).follows(self, tol, noise) {
+        self.refit(&self.fit, false).follows(self, tol, noise).then_some((tol, noise))
+    }
+
+    /// The fit data of one piece, for [`Spline::pieces_with_fit`], once this spline's own has been
+    /// checked (`tol` and `noise` from [`Spline::own_fit_tolerance`]).
+    fn piece_fit(&self, piece: &Spline, tol: f64, noise: f64) -> Option<Spline> {
+        let (first, last) = (*self.fit.first()?, *self.fit.last()?);
+        if !piece.is_valid() {
             return None;
         }
-        // A fit point this near a cut (in parameter) is the cut itself.
-        let near = 1e-9 * (hi - lo);
-        let mut fit = vec![if from <= lo { first } else { piece.eval(from) }];
+        let ((lo, hi), (from, to)) = (self.domain(), piece.domain());
+        // A fit point this near a cut (in parameter) is the cut itself. An end that isn't cut is
+        // this spline's own, where only its own fit point (and repeats of it) lie: that is
+        // told from a distinct one much more finely, as the parameter is scaled by the chord lengths.
+        let (cut_from, cut_to) = (from > lo, to < hi);
+        let (near_from, near_to) = ((if cut_from { 1e-9 } else { 1e-12 }) * (hi - lo), (if cut_to { 1e-9 } else { 1e-12 }) * (hi - lo));
+        let mut fit = vec![if cut_from { piece.eval(from) } else { first }];
         for (u, q) in fit_shares(&self.fit, self.fit_opts.knots).iter().zip(&self.fit) {
             let t = lo + (hi - lo) * u;
-            if t > from + near && t < to - near {
+            if t > from + near_from && t < to - near_to {
                 fit.push(*q);
             }
         }
-        fit.push(if to >= hi { last } else { piece.eval(to) });
+        fit.push(if cut_to { piece.eval(to) } else { last });
         // A tangent is the derivative per unit of chord.
         let per_chord = (to - from) / chord_length(&fit).max(1e-300);
         let fit_opts = FitOptions {

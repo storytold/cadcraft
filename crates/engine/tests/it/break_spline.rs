@@ -650,3 +650,16 @@ fn fit_points_kept_on_a_piece_give_it_to_a_billionth_of_the_spline_at_its_ends_t
     }
     assert!(kept > 0, "no piece kept fit points, so nothing was checked");
 }
+
+#[test]
+fn a_fit_point_near_an_uncut_end_stays_on_the_piece_whatever_the_size_of_the_spline() {
+    // The second fit point is 1.4 from the first, and the spline is 2e10 long: a billionth of it
+    // is more than that, but it is not the cut and not the end.
+    let fit = [(0.0, 0.0), (1.0, 1.0), (1e10, 0.0), (2e10, 0.0)].map(|(x, y)| Vec2::new(x, y));
+    let sp = Spline::fit_with(&fit, false, FitOptions::default());
+    let mut s = Session::new();
+    let h = s.add_entity(EntityKind::Spline(sp)).unwrap();
+    let (_, pieces) = split_at(&mut s, h, fit[2]);
+    assert_eq!(pieces[0].fit.len(), 3, "{pieces:?}");
+    assert!(pieces[0].fit.iter().any(|p| p.near(fit[1], 1e-9)), "{pieces:?}");
+}
