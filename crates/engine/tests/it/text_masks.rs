@@ -175,7 +175,9 @@ fn a_mask_made_during_refedit_leaves_the_texts_outside_it_alone() {
     let working = s.execute("refedit", &json!({"handle": tag.hex()})).unwrap();
     let working: Vec<Handle> = working["working"].as_array().unwrap().iter().map(|h| Handle::parse_hex(h.as_str().unwrap()).unwrap()).collect();
     let before = order(doc(&s));
-    let new = mask(&mut s, &working, json!({}))[0];
+    let v = s.execute("textmask", &with(&working, json!({}))).unwrap();
+    assert!(v["message"].as_str().is_some_and(|m| m.contains("no longer tied")), "{v}");
+    let new = handles(&v)[0];
     let d = doc(&s);
     assert!(d.refedit.is_some() && covers(d, new, working[0]));
     let rest = |o: &[Handle]| o.iter().copied().filter(|h| *h != new && !working.contains(h)).collect::<Vec<_>>();
@@ -198,6 +200,32 @@ fn a_mask_joins_the_groups_its_text_is_in() {
     assert_eq!(s.execute("textunmask", &with(&[a], json!({}))).unwrap()["removed"], 1);
     assert_eq!(members(&s, "NOTE"), [a, leader]);
     assert_eq!(doc(&s).groups.len(), 2);
+}
+
+/// A group that holds the mask and not its text keeps the mask when that is made anew.
+#[test]
+fn a_new_mask_takes_the_place_of_the_old_one_in_groups_without_the_text() {
+    let mut s = session();
+    let (a, leader) = (text(&mut s, 0.0, "A"), text(&mut s, 30.0, "L"));
+    let old = mask(&mut s, &[a], json!({}))[0];
+    s.execute("group", &with(&[old, leader], json!({"name": "NOTE"}))).unwrap();
+    let new = mask(&mut s, &[a], json!({}))[0];
+    let d = doc(&s);
+    assert!(d.entity(old).is_none());
+    assert_eq!(d.groups.iter().find(|g| g.name == "NOTE").unwrap().members, [leader, new]);
+}
+
+/// An unnamed group the user made of the text alone is not one of TEXTMASK's.
+#[test]
+fn textunmask_leaves_the_groups_it_did_not_make() {
+    let mut s = session();
+    let a = text(&mut s, 0.0, "A");
+    s.execute("group", &with(&[a], json!({}))).unwrap();
+    let before = doc(&s).groups.clone();
+    assert_eq!(before.len(), 1);
+    mask(&mut s, &[a], json!({}));
+    assert_eq!(s.execute("textunmask", &with(&[a], json!({}))).unwrap()["removed"], 1);
+    assert_eq!(doc(&s).groups, before);
 }
 
 /// A text that shows only at another annotation scale, or is larger there, is not found behind a

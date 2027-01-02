@@ -75,13 +75,19 @@ fn is_text(e: &Entity) -> bool {
     matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_))
 }
 
-/// Put the new mask of each text, by text in `new`, in the groups the text is in, in place of the
-/// masks `gone`: what is picked through any of them takes the mask along.
-fn join_groups(d: &mut Drawing, new: &HashMap<Handle, Handle>, gone: &HashSet<Handle>) {
+/// The description of the groups TEXTMASK makes, which tells them from those the user made.
+const PAIR: &str = "Text and its mask";
+
+/// Put the new mask of each text, by text in `new`, in the groups the text is in, and in those that
+/// hold a mask it replaces, by that mask in `replaced`: what is picked through any of them takes
+/// the mask along.
+fn join_groups(d: &mut Drawing, new: &HashMap<Handle, Handle>, replaced: &HashMap<Handle, Handle>) {
     for g in &mut d.groups {
-        let join: Vec<Handle> = g.members.iter().filter_map(|h| new.get(h).copied()).collect();
+        let mut seen = HashSet::new();
+        let join: Vec<Handle> =
+            g.members.iter().filter_map(|h| new.get(h).or_else(|| replaced.get(h)).copied()).filter(|m| seen.insert(*m)).collect();
         if !join.is_empty() {
-            g.members.retain(|h| !gone.contains(h));
+            g.members.retain(|h| !replaced.contains_key(h));
             g.members.extend(join);
         }
     }
@@ -161,7 +167,13 @@ struct Done {
     masks: Vec<Handle>,
     ignored: usize,
     left_out: LeftOut,
+    /// Made while a reference is edited in place: a block definition has no groups, so saving it
+    /// parts the masks from their texts.
+    in_block: bool,
 }
+
+/// Said then.
+const PARTED: &str = "Saved back to its block, a mask is no longer tied to its text: to change or remove it, select the mask itself.";
 
 /// A text to mask.
 struct Item {
@@ -221,11 +233,11 @@ fn apply(s: &mut Session, hs: Vec<Handle>, o: &MaskOptions) -> Result<Done> {
     let d = s.doc_mut()?;
     let mut masks = Vec::with_capacity(items.len());
     let order: Vec<Handle> = items.iter().map(|i| i.text).collect();
-    let (mut of, mut replaced) = (HashMap::new(), HashSet::new());
+    let (mut of, mut replaced) = (HashMap::new(), HashMap::new());
     for item in items {
-        for h in had.get(&item.text).into_iter().flat_map(|m| &m.handles) {
+        let old = had.get(&item.text).map_or(&[][..], |m| &m.handles);
+        for h in old {
             d.remove_entity(*h);
-            replaced.insert(*h);
         }
         let mut common =
             Common { layer: item.layer, visible: item.visible, color: o.color, transparency: Transparency::Percent(0), ..Common::default() };
@@ -236,6 +248,7 @@ fn apply(s: &mut Session, hs: Vec<Handle>, o: &MaskOptions) -> Result<Done> {
         let h = d.add(&space, common, item.mask)?;
         masks.push(h);
         of.insert(item.text, h);
+        replaced.extend(old.iter().map(|o| (*o, h)));
     }
     // The texts above all the new masks: the mask of one does not cover the one beside it.
     if let Some(st) = d.space_mut(&space) {
@@ -247,8 +260,8 @@ fn apply(s: &mut Session, hs: Vec<Handle>, o: &MaskOptions) -> Result<Done> {
     join_groups(d, &of, &replaced);
     let texts = masks.iter().zip(order).filter(|(_, t)| !had.contains_key(t));
     let new = texts.map(|(mask, text)| vec![text, *mask]).collect();
-    groups::add_unnamed(s, new, "Text and its mask")?;
-    Ok(Done { masks, ignored, left_out })
+    groups::add_unnamed(s, new, PAIR)?;
+    Ok(Done { masks, ignored, left_out, in_block: working.is_some() })
 }
 
 fn run_mask(s: &mut Session, p: &Value) -> Result<Value> {
@@ -273,6 +286,9 @@ fn run_mask(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
     let done = apply(s, hs, &o)?;
     let mut r = json!({ "handles": done.masks.iter().map(|h| h.hex()).collect::<Vec<_>>(), "ignored": done.ignored });
+    if done.in_block {
+        r["message"] = json!(PARTED);
+    }
     done.left_out.add_to(&mut r, done.masks.len());
     Ok(r)
 }
@@ -294,12 +310,12 @@ fn run_unmask(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(r);
     }
     let erased: HashSet<Handle> = gone.iter().copied().collect();
-    // The groups TEXTMASK made hold nothing but the text now. One the user named stays.
+    // The groups TEXTMASK made hold nothing but the text now. One the user made stays.
     let over: Vec<usize> = had
         .values()
         .filter(|m| m.handles.iter().all(|h| erased.contains(h)))
         .flat_map(|m| m.groups.iter().copied())
-        .filter(|i| d.groups.get(*i).is_some_and(|g| g.name.starts_with('*')))
+        .filter(|i| d.groups.get(*i).is_some_and(|g| g.name.starts_with('*') && g.description == PAIR))
         .collect();
     groups::ungroup(s, &over)?;
     let d = s.doc_mut()?;
@@ -375,6 +391,9 @@ impl MaskM {
         }
         if let Some(note) = done.left_out.note(n) {
             s.echo(note);
+        }
+        if done.in_block {
+            s.echo(PARTED);
         }
         if !self.opts.solid && s.doc()?.header.i64("WIPEOUTFRAME", 1) != 0 {
             s.echo("The masks show their outlines; set WIPEOUTFRAME to 0 to hide them.");
