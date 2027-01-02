@@ -3,6 +3,10 @@
 use std::sync::{Arc, Weak};
 
 use cadcraft_doc::{Drawing, Linetype};
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Props as _, Show, ShowContainer, Trigger};
+use craft::ui::display::Text;
+use craft::ui::menu::{Menu, MenuItem};
 use egui::{RichText, Sense, Stroke, pos2, vec2};
 use serde_json::{Value, json};
 
@@ -335,17 +339,16 @@ pub(crate) fn panel(app: &mut CadApp, ui: &mut egui::Ui, raised: bool) {
     let mut import = false;
     egui::ScrollArea::vertical().id_salt("linetype_manager").auto_shrink([false, false]).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
-            egui::ComboBox::from_id_salt("linetype_library").selected_text(crate::tl!("Load...")).show_ui(ui, |ui| {
+            let load = Button::new(crate::tl!("Load...")).show(ui);
+            Menu::new(crate::tl!("Load...")).id_salt("linetype_library").opened_by(&load, Trigger::Click).show(ui, |ui, _| {
                 if library.is_empty() {
-                    ui.label(crate::tl!("Every library linetype is loaded."));
-                } else {
-                    if ui.selectable_label(false, crate::tl!("All")).clicked() {
-                        actions.push(Action::new("linetype", json!({"load":"*"})));
-                    }
-                    for lt in &library {
-                        if ui.selectable_label(false, &lt.name).clicked() {
-                            actions.push(Action::new("linetype", json!({"load":lt.name})).select(lt.name.clone()));
-                        }
+                    Text::new(crate::tl!("Every library linetype is loaded.")).show(ui);
+                } else if MenuItem::new(crate::tl!("All")).show(ui).ran {
+                    actions.push(Action::new("linetype", json!({"load":"*"})));
+                }
+                for lt in &library {
+                    if MenuItem::new(lt.name.clone()).show(ui).ran {
+                        actions.push(Action::new("linetype", json!({"load":lt.name})).select(lt.name.clone()));
                     }
                 }
             });
@@ -383,7 +386,7 @@ pub(crate) fn panel(app: &mut CadApp, ui: &mut egui::Ui, raised: bool) {
                 }
             }
         });
-        ui.separator();
+        crate::dialogs::rule(ui);
         let lt = drawing.linetype(&state.selected);
         ui.label(RichText::new(&state.selected).strong());
         if let Some(lt) = lt.filter(|lt| !["ByLayer", "ByBlock"].iter().any(|n| lt.name.eq_ignore_ascii_case(n))) {
@@ -421,7 +424,7 @@ pub(crate) fn panel(app: &mut CadApp, ui: &mut egui::Ui, raised: bool) {
         });
         let editor_current = state.editor_is_current(&doc.doc);
         if let Some(edit) = &mut state.editor {
-            ui.separator();
+            crate::dialogs::rule(ui);
             let (next, cancel) = editor(ui, edit, drawing, editor_current);
             if let Some(next) = next {
                 actions.push(next);
@@ -436,7 +439,7 @@ pub(crate) fn panel(app: &mut CadApp, ui: &mut egui::Ui, raised: bool) {
             let response = ui.label(message);
             ui.ctx().accesskit_node_builder(response.id, |node| node.set_live(egui::accesskit::Live::Polite));
         }
-        ui.separator();
+        crate::dialogs::rule(ui);
         if let Some(v) = scale_field(ui, ("global_linetype_scale", scope), global, crate::tl!("Global scale factor"), &mut state.global_draft) {
             match v {
                 Ok(v) => actions.push(Action::new("ltscale", json!({"scale":v}))),

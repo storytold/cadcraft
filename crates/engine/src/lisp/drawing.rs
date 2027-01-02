@@ -138,9 +138,11 @@ pub fn command(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
             Value::PickSet(p) => feed(ctx.s, Input::Pick(items(p))),
             Value::Cons(_) => {
                 if let Some(p) = arg.as_point() {
-                    // A routine's points are in the current UCS, as typed ones are.
-                    let w = ctx.s.input_ucs().to_wcs(Vec2::new(p[0], p[1]));
-                    feed(ctx.s, Input::Point(w));
+                    if ctx.s.running.is_some()
+                        && let Err(e) = ctx.s.input_lisp_point(p, arg.iter().nth(2).is_some())
+                    {
+                        ctx.s.echo(e.to_string());
+                    }
                 } else if let Value::Ename(h) = arg.car() {
                     // An `entsel` result: (ename point).
                     // The pick point is what `entsel` gave: a UCS point, like the ones above.
@@ -1055,6 +1057,15 @@ fn asks_unsettable(tags: &[Tag]) -> bool {
     tags.iter().any(|t| matches!(t.code, 284 | 347 | 390 | 430))
 }
 
+/// Whether a common group (linetype, layer, linetype scale, visibility, colour, plot style,
+/// lineweight, transparency) stands after an embedded object's marker (101), as in a multiline
+/// attribute's list with a layer appended (#5499). The reader stops at the marker, as the
+/// embedded object's groups follow it, so such a group is never applied: `entmod` refuses the
+/// list rather than answer success and leave the property as it was.
+fn common_group_after_embedded_object(tags: &[Tag]) -> bool {
+    tags.iter().skip_while(|t| t.code != 101).any(|t| matches!(t.code, 6 | 8 | 48 | 60 | 62 | 370 | 380 | 420 | 440))
+}
+
 pub fn entmake(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     arity(&a, 0, 1)?;
     let Some(list) = a.first().filter(|v| !v.is_nil()) else { return Ok(Flow::Value(Value::Nil)) };
@@ -1069,6 +1080,9 @@ pub fn entmake(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         Ok(x) => x,
         Err(_) => return Ok(Flow::Value(Value::Nil)),
     };
+    if ctx.s.doc().is_ok_and(|d| crate::cmd::unusable_xdata_layer(d, &mut Default::default(), &common.xdata, &[]).is_some()) {
+        return Ok(Flow::Value(Value::Nil));
+    }
     // A hatch's list does not hold the objects its loops were made from (`entget` shows
     // `(97 . 0)`), so a hatch made from one has no link to any. It is not associative then, even
     // when group 71 says so: HATCHEDIT would take the flag for links still to be filled in and
@@ -1094,8 +1108,10 @@ pub fn entmake(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
     // A layer entmake names that doesn't exist yet is created.
     d.ensure_layer(&common.layer);
+    let xdata = common.xdata.clone();
     match d.add(&space, common, kind) {
         Ok(_) => {
+            crate::cmd::ensure_xdata_layers(d, &xdata, &[]);
             ctx.s.touch();
             Ok(Flow::Value(list.clone()))
         }
@@ -1269,8 +1285,9 @@ fn begin_block(ctx: &mut Ctx<'_>, list: &Value, tags: &[Tag]) -> Value {
 const MAX_PENDING_BLOCK_ENTITIES: usize = 1_000_000;
 
 /// `entmake` of an ENDBLK list: add the block begun to the drawing (redefining one of the same
-/// name) and return its name, generated for an anonymous block. nil without one begun, or when
-/// its entities reference the block itself.
+/// name) and return its name, generated for an anonymous block. nil without one begun, when its
+/// entities reference the block itself, or when the XDATA of one names a layer that has gone and
+/// can't be made.
 fn end_block(ctx: &mut Ctx<'_>) -> Value {
     let Some((mut b, ents)) = ctx.env.pending_block.take() else { return Value::Nil };
     let Ok(d) = ctx.s.doc_mut() else { return Value::Nil };
@@ -1297,13 +1314,20 @@ fn end_block(ctx: &mut Ctx<'_>) -> Value {
         ctx.s.echo(why);
         return Value::Nil;
     }
+    // A layer a member's XDATA names can have gone since it was listed (its xref detached).
+    if ents.iter().any(|e| crate::cmd::gone_xdata_layer(d, &e.common.xdata)) {
+        return Value::Nil;
+    }
     for mut e in ents {
         d.ensure_layer(&e.common.layer);
         e.handle = d.new_handle();
         b.entities.push(e);
     }
+    let xdata: Vec<cadcraft_doc::RawTag> = b.entities.iter().flat_map(|e| e.common.xdata.iter().cloned()).collect();
     let name = b.name.clone();
     d.blocks.insert(name.clone(), Arc::new(b));
+    // After the members' own layers, so XDATA that spells one in other letters makes no second one.
+    crate::cmd::ensure_xdata_layers(d, &xdata, &[]);
     ctx.env.block_next = None;
     ctx.s.touch();
     Value::str(&name)
@@ -1445,7 +1469,7 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     // The list is read once: its groups are checked for what a list cannot set, then made into
     // the entity.
     let Ok((listed_kind, listed_tags)) = list_to_groups(list) else { return Ok(Flow::Value(Value::Nil)) };
-    if asks_unsettable(&listed_tags) {
+    if asks_unsettable(&listed_tags) || common_group_after_embedded_object(&listed_tags) {
         return Ok(Flow::Value(Value::Nil));
     }
     let (kind_name, mut common, mut kind, xdata) = match entity_from_groups_of(ctx, list, listed_kind, listed_tags.clone()) {
@@ -1467,6 +1491,9 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     // Xdata stays unless the list has a -3 group, which replaces the data of the applications it
     // names (one with no groups removes it) and leaves the others alone, as in AutoCAD.
     common.xdata = old.common.xdata.clone();
+    // What the list leaves in the applications it names: one given twice, or given and then
+    // removed, in other letters leaves only the last, and only that can name a layer to make.
+    let mut given: Vec<cadcraft_doc::RawTag> = Vec::new();
     if let Some(apps) = &xdata {
         // The position lock is the picture's own data, and this list is raw xdata: a call that
         // would add or remove it is refused whole, as the lock command is the only writer. A
@@ -1476,6 +1503,7 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         }
         for (app, groups) in apps {
             cadcraft_doc::set_xdata_app(&mut common.xdata, app, Some(groups));
+            cadcraft_doc::set_xdata_app(&mut given, app, Some(groups));
         }
         if common.xdata.len() > cadcraft_doc::MAX_XDATA_GROUPS || crate::cmd::hatch::changes_record(&old, &common.xdata) {
             return Ok(Flow::Value(Value::Nil));
@@ -1512,6 +1540,9 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     // DSTYLE list as raw xdata was refused above (`entity_from_list`).
     if let (cadcraft_doc::EntityKind::Leader(new), cadcraft_doc::EntityKind::Leader(was)) = (&mut kind, &old.kind) {
         new.overrides.clone_from(&was.overrides);
+    }
+    if ctx.s.doc().is_ok_and(|d| crate::cmd::unusable_xdata_layer(d, &mut Default::default(), &common.xdata, &old.common.xdata).is_some()) {
+        return Ok(Flow::Value(Value::Nil));
     }
     // A hatch's list holds its pattern lines as they are drawn: at the hatch's scale and angle.
     // A list that still holds the hatch's own lines, as `entget` gave them, means the pattern
@@ -1583,6 +1614,7 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         })
         .is_ok();
     if ok {
+        crate::cmd::ensure_xdata_layers(d, &given, &old.common.xdata);
         ctx.s.touch();
     }
     Ok(Flow::Value(if ok { list.clone() } else { Value::Nil }))
@@ -1611,6 +1643,12 @@ pub fn entdel(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         return Ok(Flow::Value(Value::Nil));
     }
     let h = ename(&a[0])?;
+    // An object whose layout is gone can't come back, and nothing is made or changed for it. Its
+    // entry stays, so after UNDO of the layout's removal it can still be brought back.
+    let stranded = ctx.env.deleted.get(&h).is_some_and(|t| ctx.s.doc().is_ok_and(|d| d.space_of(h).is_none() && d.space(&t.space).is_none()));
+    if stranded {
+        return Ok(Flow::Value(Value::Nil));
+    }
     let Ok(d) = ctx.s.doc() else { return Ok(Flow::Value(Value::Nil)) };
     if let Some(space) = d.space_of(h) {
         let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
@@ -1631,7 +1669,16 @@ pub fn entdel(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     }
     let Some(t) = ctx.env.deleted.remove(&h) else { return Ok(Flow::Value(Value::Nil)) };
     let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
-    let restored = d.space_mut(&t.space).map(|store| store.push(Entity::clone(&t.entity))).is_some();
+    // A layer of an xref detached since can't be made again: the reference takes layer 0, as
+    // the detach gave it to the objects that stayed.
+    let mut entity = Entity::clone(&t.entity);
+    crate::cmd::free_detached_xdata_layers(d, &mut crate::cmd::LayerKeys::default(), &mut entity.common.xdata);
+    let restored = d.space_mut(&t.space).map(|store| store.push(entity)).is_some();
+    // A layer only its XDATA named may have been purged since.
+    if restored {
+        crate::cmd::ensure_xdata_layers(d, &t.entity.common.xdata, &[]);
+        crate::cmd::ensure_kept_xdata_layers(d, &std::iter::once(h).collect());
+    }
     ctx.s.touch();
     Ok(Flow::Value(if restored { Value::Ename(h) } else { Value::Nil }))
 }
@@ -1897,6 +1944,7 @@ enum Filter {
         value: Value,
         op: String,
     },
+    Xdata(Vec<String>),
     And(Vec<Filter>),
     Or(Vec<Filter>),
     Xor(Vec<Filter>),
@@ -1921,6 +1969,23 @@ fn parse_filter_item(items: &[Value], i: &mut usize, depth: usize) -> Result<Fil
     *i += 1;
     let code = item.car().as_number().map(|c| c as i32).ok_or_else(|| LispError::bad_arg("ssget filter", item))?;
     let value = item.cdr();
+    // AutoLISP Developer's Guide, “About Filtering for Extended Data”: each
+    // application pattern in a -3 group must match on the same entity.
+    if code == -3 {
+        let mut patterns = Vec::new();
+        if value.is_nil() || !value.is_list() {
+            return Err(LispError::bad_arg("ssget filter", item));
+        }
+        for apps in value.iter() {
+            if apps.is_nil() || !apps.is_list() {
+                return Err(LispError::bad_arg("ssget filter", item));
+            }
+            for app in apps.iter() {
+                patterns.push(string(&app)?.to_ascii_uppercase());
+            }
+        }
+        return Ok(Filter::Xdata(patterns));
+    }
     if code != -4 {
         return Ok(Filter::Group { code, value, op: "=".into() });
     }
@@ -1978,15 +2043,19 @@ fn matches_filter(d: &cadcraft_doc::Drawing, e: &Entity, f: &Filter) -> bool {
     groups.retain(|g| g.car().as_number() != Some(67.0));
     groups.push(Value::cons(Value::Int(67), Value::Int(paper)));
     groups.push(Value::cons(Value::Int(410), Value::str(&tab)));
-    eval_filter(&groups, f)
+    eval_filter(&groups, &e.common.xdata, f)
 }
 
-fn eval_filter(groups: &[Value], f: &Filter) -> bool {
+fn eval_filter(groups: &[Value], xdata: &[RawTag], f: &Filter) -> bool {
     match f {
-        Filter::And(v) => v.iter().all(|x| eval_filter(groups, x)),
-        Filter::Or(v) => v.iter().any(|x| eval_filter(groups, x)),
-        Filter::Xor(v) => v.iter().filter(|x| eval_filter(groups, x)).count() == 1,
-        Filter::Not(x) => !eval_filter(groups, x),
+        Filter::Xdata(patterns) => {
+            let apps = cadcraft_doc::xdata_apps(xdata);
+            patterns.iter().all(|p| apps.iter().any(|(name, _)| super::builtins::wild_match(&name.to_ascii_uppercase(), p)))
+        }
+        Filter::And(v) => v.iter().all(|x| eval_filter(groups, xdata, x)),
+        Filter::Or(v) => v.iter().any(|x| eval_filter(groups, xdata, x)),
+        Filter::Xor(v) => v.iter().filter(|x| eval_filter(groups, xdata, x)).count() == 1,
+        Filter::Not(x) => !eval_filter(groups, xdata, x),
         Filter::Group { code, value, op } => {
             let found: Vec<Value> = groups.iter().filter(|g| g.car().as_number() == Some(f64::from(*code))).map(Value::cdr).collect();
             if found.is_empty() {

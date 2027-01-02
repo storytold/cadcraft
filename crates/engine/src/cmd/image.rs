@@ -91,7 +91,7 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 /// Whether `ext` (lower case, no dot) is an image file type IMAGEATTACH reads.
-pub(crate) fn is_image_ext(ext: &str) -> bool {
+pub fn is_image_ext(ext: &str) -> bool {
     matches!(ext, "png" | "jpg" | "jpeg" | "bmp" | "tif" | "tiff")
 }
 
@@ -1026,7 +1026,7 @@ impl Interactive for ImageM {
     fn prompt(&self, _s: &Session) -> Prompt {
         let at = self.at.unwrap_or_default();
         match self.stage {
-            Stage::File => Prompt::new("Enter image file name", Accept::TEXT),
+            Stage::File => Prompt::new("Enter image file name", Accept::TEXT).quoted_name(),
             Stage::Point => Prompt::new("Specify insertion point", Accept::POINT).default("0,0"),
             Stage::Scale => Prompt::new("Specify scale factor", Accept::POINT_OR_NUMBER).default("1").base(at).distance(),
             Stage::Rotation => Prompt::new("Specify rotation angle", Accept::POINT_OR_NUMBER).default("0").base(at),

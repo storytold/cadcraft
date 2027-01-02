@@ -10,13 +10,14 @@
 //! |---|---|
 //! | `theme` | `"system"`, `"light"` or `"dark"` |
 //! | `animations` | `"system"`, `"on"` or `"off"`: dialog and menu fades and smoothed scrolling |
-//! | `interfaceLanguage` | `"auto"`, `"en"`, `"uk"`, `"pt-BR"`, `"de"`, `"es"`, `"cs"`, `"sk"`, `"ru"`, `"fr"`, `"zh"`, `"zh-TW"`, `"it"`, `"ko"`, `"sv"`, `"ar"`, `"he"`, `"hu"`, `"tr"`, `"bs"`, `"vi"`, `"el"`, `"ka"`, `"ta"`, `"nl"`, `"pt-PT"`, `"fi"`, `"bn"` or `"th"` |
+//! | `interfaceLanguage` | `"auto"`, `"en"`, `"uk"`, `"pt-BR"`, `"de"`, `"es"`, `"cs"`, `"sk"`, `"ru"`, `"fr"`, `"zh"`, `"zh-TW"`, `"it"`, `"ko"`, `"sv"`, `"ar"`, `"he"`, `"hu"`, `"tr"`, `"bs"`, `"vi"`, `"el"`, `"ka"`, `"ta"`, `"nl"`, `"pt-PT"`, `"fi"`, `"bn"`, `"th"` or `"ja"` |
 //! | `saveFormat` | `"dxf"` or `"dwg"`: the format Save As suggests for new drawings |
 //! | `saveVersion` | `"2000"` … `"2018"`: the version drawings with no file yet are saved in |
 //! | `SAVETIME` | minutes between automatic saves, 0–600 (0: off) |
 //! | `SAVEFILEPATH` | the folder automatic saves go to |
 //! | `ISAVEBAK` | 1: saving over a drawing keeps the previous file as `<name>.bak` (default); 0: no backup |
 //! | `hoverDetails` | when the cursor rests on an object with no command running, a card beside it shows the object's main measurements and layer (default); `false`: no card |
+//! | `trackpadZooms` | macOS: scrolling on a trackpad or a touch mouse zooms, and pans with ⇧ held; `false`: it pans (default). It does not change how turning a mouse wheel zooms |
 //! | `timeSensitiveRightClick` | a quick right-click is Enter (between commands it runs what was typed, or repeats the last command) and holding the button opens the shortcut menu (default); `false`: `rightClickCommand` decides while a command runs, `rightClickDefault` and `rightClickEdit` between commands |
 //! | `rightClickDuration` | how long the right button is held to open the menu while a command runs, 100–2000 ms (250) |
 //! | `rightClickDefault`, `rightClickEdit` | with the time-sensitive right-click off, a right-click with no command running and nothing (`Default`) or something (`Edit`) selected: `"menu"` (the shortcut menu, default) or `"repeat"` (enters what was typed, or repeats the last command) |
@@ -35,6 +36,9 @@
 //! | `QNEWTEMPLATE` | the template file new drawings are made from (`""`: none) |
 //! | `FONTALT` | the font that replaces a text style font that can't be found (`""`: the built-in one) |
 //! | `FONTFALLBACK` | fonts searched for characters a text's font lacks, separated by commas |
+//!
+//! JSON replies include `shownLanguage` and, when Japanese falls back to English, `languageWarning`.
+//! The read-only fields are ignored when a reply is submitted as an edit.
 //!
 //! SAVETIME, SAVEFILEPATH and ISAVEBAK are the engine's save settings, kept with the autosave state
 //! rather than in the profile.
@@ -204,6 +208,9 @@ pub struct UiOptions {
     /// When the cursor rests on an object with no command running, show a card beside it with
     /// the object's main measurements and its layer.
     pub hover_details: bool,
+    /// Scrolling on a trackpad or a touch mouse zooms, and pans with ⇧ held (macOS, the one
+    /// system that tells them from a wheel). Off, it pans.
+    pub trackpad_zooms: bool,
     /// The command line has a strip of its own below the drawing instead of floating over it.
     pub dock_command_line: bool,
 }
@@ -223,6 +230,7 @@ impl Default for UiOptions {
             interface_scale: 1.0,
             check_updates_at_start: true,
             hover_details: true,
+            trackpad_zooms: false,
             dock_command_line: false,
         }
     }
@@ -293,6 +301,7 @@ struct UiChanges {
     isavebak: Option<bool>,
     time_sensitive_right_click: Option<bool>,
     hover_details: Option<bool>,
+    trackpad_zooms: Option<bool>,
     dock_command_line: Option<bool>,
     right_click_hold_ms: Option<u32>,
     right_click_default: Option<IdleClick>,
@@ -365,6 +374,7 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
         "dimDefaults" => c.dim_defaults = Some(dim_map(key, v)?),
         "dockCommandLine" => c.dock_command_line = Some(v.as_bool().ok_or("dockCommandLine must be true or false")?),
         "hoverDetails" => c.hover_details = Some(v.as_bool().ok_or("hoverDetails must be true or false")?),
+        "trackpadZooms" => c.trackpad_zooms = Some(v.as_bool().ok_or("trackpadZooms must be true or false")?),
         "rightClickDuration" => {
             let (lo, hi) = (f64::from(*RIGHT_CLICK_DURATIONS.start()), f64::from(*RIGHT_CLICK_DURATIONS.end()));
             let n =
@@ -442,6 +452,7 @@ fn ui_json(app: &CadApp) -> Map<String, Value> {
     m.insert("FONTALT".into(), json!(cadcraft_fonts::ttf::font_alt()));
     m.insert("FONTFALLBACK".into(), json!(cadcraft_fonts::ttf::fallback_fonts()));
     m.insert("hoverDetails".into(), json!(o.hover_details));
+    m.insert("trackpadZooms".into(), json!(o.trackpad_zooms));
     m.insert("dockCommandLine".into(), json!(o.dock_command_line));
     m.insert("rightClickDuration".into(), json!(o.right_click_hold_ms));
     m.insert("rightClickDefault".into(), json!(o.right_click_default.as_str()));
@@ -478,13 +489,18 @@ pub fn report(app: &CadApp) -> Value {
     Value::Object(m)
 }
 
+/// Read-only language fields in replies can come back with edits to the preferences.
+fn is_language_report_key(key: &str) -> bool {
+    matches!(key, "shownLanguage" | "languageWarning")
+}
+
 /// The OPTIONS JSON form: validate everything, then change it.
 fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
     let Some(obj) = params.as_object() else { return Err("options: expected an object".into()) };
     let mut ui = UiChanges::default();
     let mut engine = Map::new();
     for (k, v) in obj {
-        if !parse_ui(k, v, &mut ui)? {
+        if !is_language_report_key(k) && !parse_ui(k, v, &mut ui)? {
             engine.insert(k.clone(), v.clone());
         }
     }
@@ -526,6 +542,7 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
     }
     if let Some(l) = ui.language {
         app.ui.interface_language = l;
+        crate::menus::warn_if_language_font_missing(app);
     }
     if let Some(f) = ui.save_format {
         app.ui.save_format = f;
@@ -575,6 +592,9 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
     if let Some(b) = ui.hover_details {
         app.options.hover_details = b;
     }
+    if let Some(b) = ui.trackpad_zooms {
+        app.options.trackpad_zooms = b;
+    }
     if let Some(b) = ui.dock_command_line {
         app.options.dock_command_line = b;
     }
@@ -591,7 +611,9 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
         defaults.extend(style);
         app.session.set_dim_defaults(defaults);
     }
-    Ok(report(app))
+    let mut report = report(app);
+    app.report_interface_language(&mut report);
+    Ok(report)
 }
 
 /// Set `style` on the open drawing's current dimension style: a value the drawing refuses is an
@@ -629,6 +651,30 @@ fn apply_right_click(o: &mut UiOptions, c: &UiChanges) {
     }
 }
 
+/// The menu bar, bars and panels as a first start shows them; every other preference stays. Both
+/// RESTOREINTERFACE and Reset to Defaults go through here.
+pub(crate) fn restore_layout(app: &mut CadApp) {
+    let d = crate::UiState::default();
+    // The panel arrangement goes through the dock, which also sets the panels' visibility.
+    // Resetting it has no way to fail.
+    let _ = crate::docking::command(app, true, &Value::Null);
+    let ui = &mut app.ui;
+    ui.show_toolbar = d.show_toolbar;
+    ui.show_file_tabs = d.show_file_tabs;
+    ui.show_status_bar = d.show_status_bar;
+    ui.show_command_line = d.show_command_line;
+    // A width set by dragging is part of the arrangement, as the panels' sizes are.
+    ui.cmdline_width = d.cmdline_width;
+    ui.show_viewcube = d.show_viewcube;
+    ui.show_layer_list = d.show_layer_list;
+    ui.toolset_tab = d.toolset_tab;
+    ui.collapsed_groups = d.collapsed_groups;
+    ui.hidden_tools = d.hidden_tools;
+    // Where the host has no native menu bar the in-window one is the only menu: it must be there
+    // (#1240).
+    ui.in_window_menu = !app.native_menus;
+}
+
 /// The interface preferences back to their defaults (the interface language stays).
 fn reset_ui(app: &mut CadApp) {
     // Everything interface, back to its defaults: a hidden menu bar, tool bar, palettes or
@@ -651,9 +697,7 @@ fn reset_ui(app: &mut CadApp) {
         last_pgp_dir,
         ..Default::default()
     };
-    // Where the host has no native menu bar the in-window one is the only menu: the reset must
-    // leave it in place (#1240).
-    app.ui.in_window_menu = !app.native_menus;
+    restore_layout(app);
     // The Dimensions and Files tabs' settings go back to theirs: no saved dimension defaults
     // for new drawings, no alternate or fallback font (the engine's reset clears the template).
     app.session.set_dim_defaults(Map::new());
@@ -680,6 +724,7 @@ impl CadApp {
             "snapMarkerSize": self.options.snap_marker_size,
             "timeSensitiveRightClick": self.options.time_sensitive_right_click,
             "hoverDetails": self.options.hover_details,
+            "trackpadZooms": self.options.trackpad_zooms,
             "dockCommandLine": self.options.dock_command_line,
             "rightClickDuration": self.options.right_click_hold_ms,
             "rightClickDefault": self.options.right_click_default.as_str(),
@@ -723,6 +768,7 @@ impl CadApp {
             "snapMarkerSize",
             "timeSensitiveRightClick",
             "hoverDetails",
+            "trackpadZooms",
             "dockCommandLine",
             "rightClickDuration",
             "rightClickDefault",
@@ -760,6 +806,9 @@ impl CadApp {
         if let Some(b) = c.hover_details {
             self.options.hover_details = b;
         }
+        if let Some(b) = c.trackpad_zooms {
+            self.options.trackpad_zooms = b;
+        }
         if let Some(b) = c.dock_command_line {
             self.options.dock_command_line = b;
         }
@@ -777,15 +826,17 @@ impl CadApp {
     }
 
     /// The Files tab's settings (process-wide): the default template and the font substitutes. A
-    /// font change redraws the text.
+    /// font change redraws the text; a font setting that stays as it is does not.
     fn apply_file_settings(&mut self, c: &UiChanges) {
+        let fonts = || (cadcraft_fonts::ttf::font_alt(), cadcraft_fonts::ttf::fallback_fonts());
+        let before = fonts();
         if let Some(name) = &c.font_alt {
             cadcraft_fonts::ttf::set_font_alt(name);
         }
         if let Some(list) = &c.font_fallback {
             cadcraft_fonts::ttf::set_fallback_fonts(list);
         }
-        if c.font_alt.is_some() || c.font_fallback.is_some() {
+        if fonts() != before {
             self.session.touch();
         }
     }

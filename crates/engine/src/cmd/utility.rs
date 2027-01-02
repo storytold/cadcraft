@@ -6,6 +6,7 @@ use cadcraft_doc::{EntityKind, Handle};
 use cadcraft_geom::{Segment, Vec2};
 use serde_json::{Value, json};
 
+use super::inquiry::fmt_d;
 use super::{CommandSpec, always, bad, bool_or, point_param, points_param, str_param, targets};
 
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
@@ -453,7 +454,8 @@ fn run_radius(s: &mut Session, p: &Value) -> Result<Value> {
         }
         _ => return Err(bad("radius.measure", "select an arc, circle or polyline arc")),
     };
-    Ok(json!({ "radius": r, "diameter": 2.0 * r, "message": format!("Radius = {r:.4}\nDiameter = {:.4}", 2.0 * r) }))
+    let message = format!("Radius = {}\nDiameter = {}", fmt_d(s, r), fmt_d(s, 2.0 * r));
+    Ok(json!({ "radius": r, "diameter": 2.0 * r, "message": message }))
 }
 
 /// MEASUREGEOM's Radius option and Tools > Inquiry > Radius: the radius and diameter of a picked

@@ -91,3 +91,40 @@ fn duplicate_table_handles_keep_each_deferred_style_fixup() {
     assert_eq!((tables[1].1.style.as_str(), tables[1].1.text_height), ("Second", 0.85));
     assert_ne!(tables[0].0, tables[1].0);
 }
+
+/// The vertices and the sequence end of a 3D polyline in a later ENTITIES section keep the handles
+/// their file gave them on save, as those of a polyline in the first one do.
+#[test]
+fn records_of_a_later_entities_section_keep_their_handles() {
+    let vertex = |h: &str, z: u32| {
+        format!("0\nVERTEX\n5\n{h}\n330\n400\n8\n0\n100\nAcDbEntity\n100\nAcDbVertex\n100\nAcDb3dPolylineVertex\n10\n{z}\n20\n0\n30\n{z}\n70\n32\n")
+    };
+    let polyline = |first: u32, owner: &str| {
+        let vertices: String = (0..3).map(|n| vertex(&format!("{:X}", first + n), n)).collect();
+        format!(
+            "0\nSECTION\n2\nENTITIES\n0\nPOLYLINE\n5\n{owner}\n8\n0\n66\n1\n70\n8\n{vertices}0\nSEQEND\n5\n{:X}\n330\n{owner}\n8\n0\n0\nENDSEC\n",
+            first + 3
+        )
+    };
+    let text = format!("0\nSECTION\n2\nENTITIES\n0\nLINE\n5\n300\n8\n0\n10\n0\n20\n0\n11\n1\n21\n0\n0\nENDSEC\n{}0\nEOF\n", polyline(0x5A1, "400"));
+    let d = cadcraft_io::read(text.as_bytes(), "t.dxf").unwrap();
+    assert!(d.model.iter().any(|e| matches!(e.kind, EntityKind::Polyline3d(_))), "the polyline is read");
+    let out = String::from_utf8(cadcraft_io::write(&d, "t.dxf").unwrap()).unwrap();
+    // The first group 5 of each VERTEX and SEQEND record, in order.
+    let lines: Vec<&str> = out.lines().map(str::trim).collect();
+    let mut handles: Vec<(&str, &str)> = Vec::new();
+    let mut kind = "";
+    let mut taken = true;
+    for pair in lines.chunks(2) {
+        match pair {
+            ["0", k] => (kind, taken) = (*k, !matches!(*k, "VERTEX" | "SEQEND")),
+            ["5", h] if !taken => {
+                handles.push((kind, *h));
+                taken = true;
+            }
+            _ => {}
+        }
+    }
+    let expected = [("VERTEX", "5A1"), ("VERTEX", "5A2"), ("VERTEX", "5A3"), ("SEQEND", "5A4")];
+    assert_eq!(handles, expected);
+}

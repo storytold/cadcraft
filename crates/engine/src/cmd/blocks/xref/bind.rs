@@ -119,6 +119,10 @@ fn rename_kept(d: &mut Drawing, sym: Sym, old: &str, new: &str, merge: bool) {
     if merge && d.foreign.records.contains_key(&key) {
         Arc::make_mut(&mut d.foreign).records.remove(&key);
     }
+    if merge {
+        // The host's own symbol keeps its file handle: the dependent one's is given up.
+        Foreign::release_handles(&mut d.foreign, |k| *k == key);
+    }
     Foreign::rename_shared(&mut d.foreign, &[kind], old, new);
 }
 
@@ -422,6 +426,8 @@ fn bind_one(
     }
     // As a reference finds its block: the exact name first.
     let get = |sym: Sym, n: &str| map.get(&(sym, n.to_string())).or_else(|| any_case.get(&(sym, n.to_ascii_uppercase()))).cloned();
+    // Objects outside the bound blocks can name the renamed layers in their XDATA.
+    d.rename_xdata_layers(|n| get(Sym::Layer, n));
     // The xref's layers that went into a layer the drawing already had, or into another of its own.
     let merged: HashMap<String, String> =
         bound_layers.iter().filter(|(old, _)| !renamed_layers.contains_key(*old)).map(|(old, new)| (old.clone(), new.clone())).collect();
@@ -432,7 +438,6 @@ fn bind_one(
         let l = l.to_ascii_lowercase();
         bound_layers.contains_key(&l) && !renamed_layers.contains_key(&l)
     });
-    let mut notes = crate::cmd::hatch::rename_traced_layers(d, &bound_layers);
     for l in d.layers.iter_mut().chain(d.layer_states.iter_mut().flat_map(|st| st.layers.iter_mut())) {
         if let Some(n) = get(Sym::Linetype, &l.linetype) {
             l.linetype = n;
@@ -485,8 +490,8 @@ fn bind_one(
         b.xref_status = XrefStatus::NotLoaded;
     }
     roomtag::check_transferred_blocks(d, "-xref", &bound_blocks)?;
-    notes.extend(crate::cmd::hatch::recheck_traced(d, &merged_layers));
-    Ok(notes)
+    // After clearing `xref_path` so the bound block itself passes the attached-xref filter.
+    Ok(crate::cmd::hatch::reconcile_traced_layers(d, &bound_layers, &merged_layers, None))
 }
 
 /// XBIND table records can reuse an occupied numbered name only when `same` finds the existing
@@ -673,12 +678,18 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize, copied: &mut Ha
             let used: RefCell<BTreeSet<(Sym, String)>> = RefCell::default();
             for e in b.entities.iter() {
                 let mut e = (**e).clone();
+                // What the object itself is on or uses must be there. A layer only its XDATA
+                // names can be missing, with nothing to bind.
+                let xdata = std::mem::take(&mut e.common.xdata);
                 rename_refs(&mut e, &|s, n| {
                     if dep(n) {
                         used.borrow_mut().insert((s, n.to_string()));
                     }
                     None
                 });
+                for n in cadcraft_doc::xdata_layer_names(&xdata).filter(|n| dep(n) && taken(d, Sym::Layer, n)) {
+                    used.borrow_mut().insert((Sym::Layer, n.to_string()));
+                }
             }
             let mut map: HashMap<(Sym, String), String> = HashMap::new();
             for (s, n) in used.into_inner() {

@@ -1081,6 +1081,111 @@ fn an_offset_spline_keeps_the_tolerance_with_few_points() {
     assert!(error < 0.05, "{error}");
 }
 
+/// A chain of cubics whose joins turn a little (a Bézier chain's triple knots) is cut at the
+/// joins, each piece offset and the copies joined: the copy follows the exact parallel curve,
+/// while a join that turns by a corner still has none.
+#[test]
+fn a_chain_with_slightly_turning_joins_has_an_offset() {
+    let v = Vec2::new;
+    let chain = |turn: f64| {
+        let mut control = vec![v(0.0, 0.0)];
+        for j in 0..20_u32 {
+            let (a, b) = (f64::from(j) * 30.0, f64::from(j + 1) * 30.0);
+            let (up, down) = (if j.is_multiple_of(2) { 0.4 } else { -0.4 }, if j.is_multiple_of(2) { -0.4 } else { 0.4 });
+            control.push(v(a, 0.0) + Vec2::from_angle(up + turn / 2.0) * 6.0);
+            control.push(v(b, 0.0) - Vec2::from_angle(down - turn / 2.0) * 6.0);
+            control.push(v(b, 0.0));
+        }
+        let mut s = Spline::from_control(control, 3);
+        s.knots = std::iter::once(0).chain((0..=20).flat_map(|k| [k; 3])).chain(std::iter::once(20)).map(f64::from).collect();
+        s
+    };
+    let s = chain(0.002);
+    assert!(s.is_valid());
+    for d in [1.0, -1.0] {
+        let copy = s.offset(d, 1e-2).unwrap_or_else(|| panic!("no offset by {d}"));
+        assert!(!copy.closed && copy.is_valid());
+        // Not at a join, where the exact parallel curve is two points a little apart.
+        let (lo, hi) = s.domain();
+        let drawn = copy.tessellate(1e-6);
+        let worst = (0..400)
+            .map(|i| {
+                let t = lo + (hi - lo) * (f64::from(i) + 0.5) / 400.0;
+                let p = s.eval(t) + s.derivative(t).normalized().perp() * d;
+                drawn.windows(2).map(|w| crate::Line::new(w[0], w[1]).dist(p)).fold(f64::INFINITY, f64::min)
+            })
+            .fold(0.0, f64::max);
+        assert!(worst < 2e-2, "{worst} off, {d} from the chain");
+    }
+    // A join that turns by 0.3 leaves a gap of 0.3 at distance 1: a corner.
+    assert!(chain(0.3).offset(1.0, 1e-2).is_none());
+}
+
+/// A closed chain of four cubics round a circle of radius 10, a chain's triple knots at the joins
+/// (and where it starts), the curves at each join differing in direction by `turn`.
+fn closed_chain(turn: f64) -> Spline {
+    let kappa = 0.552_284_749_8 * 10.0;
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let at = |j: u32| Vec2::from_angle(f64::from(j) * quarter) * 10.0;
+    // The direction of travel at join `j`, turned by `by`.
+    let turned = |j: u32, by: f64| Vec2::from_angle(f64::from(j) * quarter + quarter + by);
+    let mut control = vec![at(0)];
+    for j in 0..4 {
+        control.push(at(j) + turned(j, turn / 2.0) * kappa);
+        control.push(at(j + 1) - turned(j + 1, -turn / 2.0) * kappa);
+        control.push(at(j + 1));
+    }
+    let mut s = Spline::from_control(control, 3);
+    s.knots = std::iter::once(0).chain((0..=4).flat_map(|k| [k; 3])).chain(std::iter::once(4)).map(f64::from).collect();
+    s.closed = true;
+    s
+}
+
+/// A closed chain whose joins, and start, turn a little has a closed offset that follows the
+/// exact parallel curve, while one with a corner has none.
+#[test]
+fn a_closed_chain_with_slightly_turning_joins_has_a_closed_offset() {
+    let s = closed_chain(0.002);
+    assert!(s.is_valid());
+    for (d, r) in [(1.0, 9.0), (-1.0, 11.0)] {
+        let copy = s.offset(d, 1e-2).unwrap_or_else(|| panic!("no offset by {d}"));
+        assert!(copy.closed && copy.is_valid());
+        let (lo, hi) = copy.domain();
+        assert!(copy.eval(lo).near(copy.eval(hi), 1e-9));
+        let drawn = copy.tessellate(1e-6);
+        let worst = (0..400)
+            .map(|i| {
+                let p = Vec2::from_angle((f64::from(i) + 0.5) * crate::TAU / 400.0) * r;
+                drawn.windows(2).map(|w| crate::Line::new(w[0], w[1]).dist(p)).fold(f64::INFINITY, f64::min)
+            })
+            .fold(0.0, f64::max);
+        assert!(worst < 3e-2, "{worst} off, {d} from the chain");
+    }
+    assert!(closed_chain(0.3).offset(1.0, 1e-2).is_none());
+}
+
+#[test]
+fn an_offset_with_a_turn_only_at_the_seam_keeps_editable_closed_fit_data() {
+    let mut source = closed_chain(0.0);
+    // Change the outgoing tangent at the seam without changing the other joins.
+    source.control[1].x += 0.02;
+    let (lo, hi) = source.domain();
+    let parallel = |t| source.eval(t) + source.derivative(t).normalized().perp();
+    let (first, last) = (parallel(lo), parallel(hi));
+    let gap = first.dist(last);
+    assert!(source.offset(1.0, gap / 2.0).is_none());
+    let copy = source.offset(1.0, gap).unwrap();
+    assert!(copy.closed && copy.is_valid());
+    let (lo, hi) = copy.domain();
+    assert!(copy.eval(lo).near(copy.eval(hi), 1e-9));
+    assert!(copy.fit.first().is_some_and(|p| p.near(first.mid(last), 1e-9)));
+    assert!(copy.fit.last().is_some_and(|p| !p.near(first.mid(last), 1e-9)));
+    let refit = copy.refit(&copy.fit, copy.closed);
+    assert_eq!(copy, refit, "refitting with the stored tolerance changed the copy");
+    let error = offset_error(&source, 1.0, &copy);
+    assert!(error < 1.5 * gap, "{error} off the exact parallel curve with tolerance {gap}");
+}
+
 #[test]
 fn a_spline_with_no_smooth_offset_has_none() {
     let v = Vec2::new;

@@ -479,6 +479,20 @@ fn snap_rank(snap: &AssocSnap, i: usize) -> usize {
     }
 }
 
+/// Associations of named definition points with object `h` alone, the one the user picked: a
+/// point it has no object point at stays unattached, whatever else lies there (#1775).
+pub fn assoc_on(d: &Drawing, h: Handle, pts: &[(&str, Vec2)]) -> Vec<DimAssoc> {
+    let Some(e) = d.entity(h) else { return Vec::new() };
+    let found = candidates(&e.kind);
+    pts.iter()
+        .filter_map(|(name, p)| {
+            let hits = found.iter().enumerate().filter(|(_, (_, q))| close(*p, *q));
+            let (_, (snap, _)) = hits.min_by_key(|(i, (snap, _))| snap_rank(snap, *i))?;
+            Some(DimAssoc { point: (*name).into(), handle: h, snap: snap.clone() })
+        })
+        .collect()
+}
+
 /// Associations for named definition points found at their positions.
 pub fn auto_assoc(d: &Drawing, space: &Space, pts: &[(&str, Vec2)]) -> Vec<DimAssoc> {
     pts.iter().filter_map(|(name, p)| find_snap(d, space, *p).map(|(handle, snap)| DimAssoc { point: (*name).into(), handle, snap })).collect()

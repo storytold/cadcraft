@@ -7,7 +7,7 @@ use cadcraft_doc::Drawing;
 
 use crate::{DocState, Snapshot};
 
-/// The most undo steps a drawing keeps; the oldest are dropped first.
+/// The most undo steps a drawing keeps; the oldest are dropped first outside a group.
 pub const MAX_UNDO: usize = 2000;
 /// The most marks a drawing keeps; the oldest are dropped first.
 const MAX_MARKS: usize = 1000;
@@ -110,16 +110,39 @@ impl DocState {
         {
             self.undo_ctl.group = Some(depth);
         }
-        self.undo.push(snap);
-        if let Some(extra) = self.undo.len().checked_sub(MAX_UNDO).filter(|e| *e > 0) {
-            self.undo.drain(..extra);
+        if let Some(i) = self.evicted_step(&snap.doc) {
+            self.undo.remove(i);
             for m in &mut self.undo_ctl.marks {
-                *m = m.saturating_sub(extra);
+                *m -= usize::from(*m > i);
             }
             if let Some(g) = &mut self.undo_ctl.group {
-                *g = g.saturating_sub(extra);
+                *g -= usize::from(*g > i);
             }
         }
+        self.undo.push(snap);
+    }
+
+    /// On a full stack, prefer a state inside the group that End would discard.
+    /// Keep BEgin, marks and both sides of any reference save. Joining the two
+    /// adjacent steps must neither remove nor introduce a barrier.
+    fn evicted_step(&self, pending: &Drawing) -> Option<usize> {
+        use crate::cmd::blocks::refedit::undo_barrier;
+        if self.undo.len() < MAX_UNDO {
+            return None;
+        }
+        if let Some(start) = self.undo_ctl.group {
+            for (i, pair) in self.undo.windows(2).enumerate().skip(start) {
+                let after = self.undo.get(i + 2).map_or(pending, |s| &s.doc);
+                if self.undo_ctl.marks.binary_search(&(i + 1)).is_err()
+                    && undo_barrier(&pair[1].doc, &pair[0].doc).is_none()
+                    && undo_barrier(after, &pair[1].doc).is_none()
+                    && undo_barrier(after, &pair[0].doc).is_none()
+                {
+                    return Some(i + 1);
+                }
+            }
+        }
+        Some(0)
     }
 
     /// UNDO Mark at the current depth. Returns the number of marks.
@@ -151,19 +174,21 @@ impl DocState {
 
     /// Why UNDO Back can't reach the mark it would go to (`confirm`: the start when there is none): a
     /// step on the way can't be taken back. `pending` is the drawing before a step that ending the
-    /// running command will record (it pushes the oldest step off a full stack); `routine` the steps
+    /// running command will record (it may displace a step on a full stack); `routine` the steps
     /// of a running LISP routine, last first, which go before the drawing's own.
     pub(crate) fn back_barrier(&self, confirm: bool, pending: Option<&Drawing>, routine: &[&Drawing]) -> Option<String> {
         let ctl = &self.undo_ctl;
         let depth = self.undo.len();
         let mut steps: Vec<&Drawing> = self.undo.iter().map(|s| &*s.doc).chain(pending).collect();
-        // The pending step pushes the oldest off a full stack, as `push_undo` does: what is gone
-        // can't be in the way, and the marks and the group move down with the rest.
-        let extra = steps.len().saturating_sub(MAX_UNDO);
-        steps.drain(..extra);
-        let mut marks: Vec<usize> = ctl.marks.iter().copied().filter(|m| *m <= depth).map(|m| m.saturating_sub(extra)).collect();
+        // Preview the same eviction as push_undo, including a step inside the group.
+        let evicted = pending.and_then(|p| self.evicted_step(p));
+        if let Some(i) = evicted {
+            steps.remove(i);
+        }
+        let shifted = |m: usize| m - usize::from(evicted.is_some_and(|i| m > i));
+        let mut marks: Vec<usize> = ctl.marks.iter().copied().filter(|m| *m <= depth).map(shifted).collect();
         // As Back does, unless the mark is inside the open group: end it (see `end_undo_group`).
-        if let Some(start) = ctl.group.map(|g| g.min(depth).saturating_sub(extra))
+        if let Some(start) = ctl.group.map(|g| shifted(g.min(depth)))
             && marks.len() <= ctl.group_marks
         {
             let mut first = start;
