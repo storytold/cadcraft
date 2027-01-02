@@ -294,13 +294,13 @@ pub fn file_tabs(app: &mut CadApp, ui: &mut egui::Ui) {
                 ui.painter().text(pos2(pos.x + name_w, tr.center().y), egui::Align2::LEFT_CENTER, mark, crate::theme::body(), color);
             }
             let resp = if cut { resp.on_hover_text(format!("{label}{mark}")) } else { resp };
-            let mut close = false;
+            let mut close = closable && resp.middle_clicked();
             if closable && (active || hovered) {
                 let cr = Rect::from_center_size(pos2(tr.right() - 11.0, tr.center().y), vec2(12.0, 12.0));
                 let cresp = ui.interact(cr, id.with("x"), Sense::click());
                 icons::paint(ui.painter(), cr, Icon::Close, false);
                 icons::describe_control(ui, &cresp, &format!("Close {label}"), None, false);
-                close = cresp.clicked();
+                close |= cresp.clicked() || cresp.middle_clicked();
             }
             icons::describe_control(ui, &resp, label, Some(active), true);
             ui.painter().vline(tr.right(), tr.y_range(), Stroke::new(1.0, t.border));
