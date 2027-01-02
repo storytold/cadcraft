@@ -7,21 +7,24 @@ use std::collections::{HashMap, HashSet};
 
 use super::loops::{address, drawn_blocks};
 use super::{Drawing, Entity, EntityKind};
-use cadcraft_doc::{Insert, Layer};
+use cadcraft_doc::{Block, Insert, Layer};
 
 /// The layers two drawings with the same blocks have otherwise, and what is drawn with them.
-pub(crate) struct Relayered<'d> {
+pub struct Relayered<'d> {
     d: &'d Drawing,
     /// Their names in lower case.
     layers: HashSet<String>,
     /// The blocks ([`address`]) that draw something with one of them.
     blocks: HashSet<usize>,
+    /// The blocks with something that may be on the layer of what draws them: an object on layer
+    /// 0, or a reference with an attribute on it.
+    lent: HashSet<usize>,
 }
 
 impl<'d> Relayered<'d> {
     /// `d` against `before`, whose blocks are the same.
     pub fn between(before: &Drawing, d: &'d Drawing) -> Self {
-        let mut out = Relayered { d, layers: HashSet::new(), blocks: HashSet::new() };
+        let mut out = Relayered { d, layers: HashSet::new(), blocks: HashSet::new(), lent: HashSet::new() };
         if before.layers == d.layers {
             return out;
         }
@@ -40,6 +43,46 @@ impl<'d> Relayered<'d> {
         out
     }
 
+    /// `d` with the visibility of `layers` changed.
+    pub fn of(d: &'d Drawing, layers: impl IntoIterator<Item = String>) -> Self {
+        let layers = layers.into_iter().map(|l| l.to_ascii_lowercase()).collect();
+        let mut out = Relayered { d, layers, blocks: HashSet::new(), lent: HashSet::new() };
+        out.find_blocks();
+        out
+    }
+
+    /// Whether `e`, an object of a space, may take another room when the layers are shown or
+    /// hidden: hidden block contents and attributes take none. That it is hidden itself doesn't
+    /// count: that is for who asks for its box to check.
+    pub fn resizes(&self, e: &Entity) -> bool {
+        match &e.kind {
+            // What is on layer 0 there is hidden with that layer.
+            EntityKind::Insert(i) if self.holds("0") || self.uses_attributes(i) => true,
+            EntityKind::MLeader(m) if m.block.as_ref().is_some_and(|i| self.uses_attributes(i)) => true,
+            EntityKind::Table(_) | EntityKind::Unknown(_) | EntityKind::Viewport(_) => true,
+            _ => self.draws_with_them(e) || (self.holds(&e.common.layer) && self.lends_its_layer(e)),
+        }
+    }
+
+    /// The blocks `e` draws itself.
+    fn drawn(&self, e: &Entity) -> Vec<&'d Block> {
+        let mut drawn = Vec::new();
+        drawn_blocks(self.d, e, &mut drawn, &mut usize::MAX.clone());
+        drawn
+    }
+
+    /// Whether something in what `e` draws may be on the layer of `e`: an attribute, the frame of
+    /// a clip, or what is on layer 0 in its block.
+    fn lends_its_layer(&self, e: &Entity) -> bool {
+        let own = |i: &Insert| !i.attribs.is_empty() || i.clip.as_ref().is_some_and(|c| c.active());
+        reference(e).is_some_and(own) || self.drawn(e).iter().any(|b| self.lent.contains(&address(b)))
+    }
+
+    /// Whether a block `e` draws, at any depth, has something on the layers.
+    fn draws_with_them(&self, e: &Entity) -> bool {
+        self.drawn(e).iter().any(|b| self.blocks.contains(&address(b)))
+    }
+
     pub fn is_empty(&self) -> bool {
         self.layers.is_empty()
     }
@@ -49,8 +92,7 @@ impl<'d> Relayered<'d> {
         if self.is_empty() {
             return false;
         }
-        let mut drawn = Vec::new();
-        self.uses(e) || (drawn_blocks(self.d, e, &mut drawn, &mut usize::MAX.clone()) && drawn.iter().any(|b| self.blocks.contains(&address(b))))
+        self.uses(e) || self.draws_with_them(e)
     }
 
     fn holds(&self, layer: &str) -> bool {
@@ -99,7 +141,7 @@ impl<'d> Relayered<'d> {
         i.attribs.iter().any(|a| a.props.layer.as_deref().is_some_and(|l| self.holds(l)))
     }
 
-    /// Fill `blocks`: those with an object that [`Self::uses`] the layers, and those that draw one
+    /// Fill `lent`, and `blocks`: those with an object that [`Self::uses`] the layers, and those that draw one
     /// of these at any depth.
     fn find_blocks(&mut self) {
         if self.is_empty() {
@@ -109,13 +151,17 @@ impl<'d> Relayered<'d> {
         let mut found = Vec::new();
         for b in self.d.blocks.values() {
             let mut drawn = Vec::new();
-            let mut uses = false;
+            let (mut uses, mut lent) = (false, false);
             for e in b.entities.iter() {
                 uses = uses || self.uses(e);
+                lent = lent || e.common.layer == "0" || reference(e).is_some_and(|i| i.attribs.iter().any(|a| a.props.layer.as_deref() == Some("0")));
                 drawn_blocks(self.d, e, &mut drawn, &mut usize::MAX.clone());
             }
             if uses {
                 found.push(address(b));
+            }
+            if lent {
+                self.lent.insert(address(b));
             }
             for inner in drawn {
                 drawn_in.entry(address(inner)).or_default().push(address(b));
@@ -126,6 +172,15 @@ impl<'d> Relayered<'d> {
                 found.extend(drawn_in.get(&b).into_iter().flatten());
             }
         }
+    }
+}
+
+/// The block reference `e` is, or a multileader has.
+fn reference(e: &Entity) -> Option<&Insert> {
+    match &e.kind {
+        EntityKind::Insert(i) => Some(i),
+        EntityKind::MLeader(m) => m.block.as_ref(),
+        _ => None,
     }
 }
 
