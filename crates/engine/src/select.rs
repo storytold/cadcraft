@@ -2022,7 +2022,14 @@ fn touch_box_in<'a>(d: &'a Drawing, e: &Entity, known: Option<Bounds2>, view: &m
 /// holds these. A selection that only has to touch an MTEXT tests the box around these
 /// ([`drawn_text_box`]).
 fn drawn_text(d: &Drawing, e: &Entity) -> Option<Vec<Vec<Vec2>>> {
-    drawn_text_placed(d, e, false).map(|(strokes, _, _)| strokes)
+    // A text frame is drawn too: its corners go with the letters.
+    let framed = matches!(&e.kind, EntityKind::MText(t) if e.mtext_as_drawn(t).framed());
+    drawn_text_placed(d, e, framed).map(|(mut strokes, _, corners)| {
+        if framed {
+            strokes.push(corners);
+        }
+        strokes
+    })
 }
 
 /// Whether the block reference `ins` carries attributes or draws text or a tolerance frame
@@ -2135,6 +2142,7 @@ fn drawn_text_placed(d: &Drawing, e: &Entity, background: bool) -> Option<(Vec<V
         EntityKind::Text(t) => line(t, &t.value),
         EntityKind::AttDef(a) => line(&a.text, &a.tag),
         EntityKind::MText(t) => {
+            let t = &*e.mtext_as_drawn(t);
             let upright;
             let t = if e.common.matches_layout_orientation() && t.rotation != 0.0 {
                 upright = cadcraft_doc::MText { rotation: 0.0, ..t.clone() };

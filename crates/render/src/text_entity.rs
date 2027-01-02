@@ -115,6 +115,7 @@ pub(crate) fn mtext(b: &mut Builder, ctx: &Ctx, layer: &str, t: &cadcraft_doc::M
     let layer_color = ctx.layer_color(layer_name).unwrap_or(Color::Index(7));
     if b.opts.fill
         && let Some(bg) = &t.background
+        && (bg.mask & 0x03) != 0
         && let tris = mtext_background(ctx.d, t, &l)
         && !tris.is_empty()
     {
@@ -133,13 +134,22 @@ pub(crate) fn mtext(b: &mut Builder, ctx: &Ctx, layer: &str, t: &cadcraft_doc::M
     for p in &l.pieces {
         b.shaped(ctx, mtext_color(p.color, rgb, by_layer), lw, &p.shaped);
     }
+    // The text frame goes round the same box as the fill, in the text's own colour. A text with
+    // nothing to show takes no room in the bounds, where a click on a frame round it would miss:
+    // none is drawn.
+    if t.framed() && !cadcraft_geom::is_blank_mtext(&t.contents) {
+        let tris = mtext_background(ctx.d, t, &l);
+        for &[p0, p1, p2, _, _, p3] in tris.as_chunks::<6>().0 {
+            b.polyline(ctx, rgb, lw, &[p0, p1, p2, p3, p0]);
+        }
+    }
 }
 
 /// The triangles an MTEXT laid out as `l` ([`layout_mtext_entity`]) draws behind its letters:
-/// none when its background is off.
+/// none when both its background and its frame are off. A frame goes round them without a fill.
 pub fn mtext_background(d: &Drawing, t: &cadcraft_doc::MText, l: &cadcraft_fonts::MTextLayout) -> Vec<cadcraft_geom::Vec2> {
     match &t.background {
-        Some(bg) if (bg.mask & 0x03) != 0 => mtext_bg_tris(d, t, l, bg.scale),
+        Some(bg) if (bg.mask & 0x13) != 0 => mtext_bg_tris(d, t, l, bg.scale),
         _ => Vec::new(),
     }
 }
