@@ -1166,10 +1166,12 @@ fn layout_viewport_label_has_text_contrast_across_the_sheet_edge() {
     };
     let check = |t: Tokens, compared| {
         let ctx = egui::Context::default();
-        let out = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
             let painter = egui::Painter::new(ui.ctx().clone(), egui::LayerId::background(), rect);
             AidSurface::new(&t, Some(paper), compared).paint_viewport_label(&painter, rect, &t);
         });
+        // This headless check inspects shapes without uploading the font texture.
+        out.textures_delta.clear();
         let surround = Rect::from_min_max(rect.min, pos2(paper.left(), rect.bottom()));
         for (region, background) in [(paper, t.paper), (surround, t.layout_bg)] {
             let background = if compared { background.blend(compare::dimmer(&t)) } else { background };
