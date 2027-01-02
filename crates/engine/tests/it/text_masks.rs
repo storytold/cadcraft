@@ -165,7 +165,7 @@ fn a_label_is_over_its_mask_wherever_it_is_put() {
 fn a_mask_made_in_the_block_editor_is_parted_from_its_text_as_the_command_says() {
     let mut s = session();
     let inner = text(&mut s, 0.0, "A");
-    s.execute("block", &with(&[inner], json!({"name": "TAG", "base": [0, 0], "mode": "convert"}))).unwrap();
+    s.execute("block", &with(&[inner], json!({"name": "TAG", "base": [0, 0], "keep": "convert"}))).unwrap();
     s.execute("bedit", &json!({"name": "TAG"})).unwrap();
     let t = order(doc(&s));
     let v = s.execute("textmask", &with(&t, json!({}))).unwrap();
@@ -244,7 +244,7 @@ fn a_new_mask_moves_only_the_masked_texts_it_touches() {
 fn a_mask_made_during_refedit_leaves_the_texts_outside_it_alone() {
     let mut s = session();
     let inner = text(&mut s, 0.0, "A");
-    s.execute("block", &with(&[inner], json!({"name": "TAG", "base": [0, 0], "mode": "convert"}))).unwrap();
+    s.execute("block", &with(&[inner], json!({"name": "TAG", "base": [0, 0], "keep": "convert"}))).unwrap();
     let tag = order(doc(&s))[0];
     let host = text(&mut s, 0.5, "B");
     mask(&mut s, &[host], json!({}));
