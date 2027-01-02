@@ -84,3 +84,24 @@ fn a_dwg_2000_save_leaves_out_a_name_after_the_entitys_own_marker() {
     let notes = dwg_notes(&d, Version::R2000);
     assert!(notes.iter().any(|n| n.contains("colour book") && n.contains("3 objects") && n.contains("1 layer")), "{notes:?}");
 }
+
+/// Two xrefs whose names differ only in case have one set of layers in the drawing; a DWG cannot
+/// tell their names apart, so one is saved under a new name with layers of its own. The note counts
+/// the layers of the file: as many as a DWG 2004, which has a place for the names, keeps them for.
+#[test]
+fn the_note_counts_the_layers_of_an_xref_saved_under_a_new_name() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut d = read(DXF.replace("PAINT", "SITE|PAINT").as_bytes(), "a.dxf").unwrap();
+    for (name, path) in [("SITE", "a/site.dwg"), ("site", "b/site.dwg")] {
+        let xref = cadcraft_doc::Block { xref_path: Some(path.into()), ..cadcraft_doc::Block::new(name) };
+        d.blocks.insert(name.into(), std::sync::Arc::new(xref));
+    }
+    let with_a_name = |d: &Drawing| {
+        let dxf = write_with(d, "a.dxf", &SaveOptions { version: Some(Version::R2018), binary: false }).unwrap();
+        String::from_utf8_lossy(&dxf).matches("MY BOOK$Layer blue").count()
+    };
+    let in_the_file = with_a_name(&through_dwg(&d, Version::R2004));
+    assert!(in_the_file > with_a_name(&d), "the file has the layer once for each xref");
+    let notes = dwg_notes(&d, Version::R2000);
+    assert!(notes.iter().any(|n| n.contains("colour book") && n.contains(&format!("{in_the_file} layers"))), "{in_the_file} layers: {notes:?}");
+}

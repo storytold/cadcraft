@@ -605,7 +605,11 @@ fn colour_book_note(d: &Drawing, version: Version) -> Option<String> {
     if !d.foreign.entities.values().any(kept) && !d.foreign.records.values().any(kept) && !crate::dxf_raw::all_entities(d).any(as_read) {
         return None;
     }
-    // The writer decides which objects and layers the file holds, so it does the counting.
+    // The writer decides which objects and layers the file holds, so it does the counting: of the
+    // drawing the file is written from, as in [`dwg_bridge`], where an xref saved under a new name
+    // has layers of its own.
+    let renamed = block_names::apart(d);
+    let d = renamed.as_ref().unwrap_or(d);
     let (mut tags, _, _) = sections::tags_kept_for(d, Version::R2000, version, false, true, true, None);
     let (objects, layers) = drop_colour_book_names(&mut tags);
     let count = |n: usize, one: &str| (n > 0).then(|| format!("{n} {one}{}", if n == 1 { "" } else { "s" }));
