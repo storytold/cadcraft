@@ -2,6 +2,22 @@
 
 CADCraft speaks the [Model Context Protocol](https://modelcontextprotocol.io) over stdio.
 
+## Drafting skill
+
+The [CADCraft drafting skill](skills/cadcraft-drafting/SKILL.md) provides task-oriented
+CLI and MCP workflows for planning, drawing, editing, checking and exporting. It
+uses the [Agent Skills format](https://agentskills.io/specification); no model or
+runtime is bundled.
+
+Copy the whole `skills/cadcraft-drafting` directory from this documentation into
+your client's skill location. For example, the project skill directories for
+[Codex](https://developers.openai.com/codex/skills) and
+[Claude Code](https://code.claude.com/docs/en/skills) are `.agents/skills/` and
+`.claude/skills/`, respectively. Other clients may offer an import action or use
+a different directory. Follow the client's own instructions, then activate
+`cadcraft-drafting` for a drafting task. Install CADCraft and configure the MCP
+server separately if you want to use MCP; the skill itself grants no file access.
+
 ## Start it
 
 The ArtCraft Launcher adds CADCraft to your AI apps: turn on **ArtCraft Launcher › Settings › AI
