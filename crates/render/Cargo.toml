@@ -20,6 +20,7 @@ cadcraft-fonts = { workspace = true }
 craft-dxf = { workspace = true }
 tiny-skia = { workspace = true }
 lyon_tessellation = { workspace = true }
+log = { workspace = true }
 # Picks near the cursor find a huge block's objects by box (`BlockBoxes`), as the engine's spatial index does.
 rstar = { version = "0.14", default-features = false }
 

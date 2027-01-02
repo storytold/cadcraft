@@ -963,6 +963,7 @@ dependencies = [
  "craft-image-codecs",
  "craft-metafile",
  "kurbo",
+ "log",
  "lyon_tessellation",
  "rayon",
  "rstar",

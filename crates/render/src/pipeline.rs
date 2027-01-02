@@ -173,7 +173,13 @@ pub(crate) fn build_space_within(
     max_dashes: usize,
 ) -> DisplayList {
     let sheet = match space {
-        Space::Paper(name) => paper::sheet(d, name),
+        Space::Paper(name) => {
+            if plotting {
+                paper::sheet(d, name)
+            } else {
+                paper::layout_sheet(d, name)
+            }
+        }
         Space::Model => None,
     };
     // For a sheet plot without a supplied view height, size the layout's own relative

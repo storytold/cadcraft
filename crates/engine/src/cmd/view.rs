@@ -482,8 +482,8 @@ pub(crate) fn fit_paper_view(st: &mut crate::DocState, (vw, vh): (f64, f64)) -> 
         }
         return stored;
     }
-    if let Some(sh) = cadcraft_render::paper::sheet(&st.doc, n) {
-        // Default paper view: the layout's sheet in its own paper units, the canvas's width too.
+    if let Some(sh) = cadcraft_render::layout_sheet(&st.doc, n) {
+        // Default paper view: the layout's displayed sheet, the canvas's width too.
         let v = View { center: sh.bounds().center(), height: sh.size.y.max(sh.size.x / aspect) * 1.15, twist: 0.0 };
         if usable_view(&v) {
             st.set_view_quiet(v);
@@ -921,5 +921,25 @@ mod tests {
         assert!(v.center.dist(sh.bounds().center()) < 1e-9, "expected sheet center {:?}, got {:?}", sh.bounds().center(), v.center);
         assert!(v.center.x > v.center.y, "landscape sheet should stay wider than tall: {:?}", v.center);
         assert!((v.height - sh.size.y * 1.15).abs() < 1e-9, "expected sheet height {}, got {}", sh.size.y * 1.15, v.height);
+    }
+
+    #[test]
+    fn layout_set_initial_view_frames_scaled_and_positioned_sheet() {
+        let mut d = Drawing::new_metric();
+        let l = d.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap();
+        l.page.width_mm = 210.0;
+        l.page.height_mm = 297.0;
+        l.page.landscape = true;
+        l.page.paper_mm = Some(true);
+        l.page.scale = 0.5;
+        l.limits = Some((Vec2::new(4.0, 2.0), Vec2::new(598.0, 422.0)));
+
+        let mut s = Session::new();
+        s.state_mut().unwrap().doc = d.into();
+        s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+        let v = s.state().unwrap().view();
+        let sh = cadcraft_render::layout_sheet(s.doc().unwrap(), "Layout1").unwrap();
+        assert!(v.center.dist(sh.bounds().center()) < 1e-9, "expected {:?}, got {:?}", sh.bounds().center(), v.center);
+        assert!((v.height - sh.size.y * 1.15).abs() < 1e-9, "expected {}, got {}", sh.size.y * 1.15, v.height);
     }
 }
