@@ -275,6 +275,46 @@ fn the_box_of_an_mtext_without_paragraph_formatting_holds_it() {
     }
 }
 
+// The synthetic TrueType file: the fonts layer's test-only helper, inlined rather than published
+// or depended on.
+#[path = "../../../fonts/tests/support/sfnt.rs"]
+mod sfnt;
+
+/// A TrueType font whose letters draw ten times their height to the right of where they stand, and "I" as
+/// far below it too.
+fn far_font() -> &'static str {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    square_font("cadcraft-render-far.ttf", 7000, &ONCE)
+}
+
+/// A TrueType font, registered once as `name`, with squares for digits and letters that start `lsb`
+/// thousandths of an em from where they stand. "I" is far below the line.
+fn square_font(name: &'static str, lsb: i16, once: &std::sync::Once) -> &'static str {
+    once.call_once(|| {
+        let square = |x: i16, y: i16| sfnt::glyph(&[vec![(x, y), (x + 500, y), (x + 500, y + 700), (x, y + 700)]]);
+        let bytes = sfnt::bytes(&sfnt::Sfnt {
+            glyphs: &[sfnt::notdef(), square(lsb, 0), square(lsb, -7000)],
+            cmap: &[
+                (0x31, 0x31, 1 - 0x31),
+                (0x32, 0x32, 1 - 0x32),
+                (0x33, 0x33, 1 - 0x33),
+                (0x34, 0x34, 1 - 0x34),
+                (0x41, 0x41, 1 - 0x41),
+                (0x49, 0x49, 2 - 0x49),
+                (0x57, 0x57, 1 - 0x57),
+            ],
+            advance: 600,
+            lsb,
+            metrics: 3,
+            fs_type: 0,
+            ink_box: [lsb, -7000, lsb + 500, 700],
+            family: None,
+        });
+        cadcraft_fonts::ttf::register(name, bytes);
+    });
+    name
+}
+
 /// A generator of its own, so that each run tries the same objects.
 struct Random(u64);
 
@@ -308,7 +348,7 @@ impl Random {
     }
 
     fn text(&mut self) -> Text {
-        let style = self.pick(&["Standard", "Outline", "Wide", "Vertical", "Fixed"]);
+        let style = self.pick(&["Standard", "Outline", "Wide", "Vertical", "Fixed", "Far"]);
         Text {
             insert: self.at(5.0),
             align_pt: if self.chance(4) { None } else { Some(self.at(20.0)) },
@@ -334,7 +374,7 @@ impl Random {
     fn mtext(&mut self) -> EntityKind {
         let words = self.words();
         let EntityKind::MText(mut t) = mtext(&words.replace('\\', "")) else { unreachable!() };
-        t.style = self.pick(&["Standard", "Outline", "Wide", "Vertical", "Fixed"]).into();
+        t.style = self.pick(&["Standard", "Outline", "Wide", "Vertical", "Fixed", "Far"]).into();
         (t.insert, t.rotation) = (self.at(10.0), self.between(-4.0, 4.0));
         (t.width, t.attach) = (self.pick(&[0.0, 5.0, 60.0]), u8::try_from(self.below(9)).unwrap() + 1);
         EntityKind::MText(t)
@@ -378,7 +418,7 @@ impl Random {
         (s.tolerance, s.limits, s.alt) = (self.chance(5), self.chance(5), self.chance(5));
         (s.fixed_ext, s.fixed_ext_length) = (self.chance(4), self.pick(&[1.0, 80.0]));
         s.arc_symbol = self.pick(&[0, 1, 2]);
-        s.text_style = self.pick(&["Standard", "Outline", "Wide", "Vertical", "Fixed"]).into();
+        s.text_style = self.pick(&["Standard", "Outline", "Wide", "Vertical", "Fixed", "Far"]).into();
     }
 
     fn insert(&mut self, block: &str) -> Insert {
@@ -391,13 +431,58 @@ impl Random {
     }
 }
 
+/// A letter that draws far from where it stands: in a text, an attribute and the MTEXT of a dimension.
+#[test]
+fn letters_that_draw_far_from_their_place_stay() {
+    let mut d = Drawing::new_metric();
+    d.text_styles.push(TextStyle { name: "Far".into(), font: far_font().into(), ..TextStyle::default() });
+    let text = json!({ "insert": Vec3::ZERO, "height": 1.0, "value": "1", "style": "Far" });
+    let EntityKind::MText(mut t) = mtext("\\A1;1") else { unreachable!() };
+    t.style = "Far".into();
+    block(&mut d, "*D1", vec![(Common::default(), EntityKind::MText(t))], 0);
+    block(&mut d, "TAG", vec![], 0);
+    let mut tagged: Insert = from_value(json!({ "block": "TAG", "insert": Vec3::ZERO })).unwrap();
+    tagged.attribs.push(from_value(json!({ "tag": "NO", "text": text })).unwrap());
+    let kinds = [EntityKind::Text(from_value(text).unwrap()), EntityKind::Insert(tagged), dimension(Some("*D1"))];
+    for kind in &kinds {
+        let d = model(&d, &Common::default(), kind);
+        let all = build(&d, &Space::Model, &Options::default());
+        let at = all.tris.iter().max_by(|p, q| p.x.total_cmp(&q.x)).unwrap();
+        assert!(at.x > 9.0, "{at:?}");
+        assert_ne!(prims(&d, Some(Bounds2::new(*at, *at).expand(0.1))), 0, "{kind:?}");
+    }
+}
+
+/// Text placed by the user moves clear of the lines of a straight dimension, as far as its letters reach
+/// when they are filled, or by their outlines when they are not.
+#[test]
+fn placed_text_that_moves_clear_of_the_lines_stays() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    let font = square_font("cadcraft-render-squares.ttf", 0, &ONCE);
+    for fill in [0, 1] {
+        let mut d = Drawing::new_metric();
+        d.header.set_i64("TEXTFILL", fill);
+        d.text_styles.push(TextStyle { name: "Squares".into(), font: font.into(), ..TextStyle::default() });
+        let s = &mut d.dim_styles[0];
+        (s.text_style, s.scale, s.arrow_size, s.text_height, s.text_above, s.text_just) = ("Squares".into(), 5.0, 0.0, 20.0, 1, 1);
+        let EntityKind::Dimension(mut dm) = dimension(None) else { return };
+        dm.kind = DimKind::Linear { rotation: 1.216 };
+        (dm.defpt, dm.p13, dm.p14) = (Vec3::new(2.0, 11.0, 0.0), Vec3::new(15.6, -8.2, 0.0), Vec3::new(10.1, -7.0, 0.0));
+        (dm.text_mid, dm.text, dm.user_text_pos) = (Vec3::new(-2.0, -38.6, 0.0), "<> TYP.".into(), true);
+        let d = model(&d, &Common::default(), &EntityKind::Dimension(dm));
+        let all = build(&d, &Space::Model, &Options::default());
+        let at = all.verts.iter().chain(&all.tris).min_by(|p, q| p.x.total_cmp(&q.x)).unwrap();
+        assert_ne!(prims(&d, Some(Bounds2::new(*at, *at).expand(0.1))), 0, "TEXTFILL {fill}: {at:?}");
+    }
+}
+
 /// Whatever an object of any kind with text or sizes of its own draws, a window there has it: at
 /// the ends of what is drawn to each side, on its own and in a large block.
 #[test]
 fn what_any_text_dimension_or_reference_draws_in_a_window_stays() {
     let mut r = Random(11);
     let mut missing = std::collections::BTreeMap::<&str, (usize, String)>::new();
-    for _ in 0..3000 {
+    for _ in 0..1500 {
         let mut d = Drawing::new_metric();
         d.header.set_f64("TEXTSIZE", 2.5);
         for (name, font, height, oblique, vertical) in [
@@ -405,6 +490,7 @@ fn what_any_text_dimension_or_reference_draws_in_a_window_stays() {
             ("Wide", "DejaVu Sans", 0.0, 0.9, false),
             ("Vertical", "txt.shx", 0.0, 0.0, true),
             ("Fixed", "", 12.0, -1.2, false),
+            ("Far", far_font(), 0.0, 0.0, false),
         ] {
             d.text_styles.push(TextStyle { name: name.into(), font: font.into(), height, oblique, vertical, ..TextStyle::default() });
         }
@@ -438,14 +524,19 @@ fn what_any_text_dimension_or_reference_draws_in_a_window_stays() {
         let all = build(&alone, &Space::Model, &Options::default());
         let size = (all.bounds.max - all.bounds.min).len();
         let ends: [fn(&Vec2) -> f64; 4] = [|p| p.x, |p| -p.x, |p| p.y, |p| -p.y];
-        for end in ends {
-            let Some(at) = all.verts.iter().chain(&all.tris).max_by(|p, q| end(p).total_cmp(&end(q))) else { continue };
+        let points: Vec<&Vec2> = all.verts.iter().chain(&all.tris).collect();
+        // The ends, and some of the points between: parts of the object that do not reach as far.
+        let outer = ends.iter().filter_map(|end| points.iter().copied().max_by(|p, q| end(p).total_cmp(&end(q))));
+        let others: Vec<&Vec2> = (0..if points.is_empty() { 0 } else { 4 }).map(|_| points[r.below(points.len())]).collect();
+        for at in outer.chain(others) {
             let window = Bounds2::new(*at, *at).expand(size * 1e-4);
             for (d, place) in [(&alone, "alone"), (&within, "in a block")] {
                 if place == "in a block" && what == "attribute definition" {
                     continue;
                 }
-                if prims(d, Some(window)) == 0 {
+                // That very point, not only something else the object draws.
+                let shown = build(d, &Space::Model, &Options { view: Some(window), on_screen: true, ..Options::default() });
+                if !shown.verts.iter().chain(&shown.tris).any(|p| p.dist(*at) <= size * 1e-6) {
                     let m = missing.entry(what).or_insert_with(|| (0, format!("{place} at {at:?}: {kind:?}")));
                     m.0 += 1;
                 }
