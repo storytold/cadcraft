@@ -178,12 +178,24 @@ pub struct DisplayList {
     pub expanded: usize,
     /// The block-expansion budget, the point budget ([`crate::MAX_DISPLAY_POINTS`]) or the
     /// primitive budget ([`crate::MAX_DISPLAY_PRIMS`]) was spent: block contents or objects past it
-    /// are not in the list; or a dashed run was drawn continuous past a dash limit
+    /// are not in the list; or a viewport past [`crate::MAX_VIEWPORTS`] on a layout is not drawn;
+    /// or a dashed run was drawn continuous past a dash limit
     /// ([`DisplayList::undashed`]); or plot style ends, joins or fill patterns were left out past
-    /// the point budget ([`pen::apply`]). The screen,
+    /// the point budget or the pattern cell budget ([`pen::apply`]). The screen,
     /// plots and exports draw what is here; the control channel and the MCP render report this,
     /// so an output that leaves contents out is never silent (#1070).
     pub truncated: bool,
+    /// Objects, block contents or plot style details are missing from the list because a budget
+    /// ran out (block expansion, points, primitives, viewports on a layout, a fill or clip cap, plot
+    /// style geometry).
+    /// It implies [`DisplayList::truncated`], but not the other way round: dashed runs drawn
+    /// continuous ([`DisplayList::undashed`] counts them) set `truncated` alone. A top-level
+    /// object past a spent budget that would not have been drawn (hidden, on an off or frozen
+    /// layer, or annotative and hidden at the view's scale) sets neither. Contents of a block
+    /// reference past the block budget, or past a point or primitive budget in a list already
+    /// truncated, set it whether or not they would have been drawn.
+    /// Plots and exports tell the user when it is set (#4110).
+    pub left_out: bool,
     /// Dashed runs drawn continuous because of a dash limit: one run repeating its pattern past
     /// [`crate::MAX_RUN_DASH_ELEMENTS`], or the build past [`crate::MAX_DASH_ELEMENTS`] (#1069). Runs drawn
     /// continuous by rule (shorter than one period, a pattern under two pixels or, on screen, past
@@ -330,5 +342,6 @@ pub(crate) fn append(dst: &mut DisplayList, src: DisplayList) {
     dst.bounds = dst.bounds.union(&src.bounds);
     dst.expanded = dst.expanded.saturating_add(src.expanded);
     dst.truncated |= src.truncated;
+    dst.left_out |= src.left_out;
     dst.undashed = dst.undashed.saturating_add(src.undashed);
 }

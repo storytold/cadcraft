@@ -94,6 +94,8 @@ pub fn rebuild_changed(list: &mut DisplayList, before: &Drawing, after: &Drawing
     }
     list.expanded = expanded;
     list.dash_elements = dash_elements;
+    // Only a list already cut at a limit takes on changed objects that were (`fits`).
+    list.left_out |= fresh.left_out;
     Updated::Yes
 }
 
@@ -416,6 +418,7 @@ fn copied(list: &DisplayList, fresh: &DisplayList, splices: &[Splice]) -> Displa
         tris: Vec::with_capacity(list.tris.len() + fresh.tris.len()),
         bounds: list.bounds,
         truncated: list.truncated,
+        left_out: list.left_out,
         ..DisplayList::default()
     };
     let mut from = 0;

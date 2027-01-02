@@ -710,18 +710,18 @@ mod tests {
     #[test]
     fn control_and_command_control_shortcuts_keep_their_control() {
         let mut user = UserKeys::new();
-        assert_eq!(assign(&mut user, "line", "Ctrl+K"), Ok(vec![]));
+        assert_eq!(assign(&mut user, "line", "Ctrl+J"), Ok(vec![]));
         // Outside macOS both are one Ctrl press, so Circle takes it from Line.
         let lost = if cfg!(target_os = "macos") { vec![] } else { vec!["line".to_string()] };
-        assert_eq!(assign(&mut user, "circle", "Cmd+Ctrl+K"), Ok(lost));
-        assert_eq!(user.get("circle").map(String::as_str), Some("Cmd+Ctrl+K"));
+        assert_eq!(assign(&mut user, "circle", "Cmd+Ctrl+J"), Ok(lost));
+        assert_eq!(user.get("circle").map(String::as_str), Some("Cmd+Ctrl+J"));
         let eff = effective(&user);
         let of = |id: &str| eff.iter().find(|(_, i)| i == id).map(|(s, _)| s.modifiers);
         assert_eq!(of("circle"), Some(Modifiers { ctrl: true, command: true, mac_cmd: true, ..Modifiers::NONE }));
         if cfg!(target_os = "macos") {
-            assert_eq!(user.get("line").map(String::as_str), Some("Ctrl+K"));
+            assert_eq!(user.get("line").map(String::as_str), Some("Ctrl+J"));
             assert_eq!(of("line"), Some(Modifiers::CTRL));
-            // Command+Control+K is tried before Control+K, which it holds too.
+            // Command+Control+J is tried before Control+J, which it holds too.
             let at = |id: &str| eff.iter().position(|(_, i)| i == id);
             assert!(at("circle") < at("line"));
         }

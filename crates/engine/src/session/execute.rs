@@ -90,7 +90,7 @@ impl Session {
         // Opening or closing the Block Editor swaps the whole drawing. OPTIONS changes only
         // header spacing, so it must not re-solve constraints or update geometry either.
         if spec.id != "options" && self.state().is_ok_and(|s| s.block_edit.is_some()) == editing {
-            self.after_command(before.as_ref().map(|b| &b.0), before.as_ref().map(|b| b.2), spec.undoable && result.is_ok());
+            self.after_command(before.as_ref().map(|b| &b.0), before.as_ref().map(|b| b.2), spec.undoable && result.is_ok(), spec.id);
         }
         let result = match (result, &before) {
             (Ok(v), Some((doc, sel, uid))) if spec.undoable => self.refuse_non_finite(Some(*uid), doc, sel, spec.id).map(|()| v),

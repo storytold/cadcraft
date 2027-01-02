@@ -76,6 +76,16 @@ fn structural_start(d: &Drawing) -> u64 {
     d.handseed.max(0x100).max(highest.saturating_add(1)).saturating_add(0x1000)
 }
 
+/// The handles the records and objects of the file read have: no new record takes one, so that
+/// saving can give each back to its own ([`Foreign::keep_handles`]).
+///
+/// [`Foreign::keep_handles`]: cadcraft_doc::foreign::Foreign::keep_handles
+pub(crate) fn file_handles(d: &Drawing) -> impl Iterator<Item = u64> + '_ {
+    let f = &d.foreign;
+    let named = f.handles.keys().chain(f.targets.keys()).copied();
+    named.chain(f.objects.iter().map(|o| o.handle)).filter(|_| f.keep_handles).map(|h| h.0)
+}
+
 /// Every handle an object holds, plus the drawing's next one.
 pub(crate) fn entity_handles(d: &Drawing) -> impl Iterator<Item = u64> + '_ {
     let model = d.model.iter().map(|e| e.handle.0);

@@ -10,7 +10,7 @@
 //! |---|---|
 //! | `theme` | `"system"`, `"light"` or `"dark"` |
 //! | `animations` | `"system"`, `"on"` or `"off"`: dialog and menu fades and smoothed scrolling |
-//! | `interfaceLanguage` | `"auto"`, `"en"`, `"uk"`, `"pt-BR"`, `"de"`, `"es"`, `"cs"`, `"sk"`, `"ru"`, `"fr"`, `"zh"`, `"zh-TW"`, `"it"`, `"ko"`, `"sv"`, `"ar"`, `"he"`, `"hu"`, `"tr"`, `"bs"`, `"vi"`, `"el"`, `"ka"`, `"ta"`, `"nl"`, `"pt-PT"`, `"fi"`, `"bn"` or `"th"` |
+//! | `interfaceLanguage` | `"auto"`, `"en"`, `"uk"`, `"pt-BR"`, `"de"`, `"es"`, `"cs"`, `"sk"`, `"ru"`, `"fr"`, `"zh"`, `"zh-TW"`, `"it"`, `"ko"`, `"sv"`, `"ar"`, `"he"`, `"hu"`, `"tr"`, `"bs"`, `"vi"`, `"el"`, `"ka"`, `"ta"`, `"nl"`, `"pt-PT"`, `"fi"`, `"bn"`, `"th"` or `"ja"` |
 //! | `saveFormat` | `"dxf"` or `"dwg"`: the format Save As suggests for new drawings |
 //! | `saveVersion` | `"2000"` … `"2018"`: the version drawings with no file yet are saved in |
 //! | `SAVETIME` | minutes between automatic saves, 0–600 (0: off) |
@@ -36,6 +36,9 @@
 //! | `QNEWTEMPLATE` | the template file new drawings are made from (`""`: none) |
 //! | `FONTALT` | the font that replaces a text style font that can't be found (`""`: the built-in one) |
 //! | `FONTFALLBACK` | fonts searched for characters a text's font lacks, separated by commas |
+//!
+//! JSON replies include `shownLanguage` and, when Japanese falls back to English, `languageWarning`.
+//! The read-only fields are ignored when a reply is submitted as an edit.
 //!
 //! SAVETIME, SAVEFILEPATH and ISAVEBAK are the engine's save settings, kept with the autosave state
 //! rather than in the profile.
@@ -486,13 +489,18 @@ pub fn report(app: &CadApp) -> Value {
     Value::Object(m)
 }
 
+/// Read-only language fields in replies can come back with edits to the preferences.
+fn is_language_report_key(key: &str) -> bool {
+    matches!(key, "shownLanguage" | "languageWarning")
+}
+
 /// The OPTIONS JSON form: validate everything, then change it.
 fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
     let Some(obj) = params.as_object() else { return Err("options: expected an object".into()) };
     let mut ui = UiChanges::default();
     let mut engine = Map::new();
     for (k, v) in obj {
-        if !parse_ui(k, v, &mut ui)? {
+        if !is_language_report_key(k) && !parse_ui(k, v, &mut ui)? {
             engine.insert(k.clone(), v.clone());
         }
     }
@@ -534,6 +542,7 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
     }
     if let Some(l) = ui.language {
         app.ui.interface_language = l;
+        crate::menus::warn_if_language_font_missing(app);
     }
     if let Some(f) = ui.save_format {
         app.ui.save_format = f;
@@ -602,7 +611,9 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
         defaults.extend(style);
         app.session.set_dim_defaults(defaults);
     }
-    Ok(report(app))
+    let mut report = report(app);
+    app.report_interface_language(&mut report);
+    Ok(report)
 }
 
 /// Set `style` on the open drawing's current dimension style: a value the drawing refuses is an

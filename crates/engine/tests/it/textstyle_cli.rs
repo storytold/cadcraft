@@ -2,7 +2,7 @@
 //! `style.fonts`, the fonts the Text Style dialog offers.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::TextStyle;
+use cadcraft_engine::doc::{Entity, EntityKind, TextStyle};
 use serde_json::json;
 
 #[path = "../../../fonts/tests/support/names.rs"]
@@ -235,4 +235,112 @@ fn matching_the_layout_orientation_is_reported_as_not_applied() {
     assert!(s.log_since(mark).iter().any(|l| l.contains("not supported")), "{:?}", s.log_since(mark));
     // The command goes on as after No
     assert!(s.prompt_text().contains("Specify paper text height"), "{}", s.prompt_text());
+}
+
+/// Every prompt after the name of an existing style, answered with Enter.
+fn enter_through(s: &mut Session, name: &str) {
+    lines(s, &["-STYLE", name]);
+    for _ in 0..8 {
+        if s.running.is_some() {
+            s.cmdline("").unwrap();
+        }
+    }
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+}
+
+#[test]
+fn the_obliquing_angle_is_shown_with_its_fraction() {
+    let mut s = Session::new();
+    s.execute("style", &json!({ "name": "Slant", "font": "arial.ttf", "oblique": 1.5 })).unwrap();
+    lines(&mut s, &["-STYLE", "Slant", "", "", ""]);
+    let shown: f64 = s.current_prompt().unwrap().default.unwrap().parse().unwrap();
+    assert!((shown - 1.5).abs() < 1e-9, "{shown}");
+    s.cancel();
+    let mark = s.log_mark();
+    lines(&mut s, &["-STYLE", "?", "Slant"]);
+    let listed = s.log_since(mark).join("\n");
+    let angle = listed.split("Obliquing angle: ").nth(1).and_then(|r| r.split_whitespace().next()).unwrap();
+    assert!((angle.parse::<f64>().unwrap() - 1.5).abs() < 1e-9, "{listed}");
+}
+
+#[test]
+fn enter_keeps_the_stored_angle_and_dimension_geometry() {
+    // 1.5 degrees in radians comes back one rounding step off after going to degrees and back.
+    let stored = 1.5_f64.to_radians();
+    assert_ne!(stored.to_degrees().to_radians(), stored, "the angle shows the rounding step");
+    let mut s = Session::new();
+    s.execute("style", &json!({ "name": "Slant", "font": "arial.ttf", "oblique": 1.5 })).unwrap();
+    s.execute("dimstyle", &json!({ "name": "Slanted", "textStyle": "Slant", "current": true })).unwrap();
+    s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [10, 0], "at": [5, 3] })).unwrap();
+    let dim = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Dimension(_))).unwrap().handle;
+    // As read from a file, with the block its geometry is in.
+    let read_from = |e: &mut Entity| {
+        if let EntityKind::Dimension(dm) = &mut e.kind {
+            dm.block = Some("*D1".into());
+        }
+    };
+    s.doc_mut().unwrap().modify_entity(dim, read_from).unwrap();
+    let before = style(&s, "Slant");
+    enter_through(&mut s, "Slant");
+    assert_eq!(style(&s, "Slant"), before);
+    let EntityKind::Dimension(dm) = &s.doc().unwrap().model.get(dim).unwrap().kind else { unreachable!() };
+    assert_eq!(dm.block.as_deref(), Some("*D1"), "the dimension keeps the geometry it was read with");
+    // A typed angle is still stored.
+    lines(&mut s, &["-STYLE", "Slant", "", "", "", "12", "", ""]);
+    assert!((style(&s, "Slant").oblique.to_degrees() - 12.0).abs() < 1e-9);
+}
+
+#[test]
+fn enter_keeps_vertical_on_a_font_that_is_not_shx() {
+    let mut s = Session::new();
+    s.execute("style", &json!({ "name": "Upright", "font": "arial.ttf", "vertical": true })).unwrap();
+    enter_through(&mut s, "Upright");
+    assert!(style(&s, "Upright").vertical);
+    // Changing an SHX font to one without a vertical form still ends vertical text.
+    s.execute("style", &json!({ "name": "Stroke", "font": "romans.shx", "vertical": true })).unwrap();
+    lines(&mut s, &["-STYLE", "Stroke", "arial.ttf", "", "", "", "", ""]);
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert!(!style(&s, "Stroke").vertical);
+}
+
+#[test]
+fn an_existing_style_is_taken_whatever_its_name() {
+    let mut s = Session::new();
+    // A new style can't have the name.
+    lines(&mut s, &["-STYLE", "a/b"]);
+    assert!(s.prompt_text().contains("name of text style"), "asked again: {}", s.prompt_text());
+    s.cancel();
+    assert!(s.doc().unwrap().text_style("a/b").is_none());
+    s.execute("style", &json!({ "name": "a/b", "font": "arial.ttf", "current": false })).unwrap();
+    lines(&mut s, &["-STYLE", "a/b", "", "2.5", "", "", "", ""]);
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(style(&s, "a/b").height, 2.5);
+    assert_eq!(current(&s), "a/b");
+}
+
+#[test]
+fn a_script_line_answers_the_width_and_angle_prompts_and_goes_on() {
+    let mut s = Session::new();
+    s.script("-STYLE\nScripted\narial.ttf\n2.5 0.8 15 Y N\nLINE").unwrap();
+    let st = style(&s, "Scripted");
+    assert_eq!((st.height, st.width_factor, st.backwards, st.upside_down), (2.5, 0.8, true, false));
+    assert!((st.oblique.to_degrees() - 15.0).abs() < 1e-9);
+    assert!(s.prompt_text().contains("first point"), "the next command starts: {}", s.prompt_text());
+}
+
+/// The steps of #3129: the whole command on one typed line, and from AutoLISP.
+#[test]
+fn one_typed_line_and_a_lisp_call_each_make_a_style() {
+    let mut s = Session::new();
+    s.cmdline("-STYLE ZTEST isocp.shx 0 1 0 N N N").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(style(&s, "ZTEST").font, "isocp.shx");
+    assert_eq!(current(&s), "ZTEST");
+    let mut s = Session::new();
+    s.cmdline("(command \"-STYLE\" \"ZTEST\" \"isocp.shx\" 0 1 0 \"N\" \"N\" \"N\")").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(style(&s, "ZTEST").font, "isocp.shx");
+    let mark = s.log_mark();
+    s.cmdline("(cdr (assoc 2 (tblsearch \"STYLE\" \"ZTEST\")))").unwrap();
+    assert!(s.log_since(mark).iter().any(|l| l.contains("\"ZTEST\"")), "{:?}", s.log_since(mark));
 }
