@@ -149,7 +149,7 @@ impl PeditM {
                         continue;
                     }
                     let EntityKind::Spline(sp) = &e.kind else { continue };
-                    let pl = super::splinedit::spline_to_poly(sp, precision);
+                    let pl = super::splinedit::spline_to_poly(sp, precision, super::spline_arcs::wanted(s));
                     if let Err(err) = set_polyline(s, h, pl, e.common.extrusion) {
                         self.msplines.push(h);
                         self.msplines.extend(rest);

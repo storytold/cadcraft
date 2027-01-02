@@ -40,7 +40,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .params(
                 "{handle, option: close|open|join|reverse|refit|purge|polyline|move|fitmove|fitadd|fitdelete|kink|tangents|tolerance|vertexadd|vertexmove|vertexdelete|weight|elevate, \
                  handles2? (join), fit?, index?, to?, before?: bool (fitadd), at? (kink, vertexadd), start?, end? (tangent directions; null = default), tolerance?, weight?, \
-                 order? (elevate), precision?: 0..99 (polyline, default 10)}",
+                 order? (elevate), precision?: 0..99 (polyline, default 10; arcs with PLINECONVERTMODE 1)}",
             )
             .interactive(|_| Ok(Box::new(SplineditM::default()))),
         CommandSpec::new("lengthen", "Lengthen", run_lengthen)
@@ -197,6 +197,7 @@ mod pedit_vertex;
 // SPLINEDIT
 // =====================================================================================
 
+mod spline_arcs;
 mod splinedit;
 use splinedit::{SplineditM, run_splinedit};
 

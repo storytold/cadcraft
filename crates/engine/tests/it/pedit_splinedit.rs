@@ -3,7 +3,7 @@
 
 use cadcraft_doc::{ConstraintKind, EntityKind, Handle, LwPolyline};
 use cadcraft_engine::{Input, Session};
-use cadcraft_geom::{Spline, Vec2};
+use cadcraft_geom::{Ellipse, Polyline, Spline, Vec2};
 use serde_json::{Value, json};
 
 fn h(v: &Value) -> String {
@@ -504,6 +504,90 @@ fn the_json_polyline_precision_is_a_whole_number_from_0_to_99() {
     });
     assert_eq!(a, b);
     assert_eq!(a, c);
+}
+
+/// The polyline SPLINEDIT makes of `sp` with PLINECONVERTMODE `mode`.
+fn converted(sp: &Spline, precision: u64, mode: i64) -> LwPolyline {
+    let mut s = Session::new();
+    s.execute("setvar", &json!({ "name": "PLINECONVERTMODE", "value": mode })).unwrap();
+    let id = s.add_entity(EntityKind::Spline(sp.clone())).unwrap().hex();
+    s.execute("splinedit", &json!({ "handle": id, "option": "polyline", "precision": precision })).unwrap();
+    let EntityKind::LwPolyline(pl) = kind(&s, &id) else { panic!("converted") };
+    pl
+}
+
+fn outline(pl: &LwPolyline) -> Polyline {
+    Polyline { vertices: pl.vertices.clone(), closed: pl.closed }
+}
+
+/// The furthest any point of the curve is from the polyline.
+fn curve_to_polyline(sp: &Spline, pl: &LwPolyline) -> f64 {
+    let (lo, hi) = sp.domain();
+    let path = outline(pl);
+    let points = (0..=2000).map(|i| sp.eval(lo + (hi - lo) * f64::from(i) / 2000.0));
+    points.map(|q| path.closest(q).unwrap().dist(q)).fold(0.0, f64::max)
+}
+
+/// The furthest any point of the polyline is from the curve.
+fn polyline_to_curve(sp: &Spline, pl: &LwPolyline) -> f64 {
+    let segments = outline(pl).segments();
+    let points = segments.iter().flat_map(|g| (0..=8).map(move |i| g.at(f64::from(i) / 8.0)));
+    points.map(|q| sp.closest(q).unwrap().dist(q)).fold(0.0, f64::max)
+}
+
+/// Vertices where the polyline changes direction.
+fn corners(pl: &LwPolyline) -> usize {
+    let g = outline(pl).segments();
+    let joints = g.iter().zip(g.iter().skip(1)).chain(g.last().zip(g.first()).filter(|_| pl.closed));
+    joints.filter(|(a, b)| !a.tangent(1.0).near(b.tangent(0.0), 1e-6)).count()
+}
+
+/// PLINECONVERTMODE 1 (#3230): fewer arcs than the straight segments of mode 0 at the same
+/// precision, no further from the curve, from end to end, and smooth wherever the curve is.
+#[test]
+fn plineconvertmode_1_turns_splines_into_tangent_arcs() {
+    let v = Vec2::new;
+    let wave = [v(0.0, 0.0), v(50.0, 40.0), v(100.0, 0.0), v(150.0, 40.0)];
+    let kinked = [v(0.0, 0.0), v(50.0, 40.0), v(100.0, 0.0), v(100.0, 0.0), v(150.0, 40.0), v(200.0, 30.0)];
+    let ellipse = Ellipse::full(v(5.0, 5.0), v(30.0, 10.0), 0.4);
+    for (name, sp, kinks) in [
+        ("open", Spline::from_fit(&wave, false), 0),
+        ("closed", Spline::from_fit(&wave, true), 0),
+        ("kinked", Spline::from_fit(&kinked, false), 1),
+        ("rational", Spline::from_ellipse(&ellipse).unwrap(), 0),
+    ] {
+        for precision in [10, 50] {
+            let (lines, arcs) = (converted(&sp, precision, 0), converted(&sp, precision, 1));
+            assert!(lines.vertices.iter().all(|x| x.bulge == 0.0), "{name}: mode 0 stays straight");
+            assert!(arcs.vertices.len() < lines.vertices.len(), "{name}: {} arcs, {} lines", arcs.vertices.len(), lines.vertices.len());
+            let most = curve_to_polyline(&sp, &lines);
+            let (to, from) = (curve_to_polyline(&sp, &arcs), polyline_to_curve(&sp, &arcs));
+            assert!(to <= most && from <= most, "{name} at {precision}: {to} and {from}, lines {most}");
+            assert_eq!(corners(&arcs), kinks, "{name} at {precision}");
+            assert_eq!(arcs.closed, sp.closed, "{name}");
+            let (lo, hi) = sp.domain();
+            assert!(arcs.vertices[0].p.near(sp.eval(lo), 1e-9), "{name}: starts where the curve does");
+            if !sp.closed {
+                assert!(arcs.vertices.last().unwrap().p.near(sp.eval(hi), 1e-9), "{name}: ends where the curve does");
+            }
+        }
+    }
+}
+
+#[test]
+fn pedit_follows_plineconvertmode_like_splinedit() {
+    let sp = Spline::from_control(vec![Vec2::new(0.0, 0.0), Vec2::new(2.0, 3.0), Vec2::new(4.0, 0.0), Vec2::new(6.0, 3.0), Vec2::new(8.0, 0.0)], 3);
+    let want = converted(&sp, 10, 1);
+    assert!(want.vertices.iter().any(|v| v.bulge != 0.0));
+    for typed in [&["pedit 0,0", "y", "10"][..], &["pedit", "m", "all", "", "y", "10"]] {
+        let mut s = Session::new();
+        s.cmdline("setvar plineconvertmode 1").unwrap();
+        let id = s.add_entity(EntityKind::Spline(sp.clone())).unwrap().hex();
+        for t in typed {
+            s.cmdline(t).unwrap();
+        }
+        assert_eq!(kind(&s, &id), EntityKind::LwPolyline(want.clone()), "{typed:?}: {}", s.prompt_text());
+    }
 }
 
 /// SPLINEDIT Add at an end of an open spline, or past it, keeps the curve: its shape and both end

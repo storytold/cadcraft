@@ -30,7 +30,7 @@ pub(super) fn run_splinedit(s: &mut Session, p: &Value) -> Result<Value> {
         let removed = join(s, h, sp, &others)?;
         return Ok(json!({ "handle": h.hex(), "joined": removed.len() }));
     }
-    let k = edit(sp, &opt, p)?;
+    let k = edit(sp, &opt, p, super::spline_arcs::wanted(s))?;
     set_kind(s, h, k)?;
     Ok(json!({ "handle": h.hex() }))
 }
@@ -50,7 +50,8 @@ fn dir_param(p: &Value, key: &str) -> Result<Option<Vec2>> {
     }
 }
 
-fn edit(sp: &Spline, opt: &str, p: &Value) -> Result<EntityKind> {
+/// `arcs`: Convert to Polyline makes arcs (PLINECONVERTMODE 1).
+fn edit(sp: &Spline, opt: &str, p: &Value, arcs: bool) -> Result<EntityKind> {
     let spline = |s: Spline| Ok(EntityKind::Spline(s));
     match opt {
         "close" => spline(spline_close(sp)),
@@ -69,7 +70,7 @@ fn edit(sp: &Spline, opt: &str, p: &Value) -> Result<EntityKind> {
                 None | Some(Value::Null) => 10,
                 Some(v) => v.as_u64().filter(|n| *n <= 99).ok_or_else(|| bad("splinedit", "`precision` must be a whole number from 0 to 99"))?,
             };
-            Ok(EntityKind::LwPolyline(spline_to_poly(sp, precision as usize)))
+            Ok(EntityKind::LwPolyline(spline_to_poly(sp, precision as usize, arcs)))
         }
         "move" => {
             let (i, to) = (index(p)?, point_req("splinedit", p, "to")?);
@@ -162,9 +163,12 @@ fn spline_open(sp: &Spline) -> Spline {
     if sp.fit.len() >= 2 { sp.refit(&trim(&sp.fit), false) } else { Spline::from_control(trim(&sp.control), sp.degree) }
 }
 
-pub(super) fn spline_to_poly(sp: &Spline, precision: usize) -> LwPolyline {
+pub(super) fn spline_to_poly(sp: &Spline, precision: usize, arcs: bool) -> LwPolyline {
     let (lo, hi) = sp.domain();
     let n = (precision.clamp(1, 99) * sp.control.len().max(2)).min(MAX_GEN);
+    if arcs && let Some(pl) = super::spline_arcs::arcs(sp, n) {
+        return pl;
+    }
     let mut vs = (0..=n).map(|i| PolyVertex::new(sp.eval(lo + (hi - lo) * i as f64 / n as f64))).collect::<Vec<_>>();
     if sp.closed && vs.len() > 2 {
         vs.pop();

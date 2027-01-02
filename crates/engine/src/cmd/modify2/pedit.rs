@@ -11,6 +11,23 @@ use super::{
 use crate::cmd::modify::Erased;
 use crate::cmd::own_undo::{REFUSED, Watch};
 
+/// The pair of arcs (biarc) from `p0` along `t0` to `p1` along `t1` (unit tangents) that meet with
+/// the same tangent: the point where they meet and the bulge of each.
+pub(super) fn biarc(p0: Vec2, t0: Vec2, p1: Vec2, t1: Vec2) -> (Vec2, f64, f64) {
+    let v = p1 - p0;
+    let tsum = t0 + t1;
+    let denom = 2.0 * (1.0 - t0.dot(t1));
+    let d = if denom.abs() < 1e-12 {
+        let vt = v.dot(t1);
+        if vt.abs() < 1e-12 { v.len() / 2.0 } else { v.len2() / (4.0 * vt) }
+    } else {
+        let vt = v.dot(tsum);
+        (-vt + (vt * vt + denom * v.len2()).max(0.0).sqrt()) / denom
+    };
+    let pm = (p0 + t0 * d + p1 - t1 * d) / 2.0;
+    (pm, curves::bulge_from_tangent(p0, pm, t0), -curves::bulge_from_tangent(p1, pm, -t1))
+}
+
 /// Fit curve: a tangent-continuous pair of arcs (biarc) per segment through every vertex,
 /// following the tangent directions given per vertex (Edit vertex Tangent).
 pub(crate) fn fit_vertices(vs: &[PolyVertex], closed: bool, tans: &[Option<Vec2>]) -> Vec<PolyVertex> {
@@ -52,21 +69,7 @@ pub(crate) fn fit_vertices(vs: &[PolyVertex], closed: bool, tans: &[Option<Vec2>
     for i in 0..count {
         let p0 = at(i);
         let p1 = at((i + 1) % n);
-        let t0 = tan_at(i);
-        let t1 = tan_at((i + 1) % n);
-        let v = p1 - p0;
-        let tsum = t0 + t1;
-        let denom = 2.0 * (1.0 - t0.dot(t1));
-        let d = if denom.abs() < 1e-12 {
-            let vt = v.dot(t1);
-            if vt.abs() < 1e-12 { v.len() / 2.0 } else { v.len2() / (4.0 * vt) }
-        } else {
-            let vt = v.dot(tsum);
-            (-vt + (vt * vt + denom * v.len2()).max(0.0).sqrt()) / denom
-        };
-        let pm = (p0 + t0 * d + p1 - t1 * d) / 2.0;
-        let b1 = curves::bulge_from_tangent(p0, pm, t0);
-        let b2 = -curves::bulge_from_tangent(p1, pm, -t1);
+        let (pm, b1, b2) = biarc(p0, tan_at(i), p1, tan_at((i + 1) % n));
         let w = vs.get(i).copied().unwrap_or_default();
         out.push(PolyVertex { p: p0, bulge: if b1.is_finite() { b1 } else { 0.0 }, start_width: w.start_width, end_width: w.end_width });
         out.push(PolyVertex { p: pm, bulge: if b2.is_finite() { b2 } else { 0.0 }, start_width: w.end_width, end_width: w.end_width });
@@ -1205,7 +1208,7 @@ impl Interactive for PeditM {
                 let precision = spline_precision(&i)?;
                 let e = curves::entity(s, h)?;
                 let EntityKind::Spline(sp) = &e.kind else { return Err(other("Object selected is not a spline.")) };
-                let pl = super::splinedit::spline_to_poly(sp, precision);
+                let pl = super::splinedit::spline_to_poly(sp, precision, super::spline_arcs::wanted(s));
                 self.original = Some(pl.vertices.clone());
                 // The menu's Undo restores this kind, including the spline the conversion replaced.
                 self.snapshot(s);
