@@ -155,6 +155,11 @@ fn interface_state(app: &CadApp, report: &Map<String, Value>) -> Map<String, Val
     }
 }
 
+/// Whether the All settings tab shows only the settings that match its filter.
+pub(super) fn is_filtered(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<String>(egui::Id::unique(FILTER))).is_some_and(|f| !f.trim().is_empty())
+}
+
 /// `edits` go through the `options` call; `ui_edits` through [`CadApp::set_ui_state`].
 pub(super) fn advanced(app: &CadApp, ui: &mut egui::Ui, edits: &mut Map<String, Value>, ui_edits: &mut Map<String, Value>) {
     let t = Tokens::get();

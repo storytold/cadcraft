@@ -36,7 +36,11 @@ pub(super) const TABS: [(&str, &str); 10] = [
 
 const MIN_WIDTH: f32 = 580.0;
 const PREFERRED_WIDTH: f32 = 784.0;
-const MIN_TAB_HEIGHT: f32 = 200.0;
+/// Room for the tallest tab, All settings with its JSON editor open. Every tab has this height, so
+/// the window and its tabs stay in place from one tab to the next. Only a filter makes it lower.
+const PREFERRED_HEIGHT: f32 = 640.0;
+/// The least height of the scrolling page, for a very small window.
+const MIN_PAGE_HEIGHT: f32 = 80.0;
 
 fn selected_tab(name: &str) -> &'static str {
     name.strip_prefix("options:").and_then(|t| TABS.iter().find(|(id, _)| *id == t)).map_or("display", |(id, _)| *id)
@@ -66,19 +70,6 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
     if closed_colors || !*open && front.is_some_and(|id| ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(id))) == Some(true)) {
         *open = true;
     }
-    // A centred tool needs a stable hit target from its first frame. Seed the
-    // height from the selected page, keeping the short pages compact.
-    let page_height = egui::Id::unique(("cc_options_height", tab));
-    let initial_height = match tab {
-        "files" => 448.0,
-        "selection" => 454.0,
-        "display" => 440.0,
-        "preferences" => 418.0,
-        "dimensions" => 494.0,
-        "advanced" => 614.0,
-        _ => 334.0,
-    };
-    let height = ctx.data(|d| d.get_temp::<f32>(page_height)).unwrap_or(initial_height);
     // Measure the translated tabs with the actual dialog font. Keep the usual
     // width when they fit and let the strip handle overflow on small screens.
     let tab_width = egui::Id::unique("cc_options_tab_width");
@@ -87,7 +78,12 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
     // Read before the tabs draw: a picker on the Display tab closes itself on Escape while it is drawn.
     let overlay_before = crate::framework::overlay_open(app, ctx);
     let colors_were_open = app.window_colors_open;
-    let dialog = Dialog::new(crate::tl!("Options")).opened(Bind::bound(open)).resizable(true).overlay(|layer| layer.size(vec2(width + 16.0, height)));
+    // Filtering All settings fits the window to the rows left; the other tabs keep the one height.
+    let filtered_height = egui::Id::unique("cc_options_filtered_height");
+    let filtered = tab == "advanced" && super::advanced::is_filtered(ctx);
+    let window_height = filtered.then(|| ctx.data(|d| d.get_temp::<f32>(filtered_height))).flatten().unwrap_or(PREFERRED_HEIGHT);
+    let size = vec2(width + 16.0, window_height);
+    let dialog = Dialog::new(crate::tl!("Options")).opened(Bind::bound(open)).resizable(true).overlay(|layer| layer.size(size));
     crate::dialogs::placed_tool(ctx, egui::Id::unique("cc_options"), dialog, |ui| {
         ui.set_width(width);
         let shown = TABS.iter().position(|(id, _)| *id == tab).unwrap_or_default();
@@ -110,8 +106,14 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
         }
         crate::dialogs::rule(ui);
         ui.add_space(4.0);
-        let top = ui.cursor().top();
-        match tab {
+        // Only the page scrolls: the tabs stay above it and the action row below. The overlay can
+        // scroll its body, so the height on offer is unbounded: fill what the window shows of it.
+        let footer_height = egui::Id::unique("cc_options_footer_height");
+        let footer = ui.data(|d| d.get_temp::<f32>(footer_height)).unwrap_or(39.0);
+        let above = ui.cursor().top() - ui.max_rect().top();
+        let height = (ui.clip_rect().height() - above - footer).max(MIN_PAGE_HEIGHT);
+        let page = egui::ScrollArea::vertical().id_salt(("options_page", tab)).max_height(height).auto_shrink([false, false]);
+        let page = page.show(ui, |ui| match tab {
             "files" => files(app, ui, &mut changes),
             "drafting" => drafting(app, ui, &mut changes, &mut start),
             "dimensions" => super::dimensions::dimensions(app, ui, &mut changes),
@@ -122,9 +124,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
             "profiles" => profiles(app, ui, &mut changes),
             "agents" => agents(app, ui),
             _ => display(app, ui, &mut changes),
-        }
-        // Leave a minimum working area even on the shorter pages.
-        ui.add_space((MIN_TAB_HEIGHT - (ui.cursor().top() - top)).max(8.0));
+        });
+        ui.add_space(4.0);
         crate::dialogs::rule(ui);
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -134,11 +135,16 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
                 Text::new(crate::tl!("Changes apply at once and are kept for next time.")).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
             });
         });
-        // Fit this page to its rows, including the action row and the title.
-        let measured = (ui.min_rect().height() + 48.0).ceil();
-        if (height - measured).abs() > 1.0 {
-            ui.data_mut(|d| d.insert_temp(page_height, measured));
-            ctx.request_discard("Options contents changed");
+        let measured = ui.min_rect().bottom() - page.inner_rect.bottom();
+        if (footer - measured).abs() > 0.25 {
+            ui.data_mut(|d| d.insert_temp(footer_height, measured));
+            ctx.request_discard("Options action row changed");
+        }
+        // The last term is the title and the window's margins.
+        let fitted = (above + page.content_size.y + measured + 48.0).ceil().min(PREFERRED_HEIGHT);
+        if filtered && (window_height - fitted).abs() > 1.0 {
+            ui.data_mut(|d| d.insert_temp(filtered_height, fitted));
+            ctx.request_discard("Options filter changed");
         }
     });
     if close {
