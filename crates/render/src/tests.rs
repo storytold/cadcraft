@@ -1416,6 +1416,7 @@ fn insert_built_within(
         loops: &loops,
         fade: None,
         ole_keys: Default::default(),
+        bounds_context: None,
     };
     let window = Bounds2::from_points([Vec2::new(0.0, 0.0), Vec2::new(10.0, 10.0)]);
     let mut cull = Cull::new(d, window, &Mat3::IDENTITY);
@@ -3019,12 +3020,12 @@ fn window_plot_builds_only_what_reaches_the_window() {
 }
 
 #[test]
-fn window_cull_is_only_for_model_space_plots() {
+fn window_cull_is_only_for_model_space() {
     let mut d = sample();
     let far = add_line(&mut d, &Space::Model, (1000.0, 1000.0), (1010.0, 1003.0));
     let window = Bounds2::new(Vec2::new(0.0, 0.0), Vec2::new(10.0, 10.0));
-    // A screen build with a view still builds every object.
-    assert!(!handle_prims(&build(&d, &Space::Model, &Options { view: Some(window), ..Default::default() }), far).is_empty());
+    // A screen build with a view leaves out what is off it too.
+    assert!(handle_prims(&build(&d, &Space::Model, &Options { view: Some(window), ..Default::default() }), far).is_empty());
     // A layout plot ignores the view for culling.
     let paper = Space::Paper("Layout1".into());
     d.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::new(5.0, 4.0), 4.0, 4.0, Vec2::new(5.0, 5.0), 8.0, 2))).unwrap();
@@ -4921,6 +4922,7 @@ fn attributes_cut_off_while_an_array_measures_them_are_left_out() {
             loops: &loops,
             fade: None,
             ole_keys: Default::default(),
+            bounds_context: None,
         };
         crate::viewports::contents(&mut b, &d, (cadcraft_doc::Handle(1), &view), area, &crate::Clip::Rect(area), 1.0);
         b.list.left_out
@@ -4961,6 +4963,7 @@ fn a_cancelled_build_stops_the_scan_behind_a_spent_block_budget() {
             loops: &loops,
             fade: None,
             ole_keys: Default::default(),
+            bounds_context: None,
         };
         crate::viewports::contents(&mut b, &d, (cadcraft_doc::Handle(1), &view), area, &crate::Clip::Rect(area), 1.0);
         b.list.left_out
@@ -5886,4 +5889,425 @@ fn block_boxes_keep_every_block_one_pick_tests() {
         kept.trim(one, 100 * one);
     }
     assert_eq!(kept.bytes() / one, 1);
+}
+
+/// A screen build for a window leaves out what lies away from it (on one thread and
+/// on all cores), keeps what crosses it, and a build with no window draws everything. A plot over a
+/// window leaves out the same lines (see `window_plot_builds_only_what_reaches_the_window`).
+#[test]
+fn a_screen_build_leaves_out_what_is_off_the_window() {
+    use cadcraft_geom::Bounds2;
+    let mut d = Drawing::new_imperial();
+    let line = |x: f64| EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(x, 0.0, 0.0), b: Vec3::new(x + 1.0, 1.0, 0.0) });
+    // 600 lines (enough for the parallel path) from x = 0 to x = 5990, one crossing the window's edge.
+    for i in 0..600 {
+        d.add(&Space::Model, Common::default(), line(f64::from(i) * 10.0)).unwrap();
+    }
+    let window = Bounds2::new(Vec2::new(-5.0, -5.0), Vec2::new(100.5, 5.0));
+    let screen = build(&d, &Space::Model, &Options { view: Some(window), ..Default::default() });
+    assert_eq!(screen.prims.len(), 11, "the lines at x = 0..100 (the one at 100 crosses the edge)");
+    assert_eq!(build(&d, &Space::Model, &Options::default()).prims.len(), 600);
+    assert_eq!(build_plot(&d, &Space::Model, &Options { view: Some(window), ..Default::default() }).prims.len(), 11);
+    assert_eq!(build_plot(&d, &Space::Model, &Options::default()).prims.len(), 600);
+    // One thread (few entities): the same rule.
+    let mut small = Drawing::new_imperial();
+    for x in [0.0, 50.0, 5000.0] {
+        small.add(&Space::Model, Common::default(), line(x)).unwrap();
+    }
+    assert_eq!(build(&small, &Space::Model, &Options { view: Some(window), ..Default::default() }).prims.len(), 2);
+}
+
+/// Bounds kept from the previous build are reused only for the same entities: a
+/// drawing changed between builds (an object added in the window, one moved into it) shows it.
+#[test]
+fn bounds_kept_between_builds_follow_edits() {
+    use cadcraft_geom::Bounds2;
+    let line = |x: f64| EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(x, 0.0, 0.0), b: Vec3::new(x + 1.0, 1.0, 0.0) });
+    let window = Some(Bounds2::new(Vec2::new(-5.0, -5.0), Vec2::new(20.0, 5.0)));
+    let mut d = Drawing::new_imperial();
+    let far = d.add(&Space::Model, Common::default(), line(1000.0)).unwrap();
+    d.add(&Space::Model, Common::default(), line(0.0)).unwrap();
+    assert_eq!(build(&d, &Space::Model, &Options { view: window, ..Default::default() }).prims.len(), 1);
+    let mut added = d.clone();
+    added.add(&Space::Model, Common::default(), line(10.0)).unwrap();
+    assert_eq!(build(&added, &Space::Model, &Options { view: window, ..Default::default() }).prims.len(), 2);
+    // The far line moved into the window: a new entity value under the same handle.
+    let mut moved = added.clone();
+    assert!(moved.model.modify(far, |e| e.kind = line(5.0)));
+    assert_eq!(build(&moved, &Space::Model, &Options { view: window, ..Default::default() }).prims.len(), 3);
+}
+
+/// A large block draws on screen only its entities near the build window (through
+/// the reference's transform), and so does a plot over a window; with no window the whole block.
+#[test]
+fn a_large_block_draws_only_what_is_near_the_window() {
+    use cadcraft_geom::Bounds2;
+    let mut d = Drawing::new_imperial();
+    let mut blk = cadcraft_doc::Block::new("SITE");
+    for i in 0..200u64 {
+        let x = i as f64 * 10.0;
+        let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(x, 0.0, 0.0), b: Vec3::new(x + 1.0, 1.0, 0.0) });
+        blk.entities.push(cadcraft_doc::Entity::new(cadcraft_doc::Handle(i + 1), line));
+    }
+    d.blocks.insert("SITE".into(), std::sync::Arc::new(blk));
+    // Inserted at x = 1000, scaled 2: block line i lies at x = 1000 + 20 i.
+    let ins = cadcraft_doc::Insert {
+        block: "SITE".into(),
+        insert: Vec3::new(1000.0, 0.0, 0.0),
+        scale: Vec3::new(2.0, 2.0, 1.0),
+        rotation: 0.0,
+        attribs: vec![],
+        cols: 1,
+        rows: 1,
+        col_spacing: 0.0,
+        row_spacing: 0.0,
+        clip: None,
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+    // World x 990..1105 holds block lines 0..=5 (the one at 1100 reaches 1102).
+    let window = Some(Bounds2::new(Vec2::new(990.0, -5.0), Vec2::new(1105.0, 5.0)));
+    assert_eq!(build(&d, &Space::Model, &Options { view: window, ..Default::default() }).prims.len(), 6);
+    assert_eq!(build(&d, &Space::Model, &Options::default()).prims.len(), 200);
+    assert_eq!(build_plot(&d, &Space::Model, &Options { view: window, ..Default::default() }).prims.len(), 6);
+    assert_eq!(build_plot(&d, &Space::Model, &Options::default()).prims.len(), 200);
+}
+
+/// A block's grid finds exactly the entities near an area, also when the block is
+/// one long thin row (every entity as tall as the whole block) and for entities far longer than a
+/// cell, and keeps block order.
+#[test]
+fn a_block_grid_finds_the_entities_near_an_area() {
+    use cadcraft_geom::Bounds2;
+    let d = Drawing::new_imperial();
+    let mut blk = cadcraft_doc::Block::new("ROW");
+    for i in 0..5000u64 {
+        let x = i as f64 * 10.0;
+        let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(x, 0.0, 0.0), b: Vec3::new(x + 5.0, 0.0, 0.0) });
+        blk.entities.push(cadcraft_doc::Entity::new(cadcraft_doc::Handle(i + 1), line));
+    }
+    // One line along the whole row.
+    let long = EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(50_000.0, 0.0, 0.0) });
+    blk.entities.push(cadcraft_doc::Entity::new(cadcraft_doc::Handle(9999), long));
+    let blk = std::sync::Arc::new(blk);
+    let ix = block_grid(&d, &blk);
+    let near = ix.near(&Bounds2::new(Vec2::new(49_985.0, -1.0), Vec2::new(49_996.0, 1.0)));
+    assert_eq!(near, vec![4998, 4999, 5000], "the last two short lines and the long one, in block order");
+    assert!(ix.near(&Bounds2::new(Vec2::new(0.0, 10_000.0), Vec2::new(10.0, 10_010.0))).is_empty(), "nothing far off the row");
+}
+
+/// A large block's index is not reused after a block it references changes: what the
+/// nested block gained away from its old extents is drawn in the window.
+#[test]
+fn a_large_block_shows_what_an_edited_nested_block_gained() {
+    use cadcraft_geom::Bounds2;
+    let line = |x: f64, y: f64| EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(x, y, 0.0), b: Vec3::new(x + 1.0, y + 1.0, 0.0) });
+    let insert = |name: &str, y: f64| {
+        EntityKind::Insert(cadcraft_doc::Insert {
+            block: name.into(),
+            insert: Vec3::new(0.0, y, 0.0),
+            scale: Vec3::new(1.0, 1.0, 1.0),
+            rotation: 0.0,
+            attribs: vec![],
+            cols: 1,
+            rows: 1,
+            col_spacing: 0.0,
+            row_spacing: 0.0,
+            clip: None,
+        })
+    };
+    let mut d = Drawing::new_imperial();
+    let mut sub = cadcraft_doc::Block::new("SUB");
+    sub.entities.push(cadcraft_doc::Entity::new(cadcraft_doc::Handle(1), line(0.0, 0.0)));
+    d.blocks.insert("SUB".into(), std::sync::Arc::new(sub));
+    // SITE: 100 lines along y = 0 and, at y = 100, a reference to SUB.
+    let mut site = cadcraft_doc::Block::new("SITE");
+    for i in 0..100u64 {
+        site.entities.push(cadcraft_doc::Entity::new(cadcraft_doc::Handle(i + 10), line(i as f64 * 10.0, 0.0)));
+    }
+    site.entities.push(cadcraft_doc::Entity::new(cadcraft_doc::Handle(500), insert("SUB", 100.0)));
+    d.blocks.insert("SITE".into(), std::sync::Arc::new(site));
+    d.add(&Space::Model, Common::default(), insert("SITE", 0.0)).unwrap();
+    let window = Some(Bounds2::new(Vec2::new(395.0, 95.0), Vec2::new(420.0, 110.0)));
+    assert_eq!(build(&d, &Space::Model, &Options { view: window, ..Default::default() }).prims.len(), 0);
+    // SUB now holds a line at x = 400: inside the window, far from SUB's old extents.
+    let mut edited = d.clone();
+    let mut sub = cadcraft_doc::Block::new("SUB");
+    sub.entities.push(cadcraft_doc::Entity::new(cadcraft_doc::Handle(1), line(400.0, 0.0)));
+    edited.blocks.insert("SUB".into(), std::sync::Arc::new(sub));
+    assert_eq!(build(&edited, &Space::Model, &Options { view: window, ..Default::default() }).prims.len(), 1);
+}
+
+/// Bounds kept between builds depend on the content of the dimension and text styles,
+/// not only on how many there are.
+#[test]
+fn bounds_kept_between_builds_follow_style_edits() {
+    let d = Drawing::new_imperial();
+    let before = crate::pipeline::bounds_context(&d);
+    let mut dims = d.clone();
+    if let Some(s) = dims.dim_styles.first_mut() {
+        s.text_height *= 2.0;
+    }
+    assert_ne!(crate::pipeline::bounds_context(&dims), before, "a dimension style edit");
+    let mut texts = d.clone();
+    if let Some(s) = texts.text_styles.first_mut() {
+        s.height += 1.0;
+    }
+    assert_ne!(crate::pipeline::bounds_context(&texts), before, "a text style edit");
+    assert_eq!(crate::pipeline::bounds_context(&d.clone()), before, "an unchanged copy");
+}
+
+/// #2692 review: an MTEXT's box counts its paragraphs, not the lines wrapped at its width, so a
+/// long wrapped note zoomed onto its lower half is still drawn, at top level and inside a large
+/// block; so is an XLINE inside a large block whose other entities are far from the window.
+#[test]
+fn a_screen_build_keeps_what_its_estimated_bounds_would_leave_out() {
+    use cadcraft_geom::Bounds2;
+    let note = || {
+        EntityKind::MText(cadcraft_doc::MText {
+            insert: Vec3::ZERO,
+            height: 2.5,
+            width: 100.0,
+            attach: 1,
+            rotation: 0.0,
+            style: "Standard".into(),
+            contents: "word ".repeat(600),
+            line_spacing: 1.0,
+            line_spacing_exact: false,
+            columns: None,
+            background: None,
+        })
+    };
+    // Well below the first paragraph's box, inside the wrapped text.
+    let window = Some(Bounds2::new(Vec2::new(0.0, -150.0), Vec2::new(100.0, -120.0)));
+    let mut d = Drawing::new_imperial();
+    d.add(&Space::Model, Common::default(), note()).unwrap();
+    let whole = build(&d, &Space::Model, &Options::default()).prims.len();
+    assert!(whole > 0, "the note draws");
+    assert_eq!(build(&d, &Space::Model, &Options { view: window, ..Default::default() }).prims.len(), whole, "top level");
+    // Inside a large block: 100 short lines far from the window, the note and an XLINE.
+    let mut blk = cadcraft_doc::Block::new("NOTES");
+    for i in 0..100u64 {
+        let x = 10_000.0 + i as f64 * 10.0;
+        let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(x, 0.0, 0.0), b: Vec3::new(x + 1.0, 1.0, 0.0) });
+        blk.entities.push(cadcraft_doc::Entity::new(cadcraft_doc::Handle(i + 1), line));
+    }
+    blk.entities.push(cadcraft_doc::Entity::new(cadcraft_doc::Handle(500), note()));
+    let xline = EntityKind::XLine(cadcraft_doc::RayLine { base: Vec3::new(10_000.0, -135.0, 0.0), dir: Vec3::new(1.0, 0.0, 0.0) });
+    blk.entities.push(cadcraft_doc::Entity::new(cadcraft_doc::Handle(501), xline));
+    let mut b = Drawing::new_imperial();
+    b.blocks.insert("NOTES".into(), std::sync::Arc::new(blk));
+    let ins = cadcraft_doc::Insert {
+        block: "NOTES".into(),
+        insert: Vec3::ZERO,
+        scale: Vec3::new(1.0, 1.0, 1.0),
+        rotation: 0.0,
+        attribs: vec![],
+        cols: 1,
+        rows: 1,
+        col_spacing: 0.0,
+        row_spacing: 0.0,
+        clip: None,
+    };
+    b.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+    let drawn = build(&b, &Space::Model, &Options { view: window, ..Default::default() }).prims.len();
+    let lines_left_out = build(&b, &Space::Model, &Options::default()).prims.len() - drawn;
+    assert_eq!(lines_left_out, 100, "only the far lines are left out; the note and the XLINE are drawn");
+}
+
+/// #2692 review: a multileader's text and a multiline attribute are measured like MTEXT (by
+/// paragraphs) but drawn wrapped, so zoomed onto the lower part of a long note they are still
+/// drawn, at top level and inside a large block.
+#[test]
+fn a_screen_build_keeps_wrapped_multileader_text_and_multiline_attributes() {
+    use cadcraft_geom::Bounds2;
+    let note = || cadcraft_doc::MText {
+        insert: Vec3::ZERO,
+        height: 2.5,
+        width: 100.0,
+        attach: 1,
+        rotation: 0.0,
+        style: "Standard".into(),
+        contents: "word ".repeat(600),
+        line_spacing: 1.0,
+        line_spacing_exact: false,
+        columns: None,
+        background: None,
+    };
+    let mleader = || {
+        EntityKind::MLeader(cadcraft_doc::MLeader {
+            leaders: vec![vec![Vec3::new(-20.0, 10.0, 0.0)]],
+            landing: Vec3::ZERO,
+            dogleg: 0.0,
+            text: Some(note()),
+            style: "Standard".into(),
+            arrow_size: 1.0,
+            spline: false,
+            block: None,
+        })
+    };
+    let window = Some(Bounds2::new(Vec2::new(0.0, -150.0), Vec2::new(100.0, -120.0)));
+    let mut d = Drawing::new_imperial();
+    d.add(&Space::Model, Common::default(), mleader()).unwrap();
+    let whole = build(&d, &Space::Model, &Options::default()).prims.len();
+    assert!(whole > 0, "the multileader draws");
+    assert_eq!(build(&d, &Space::Model, &Options { view: window, ..Default::default() }).prims.len(), whole, "multileader at top level");
+    // Inside a large block: 100 short lines far from the window and the multileader.
+    let far_lines = |blk: &mut cadcraft_doc::Block| {
+        for i in 0..100u64 {
+            let x = 10_000.0 + i as f64 * 10.0;
+            let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(x, 0.0, 0.0), b: Vec3::new(x + 1.0, 1.0, 0.0) });
+            blk.entities.push(cadcraft_doc::Entity::new(cadcraft_doc::Handle(i + 1), line));
+        }
+    };
+    let insert = |block: &str, attribs: Vec<cadcraft_doc::Attrib>| cadcraft_doc::Insert {
+        block: block.into(),
+        insert: Vec3::ZERO,
+        scale: Vec3::new(1.0, 1.0, 1.0),
+        rotation: 0.0,
+        attribs,
+        cols: 1,
+        rows: 1,
+        col_spacing: 0.0,
+        row_spacing: 0.0,
+        clip: None,
+    };
+    let mut blk = cadcraft_doc::Block::new("NOTES");
+    far_lines(&mut blk);
+    blk.entities.push(cadcraft_doc::Entity::new(cadcraft_doc::Handle(500), mleader()));
+    let mut b = Drawing::new_imperial();
+    b.blocks.insert("NOTES".into(), std::sync::Arc::new(blk));
+    b.add(&Space::Model, Common::default(), EntityKind::Insert(insert("NOTES", vec![]))).unwrap();
+    let drawn = build(&b, &Space::Model, &Options { view: window, ..Default::default() }).prims.len();
+    let left_out = build(&b, &Space::Model, &Options::default()).prims.len() - drawn;
+    assert_eq!(left_out, 100, "only the far lines are left out; the multileader is drawn");
+    // A reference to a block of far lines whose multiline attribute holds the note.
+    let mut blk = cadcraft_doc::Block::new("TAGS");
+    far_lines(&mut blk);
+    let text = cadcraft_doc::Text {
+        insert: Vec3::ZERO,
+        align_pt: None,
+        height: 2.5,
+        value: "word ".repeat(600),
+        rotation: 0.0,
+        width_factor: 1.0,
+        oblique: 0.0,
+        style: "Standard".into(),
+        halign: Default::default(),
+        valign: Default::default(),
+        backwards: false,
+        upside_down: false,
+    };
+    let attrib = cadcraft_doc::Attrib {
+        tag: "NOTE".into(),
+        text: text.clone(),
+        invisible: false,
+        constant: false,
+        prompt: String::new(),
+        props: Default::default(),
+        multiline: Some(cadcraft_doc::MultilineAttrib { mtext: note(), read_as: text.value.clone() }),
+        modes: Default::default(),
+    };
+    let mut a = Drawing::new_imperial();
+    a.blocks.insert("TAGS".into(), std::sync::Arc::new(blk));
+    a.add(&Space::Model, Common::default(), EntityKind::Insert(insert("TAGS", vec![attrib]))).unwrap();
+    let whole = build(&a, &Space::Model, &Options::default()).prims.len();
+    let drawn = build(&a, &Space::Model, &Options { view: window, ..Default::default() }).prims.len();
+    assert!(whole > 100, "the attribute draws");
+    assert_eq!(whole - drawn, 100, "only the far lines are left out; the multiline attribute is drawn");
+}
+
+/// #2692 review: a point measures as its position, but a sized figure (PDMODE 3, a cross of
+/// PDSIZE 10) reaches around it, so a point just outside the window whose cross reaches into it
+/// is still drawn; as a plain dot (PDMODE 0) it is left out.
+#[test]
+fn a_screen_build_keeps_a_point_whose_figure_reaches_the_window() {
+    use cadcraft_geom::Bounds2;
+    let window = Some(Bounds2::new(Vec2::new(-5.0, -5.0), Vec2::new(100.0, 5.0)));
+    let mut d = Drawing::new_imperial();
+    d.header.set_i64("PDMODE", 3);
+    d.header.set_f64("PDSIZE", 10.0);
+    d.add(&Space::Model, Common::default(), EntityKind::Point(cadcraft_doc::Point { p: Vec3::new(103.0, 0.0, 0.0), angle: 0.0 })).unwrap();
+    let whole = build(&d, &Space::Model, &Options::default()).prims.len();
+    assert!(whole > 0, "the cross draws");
+    assert_eq!(build(&d, &Space::Model, &Options { view: window, ..Default::default() }).prims.len(), whole);
+    d.header.set_i64("PDMODE", 0);
+    assert_eq!(build(&d, &Space::Model, &Options { view: window, ..Default::default() }).prims.len(), 0, "a dot outside is left out");
+}
+
+/// What a block draws outside its measured bounds is still drawn in the window it reaches: the
+/// path standing for a missing external reference, which has no bounds, and a constant attribute's
+/// value, whose definition is measured by its (short) tag.
+#[test]
+fn a_screen_build_keeps_a_missing_references_path_and_a_constant_value() {
+    let drawn = |thing: Option<EntityKind>, view: Option<Bounds2>| {
+        let mut d = Drawing::new_imperial();
+        let mut missing = cadcraft_doc::Block::new("MISSING");
+        missing.xref_path = Some("folder/".repeat(30));
+        missing.xref_status = cadcraft_doc::XrefStatus::NotFound;
+        d.blocks.insert("MISSING".into(), std::sync::Arc::new(missing));
+        let mut site = cadcraft_doc::Block::new("SITE");
+        for i in 0..100u64 {
+            let at = Vec2::new(0.0, 10_000.0 + i as f64);
+            site.entities.push(block_line(i + 1, at, at + Vec2::new(1.0, 0.0)));
+        }
+        if let Some(kind) = thing {
+            site.entities.push(block_entity(500, Common::default(), kind));
+        }
+        d.blocks.insert("SITE".into(), std::sync::Arc::new(site));
+        d.add(&Space::Model, Common::default(), insert_of("SITE")).unwrap();
+        build(&d, &Space::Model, &Options { view, ..Default::default() }).prims.len()
+    };
+    let mut value = constant(false);
+    value.text.value = "word ".repeat(60);
+    // Both start at the origin and run far to the right, past this window.
+    let window = Some(Bounds2::new(Vec2::new(30.0, -1.0), Vec2::new(35.0, 1.0)));
+    assert_eq!(drawn(None, window), 0, "the lines are far away");
+    for (what, kind) in [("missing reference", insert_of("MISSING")), ("constant attribute", EntityKind::AttDef(value))] {
+        let whole = drawn(Some(kind.clone()), None);
+        assert!(whole > 100, "{what} draws");
+        assert_eq!(drawn(Some(kind), window), whole - 100, "{what}");
+    }
+}
+
+/// A large block's index does not leave out a line of a viewport's contents whose linetype text
+/// reaches into the window although the line does not (#3898), with a build window as without.
+#[test]
+fn a_large_block_seen_through_a_viewport_keeps_linetype_text_near_the_window() {
+    let points = |own: Option<&str>, view: Option<Bounds2>| {
+        let mut d = Drawing::new_metric();
+        d.header.set_i64("PSLTSCALE", 0);
+        d.linetypes.push(gas_text_linetype());
+        let mut site = cadcraft_doc::Block::new("SITE");
+        for i in 0..100u64 {
+            let at = Vec2::new(0.0, 10_000.0 + i as f64);
+            site.entities.push(block_line(i + 1, at, at + Vec2::new(1.0, 0.0)));
+        }
+        if let Some(own) = own {
+            let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::ZERO, b: Vec3::new(20.0, 0.0, 0.0) });
+            site.entities.push(block_entity(500, Common { linetype: own.into(), ..Default::default() }, line));
+        }
+        d.blocks.insert("SITE".into(), std::sync::Arc::new(site));
+        d.add(&Space::Model, Common::default(), insert_of("SITE")).unwrap();
+        // Model x 4..16 and y 3..13 on paper x 44..56 and y 45..55.
+        let paper = Space::Paper("Layout1".into());
+        d.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::new(50.0, 50.0), 12.0, 10.0, Vec2::new(10.0, 8.0), 10.0, 2))).unwrap();
+        viewport_point_count(&d, &paper, &Options { view, ..Default::default() }, false)
+    };
+    let window = Some(Bounds2::new(Vec2::new(44.0, 45.0), Vec2::new(56.0, 55.0)));
+    assert!(points(Some("GAS"), None) > points(None, None), "the text shows");
+    assert_eq!(points(Some("GAS"), window), points(Some("GAS"), None));
+}
+
+/// What a screen build measured is kept for the next one, but not the drawing: closing it frees its
+/// objects and blocks.
+#[test]
+fn a_screen_build_does_not_keep_the_drawing() {
+    let line = |x: f64| EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(x, 0.0, 0.0), b: Vec3::new(x + 1.0, 1.0, 0.0) });
+    let (mut d, _) = block_drawing((0..100).map(|i| line(f64::from(i) * 10.0)).collect());
+    let h = d.add(&Space::Model, Common::default(), line(0.0)).unwrap();
+    let (block, entity) = (std::sync::Arc::downgrade(d.blocks.get("NEAR").unwrap()), std::sync::Arc::downgrade(d.model.get(h).unwrap()));
+    let list = build(&d, &Space::Model, &Options { view: Some(Bounds2::new(Vec2::new(0.0, 0.0), Vec2::new(50.0, 50.0))), ..Default::default() });
+    assert!(!list.prims.is_empty() && list.prims.len() < 100, "culled with the block's grid");
+    drop(d);
+    assert_eq!((block.strong_count(), entity.strong_count()), (0, 0));
 }

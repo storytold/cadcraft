@@ -160,3 +160,43 @@ fn a_viewport_showing_only_part_of_a_long_text_in_a_block_draws_the_reference() 
     assert!(text.contains_box(&Bounds2::new(at, at)) && !window.expand(window.width()).intersects(&kept), "{window:?} misses {kept:?}");
     assert!(draws_through_viewport(&mut d, at, text.height()), "the text seen through the viewport is drawn");
 }
+
+/// A screen build leaves out what is off its window, but not a dimension whose text stands into
+/// the window past its box: at top level, in a small and a large block, and in a block nested in
+/// a large one.
+#[test]
+fn a_screen_build_keeps_a_dimension_whose_text_reaches_the_window() {
+    let mut d = drawing(125.0);
+    let mut dim = d.model.iter().next().unwrap().as_ref().clone();
+    if let EntityKind::Dimension(dm) = &mut dim.kind {
+        (dm.defpt, dm.p14) = (Vec3::new(10.0, 700.0, 0.0), Vec3::new(10.0, 0.0, 0.0));
+        (dm.text_mid, dm.measurement) = (Vec3::new(5.0, 700.0, 0.0), 10.0);
+        dm.text = "A LONG NOTE INSTEAD OF THE MEASURED LENGTH ".repeat(4);
+    }
+    d.model = Default::default();
+    d.model.push(dim.clone());
+    let (kept, drawn) = boxes(&d);
+    assert!(drawn.max.x > kept.max.x + 1000.0, "{kept:?} against {drawn:?}");
+    let window = Bounds2::new(Vec2::new(kept.max.x + 900.0, drawn.min.y), Vec2::new(drawn.max.x, drawn.max.y));
+    let count = |d: &Drawing, view| build(d, &Space::Model, &Options { view, ..Default::default() }).prims.len();
+    let far = |i: u64| {
+        let at = Vec3::new(-1e6 - i as f64 * 10.0, 0.0, 0.0);
+        Entity::new(Handle(1000 + i), EntityKind::Line(cadcraft_doc::Line { a: at, b: at + Vec3::new(1.0, 1.0, 0.0) }))
+    };
+    let whole = count(&d, None);
+    assert_eq!(count(&d, Some(window)), whole, "at top level");
+    let reference = |name: &str| EntityKind::Insert(Insert { block: name.into(), ..Insert::default() });
+    let mut blocks = vec![("SMALL", vec![dim.clone()]), ("LARGE", vec![dim]), ("NESTING", vec![Entity::new(Handle(900), reference("SMALL"))])];
+    for (_, parts) in blocks.iter_mut().skip(1) {
+        parts.extend((0..200).map(far));
+    }
+    for (name, parts) in blocks {
+        let mut b = Block::new(name);
+        parts.into_iter().for_each(|e| b.entities.push(e));
+        d.blocks.insert(name.into(), Arc::new(b));
+        let mut one = d.clone();
+        one.model = Default::default();
+        one.model.push(Entity::new(Handle(901), reference(name)));
+        assert_eq!(count(&one, Some(window)), whole, "in {name}, without the far lines");
+    }
+}

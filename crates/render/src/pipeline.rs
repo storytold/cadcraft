@@ -203,6 +203,7 @@ pub(crate) fn build_space_within(
         loops: &loops,
         fade: fade.as_ref(),
         ole_keys: Default::default(),
+        bounds_context: None,
     };
     b.list.sheet = sheet;
     if let Some(store) = d.space(space) {
@@ -210,9 +211,17 @@ pub(crate) fn build_space_within(
         // A layout's paper-space viewport (id 1) freezes layers for the layout's own objects, as
         // a floating viewport freezes them for the model it shows.
         let paper_frozen = if paper { main_viewport_frozen(store) } else { Vec::new() };
+        // Worked out once per windowed screen build (model space, or a layout and the
+        // viewports in it) for the large blocks culled against the window.
+        if !plotting && opts.view.is_some() {
+            b.bounds_context = Some(bounds_context(d));
+        }
+        let shown = on_screen(d, store, opts, paper || plotting);
+        let shown_at = |i: usize| shown.as_ref().is_none_or(|s| s.get(i).copied().unwrap_or(true));
         #[cfg(not(target_arch = "wasm32"))]
         if !paper && !plotting && b.styles.is_none() && store.len() >= 2 * PARALLEL_CHUNK {
-            build_parallel(&mut b, d, &store.iter().collect::<Vec<_>>());
+            let ents: Vec<_> = store.iter().enumerate().filter(|(i, _)| shown_at(*i)).map(|(_, e)| e).collect();
+            build_parallel(&mut b, d, &ents);
             b.list.dash_elements = dashes.load(std::sync::atomic::Ordering::Relaxed);
             return b.list;
         }
@@ -224,7 +233,10 @@ pub(crate) fn build_space_within(
             Cull::with(d, window, &Mat3::IDENTITY, d.linetypes.iter().any(crate::decorated))
         });
         let mut viewports = 0usize;
-        for e in store.iter() {
+        for (i, e) in store.iter().enumerate() {
+            if !shown_at(i) {
+                continue;
+            }
             if paper && let EntityKind::Viewport(vp) = &e.kind {
                 if viewports < MAX_VIEWPORTS {
                     viewports += 1;
@@ -329,6 +341,184 @@ enum VertRole {
     InfiniteDir,
 }
 
+/// Which top-level entities of a model-space screen build lie near enough to the
+/// build window (`opts.view`, the visible area with its pan margin) to be drawn; `None` draws
+/// everything (no window, a layout, a plot). The canvas rebuilds when the view leaves the window,
+/// so what is left out comes back as soon as it can be seen. Each box is widened by a tenth of its size;
+/// an entity with no bounds is kept, and so is one that may draw outside them (see [`super::reach`]).
+/// On a 300 MB site plan the list no longer holds every primitive of the drawing at every zoom.
+fn on_screen(d: &Drawing, store: &cadcraft_doc::EntityStore, opts: &Options, everything: bool) -> Option<Vec<bool>> {
+    let window = build_window(opts).filter(|_| !everything)?;
+    Some(model_bounds(d, store).iter().map(|b| near(*b, &window)).collect())
+}
+
+/// The window a screen build leaves out what is off, if it has one.
+fn build_window(opts: &Options) -> Option<Bounds2> {
+    opts.view.filter(|w| !w.is_empty() && w.width().is_finite() && w.height().is_finite())
+}
+
+/// Whether an entity with these bounds (and whether they are only an estimate) is drawn in `window`.
+fn near((b, estimated): (Bounds2, bool), window: &Bounds2) -> bool {
+    let size = b.width().max(b.height());
+    estimated || b.is_empty() || !size.is_finite() || b.expand(size * 0.1).intersects(window)
+}
+
+/// Those of `ents`, objects of model space, that a build with `opts` draws ([`on_screen`]); `None`
+/// when it draws all.
+pub(crate) fn near_window<'a>(d: &Drawing, ents: &[&'a std::sync::Arc<Entity>], opts: &Options) -> Option<Vec<&'a std::sync::Arc<Entity>>> {
+    let window = build_window(opts)?;
+    let mut measure = Measure::new(d, bounds_context(d));
+    Some(ents.iter().filter(|e| near(measure.bounds(e), &window)).copied().collect())
+}
+
+/// The bounds measured for the last drawing built, kept between builds: the canvas rebuilds its
+/// list at every zoom step and after every edit, and measuring a site plan's every insert anew
+/// costs more than the build it saves. Each entry refers to its entity, so an edited entity's
+/// new allocation can never take the address of one still listed here, but doesn't keep it: a
+/// closed drawing is freed.
+struct BoundsMemo {
+    /// What the bounds of an unchanged entity also depend on: the block definitions (compared
+    /// by address), and a hash of layer visibility and annotation scale.
+    blocks: Vec<std::sync::Weak<cadcraft_doc::Block>>,
+    context: u64,
+    /// Each entity's bounds, and whether they are only an estimate that can fall short of what
+    /// is drawn (see [`super::reach`]).
+    by_entity: std::collections::HashMap<usize, (std::sync::Weak<Entity>, Bounds2, bool)>,
+}
+
+impl BoundsMemo {
+    /// Whether the block definitions of `d` are those the bounds were measured with.
+    fn same_blocks(&self, d: &Drawing) -> bool {
+        self.blocks.len() == d.blocks.len()
+            && self.blocks.iter().zip(d.blocks.values()).all(|(a, b)| std::ptr::eq(a.as_ptr(), std::sync::Arc::as_ptr(b)))
+    }
+}
+
+/// Shared and never taken out: screen builds run in the background while the pointer picks, and
+/// a pick that found the memo missing would measure a site plan's huge block reference from
+/// scratch (about 0.9 s per mouse move on a 330 MB drawing).
+static BOUNDS_MEMO: std::sync::Mutex<Option<std::sync::Arc<BoundsMemo>>> = std::sync::Mutex::new(None);
+
+pub(crate) fn bounds_context(d: &Drawing) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for l in &d.layers {
+        (&l.name, l.on, l.frozen, &l.linetype).hash(&mut h);
+    }
+    d.current_anno_scale().factor().to_bits().hash(&mut h);
+    d.anno_all_visible().hash(&mut h);
+    d.header.f64("DIMSCALE", 1.0).to_bits().hash(&mut h);
+    // The size of text without a height of its own, and which attributes count.
+    d.header.f64("TEXTSIZE", 2.5).to_bits().hash(&mut h);
+    d.header.i64("ATTMODE", 1).hash(&mut h);
+    // Whether points draw as a sized figure decides whether they may be left out.
+    d.header.i64("PDMODE", 0).hash(&mut h);
+    d.header.f64("PDSIZE", 0.0).to_bits().hash(&mut h);
+    // Dimensions and text are measured with their styles, so an edited style changes the bounds
+    // of entities that did not change themselves: hash every style's content, not their count.
+    d.dim_styles.len().hash(&mut h);
+    d.text_styles.len().hash(&mut h);
+    {
+        use std::fmt::Write;
+        let mut w = HashWrite(&mut h);
+        for s in &d.dim_styles {
+            let _ = write!(w, "{s:?}");
+        }
+        for s in &d.text_styles {
+            let _ = write!(w, "{s:?}");
+        }
+        // The text and shapes of a linetype are drawn beside the line.
+        for lt in &d.linetypes {
+            let _ = write!(w, "{lt:?}");
+        }
+    }
+    // The block definitions by address: a block's bounds include those of the blocks it
+    // references, so an edited nested block (a new allocation) must not reuse them. Whoever keeps
+    // bounds made in this state also holds these blocks, so no new block can take their addresses.
+    d.blocks.len().hash(&mut h);
+    for b in d.blocks.values() {
+        (std::sync::Arc::as_ptr(b) as usize).hash(&mut h);
+    }
+    h.finish()
+}
+
+/// Feeds formatted text to a hasher without building a string.
+struct HashWrite<'a, H: std::hash::Hasher>(&'a mut H);
+
+impl<H: std::hash::Hasher> std::fmt::Write for HashWrite<'_, H> {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        self.0.write(s.as_bytes());
+        Ok(())
+    }
+}
+
+/// The bounds the last screen build measured for `e` (a model-space entity of this
+/// drawing state), if it measured them: picking an insert of a site-plan block then needs no new
+/// pass over the block. `None` when unknown (another drawing, or `e` not built yet).
+pub fn known_bounds(d: &Drawing, e: &Entity) -> Option<Bounds2> {
+    known_bounds_of(d)?.get(e)
+}
+
+/// The bounds the last screen build measured, checked against the drawing state
+/// once, for looking up many entities (the pick index measures every entity of model space on
+/// its first use: 1.2 s on a 330 MB drawing whose screen build had just measured them all).
+pub struct KnownBounds(std::sync::Arc<BoundsMemo>);
+
+impl KnownBounds {
+    /// The bounds measured for `e`, if the last screen build measured them.
+    pub fn get(&self, e: &Entity) -> Option<Bounds2> {
+        self.0.by_entity.get(&(e as *const Entity as usize)).map(|(_, b, _)| *b)
+    }
+}
+
+/// [`KnownBounds`] for this drawing state, `None` when the last screen build was of another.
+pub fn known_bounds_of(d: &Drawing) -> Option<KnownBounds> {
+    let context = bounds_context(d);
+    let m = BOUNDS_MEMO.lock().ok()?.clone()?;
+    (m.context == context && m.same_blocks(d)).then_some(KnownBounds(m))
+}
+
+/// Measures entities of model space, taking what the last screen build of the same drawing state
+/// measured ([`BoundsMemo`]) from there.
+struct Measure<'d> {
+    known: Option<std::sync::Arc<BoundsMemo>>,
+    reach: super::reach::Reach<'d>,
+}
+
+impl<'d> Measure<'d> {
+    /// `context`: the [`bounds_context`] of `d`.
+    fn new(d: &'d Drawing, context: u64) -> Self {
+        let known = BOUNDS_MEMO.lock().ok().and_then(|m| m.clone()).filter(|m| m.context == context && m.same_blocks(d));
+        Measure { known, reach: super::reach::Reach::new(d) }
+    }
+
+    /// The bounds of `e`, and whether they are only an estimate.
+    fn bounds(&mut self, e: &std::sync::Arc<Entity>) -> (Bounds2, bool) {
+        let known = self.known.as_ref().and_then(|m| m.by_entity.get(&(std::sync::Arc::as_ptr(e) as usize)));
+        known.map_or_else(|| self.reach.of(e, 0), |(_, b, est)| (*b, *est))
+    }
+}
+
+/// Bounds of model space's entities in store order, with whether each is only an estimate,
+/// measuring only those not measured for the previous build of the same drawing state
+/// ([`BoundsMemo`]).
+fn model_bounds(d: &Drawing, store: &cadcraft_doc::EntityStore) -> Vec<(Bounds2, bool)> {
+    let context = bounds_context(d);
+    let mut measure = Measure::new(d, context);
+    let mut by_entity = std::collections::HashMap::with_capacity(store.len());
+    let mut out = Vec::with_capacity(store.len());
+    for e in store.iter() {
+        let (b, est) = measure.bounds(e);
+        by_entity.insert(std::sync::Arc::as_ptr(e) as usize, (std::sync::Arc::downgrade(e), b, est));
+        out.push((b, est));
+    }
+    drop(measure);
+    if let Ok(mut m) = BOUNDS_MEMO.lock() {
+        *m = Some(std::sync::Arc::new(BoundsMemo { blocks: d.blocks.values().map(std::sync::Arc::downgrade).collect(), context, by_entity }));
+    }
+    out
+}
+
 /// Top-level entities per task when a display list is built on all cores.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const PARALLEL_CHUNK: usize = 256;
@@ -344,10 +534,27 @@ pub(crate) const PARALLEL_CHUNK: usize = 256;
 fn build_parallel(b: &mut Builder, d: &Drawing, ents: &[&std::sync::Arc<Entity>]) {
     use rayon::prelude::*;
     let budget = std::sync::atomic::AtomicUsize::new(0);
-    let (opts, plotting, straight, points, thinned, max_points, prims, max_prims, dashes, max_dashes, loops, fade) =
-        (b.opts, b.plotting, b.straight, b.points, b.thinned, b.max_points, b.prims, b.max_prims, b.dashes, b.max_dashes, b.loops, b.fade);
+    let (opts, plotting, bounds_context, straight, points, thinned, max_points, prims, max_prims, dashes, max_dashes, loops, fade) = (
+        b.opts,
+        b.plotting,
+        b.bounds_context,
+        b.straight,
+        b.points,
+        b.thinned,
+        b.max_points,
+        b.prims,
+        b.max_prims,
+        b.dashes,
+        b.max_dashes,
+        b.loops,
+        b.fade,
+    );
+    // Left to the entities near the view, a site plan's heavy block references sit
+    // side by side and a few 256-entity chunks would hold nearly all the work; chunks of about a
+    // sixteenth of each core's share let the cores even it out between them.
+    let chunk = (ents.len() / rayon::current_num_threads().max(1).saturating_mul(16)).clamp(1, PARALLEL_CHUNK);
     let parts: Vec<DisplayList> = ents
-        .par_chunks(PARALLEL_CHUNK)
+        .par_chunks(chunk)
         .map(|chunk| {
             let mut part = Builder {
                 list: DisplayList::default(),
@@ -369,6 +576,7 @@ fn build_parallel(b: &mut Builder, d: &Drawing, ents: &[&std::sync::Arc<Entity>]
                 loops,
                 fade,
                 ole_keys: Default::default(),
+                bounds_context,
             };
             for e in chunk {
                 entity(&mut part, &top_ctx(d, Mat3::IDENTITY, e.handle, &[], &[]), e);
@@ -412,6 +620,7 @@ pub(crate) fn build_model_objects(d: &Drawing, ents: &[&std::sync::Arc<Entity>],
         loops: &loops,
         fade: fade.as_ref(),
         ole_keys: Default::default(),
+        bounds_context: opts.view.map(|_| bounds_context(d)),
     };
     #[cfg(not(target_arch = "wasm32"))]
     let parallel = ents.len() >= 2 * PARALLEL_CHUNK;
@@ -547,6 +756,7 @@ fn build_entities_with<'a, I: IntoIterator<Item = &'a Entity>>(
         loops: &loops,
         fade: fade.as_ref(),
         ole_keys: Default::default(),
+        bounds_context: None,
     };
     let cull = near.map(|(win, kept)| crate::Cull {
         kept: Some(std::cell::RefCell::new(kept)),

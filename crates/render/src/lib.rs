@@ -60,6 +60,7 @@ pub mod pen;
 mod plotstyle;
 mod point;
 pub mod raster;
+mod reach;
 mod text;
 mod tolerance;
 pub mod units;
@@ -219,6 +220,8 @@ struct Builder<'a> {
     /// The picture key of each OLE object met so far by this builder, by the address of its tags: a key hashes the whole
     /// object, and the entities of a block are the same ones in every copy of it.
     ole_keys: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<(usize, usize, usize), Option<cadcraft_doc::OleKey>>>>,
+    /// `pipeline::bounds_context` of the drawing, worked out once for a windowed screen build.
+    bounds_context: Option<u64>,
 }
 
 /// While a reference is edited in place (REFEDIT), everything outside the working set is drawn
@@ -564,18 +567,7 @@ impl<'a> Cull<'a> {
         let found = ix.tree.locate_in_envelope_intersecting(rstar::AABB::from_corners([local.min.x, local.min.y], [local.max.x, local.max.y]));
         let mut places: Vec<usize> = found.map(|g| g.data).chain(ix.unboxed.iter().copied()).collect();
         places.sort_unstable();
-        // The objects at those places, reading only the chunks they are in.
-        let mut objects = Vec::with_capacity(places.len());
-        let mut chunks = blk.entities.chunk_slices();
-        let (mut start, mut chunk): (usize, &[std::sync::Arc<Entity>]) = (0, &[]);
-        for at in places {
-            while at - start >= chunk.len() {
-                start += chunk.len();
-                chunk = chunks.next()?.1;
-            }
-            objects.extend(chunk.get(at - start).map(|e| (at, e)));
-        }
-        Some(objects)
+        objects_at(&blk.entities, places)
     }
 
     /// Whether box `eb` (`None`: not known, so it may reach anywhere) mapped through `xf` reaches
@@ -591,14 +583,20 @@ impl<'a> Cull<'a> {
 
     /// For [`BlockBoxes`], the box of what the text `e` in a block draws, measured once by drawing
     /// it (its box is otherwise only estimated, so every build drew and laid it out again: 30 ms
-    /// for one MTEXT on each move of the cursor), widened by a fiftieth of its size for the
-    /// detail it is drawn at. In a block a text draws the same wherever the block is placed (an
-    /// annotative one is scaled only at the top level), so not one that is annotative; nor one
-    /// that draws nothing here (on a layer turned off), which may draw where its block is.
+    /// for one MTEXT on each move of the cursor). In a block a text draws the same wherever the
+    /// block is placed (an annotative one is scaled only at the top level), so not one that is
+    /// annotative.
     fn drawn_text_box(d: &Drawing, e: &Entity) -> Option<Bounds2> {
         if !matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_)) || cadcraft_doc::is_annotative(e) {
             return None;
         }
+        Self::drawn_box(d, e)
+    }
+
+    /// The box of what `e` draws on its own, without the text and shapes of its linetype, measured
+    /// by drawing it and widened by a fiftieth of its size for the detail it is drawn at. `None`
+    /// for one that draws nothing here (on a layer turned off), which may draw where its block is.
+    fn drawn_box(d: &Drawing, e: &Entity) -> Option<Bounds2> {
         let list = pipeline::build_entities_in_viewport(d, std::iter::once(e), &Options { linetypes: false, ..Default::default() }, &[]);
         // Every primitive's points: strokes (SHX letters, underlines) and fills (TrueType letters).
         let b = Bounds2::from_points(list.prims.iter().flat_map(|p| list.points(p).iter().copied()));
@@ -608,11 +606,17 @@ impl<'a> Cull<'a> {
     /// The box [`Cull::reaches`] tests of `e` at nesting depth `depth`, in the coordinates it is
     /// drawn in: `None` for an object that may draw past any box known of it.
     fn cull_box(&self, e: &Entity, depth: usize) -> Option<Bounds2> {
+        Self::shape_box(e, || self.bounds(e, depth))
+    }
+
+    /// The box of what the shape `e` draws, `bounds` being the document's box of it; `None` for an
+    /// object that may draw past any box known of it.
+    fn shape_box(e: &Entity, bounds: impl FnOnce() -> Bounds2) -> Option<Bounds2> {
         Some(match &e.kind {
             // The sampled entity box can miss a bulge. Use a conservative
             // control-point box or retain the spline for ordinary clipping.
             EntityKind::Spline(s) => spline_cull_box(s)?,
-            _ if Self::boxed(e) => self.bounds(e, depth),
+            _ if Self::boxed(e) => bounds(),
             // A polyline with width draws its band, which its box holds, and mitred corners,
             // each at most `MITER_LIMIT` half widths from its vertex (`fill::corner`).
             EntityKind::LwPolyline(p) => {
@@ -624,7 +628,7 @@ impl<'a> Cull<'a> {
                 if !reach.is_finite() {
                     return None;
                 }
-                self.bounds(e, depth).expand(reach)
+                bounds().expand(reach)
             }
             _ => return None,
         })
@@ -1002,6 +1006,7 @@ impl<'a> Builder<'a> {
             loops: self.loops,
             fade: self.fade,
             ole_keys: self.ole_keys.clone(),
+            bounds_context: self.bounds_context,
         }
     }
     /// Whether block `to` leads back to block `from` in `d`, the drawing being built (see
@@ -1125,8 +1130,24 @@ pub use table::{
     table_text_mtext_params,
 };
 
+/// The objects of `store` at `places` (ascending) with their places, reading only the chunks they
+/// are in. `None` when a place is past the end.
+fn objects_at(store: &cadcraft_doc::EntityStore, places: Vec<usize>) -> Option<Vec<(usize, &std::sync::Arc<Entity>)>> {
+    let mut objects = Vec::with_capacity(places.len());
+    let mut chunks = store.chunk_slices();
+    let (mut start, mut chunk): (usize, &[std::sync::Arc<Entity>]) = (0, &[]);
+    for at in places {
+        while at - start >= chunk.len() {
+            start += chunk.len();
+            chunk = chunks.next()?.1;
+        }
+        objects.extend(chunk.get(at - start).map(|e| (at, e)));
+    }
+    Some(objects)
+}
+
 mod blocks;
-pub use blocks::attribute_shown;
+pub use blocks::{BlockGrid, attribute_shown, block_grid};
 mod dim_block;
 mod dim_draw;
 mod display;
@@ -1143,7 +1164,8 @@ pub use dim_block::dim_block_entities;
 pub use dim_draw::{DimensionRoom, dim_text, dimension_in, dimension_in_space, dimension_past_its_box, dimension_room};
 pub use display::{DImage, DPrim, DisplayList, Kind, MAX_TRANSPARENCY, NO_LAYER, PlotText, Tone, VIEWPORT_CONTENT, alpha};
 pub use pipeline::{
-    Options, build, build_entities, build_entities_in_viewport, build_entities_near, build_plot, build_straight_entities_in_viewport,
+    KnownBounds, Options, build, build_entities, build_entities_in_viewport, build_entities_near, build_plot, build_straight_entities_in_viewport,
+    known_bounds, known_bounds_of,
 };
 pub use plotted_blocks::plotted_blocks;
 use props::{default_lineweight, resolve_common};

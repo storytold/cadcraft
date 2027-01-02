@@ -3,10 +3,11 @@
 //!
 //! Zooming past a 2x tessellation band or panning out of the area the list was built for used to
 //! rebuild the list (and convert it to GPU vertex data) on the UI thread: on a hatched 12k-entity
-//! drawing each step froze the window for 2-3 s. The current list stays valid at any view (only
-//! hatch patterns are limited to its area, and curves and dashes are a band coarser or finer than
-//! ideal), so the canvas keeps drawing it, scaled and moved by the view uniform, while the worker
-//! builds the new one. A view that needs a different list cancels the build in flight (dropping
+//! drawing each step froze the window for 2-3 s. The current list can be drawn at any view (it
+//! holds only what is near the area it was built for, and curves and dashes are a band coarser or
+//! finer than ideal), so the canvas keeps drawing it, scaled and moved by the view uniform, while
+//! the worker builds the new one: past that area, objects show when it is done.
+//! A view that needs a different list cancels the build in flight (dropping
 //! its [`Job`] sets the build's cancel flag, see `cadcraft_render::Options::cancel`) and starts
 //! one for itself, so a long scroll through many zoom bands builds only for where it stops.
 //! An edit is still drawn at once, never late: its objects are built on the UI thread and put in

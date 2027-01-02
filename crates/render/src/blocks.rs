@@ -54,6 +54,193 @@ pub(crate) fn sub_ctx<'a>(ctx: &Ctx<'a>, e: &Entity, m: Mat3) -> Ctx<'a> {
     }
 }
 
+/// Blocks with fewer entities than this are drawn whole (measuring is not worth it).
+const CULL_MIN_ENTITIES: usize = 64;
+
+/// The bounds of a large block's entities (block coordinates, entity order) and a grid
+/// over them, so the entities near an area are found without visiting every one: hovering over
+/// a site plan held in one block searched its millions of entities at every mouse move.
+pub struct BlockGrid {
+    /// Each entity's bounds, widened by a tenth of its size.
+    pub bounds: Vec<super::Bounds2>,
+    /// Entities that may draw outside their bounds ([`super::reach`]): never left out.
+    kept: Vec<u32>,
+    grid: Grid,
+}
+
+struct Grid {
+    area: super::Bounds2,
+    cols: usize,
+    rows: usize,
+    cells: Vec<Vec<u32>>,
+    /// Entities with no usable bounds, or spanning many cells: always candidates.
+    always: Vec<u32>,
+}
+
+/// Cells per grid side at most, and the most cells one entity is listed in.
+const GRID_MAX_SIDE: usize = 1024;
+const GRID_MAX_SPAN: usize = 256;
+
+impl Grid {
+    fn build(bounds: &[super::Bounds2]) -> Grid {
+        let mut area = super::Bounds2::EMPTY;
+        for b in bounds.iter().filter(|b| usable(b)) {
+            area = area.union(b);
+        }
+        // About four entities per cell, the cells as square as the area allows.
+        let target = (bounds.len() as f64 / 4.0).clamp(1.0, (GRID_MAX_SIDE * GRID_MAX_SIDE) as f64);
+        let (w, h) = (area.width(), area.height());
+        let (cols, rows) = if area.is_empty() || !(w > 0.0 || h > 0.0) || !w.is_finite() || !h.is_finite() {
+            (1, 1)
+        } else if h <= 0.0 {
+            (target.min(GRID_MAX_SIDE as f64).max(1.0) as usize, 1)
+        } else if w <= 0.0 {
+            (1, target.min(GRID_MAX_SIDE as f64).max(1.0) as usize)
+        } else {
+            let cols = (target * w / h).sqrt().round().clamp(1.0, GRID_MAX_SIDE as f64);
+            let rows = (target / cols).round().clamp(1.0, GRID_MAX_SIDE as f64);
+            (cols as usize, rows as usize)
+        };
+        let mut g = Grid { area, cols, rows, cells: vec![Vec::new(); cols * rows], always: Vec::new() };
+        for (i, b) in bounds.iter().enumerate() {
+            let i = u32::try_from(i).unwrap_or(u32::MAX);
+            match g.span(b).filter(|(c0, r0, c1, r1)| (c1 - c0 + 1).saturating_mul(r1 - r0 + 1) <= GRID_MAX_SPAN) {
+                Some((c0, r0, c1, r1)) => {
+                    for r in r0..=r1 {
+                        for c in c0..=c1 {
+                            if let Some(cell) = g.cells.get_mut(r * cols + c) {
+                                cell.push(i);
+                            }
+                        }
+                    }
+                }
+                None => g.always.push(i),
+            }
+        }
+        g
+    }
+
+    /// The cell range (col0, row0, col1, row1) an area covers, clamped to the grid; `None` for an
+    /// unusable area.
+    fn span(&self, b: &super::Bounds2) -> Option<(usize, usize, usize, usize)> {
+        if !usable(b) || self.area.is_empty() {
+            return None;
+        }
+        let w = self.area.width().max(1e-300);
+        let h = self.area.height().max(1e-300);
+        let cell = |v: f64, lo: f64, size: f64, n: usize| -> usize {
+            let f = ((v - lo) / size * n as f64).floor();
+            if f.is_finite() { f.clamp(0.0, (n - 1) as f64) as usize } else { 0 }
+        };
+        Some((
+            cell(b.min.x, self.area.min.x, w, self.cols),
+            cell(b.min.y, self.area.min.y, h, self.rows),
+            cell(b.max.x, self.area.min.x, w, self.cols),
+            cell(b.max.y, self.area.min.y, h, self.rows),
+        ))
+    }
+}
+
+fn usable(b: &super::Bounds2) -> bool {
+    !b.is_empty() && b.min.x.is_finite() && b.min.y.is_finite() && b.max.x.is_finite() && b.max.y.is_finite()
+}
+
+impl BlockGrid {
+    /// Indices of the entities whose bounds meet `local` (block coordinates), in block order;
+    /// entities without usable bounds, or that may draw outside them, are always included.
+    pub fn near(&self, local: &super::Bounds2) -> Vec<usize> {
+        // Entities listed apart (long or without bounds): those whose bounds meet the area.
+        let mut out: Vec<u32> =
+            self.grid.always.iter().copied().filter(|&i| self.bounds.get(i as usize).is_none_or(|b| !usable(b) || b.intersects(local))).collect();
+        out.extend(self.kept.iter().copied());
+        if usable(local)
+            && local.intersects(&self.grid.area.expand(self.grid.area.width().max(self.grid.area.height()) * 0.01))
+            && let Some((c0, r0, c1, r1)) = self.grid.span(local)
+        {
+            for r in r0..=r1 {
+                for c in c0..=c1 {
+                    if let Some(cell) = self.grid.cells.get(r * self.grid.cols + c) {
+                        out.extend(cell.iter().copied().filter(|&i| self.bounds.get(i as usize).is_some_and(|b| b.intersects(local))));
+                    }
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out.into_iter().map(|i| i as usize).collect()
+    }
+}
+
+/// Block grids kept between builds for the drawing state they were made in (see
+/// `pipeline::bounds_context`, which covers the block definitions by address). The memo refers to
+/// every block definition of that state and each block with a grid, so a changed block's new
+/// allocation never takes an old address, but keeps none of them: a closed drawing is freed. Each
+/// block has one slot: threads that meet the same block together wait for one build instead of
+/// each building its index.
+struct BlockMemo {
+    context: u64,
+    _blocks: Vec<std::sync::Weak<cadcraft_doc::Block>>,
+    by_block: std::collections::HashMap<usize, (std::sync::Weak<cadcraft_doc::Block>, IndexSlot)>,
+}
+
+type IndexSlot = std::sync::Arc<std::sync::OnceLock<std::sync::Arc<BlockGrid>>>;
+
+static BLOCK_BOUNDS: std::sync::Mutex<Option<BlockMemo>> = std::sync::Mutex::new(None);
+
+/// The [`BlockGrid`] of `blk`, made once per drawing state and kept: the renderer, picking and
+/// object snaps cull a large block with it.
+pub fn block_grid(d: &cadcraft_doc::Drawing, blk: &std::sync::Arc<cadcraft_doc::Block>) -> std::sync::Arc<BlockGrid> {
+    block_grid_in(d, blk, super::pipeline::bounds_context(d))
+}
+
+/// [`block_grid`] with the drawing state's `pipeline::bounds_context` already worked out (once
+/// per build rather than once per reference).
+pub(crate) fn block_grid_in(d: &cadcraft_doc::Drawing, blk: &std::sync::Arc<cadcraft_doc::Block>, context: u64) -> std::sync::Arc<BlockGrid> {
+    let key = std::sync::Arc::as_ptr(blk) as usize;
+    let slot = BLOCK_BOUNDS.lock().ok().and_then(|mut m| {
+        if m.as_ref().is_none_or(|m| m.context != context) {
+            *m = Some(BlockMemo {
+                context,
+                _blocks: d.blocks.values().map(std::sync::Arc::downgrade).collect(),
+                by_block: std::collections::HashMap::new(),
+            });
+        }
+        m.as_mut().map(|m| std::sync::Arc::clone(&m.by_block.entry(key).or_insert_with(|| (std::sync::Arc::downgrade(blk), IndexSlot::default())).1))
+    });
+    match slot {
+        Some(slot) => std::sync::Arc::clone(slot.get_or_init(|| build_block_grid(d, blk))),
+        None => build_block_grid(d, blk),
+    }
+}
+
+fn build_block_grid(d: &cadcraft_doc::Drawing, blk: &cadcraft_doc::Block) -> std::sync::Arc<BlockGrid> {
+    let mut reach = super::reach::Reach::new(d);
+    let mut kept = Vec::new();
+    let bounds: Vec<super::Bounds2> = (0u32..)
+        .zip(blk.entities.iter())
+        .map(|(i, be)| {
+            // Depth 1, as the renderer draws them: entities inside a block are not scaled for
+            // the current annotation scale the way top-level annotative ones are.
+            let (b, estimated) = reach.of(be, 1);
+            if estimated {
+                kept.push(i);
+            }
+            let size = b.width().max(b.height());
+            if usable(&b) && size.is_finite() { b.expand(size * 0.1) } else { b }
+        })
+        .collect();
+    let grid = Grid::build(&bounds);
+    std::sync::Arc::new(BlockGrid { bounds, kept, grid })
+}
+
+/// Whether what the block of reference `e`, drawn in `ctx`, takes from it (its linetype, or that of
+/// its layer) has text or shapes, which its grid ([`BlockGrid`]) knows nothing of.
+fn passes_on_decorations(ctx: &Ctx, e: &Entity) -> bool {
+    let sub = sub_ctx(ctx, e, Mat3::IDENTITY);
+    let decorated = |n: &str| ctx.d.linetype(n).is_some_and(crate::decorated);
+    decorated(&sub.block_ltype) || sub.block_layer.as_deref().and_then(|l| ctx.d.layer(l)).is_some_and(|l| decorated(&l.linetype))
+}
+
 /// A proxy entity draws its proxy graphics as AutoCAD does with PROXYSHOW 1, like block contents:
 /// layer 0 and ByBlock in the picture stand for the proxy's own layer and properties. Other
 /// unknown records draw nothing. `own` is the proxy's transparency without its locked-layer fade,
@@ -131,12 +318,18 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
         // An external reference whose file was not found or could not be loaded, and so has no
         // contents, draws its stored path at the insertion point instead of nothing (its
         // attributes, if it has any, follow as for any reference).
-        if let Some(path) = blk.xref_path.as_deref()
-            && matches!(blk.xref_status, cadcraft_doc::XrefStatus::NotFound | cadcraft_doc::XrefStatus::Unresolved)
-            && blk.entities.is_empty()
-        {
+        if let Some(path) = missing_xref_path(blk) {
             missing_xref(b, ctx, e, ins, path);
         }
+        // On screen, a large block's entities away from the build window are left
+        // out, so a site plan held in one block draws only the part in view, and they no longer
+        // spend the block-expansion budget that would cut the visible part short. Not where an
+        // object may draw past its box: a viewport's contents are then checked one by one below, and
+        // a block that takes a linetype with text from its reference is drawn whole.
+        let window = b.opts.view.filter(|w| {
+            !b.plotting && blk.entities.len() >= CULL_MIN_ENTITIES && !w.is_empty() && !may_draw_past_box(b, ctx) && !passes_on_decorations(ctx, e)
+        });
+        let grid = window.map(|_| block_grid_in(ctx.d, blk, b.bounds_context.unwrap_or_else(|| super::pipeline::bounds_context(ctx.d))));
         // ATTMODE (ATTDISP) for the block's constant attributes, as for its other attributes.
         let attmode = ctx.d.header.i64("ATTMODE", 1);
         // The reference's attributes by tag, gathered at the first constant definition that asks
@@ -169,6 +362,12 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
                 Some(c) if !may_draw_past_box(target, &sub) => c.near_objects(blk, &sub.xf, sub.depth, || target.opts.cancelled()),
                 _ => None,
             };
+            // On the screen, only those near the build window, from the block's grid, in block
+            // order, with the window in this copy's coordinates; otherwise all.
+            let near = near.or_else(|| {
+                let (grid, w) = grid.as_ref().zip(window)?;
+                crate::objects_at(&blk.entities, grid.near(&crate::window_before(&sub.xf, &w)?))
+            });
             let objects: Box<dyn Iterator<Item = (usize, &std::sync::Arc<Entity>)>> = match near {
                 Some(near) => Box::new(near.into_iter()),
                 None => Box::new(blk.entities.iter().enumerate()),
@@ -298,6 +497,13 @@ fn attributes_box(b: &Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert
     let mut whole = Builder { opts: &opts, ..b.part() };
     attributes(&mut whole, ctx, e, ins, defs, inks);
     (!whole.list.left_out).then(|| Bounds2::from_points(whole.list.verts.iter().chain(&whole.list.tris).copied()))
+}
+
+/// The stored path of external reference `blk` when it is missing (its file not found or not
+/// loaded) and so has no contents: what a reference to it draws ([`missing_xref`]).
+pub(crate) fn missing_xref_path(blk: &cadcraft_doc::Block) -> Option<&str> {
+    let missing = matches!(blk.xref_status, cadcraft_doc::XrefStatus::NotFound | cadcraft_doc::XrefStatus::Unresolved);
+    blk.xref_path.as_deref().filter(|_| missing && blk.entities.is_empty())
 }
 
 /// The stand-in for a missing external reference: its stored path as a line of text at the

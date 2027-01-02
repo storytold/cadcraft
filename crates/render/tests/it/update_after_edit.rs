@@ -6,7 +6,7 @@ use std::sync::Arc;
 use cadcraft_color::Color;
 use cadcraft_doc::{Block, Circle, Common, Drawing, Entity, EntityKind, HVal, Handle, Hatch, HatchLoop, Image, Insert, Line, Raster};
 use cadcraft_doc::{RayLine, Space, Text, Wipeout};
-use cadcraft_geom::{Mat3, PolyVertex, Vec2, Vec3};
+use cadcraft_geom::{Bounds2, Mat3, PolyVertex, Vec2, Vec3};
 use cadcraft_render::{DisplayList, Kind, Options, Updated, build, rebuild_changed};
 
 const VIEW: f64 = 100.0;
@@ -435,4 +435,54 @@ fn a_changed_layer_builds_a_cut_list_again() {
     let mut list = build(&before, &Space::Model, &opts());
     list.truncated = true;
     assert!(!update(&mut list, &before, &after));
+}
+
+/// A list built for a window lacks the objects away from it. Edits there and in the window still
+/// leave all that a full build draws, in its order, also what moves into the window.
+#[test]
+fn a_list_for_a_window_takes_edits_in_and_off_it() {
+    let opts = Options { view: Some(Bounds2::new(Vec2::new(-5.0, -5.0), Vec2::new(95.0, 45.0))), ..opts() };
+    let n = 600;
+    let before = drawing(n);
+    let handles = before.model.handles();
+    let old = build(&before, &Space::Model, &opts);
+    assert!(old.prims.len() * 2 < build(&before, &Space::Model, &Options { view: None, ..opts.clone() }).prims.len());
+    let mut after = before.clone();
+    for (i, h) in handles.iter().enumerate().filter(|(i, _)| i % 7 == 0) {
+        match i % 4 {
+            0 => drop(after.model.remove(*h)),
+            1 => assert!(after.model.modify(*h, |e| e.common.color = Color::Index(3))),
+            // From the far rows into the window, and out of it.
+            _ => assert!(after.model.modify(*h, |e| e.kind.transform(&Mat3::translate(Vec2::new(0.0, if i > n / 2 { -100.0 } else { 100.0 }))))),
+        }
+    }
+    let new = build(&after, &Space::Model, &opts);
+    let mut list = old.clone();
+    assert_eq!(rebuild_changed(&mut list, &before, &after, &Space::Model, &opts, VIEW), Updated::Yes);
+    // Both hold the same primitives with the same points, and nothing of what was erased or moved
+    // out of the window.
+    let drawn = |l: &DisplayList| l.prims.iter().map(|p| (p.handle, p.color, p.len, l.points(p).to_vec())).collect::<Vec<_>>();
+    assert_ne!(drawn(&old), drawn(&new));
+    assert_eq!(drawn(&list), drawn(&new));
+}
+
+/// A layer with many objects, changed while a window shows few of them: those away from it stay
+/// out of the list, which is the one a full build makes.
+#[test]
+fn a_changed_layer_adds_nothing_off_the_window() {
+    let opts = Options { view: Some(Bounds2::new(Vec2::new(-5.0, -5.0), Vec2::new(95.0, 45.0))), ..opts() };
+    let mut before = drawing(600);
+    before.ensure_layer("half");
+    for h in before.model.handles().iter().step_by(2) {
+        assert!(before.model.modify(*h, |e| e.common.layer = "half".into()));
+    }
+    let mut after = before.clone();
+    after.layer_mut("half").unwrap().on = false;
+    let (old, new) = (build(&before, &Space::Model, &opts), build(&after, &Space::Model, &opts));
+    assert!(new.prims.len() < old.prims.len());
+    let mut list = old.clone();
+    assert_eq!(rebuild_changed(&mut list, &before, &after, &Space::Model, &opts, VIEW), Updated::Yes);
+    same(&list, &new);
+    assert_eq!(rebuild_changed(&mut list, &after, &before, &Space::Model, &opts, VIEW), Updated::Yes);
+    same(&list, &old);
 }

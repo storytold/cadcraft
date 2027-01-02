@@ -7,7 +7,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use super::pipeline::build_model_objects;
+use super::pipeline::{build_model_objects, near_window};
 use super::relayered::Relayered;
 use super::{
     Bounds2, DPrim, DisplayList, Drawing, Entity, Kind, MAX_BLOCK_EXPANSION, MAX_DASH_ELEMENTS, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS, Options, Vec2,
@@ -29,6 +29,10 @@ pub enum Updated {
     No,
 }
 
+/// From this many changed objects on, those off the window are left out as a build leaves them out. A
+/// layer changed while zoomed in close would otherwise add all its dashes away from the view.
+const MEASURED: usize = 64;
+
 /// Bring `list`, built of `before` with `opts`, up to date with `after`: it becomes what
 /// [`crate::build`] makes of `after`. `view_height` is the height a build would be given now
 /// ([`Options::view_height`]). Only model space is brought up to date.
@@ -37,6 +41,10 @@ pub enum Updated {
 /// replaced, so they are at least what a build would count. In a list that had left something out at a limit
 /// ([`DisplayList::truncated`]) the changed objects are drawn up to the limit, and what an unchanged
 /// object lacked it still lacks until the next build, even when objects that went make room for it.
+///
+/// A few changed objects are drawn wherever they are, also off the window ([`Options::view`]) where
+/// a build leaves them out: finding out where they are costs more than drawing them. Of many
+/// ([`MEASURED`]), those off the window are left out.
 ///
 /// Layers that changed are taken in too: the objects drawn with them are built. When that is most
 /// of the drawing, or the edit reaches past the objects it changed (a style, a block or a drawing
@@ -76,7 +84,8 @@ pub fn rebuild_changed(list: &mut DisplayList, before: &Drawing, after: &Drawing
     if !relayered.is_empty() && changes.build.len() > after.model.len() / 4 * 3 {
         return Updated::No;
     }
-    let fresh = build_model_objects(after, &changes.build, opts);
+    let near = if changes.build.len() < MEASURED { None } else { near_window(after, &changes.build, opts) };
+    let fresh = build_model_objects(after, near.as_deref().unwrap_or(&changes.build), opts);
     // The most the list can hold now, so that it stays within the limits of a build.
     let points = [&list.verts, &list.tris, &fresh.verts, &fresh.tris].iter().map(|v| v.len()).sum::<usize>();
     let expanded = list.expanded.saturating_add(fresh.expanded);

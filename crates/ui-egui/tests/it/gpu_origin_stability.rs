@@ -6,8 +6,8 @@
 
 use cadcraft_color::Color;
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Common, Drawing, EntityKind, Line, Point, Space, Viewport};
-use cadcraft_engine::geom::{Vec2, Vec3};
+use cadcraft_engine::doc::{Common, Drawing, EntityKind, Line, LwPolyline, Point, Space, Viewport};
+use cadcraft_engine::geom::{PolyVertex, Vec2, Vec3};
 use cadcraft_ui_egui::gpu::{self, LAYER_DRAWING, LAYER_HIGHLIGHT, LAYER_HOVER, LAYER_VIEWPORT};
 use cadcraft_ui_egui::{CadApp, Services};
 use egui::{Pos2, Rect, pos2, vec2};
@@ -258,11 +258,16 @@ fn model_space_far_from_origin_reuses_mesh_recenters_and_keeps_highlight_aligned
 /// checks when `font_set_changed()` says the font set changed since the pass began.
 fn model_space_pass(rs: &egui_wgpu::RenderState, font_set_changed: impl Fn() -> bool) -> bool {
     let mut d = Drawing::new_metric();
+    // The display list keeps only the objects whose boxes may reach the view, and the origin is
+    // chosen from the list's bounds. This corner's box holds both targets, so it stays in the list
+    // and keeps it far larger than the view; its sides are never on screen (nor is a slanted line,
+    // but one this long fills the canvas on a software adapter).
+    let corner = [(0.0, 50_000.0), (100_000.0, 50_000.0), (100_000.0, -50_000.0)].map(|(x, y)| PolyVertex::new(BASE + Vec2::new(x, y)));
     let anchor = d
         .add(
             &Space::Model,
             Common::default(),
-            EntityKind::Line(Line { a: Vec3::new(BASE.x, BASE.y + 50_000.0, 0.0), b: Vec3::new(BASE.x + 100_000.0, BASE.y + 50_000.0, 0.0) }),
+            EntityKind::LwPolyline(LwPolyline { vertices: corner.to_vec(), closed: false, const_width: 0.0, elevation: 0.0, plinegen: false }),
         )
         .unwrap();
     let [h1_h, h1_v] = add_cross(&mut d, TARGET1, 0.03, Color::from_aci(1));
@@ -270,7 +275,12 @@ fn model_space_pass(rs: &egui_wgpu::RenderState, font_set_changed: impl Fn() -> 
 
     let mut session = Session::empty();
     session.open_drawing(d, "gpu-origin-model", None);
-    session.set_selection(vec![anchor, h1_h, h1_v, h2_h, h2_v]);
+    // The recenter frame draws the list built at the first target while the next one is built:
+    // as one object the crosses are both in it.
+    let handles: Vec<String> = [h1_h, h1_v, h2_h, h2_v].iter().map(|h| h.hex()).collect();
+    session.execute("block", &json!({"name": "CROSSES", "base": [BASE.x, BASE.y], "handles": handles, "keep": "convert"})).unwrap();
+    let crosses = session.state().unwrap().doc.model.iter().map(|e| e.handle).find(|h| *h != anchor).unwrap();
+    session.set_selection(vec![anchor, crosses]);
 
     let mut app = CadApp::new(session, Services::default());
     app.canvas.zoom_pending = false;

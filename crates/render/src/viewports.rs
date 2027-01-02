@@ -101,6 +101,7 @@ pub fn viewport_content(d: &Drawing, space: &Space, handle: Handle, area: Bounds
         loops: &loops,
         fade: fade.as_ref(),
         ole_keys: Default::default(),
+        bounds_context: opts.view.map(|_| crate::pipeline::bounds_context(d)),
     };
     contents(&mut b, d, (handle, vp), area, &Clip::Rect(area), paper::unit_mm_of(d, handle));
     b.list
@@ -198,6 +199,7 @@ pub(crate) fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cad
         loops: b.loops,
         fade: b.fade,
         ole_keys: b.ole_keys.clone(),
+        bounds_context: b.bounds_context,
     };
     #[cfg(not(target_arch = "wasm32"))]
     let parallel = !b.plotting && b.styles.is_none() && d.model.len() >= 2 * PARALLEL_CHUNK;
@@ -209,8 +211,20 @@ pub(crate) fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cad
             // As `build_parallel`: chunks built side by side, joined in drawing order.
             use rayon::prelude::*;
             let ents: Vec<&std::sync::Arc<Entity>> = d.model.iter().collect();
-            let (opts, straight, points, thinned, max_points, prims, max_prims, dashes, max_dashes, loops, fade) =
-                (b.opts, b.straight, b.points, b.thinned, b.max_points, b.prims, b.max_prims, b.dashes, b.max_dashes, b.loops, b.fade);
+            let (opts, bounds_context, straight, points, thinned, max_points, prims, max_prims, dashes, max_dashes, loops, fade) = (
+                b.opts,
+                b.bounds_context,
+                b.straight,
+                b.points,
+                b.thinned,
+                b.max_points,
+                b.prims,
+                b.max_prims,
+                b.dashes,
+                b.max_dashes,
+                b.loops,
+                b.fade,
+            );
             let parts: Vec<DisplayList> = ents
                 .par_chunks(PARALLEL_CHUNK)
                 .map(|chunk| {
@@ -234,6 +248,7 @@ pub(crate) fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cad
                         loops,
                         fade,
                         ole_keys: Default::default(),
+                        bounds_context,
                     };
                     // Each thread culls to the same window with block bounds of its own.
                     let cull = Cull::with(d, cull_win, &xf, decorated);
