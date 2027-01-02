@@ -2211,3 +2211,458 @@ menu	Dimension	Wymiarowanie
 	Scroll tabs left	Przewiń karty w lewo
 	Scroll tabs right	Przewiń karty w prawo
 	Exit	Zakończ
+	The drawing changed. Cancel and reopen the editor.	Rysunek się zmienił. Anuluj i ponownie otwórz edytor.
+	The definition changed. Cancel and reopen the editor.	Definicja się zmieniła. Anuluj i ponownie otwórz edytor.
+	Incomplete system clipboard DXF. Paste cancelled.	Niekompletne dane DXF w schowku systemowym. Anulowano wklejanie.
+	No objects selected	Nie zaznaczono żadnych obiektów
+	Center the plot	Wyśrodkuj wydruk
+	Dash pattern	Wzór kresek
+	no alias	brak aliasu
+	Rows	Wiersze
+	Levels	Poziomy
+	Row spacing	Odstęp między wierszami
+	Level spacing	Odstęp między poziomami
+	Row elevation	Rzędna wiersza
+	Column spacing	Odstęp między kolumnami
+	Pick center	Wskaż środek
+	Items	Elementy
+	Angle between	Kąt pomiędzy elementami
+	Fill angle	Kąt wypełnienia
+	Rotate items	Obracaj elementy
+	Source	Źródło
+	Select objects first	Najpierw wybierz obiekty
+	Mode	Tryb
+	Invisible	Niewidoczny
+	Constant	Stały
+	Verify	Weryfikuj
+	Preset	Wstępnie ustawiony
+	Lock position	Zablokuj położenie
+	Tag	Znacznik
+	Prompt	Monit
+	Insertion Point	Punkt wstawienia
+	Specify on-screen	Określ na ekranie
+	Text Settings	Ustawienia tekstu
+	Align below previous attribute definition	Wyrównaj poniżej poprzedniej definicji atrybutu
+	The tag must not be empty or contain spaces	Znacznik nie może być pusty ani zawierać spacji
+	Not a positive height: {text}	Wysokość nie jest dodatnia: {text}
+	Not an angle: {text}	Nieprawidłowy kąt: {text}
+	Not a point: {text}	Nieprawidłowy punkt: {text}
+	ATTDEF could not start	Nie można uruchomić ATTDEF
+	ATTEDIT: another command is still active.	ATTEDIT: inne polecenie jest nadal aktywne.
+	The attributes changed while this dialog was open. Review them and apply again.	Atrybuty zmieniły się podczas otwarcia tego okna dialogowego. Sprawdź je i zastosuj ponownie.
+	Attribute Editor	Edytor atrybutów
+	Block:	Blok:
+	invisible	niewidoczny
+	Edit Attributes	Edytuj atrybuty
+	Block name:	Nazwa bloku:
+	Tag: {tag}	Znacznik: {tag}
+	Values typed at the command line work too	Działają także wartości wpisane w wierszu poleceń
+	Delta Z	Różnica Z
+	Arc length	Długość łuku
+	Included angle	Kąt zawarty
+	Major radius	Promień większy
+	Minor radius	Promień mniejszy
+	Base radius	Promień podstawy
+	Top radius	Promień górnej podstawy
+	Turns	Zwoje
+	Edit Reference	Edytuj odnośnik
+	Saving writes {file}	Zapis wprowadza zmiany w pliku {file}
+	{n} in the working set	Liczba elementów w zestawie roboczym: {n}
+	Remove from Working Set	Usuń z zestawu roboczego
+	Show Menu Bar	Pokaż pasek menu
+	Layout Mode	Tryb arkuszy
+	Show, move, resize and add the model area of every layout	Pokaż, przenieś, zmień rozmiar i dodaj obszar modelu każdego arkusza
+	Incomplete system clipboard DXF. Using the original drawing copy.	Niekompletne dane DXF w schowku systemowym. Użyto pierwotnej kopii rysunku.
+	Drawing Units	Jednostki rysunku
+	Insertion scale	Skala wstawienia
+	Units to scale inserted content	Jednostki do skalowania wstawianej zawartości
+	Sample output	Przykładowy wynik
+	Import PDF	Importuj PDF
+	Page number	Numer strony
+	Password	Hasło
+	Import text as TEXT	Importuj tekst jako TEXT
+	Import filled shapes as solid hatches	Importuj wypełnione kształty jako kreskowania jednolite
+	Use the PDF's line widths	Użyj szerokości linii z pliku PDF
+	Import failed: {error}	Import nie powiódł się: {error}
+	Import Page	Importuj stronę
+	The drawing this window was opened for is closed; nothing was imported.	Rysunek, dla którego otwarto to okno, został zamknięty; niczego nie zaimportowano.
+	Export SVG	Eksportuj SVG
+	True size for a laser cutter or CAM	Rzeczywisty rozmiar dla wycinarki laserowej lub CAM
+	In millimetres, without a margin, and only the layers that plot.	W milimetrach, bez marginesów i tylko warstwy przeznaczone do wydruku.
+	Transparent background	Przezroczyste tło
+	Export failed: {error}	Eksport nie powiódł się: {error}
+	The drawing this window was opened for is closed; nothing was exported.	Rysunek, dla którego otwarto to okno, został zamknięty; niczego nie wyeksportowano.
+	Landscape	Pozioma
+	Portrait	Pionowa
+	Clear All	Wyczyść wszystkie
+	{selected}/{total} selected	Wybrano {selected} z {total}
+	Page Setup	Ustawienia strony
+	Plot Style	Styl wydruku
+	Publish to single multi-page PDF	Publikuj do jednego wielostronicowego pliku PDF
+	Publish...	Publikuj...
+	{total} match(es) in {objects} object(s)	Liczba dopasowań: {total}; liczba obiektów: {objects}
+	{n} object(s) selected	Liczba wybranych obiektów: {n}
+	Missing captured PAT definition	Brak przechwyconej definicji PAT
+	Invalid captured PAT definition	Nieprawidłowa przechwycona definicja PAT
+	Add a boundary to enable OK: use {pick} or {select}.	Dodaj obwiednię, aby włączyć przycisk OK: użyj {pick} lub {select}.
+	Create a custom hatch pattern	Utwórz niestandardowy wzór kreskowania
+	Capture square tile from drawing	Przechwyć kwadratowy segment wzoru z rysunku
+	Pick two opposite corners to define the repeating tile	Wskaż dwa przeciwległe narożniki, aby określić powtarzalny segment wzoru
+	Pattern name	Nazwa wzoru
+	Use spaces between dashes: positive draws, negative skips, zero marks a dot.	Oddziel kreski spacjami: wartość dodatnia rysuje, ujemna tworzy przerwę, zero oznacza punkt.
+	Spacing	Odstęp
+	Dashes	Kreski
+	Add line family	Dodaj rodzinę linii
+	Save pattern	Zapisz wzór
+	Check the pattern name, spacing and dash values.	Sprawdź nazwę wzoru, odstęp i wartości kresek.
+	Adjust Image	Dostosuj obraz
+	{count} images	Liczba obrazów: {count}
+	Brightness	Jasność
+	Contrast	Kontrast
+	Fade	Wygaszenie
+	*VARIES* values stay as each image has them until you change them.	Wartości oznaczone jako *RÓŻNE* są zachowywane osobno dla każdego obrazu, dopóki ich nie zmienisz.
+	Show the images as their files have them	Pokaż obrazy w postaci zapisanej w ich plikach
+	Shift-click: invert this state on all other layers	Shift+kliknięcie: odwróć ten stan na wszystkich pozostałych warstwach
+	The viewport of layout {name} is locked: unlock it to change its area	Rzutnia arkusza {name} jest zablokowana: odblokuj ją, aby zmienić jej obszar
+	locked	zablokowana
+	Area of layout {name}	Obszar arkusza {name}
+	{name}: draw its area	{name}: narysuj obszar
+	{name}: no area, click to give it one	{name}: brak obszaru, kliknij, aby go wyznaczyć
+	Layout mode: click a rectangle to select it, click a grip and then where to put it, click twice on empty ground to add a layout, double-click to open	Tryb arkuszy: kliknij prostokąt, aby go wybrać, kliknij uchwyt, a potem miejsce docelowe; kliknij dwa razy na pustym obszarze, aby dodać arkusz; kliknij dwukrotnie, aby otworzyć
+	Layout from Template needs a file system; it is not available in the browser.	Arkusz z szablonu wymaga dostępu do systemu plików; funkcja jest niedostępna w przeglądarce.
+	Another command started while the file dialog was open; choose Layout from Template again.	Gdy okno wyboru pliku było otwarte, uruchomiono inne polecenie. Wybierz ponownie Arkusz z szablonu.
+	added as {name}	dodano jako {name}
+	Layout from Template	Arkusz z szablonu
+	Layouts to add from {file}:	Arkusze do dodania z pliku {file}:
+	Select all	Zaznacz wszystkie
+	Objects: {n}	Obiekty: {n}
+	Hold {layer}	Zachowaj {layer}
+	Keep this layer in view while you look at others	Zachowaj widoczność tej warstwy podczas przeglądania pozostałych
+	Browse Layers	Przeglądaj warstwy
+	Part of a name, or a pattern such as A-*	Część nazwy lub wzór taki jak A-*
+	Only layers with objects	Tylko warstwy z obiektami
+	Hold	Zachowaj widoczność
+	Objects	Obiekty
+	No matching layers	Brak pasujących warstw
+	Select objects on the layers to show, then press Enter	Wybierz obiekty na warstwach do wyświetlenia, a następnie naciśnij Enter
+	Showing {shown} of {total} layers	Widoczne warstwy: {shown}/{total}
+	Pick Objects	Wskaż obiekty
+	Show the layers of the objects you select	Pokaż warstwy wybranych obiektów
+	Show every layer, also those off or frozen	Pokaż wszystkie warstwy, także wyłączone lub zamrożone
+	Keep	Zachowaj
+	Leave these layers on, turn the others off, and close	Pozostaw te warstwy włączone, wyłącz pozostałe i zamknij
+	Close and show the layers as they were	Zamknij i przywróć poprzednią widoczność warstw
+	Pick two opposite corners for the tile	Wskaż dwa przeciwległe narożniki segmentu wzoru
+	A segment is too small for the tile capture precision.	Odcinek linii jest za krótki w stosunku do dokładności przechwytywania wzoru.
+	No complete line segments in the selected tile.	Brak pełnych odcinków linii w wybranym segmencie wzoru.
+	{command} is not defined in this drawing. Load its LISP file first.	Polecenie {command} nie jest zdefiniowane w tym rysunku. Najpierw wczytaj jego plik LISP.
+	There is no file system here to open {file} from; choose the file instead.	Nie ma tutaj systemu plików, z którego można otworzyć {file}; zamiast tego wybierz plik.
+	{name} was not imported: close the open window first.	Nie zaimportowano {name}: najpierw zamknij otwarte okno.
+	Open cancelled: {file}	Anulowano otwieranie: {file}
+	Open cancelled: {file} and {count} more	Anulowano otwieranie: {file} i pozostałe ({count})
+	{n} layouts selected: a change applies to all of them	Liczba wybranych arkuszy: {n}. Zmiana zostanie zastosowana do wszystkich
+	Width (in)	Szerokość (cale)
+	Height (in)	Wysokość (cale)
+	Width (mm)	Szerokość (mm)
+	Height (mm)	Wysokość (mm)
+	Type a size from {min} to {max} in	Wpisz rozmiar od {min} do {max} cali
+	Type a size from {min} to {max} mm	Wpisz rozmiar od {min} do {max} mm
+	Printer/plotter	Drukarka/ploter
+	PDF on the paper chosen below	PDF na papierze wybranym poniżej
+	Paper size	Rozmiar papieru
+	Custom size	Rozmiar niestandardowy
+	A sheet of the width and height you type	Arkusz o podanej szerokości i wysokości
+	Orientation	Orientacja
+	Paper units	Jednostki papieru
+	Inches	Cale
+	Millimeters	Milimetry
+	What one paper-space unit is on this layout	Długość jednej jednostki przestrzeni papieru w tym arkuszu
+	Plot area	Obszar wydruku
+	Fit to paper	Dopasuj do papieru
+	Plot offset	Przesunięcie wydruku
+	Center the plotted model bounds on the printable area	Wyśrodkuj granice drukowanego modelu w obszarze drukowania
+	Model-space offset placement is not supported by SVG	SVG nie obsługuje pozycjonowania z przesunięciem w przestrzeni modelu
+	X offset (mm)	Przesunięcie X (mm)
+	Y offset (mm)	Przesunięcie Y (mm)
+	Distance from the printable area's lower-left corner; values range from −100000 to 100000 mm	Odległość od lewego dolnego narożnika obszaru drukowania; wartości od −100000 do 100000 mm
+	Offsets must be within ±100000 mm	Przesunięcia muszą mieścić się w granicach ±100000 mm
+	Plot object lineweights	Drukuj z grubością linii obiektów
+	Plot transparency	Drukuj przezroczystości
+	Plot objects with their transparency (PLOTTRANSPARENCYOVERRIDE can override it)	Drukuj obiekty z uwzględnieniem ich przezroczystości (PLOTTRANSPARENCYOVERRIDE może to nadpisać)
+	Create a plot style table and use it here	Utwórz tabelę stylów wydruku i użyj jej tutaj
+	Edit...	Edytuj...
+	Edit this plot style table in the Plot Style Manager	Edytuj tę tabelę stylów wydruku w Menedżerze stylów wydruku
+	SVG draws the sheet at 1:1: Fit to paper and the scale do not apply	SVG rysuje arkusz w skali 1:1: dopasowanie do papieru i skala nie mają zastosowania
+	Plot several sheets	Drukuj kilka arkuszy
+	All layouts	Wszystkie arkusze
+	Every layout, in tab order (not the Model tab)	Każdy arkusz w kolejności kart (bez karty Model)
+	Only this one	Tylko ten arkusz
+	{n} sheets in one PDF, each with its own page setup (change them in the Page Setup Manager):	Liczba arkuszy w jednym pliku PDF: {n}. Każdy zachowuje własne ustawienia strony (zmień je w Menedżerze ustawień strony):
+	Number of copies	Liczba kopii
+	First corner	Pierwszy narożnik
+	Opposite corner	Przeciwległy narożnik
+	Window <	Okno <
+	Pick the window's corners in the drawing	Wskaż narożniki okna na rysunku
+	Remember this plot style table for Model	Zapamiętaj tę tabelę stylów wydruku dla Modelu
+	Save these settings in the layout's page setup	Zapisz te ustawienia w ustawieniach strony arkusza
+	Apply to Layout	Zastosuj do arkusza
+	The sheet as these settings plot it	Arkusz w postaci wynikającej z ustawień wydruku
+	Looking for the system printers	Wyszukiwanie drukarek systemowych
+	Type a paper size first	Najpierw wpisz rozmiar papieru
+	Looking for the printer {device}...	Wyszukiwanie drukarki {device}...
+	{sheet} (exports only this sheet)	{sheet} (eksportuje tylko ten arkusz)
+	{sheet} (prints only this sheet)	{sheet} (drukuje tylko ten arkusz)
+	{n} sheets	Liczba arkuszy: {n}
+	Sent {target} to {device} (job {job})	Wysłano {target} do urządzenia {device} (zadanie {job})
+	Pattern preview (normalized)	Podgląd wzoru (znormalizowany)
+	No pattern preview available.	Podgląd wzoru jest niedostępny.
+	New linetype	Nowy rodzaj linii
+	Comma-separated lengths: positive = dash, negative = gap, zero = dot.	Długości oddzielone przecinkami: dodatnia = kreska, ujemna = przerwa, zero = punkt.
+	Edit linetype	Edytuj rodzaj linii
+	Complex pattern: only its description can be edited here.	Wzór złożony: tutaj można edytować tylko jego opis.
+	Rename linetype	Zmień nazwę rodzaju linii
+	New name	Nowa nazwa
+	Delete linetype	Usuń rodzaj linii
+	Only unused linetypes can be deleted.	Można usuwać tylko nieużywane rodzaje linii.
+	Every library linetype is loaded.	Wczytano wszystkie rodzaje linii z biblioteki.
+	From File...	Z pliku...
+	Current linetype: {name}	Bieżący rodzaj linii: {name}
+	Search linetypes	Szukaj rodzajów linii
+	Name (Z–A)	Nazwa (Z–A)
+	Repeat length at these scales: {length}	Długość powtórzenia przy tych skalach: {length}
+	Global scale factor	Globalny współczynnik skali
+	Current object scale	Skala bieżącego obiektu
+	Scale must be a finite positive number.	Skala musi być skończoną liczbą dodatnią.
+	Multiline Style Manager	Menedżer stylów multilinii
+	New Multiline Style	Nowy styl multilinii
+	Modify Multiline Style: {style}	Modyfikuj styl multilinii: {style}
+	Current multiline style: {style}	Bieżący styl multilinii: {style}
+	A name has up to 31 characters and none of < > / \ " : ; ? * | , = `	Nazwa może mieć maksymalnie 31 znaków i nie może zawierać żadnego ze znaków < > / \ " : ; ? * | , = `
+	A multiline style with this name already exists.	Styl multilinii o tej nazwie już istnieje.
+	Multilines use this style, so only its description can change. New makes a copy to edit.	Multilinie używają tego stylu, więc można zmieniać tylko jego opis. Polecenie Nowy tworzy kopię do edycji.
+	Display joints	Wyświetl połączenia
+	This multiline style was changed or removed meanwhile. Cancel and open it again.	W międzyczasie ten styl multilinii został zmieniony lub usunięty. Anuluj i otwórz go ponownie.
+	Elements	Elementy
+	Offset, element {number}	Odsunięcie, element {number}
+	Offset: enter a valid number	Odsunięcie: wpisz prawidłową liczbę
+	Color, element {number}	Kolor, element {number}
+	Linetype, element {number}	Rodzaj linii, element {number}
+	Remove, element {number}	Usuń element {number}
+	Fill	Wypełnienie
+	Fill color	Kolor wypełnienia
+	End	Koniec
+	Caps	Zakończenia
+	Outer arc	Łuk zewnętrzny
+	Inner arcs	Łuki wewnętrzne
+	Angle: enter 10 to 170 degrees	Kąt: wpisz wartość od 10 do 170 stopni
+	Scale: mm on paper	Skala: mm na papierze
+	Scale: in on paper	Skala: cale na papierze
+	in =	cale =
+	Scale: drawing units	Skala: jednostki rysunku
+	drawing units	jednostki rysunku
+	How many drawing units a length on paper shows. A ratio such as 1:50 typed in either field sets both.	Liczba jednostek rysunku przypadająca na długość na papierze. Proporcja, np. 1:50, wpisana w dowolnym polu ustawia oba pola.
+	The changes were not applied: {reason}	Nie zastosowano zmian: {reason}
+	Text Style	Styl tekstu
+	Editing text styles in the dialog.	Edytowanie stylów tekstu w oknie dialogowym.
+	No drawing open.	Brak otwartego rysunku.
+	The style was not renamed: {reason}	Nie zmieniono nazwy stylu: {reason}
+	The style {style} has been modified. Do you want to save your changes?	Styl {style} został zmodyfikowany. Czy chcesz zapisać zmiany?
+	New Text Style	Nowy styl tekstu
+	Style Name	Nazwa stylu
+	A text style with this name already exists.	Styl tekstu o tej nazwie już istnieje.
+	Current text style: {style}	Bieżący styl tekstu: {style}
+	{style} (annotative)	{style} (opisowy)
+	Current text style	Bieżący styl tekstu
+	Font Name	Nazwa czcionki
+	{font} (not installed)	{font} (niezainstalowana)
+	Search fonts	Szukaj czcionek
+	Font Style	Odmiana czcionki
+	Regular	Zwykła
+	Use Big Font	Użyj dużej czcionki (Big Font)
+	Big Font	Duża czcionka (Big Font)
+	Size	Rozmiar
+	Match text orientation to layout	Dopasuj orientację tekstu do arkusza
+	Not available yet: CADCraft doesn't keep this setting.	Jeszcze niedostępne: CADCraft nie zapisuje tego ustawienia.
+	Paper Text Height	Wysokość tekstu na papierze
+	The height must be a number, 0 or more.	Wysokość musi być liczbą większą lub równą 0.
+	0 asks for the height each time text is placed; a fixed height is used for all text in the style.	Przy wartości 0 wysokość jest podawana podczas każdego wstawienia tekstu; stała wysokość dotyczy całego tekstu w tym stylu.
+	Effects	Efekty
+	Upside down	Do góry nogami
+	Width Factor	Współczynnik szerokości
+	The width factor must be above 0 and at most 100.	Współczynnik szerokości musi być większy od 0 i nie większy niż 100.
+	Backwards	W odbiciu poziomym
+	Oblique Angle	Kąt pochylenia
+	The oblique angle must be between -85 and 85 degrees.	Kąt pochylenia musi mieścić się między -85 a 85 stopni.
+	Vertical text isn't available yet.	Tekst pionowy nie jest jeszcze dostępny.
+	Save As and Export will write DXF and DWG files as version {version}	Polecenia Zapisz jako i Eksportuj zapisują pliki DXF i DWG w wersji {version}
+	Object color	Kolor obiektu
+	Reading the file	Odczytywanie pliku
+	Converting the DWG	Konwertowanie pliku DWG
+	Reading the DXF	Odczytywanie pliku DXF
+	Reading objects	Odczytywanie obiektów
+	Putting the drawing together	Składanie rysunku
+	{n} more files could not be opened; the command line lists them.	Nie można było otworzyć kolejnych plików ({n}); ich lista znajduje się w wierszu poleceń.
+	{n} settings	Liczba ustawień: {n}
+	Interface state	Stan interfejsu
+	Panels, toolbars and recent files	Panele, paski narzędzi i ostatnie pliki
+	Edit as JSON	Edytuj jako JSON
+	Unknown setting	Nieznane ustawienie
+	The settings must be a JSON object.	Ustawienia muszą być obiektem JSON.
+	Not valid JSON	Nieprawidłowy JSON
+	AI apps reach the open CADCraft window once ArtCraft Launcher › Settings › AI agents is available on this computer. Until then they work with CADCraft without a window.	Aplikacje AI uzyskają dostęp do otwartego okna CADCraft, gdy funkcja ArtCraft Launcher › Ustawienia › Agenci AI będzie dostępna na tym komputerze. Do tego czasu pracują z CADCraft bez okna.
+	AI apps work with the desktop app; the web version has no connection for them.	Aplikacje AI współpracują z aplikacją komputerową; wersja internetowa nie może się z nimi połączyć.
+	Command line width	Szerokość wiersza poleceń
+	Automatic	Automatycznie
+	Dock the command line below the drawing	Zadokuj wiersz poleceń pod rysunkiem
+	Turned off, it floats over the drawing. Drag its top edge to show more or fewer lines.	Po wyłączeniu wiersz unosi się nad rysunkiem. Przeciągnij jego górną krawędź, aby pokazać więcej lub mniej wierszy.
+	Model space	Przestrzeń modelu
+	Zoom to model extents on open	Dopasuj widok do zakresu modelu podczas otwierania
+	New and the first drawing at startup use these units.	Polecenie Nowy oraz pierwszy rysunek po uruchomieniu używają tych jednostek.
+	Leave the default template empty to start from a blank drawing.	Pozostaw domyślny szablon pusty, aby rozpocząć od pustego rysunku.
+	Proxy objects made into blocks or ordinary objects are saved as those, not as the custom objects they were.	Obiekty zastępcze zamienione na bloki lub zwykłe obiekty są zapisywane w tej postaci, a nie jako pierwotne obiekty niestandardowe.
+	Proxy objects of opened drawings	Obiekty zastępcze otwieranych rysunków
+	Become ordinary objects	Zamień na zwykłe obiekty
+	Become blocks	Zamień na bloki
+	Stay as they were read	Pozostaw w postaci, w jakiej je odczytano
+	Default template	Szablon domyślny
+	Click empty space to clear the selection	Kliknij pusty obszar, aby wyczyścić zaznaczenie
+	Turned off, the click starts a selection window and keeps what is selected.	Po wyłączeniu kliknięcie rozpoczyna zaznaczanie oknem i zachowuje dotychczasowe zaznaczenie.
+	Show object details when the cursor rests on an object	Pokaż szczegóły obiektu, gdy kursor się nad nim zatrzyma
+	Selection Preview Effect	Efekt podglądu zaznaczenia
+	Dash	Linia przerywana
+	Thicken	Pogrubienie
+	Both	Oba
+	Selected Objects Effect	Efekt zaznaczonych obiektów
+	Selection color	Kolor zaznaczenia
+	Mouse wheel zoom speed	Szybkość powiększania kółkiem myszy
+	How much one notch of the mouse wheel zooms.	Stopień powiększenia przy jednym skoku kółka myszy.
+	Reverse wheel zoom direction	Odwróć kierunek powiększania kółkiem
+	Check for updates when CADCraft starts	Sprawdzaj aktualizacje przy uruchamianiu CADCraft
+	Turned off, CADCraft never offers an update on its own; Help ▸ Check for Updates… still looks.	Po wyłączeniu CADCraft nigdy nie zaproponuje aktualizacji samodzielnie; polecenie Pomoc ▸ Sprawdź aktualizacje… nadal je sprawdza.
+	Degrees, minutes, seconds	Stopnie, minuty, sekundy
+	Period (.)	Kropka (.)
+	Comma (,)	Przecinek (,)
+	Current dimension style	Bieżący styl wymiarowania
+	No drawing is open: these values are kept for new drawings.	Nie otwarto rysunku: te wartości zostaną zachowane dla nowych rysunków.
+	Linear units	Jednostki liniowe
+	Precision (decimal places)	Dokładność (miejsca po przecinku)
+	Suppress leading zeros	Pomijaj zera wiodące
+	Suppress trailing zeros	Pomijaj zera końcowe
+	Round off to	Zaokrąglaj do
+	Linear scale factor	Współczynnik skali liniowej
+	Prefix	Przedrostek
+	Suffix	Przyrostek
+	Angular units	Jednostki kątowe
+	Angular precision	Dokładność kątowa
+	Text position	Położenie tekstu
+	Offset from dimension line	Odsunięcie od linii wymiarowej
+	Extension line offset	Odsunięcie pomocniczej linii wymiarowej
+	Extension beyond dimension line	Przedłużenie poza linię wymiarową
+	Overall scale	Skala ogólna
+	Forget defaults for new drawings	Usuń ustawienia domyślne nowych rysunków
+	Changes apply to the current dimension style at once and are kept for new drawings. Other drawings keep their own styles.	Zmiany są od razu stosowane w bieżącym stylu wymiarowania i zachowywane dla nowych rysunków. Inne rysunki zachowują własne style.
+	Alternate font	Czcionka zastępcza
+	Fallback fonts	Czcionki rezerwowe
+	The alternate font replaces a text style font that can't be found; empty: the built-in drafting font.	Czcionka zastępcza zastępuje nieodnalezioną czcionkę stylu tekstu; puste pole oznacza wbudowaną czcionkę kreślarską.
+	Fallback fonts (names separated by commas) are searched for characters a text's own font lacks.	Czcionki rezerwowe (nazwy oddzielone przecinkami) są przeszukiwane w celu znalezienia znaków, których brakuje we własnej czcionce tekstu.
+	The default template and the automatic save file location are on Open and Save.	Szablon domyślny i położenie plików automatycznego zapisu znajdują się w sekcji Otwieranie i zapisywanie.
+	Vertex	Wierzchołek
+	Previous vertex	Poprzedni wierzchołek
+	Next vertex	Następny wierzchołek
+	Editing plot styles in the dialog.	Edytowanie stylów wydruku w oknie dialogowym.
+	No file picker available for import.	Niedostępne okno wyboru pliku do importu.
+	No file picker available for export.	Niedostępne okno wyboru pliku do eksportu.
+	New plot style table	Nowa tabela stylów wydruku
+	Color-dependent (.ctb): a style for each color	Zależna od koloru (.ctb): styl dla każdego koloru
+	Named (.stb): styles that layers and objects name	Nazwana (.stb): style wskazywane przez warstwy i obiekty
+	Start from	Utwórz na podstawie
+	No table: object properties	Brak tabeli: właściwości obiektów
+	Save in	Zapisz w
+	Plot styles folder: every drawing can use it	Folder stylów wydruku: może go używać każdy rysunek
+	This drawing only	Tylko ten rysunek
+	Rename {name}	Zmień nazwę {name}
+	Only the file is renamed: drawings that keep a copy of the table keep its old name.	Zmieniana jest tylko nazwa pliku: rysunki przechowujące kopię tabeli zachowują jej starą nazwę.
+	This drawing's layouts that use the table follow the new name.	Nowa nazwa będzie używana w arkuszach tego rysunku korzystających z tabeli.
+	Delete {name}?	Usunąć {name}?
+	The file is removed from the plot styles folder. Undo doesn't bring it back. Drawings that keep a copy of the table still plot with it.	Plik zostanie usunięty z folderu stylów wydruku. Nie można tego cofnąć. Rysunki, które przechowują kopię tabeli, nadal będą z nią drukowane.
+	The table is removed from this drawing. Undo brings it back.	Tabela zostanie usunięta z tego rysunku. Cofnięcie przywróci tabelę.
+	drawing	rysunek
+	Delete...	Usuń...
+	Saved in the plot styles folder. A layout that chooses it takes a copy into the drawing; later changes to the file don't reach that copy.	Zapisywana w folderze stylów wydruku. Arkusz, w którym ją wybrano, kopiuje ją do rysunku; późniejsze zmiany w pliku nie są przenoszone do tej kopii.
+	Kept in this drawing, which plots with it. The plot styles folder has a file of the same name, listed apart.	Przechowywana w tym rysunku, który korzysta z niej podczas wydruku. W folderze stylów wydruku znajduje się plik o tej samej nazwie, wyświetlany oddzielnie.
+	Kept in this drawing only.	Przechowywana tylko w tym rysunku.
+	Use for Model	Użyj dla Modelu
+	Import JSON into drawing...	Importuj JSON do rysunku...
+	Export JSON...	Eksportuj JSON...
+	Plot styles folder:	Folder stylów wydruku:
+	Open folder	Otwórz folder
+	There is no plot styles folder here: tables are kept in the drawing.	Nie ma tutaj folderu stylów wydruku: tabele są przechowywane w rysunku.
+	Skipped: {why}	Pominięto: {why}
+	Can't open the plot styles folder: {why}	Nie można otworzyć folderu stylów wydruku: {why}
+	Drag to resize; double-click to fit	Przeciągnij, aby zmienić rozmiar; kliknij dwukrotnie, aby dopasować
+	Show only used colors	Pokaż tylko używane kolory
+	Fit columns	Dopasuj kolumny
+	Used	Używane
+	styles selected	wybrane style
+	Select all displayed styles	Zaznacz wszystkie wyświetlone style
+	Print in grayscale	Drukuj w skali szarości
+	Color used by at least one object	Kolor używany przez co najmniej jeden obiekt
+	Leader Settings	Ustawienia odnośnika
+	Annotation Type	Typ adnotacji
+	MText options	Opcje tekstu wielowierszowego (MText)
+	Prompt for width	Monituj o szerokość
+	Always left justify	Zawsze wyrównuj do lewej
+	Annotation Reuse	Ponowne użycie adnotacji
+	Reuse Next	Użyj ponownie następnej
+	Reuse Current	Użyj ponownie bieżącej
+	Dimension style's	Ze stylu wymiarowania
+	Leader Line	Linia odniesienia
+	Straight	Prosta
+	Number of Points	Liczba punktów
+	No limit	Bez ograniczeń
+	Maximum	Maksimum
+	Arrowhead	Grot strzałki
+	Angle Constraints	Ograniczenia kąta
+	0 is any angle	0 oznacza dowolny kąt
+	Text on left side	Tekst po lewej stronie
+	Text on right side	Tekst po prawej stronie
+	Underline bottom line	Podkreśl dolny wiersz
+	{name} changed on disk	Plik {name} zmienił się na dysku
+	Another program or person saved this file after you opened it. Overwrite replaces their changes with this drawing.	Inny program lub użytkownik zapisał ten plik po jego otwarciu przez Ciebie. Nadpisanie zastąpi ich zmiany tym rysunkiem.
+	{name} could not be checked	Nie można było sprawdzić pliku {name}
+	The file could not be read to check whether someone else saved it ({reason}). Overwrite may replace their changes.	Nie można było odczytać pliku, aby sprawdzić, czy ktoś inny go zapisał ({reason}). Nadpisanie może zastąpić jego zmiany.
+	Save As keeps both: this drawing goes to a new file and the file on disk stays as it is.	Zapisz jako zachowuje oba pliki: ten rysunek trafia do nowego pliku, a plik na dysku pozostaje bez zmian.
+	Overwrite	Nadpisz
+	Save cancelled: the drawing is no longer saved to {path}. Save again to check the file it uses now.	Anulowano zapis: rysunek nie jest już zapisywany w pliku {path}. Zapisz ponownie, aby sprawdzić aktualnie używany plik.
+	DXF 2007 and later keep them. Use Save As to keep them in the drawing.	DXF 2007 i nowsze wersje je zachowują. Użyj polecenia Zapisz jako, aby zachować je w rysunku.
+	DXF 2013 and later keep them. Use Save As to keep them in the drawing.	DXF 2013 i nowsze wersje je zachowują. Użyj polecenia Zapisz jako, aby zachować je w rysunku.
+	File type	Typ pliku
+	Binary DXF	Binarny DXF
+	An export of the drawing as shown: the drawing keeps its own file.	Eksport rysunku w widocznej postaci: rysunek zachowuje własny plik.
+	Save...	Zapisz...
+	Reverse left/right pan	Odwróć panoramowanie w lewo i w prawo
+	Reverse up/down pan	Odwróć panoramowanie w górę i w dół
+	Press a device button to find its row. Calibrate always stays available here.	Naciśnij przycisk urządzenia, aby znaleźć jego wiersz. Polecenie Kalibruj jest zawsze dostępne tutaj.
+	Buttons	Przyciski
+	Reset all bindings	Przywróć domyślne przypisania wszystkich przycisków
+	Button {n}	Przycisk {n}
+	Restore this button's default	Przywróć domyślne przypisanie tego przycisku
+	Parameters, set through the ui.spacemouse control method	Parametry ustawiane przez metodę sterowania ui.spacemouse
+	Search commands	Szukaj poleceń
+	Check for Updates	Sprawdź aktualizacje
+	Release updates are disabled for this development build.	Aktualizacje wydań są wyłączone w tej kompilacji deweloperskiej.
+	(select)	(wybierz)
+	Pick point	Wskaż punkt
+	Destination	Miejsce docelowe
+	File name and path	Nazwa i ścieżka pliku
+	Write Block was opened on another drawing; open it again.	Polecenie Zapisz blok otwarto w innym rysunku; otwórz je ponownie.
+	A file path is required.	Wymagana jest ścieżka pliku.
+	Select a block.	Wybierz blok.
+	Invalid base X coordinate.	Nieprawidłowa współrzędna X punktu bazowego.
+	Invalid base Y coordinate.	Nieprawidłowa współrzędna Y punktu bazowego.
+	{objects} written to "{path}".	Zapisano {objects} w pliku "{path}".
+	IMAGEATTACH: no file system here to read an image from.	IMAGEATTACH: nie ma tutaj systemu plików, z którego można odczytać obraz.
+	Attach the image in the desktop app,	Dołącz obraz w aplikacji komputerowej
+	or with IMAGEATTACH's JSON form and the file's `data`.	lub użyj postaci JSON polecenia IMAGEATTACH i pola `data` pliku.
+	IMAGEATTACH: no file system here; see the command history	IMAGEATTACH: brak dostępu do systemu plików; zobacz historię poleceń
+	{path}: a drawing can't store this file name. Take the backslash, or the space or quotation mark at its end, out of the name first.	{path}: rysunek nie może zapisać tej nazwy pliku. Najpierw usuń z nazwy ukośnik odwrotny albo końcową spację lub cudzysłów.
