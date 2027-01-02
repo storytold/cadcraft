@@ -275,6 +275,8 @@ fn the_grip_of_a_fit_point_given_twice_moves_the_place() {
         ("a corner", fit(&[a, b, b, c, d], false), b, [1, 2], true),
         ("a corner where it closes", fit(&[a, a, b, c, d], true), a, [0, 1], true),
         ("a closing point", stated, a, [0, 4], false),
+        // As a file can give it: three entries the fit takes for one place.
+        ("a corner given not quite twice", fit(&[v(-10.0, 0.0), a, v(8e-13, 0.0), v(-8e-13, 0.0), c, d], false), a, [2, 3], true),
     ];
     for (name, sp, at, grips, corner) in cases {
         assert_eq!(turns_at(&sp, at), corner, "{name}, as drawn");
@@ -322,6 +324,20 @@ fn grips_of_one_spline_dragged_together_each_move_their_own_fit_points() {
         assert!(left.len() == places.len() && places.iter().all(|p| left.iter().any(|q| q.near(*p, 1e-9))), "{name}: {:?}", x.fit);
         // The list is as a refit leaves it: the curve of a closed spline starts at its first fit point.
         assert_eq!(x.refit(&x.fit, x.closed).fit, x.fit, "{name}");
+    }
+    // Two grips that make a corner on the way, whichever goes first: the closed spline keeps the
+    // tangent where it closes, as it does when both fit points move at once.
+    let smooth = fit(&[a, b, c, d], true);
+    for by in [c - b, b - c] {
+        let mut s = Session::new();
+        let h = s.add_entity(EntityKind::Spline(smooth.clone())).unwrap();
+        s.execute("grip.stretch", &json!({ "grips": [[h.hex(), 1], [h.hex(), 2]], "delta": [by.x, by.y] })).unwrap();
+        let EntityKind::Spline(x) = kind(&s, h) else { panic!() };
+        let at_once = smooth.refit(&[a, b + by, c + by, d], true);
+        assert!(
+            x.control.len() == at_once.control.len() && x.control.iter().zip(&at_once.control).all(|(p, q)| p.near(*q, 1e-9)),
+            "dragged by {by:?}"
+        );
     }
 }
 

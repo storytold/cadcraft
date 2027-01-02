@@ -79,28 +79,23 @@ fn poly_grip(p: &LwPolyline, index: usize) -> Option<PolyGrip> {
 /// with its first point again. They move as one (as SPLINEDIT's Fit data Move moves a corner), so
 /// the corner stays a corner and no fit point is left behind. `None` past the end of the list.
 fn same_fit_place(fit: &[Vec2], closed: bool, index: usize) -> Option<Vec<usize>> {
-    let (at, n) = (*fit.get(index)?, fit.len());
-    let same = |i: usize| fit.get(i).is_some_and(|q| q.near(at, 1e-12));
-    // A closed list runs on from its end to its start where its last point is its first again,
-    // as the fit takes it (`kinks` in the geometry crate: with more than three places).
-    let places = 1 + fit.windows(2).filter(|w| w.first().zip(w.get(1)).is_some_and(|(a, b)| !a.near(*b, 1e-12))).count();
-    let round = closed && places > 3 && fit.first().zip(fit.last()).is_some_and(|(a, b)| a.near(*b, 1e-12));
-    let step = |i: usize, back: bool| match (back, round) {
-        (true, _) if i > 0 => Some(i - 1),
-        (true, true) => Some(n - 1),
-        (false, _) if i + 1 < n => Some(i + 1),
-        (false, true) => Some(0),
-        _ => None,
-    };
-    let mut out = vec![index];
-    for back in [true, false] {
-        let mut i = index;
-        while let Some(next) = step(i, back).filter(|j| same(*j) && !out.contains(j)) {
-            out.push(next);
-            i = next;
+    // The places as the fit takes them (`kinks` in the geometry crate): an entry is at the place
+    // of the one before it while it is at that place's first entry, and a closed list of more
+    // than three places that ends at its first has its closing point there.
+    let at = |place: &Vec<usize>| place.first().and_then(|i| fit.get(*i)).copied();
+    let mut places: Vec<Vec<usize>> = Vec::new();
+    for (i, q) in fit.iter().enumerate() {
+        match places.last_mut() {
+            Some(place) if at(place).is_some_and(|a| a.near(*q, 1e-12)) => place.push(i),
+            _ => places.push(vec![i]),
         }
     }
-    Some(out)
+    let round = closed && places.len() > 3 && places.first().and_then(at).zip(places.last().and_then(at)).is_some_and(|(a, b)| a.near(b, 1e-12));
+    if round {
+        let closing = places.pop()?;
+        places.first_mut()?.extend(closing);
+    }
+    places.into_iter().find(|place| place.contains(&index))
 }
 
 /// The shape after dragging grip `index` to `to` (STRETCH mode). `None` when the grip does not
@@ -416,7 +411,9 @@ fn stretch_next_fit(d: &Drawing, before: &Entity, cur: &Entity, index: usize, to
         for i in same_fit_place(&old.fit, old.closed, index).filter(|_| to.is_finite())? {
             *fit.get_mut(i)? = to;
         }
-        let kind = EntityKind::Spline(cadcraft_geom::Spline { fit: fit.clone(), ..sp.refit(&fit, sp.closed) });
+        // From the spline before the drag each time: a corner that two grips make on the way takes no end tangent,
+        // and the next refit would go on without the one the spline had.
+        let kind = EntityKind::Spline(cadcraft_geom::Spline { fit: fit.clone(), ..old.refit(&fit, old.closed) });
         Some(Entity { kind, ..cur.clone() })
     };
     Some(moved())
