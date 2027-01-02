@@ -489,8 +489,6 @@ pub struct CadApp {
     pub closing: Option<closing::Closing>,
     /// A save waiting for an answer about the content the file can't keep ([`save_loss`]).
     pub save_loss: Option<save_loss::Pending>,
-    /// The loss the user last agreed to, so saving again doesn't ask again ([`save_loss`]).
-    pub save_loss_accepted: Option<save_loss::Accepted>,
     /// A save waiting for an answer about a file another program changed ([`save_changed`]).
     pub save_changed: Option<save_changed::Pending>,
     /// A template with several layouts, waiting for which to add ([`layout_template`]).
@@ -647,7 +645,6 @@ impl CadApp {
             quit_confirmed: false,
             closing: None,
             save_loss: None,
-            save_loss_accepted: None,
             save_changed: None,
             layout_template: None,
             paste_special: None,

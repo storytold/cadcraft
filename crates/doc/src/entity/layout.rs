@@ -329,14 +329,24 @@ impl Table {
         (0..self.row_heights.len()).all(|r| self.row_in_place(r)) && (0..self.col_widths.len()).all(|c| self.column_in_place(c))
     }
 
+    /// Which row `r` was when the table was read or made; `None`: put in since.
+    pub fn row_origin(&self, r: usize) -> Option<usize> {
+        self.origin.as_ref().and_then(|o| o.rows.get(r)).map_or(Some(r), |was| *was)
+    }
+
+    /// Which column `c` was; `None`: put in since.
+    pub fn column_origin(&self, c: usize) -> Option<usize> {
+        self.origin.as_ref().and_then(|o| o.columns.get(c)).map_or(Some(c), |was| *was)
+    }
+
     /// Whether row `r` is the one that was there, not one that moved or was put in since.
     pub fn row_in_place(&self, r: usize) -> bool {
-        self.origin.as_ref().and_then(|o| o.rows.get(r)).is_none_or(|was| *was == Some(r))
+        self.row_origin(r) == Some(r)
     }
 
     /// Whether column `c` is the one that was there.
     pub fn column_in_place(&self, c: usize) -> bool {
-        self.origin.as_ref().and_then(|o| o.columns.get(c)).is_none_or(|was| *was == Some(c))
+        self.column_origin(c) == Some(c)
     }
 
     /// Whether `self` and `other` agree in everything the model holds (not what was kept).

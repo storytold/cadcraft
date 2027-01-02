@@ -181,6 +181,7 @@ mod web {
         cadcraft_engine::cmd::file::set_proxies_lost(cadcraft_io::proxies_lost);
         cadcraft_engine::cmd::file::set_dwg_compat_lost(cadcraft_io::dwg_compat_lost);
         cadcraft_engine::cmd::file::set_dxf_compat_lost(cadcraft_io::dxf_compat_lost);
+        cadcraft_engine::cmd::file::set_table_cells_lost(cadcraft_io::table_cells_lost);
         cadcraft_engine::cmd::file::set_dwg_notes(cadcraft_io::dwg_notes);
         let Some(canvas) = app_canvas() else {
             log::error!("missing <canvas id=\"{CANVAS_ID}\">");

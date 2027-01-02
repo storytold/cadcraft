@@ -5,8 +5,9 @@
 //! Save Anyway / Save As... / Cancel. Save As from a DWG warning suggests DXF, which keeps the
 //! objects; File ▸ Save As suggests the user's default format. Agreeing lasts for that same loss
 //! on that same file in that same version, so later saves in the session don't ask again; the file
-//! no longer holds what was agreed to. A script can change any of these while the question is up,
-//! so the answer is compared with what the save would do now, and asked again if it differs.
+//! no longer holds what was agreed to. A save by any route that puts something else in the file
+//! ends it. A script can change any of these while the question is up, so the answer is compared
+//! with what the save would do now, and asked again if it differs.
 //!
 //! Programmatic saves (`engine.execute`, the control channel, MCP, scripts) never ask: they keep
 //! reporting the loss in the result's `notSaved` and on the command line.
@@ -14,7 +15,7 @@
 use std::collections::BTreeMap;
 
 use cadcraft_engine::autosave::isavebak;
-use cadcraft_engine::cmd::file::{Version, backup_path, drawing_version, loss_on_save, save_keeps_current};
+use cadcraft_engine::cmd::file::{SaveLoss, Version, backup_path, in_table, save_keeps_current, save_loss};
 use craft::ui::sections::DialogRole;
 use serde_json::{Value, json};
 
@@ -33,21 +34,12 @@ pub enum Choice {
     Cancel,
 }
 
-/// A loss the user agreed to: this drawing, this file and version, these objects.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Accepted {
-    uid: u64,
-    path: String,
-    /// The version the file would be saved in: which objects a DXF loses depends on it, even when
-    /// their count is the same.
-    version: Version,
-    lost: BTreeMap<String, usize>,
-}
-
 /// A save held back until the user answers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pending {
-    loss: Accepted,
+    /// The drawing.
+    uid: u64,
+    loss: SaveLoss,
 }
 
 impl Pending {
@@ -58,7 +50,12 @@ impl Pending {
 
     /// The objects the file wouldn't keep, as "2 MLINE, 1 3DSOLID".
     pub fn summary(&self) -> String {
-        let lost = &self.loss.lost;
+        self.list(|_| true)
+    }
+
+    /// Those of the kinds `which` picks; empty when there are none.
+    fn list(&self, which: impl Fn(&str) -> bool) -> String {
+        let lost: Vec<_> = self.loss.lost.iter().filter(|(t, _)| which(t)).collect();
         let name = |t: &str| t.chars().take(MAX_NAME_CHARS).collect::<String>();
         let mut parts: Vec<String> = lost.iter().take(MAX_LISTED).map(|(t, n)| format!("{n} {}", name(t))).collect();
         if lost.len() > MAX_LISTED {
@@ -72,20 +69,12 @@ impl CadApp {
     /// Hold a user's QSAVE of the active drawing if it would lose content the user hasn't agreed
     /// to lose, and ask. Returns whether it was held.
     pub fn hold_lossy_save(&mut self) -> bool {
-        let Some(loss) = self.qsave_loss() else { return false };
-        if loss.lost.is_empty() || self.save_loss_accepted.as_ref() == Some(&loss) {
+        let (Some(loss), Ok(st)) = (save_loss(&self.session), self.session.state()) else { return false };
+        if loss.lost.is_empty() || st.loss_agreed.as_ref() == Some(&loss) {
             return false;
         }
-        self.save_loss = Some(Pending { loss });
+        self.save_loss = Some(Pending { uid: st.uid, loss });
         true
-    }
-
-    /// What QSAVE of the active drawing would lose now, `lost` being empty when nothing; `None`
-    /// when the drawing has no file.
-    fn qsave_loss(&self) -> Option<Accepted> {
-        let st = self.session.state().ok()?;
-        let path = st.path.clone()?;
-        Some(Accepted { uid: st.uid, version: drawing_version(&self.session, &path), lost: loss_on_save(&self.session, &path), path })
     }
 
     /// Whether the active drawing is still saved to `path`, the file a question named. A save under
@@ -102,18 +91,19 @@ impl CadApp {
 
     /// Answer the open warning (no-op without one).
     pub fn answer_save_loss(&mut self, choice: Choice) {
-        let Some(Pending { loss }) = self.save_loss.take() else { return };
+        let Some(Pending { uid, loss }) = self.save_loss.take() else { return };
         // The drawing can go away, or stop being the active one, while the warning is up.
-        let i = self.session.docs.iter().position(|d| d.uid == loss.uid);
+        let i = self.session.docs.iter().position(|d| d.uid == uid);
         match (choice, i) {
             (Choice::Cancel, _) | (_, None) => self.session.echo(crate::tf!("Save cancelled: {path} was not changed.", path = loss.path)),
             (Choice::SaveAs, Some(i)) => {
                 self.activate_doc(i);
                 // A DWG warning says DXF keeps the objects, so this dialog suggests DXF. A DXF
                 // warning is about an older version, and File ▸ Save As passes no format, so both
-                // keep suggesting the user's default.
+                // keep suggesting the user's default. So does one about tables alone: DXF doesn't
+                // keep what is in their cells either.
                 let dxf = std::path::Path::new(&loss.path).extension().is_some_and(|e| e.eq_ignore_ascii_case("dxf"));
-                let params = if dxf { Value::Null } else { json!({ "format": "dxf" }) };
+                let params = if dxf || loss.lost.keys().all(|k| in_table(k)) { Value::Null } else { json!({ "format": "dxf" }) };
                 let _ = self.run("ui.saveas", params);
             }
             (Choice::SaveAnyway, Some(i)) => {
@@ -121,7 +111,10 @@ impl CadApp {
                 let path = loss.path.clone();
                 // Agreed to only if the save would still do what the question said; an earlier
                 // agreement is no answer to this question either.
-                self.save_loss_accepted = (self.qsave_loss().as_ref() == Some(&loss)).then_some(loss);
+                let agreed = (save_loss(&self.session).as_ref() == Some(&loss)).then_some(loss);
+                if let Ok(st) = self.session.state_mut() {
+                    st.loss_agreed = agreed;
+                }
                 if self.hold_lossy_save() || !self.still_saved_to(&path) {
                     return;
                 }
@@ -179,12 +172,28 @@ pub fn prompt(app: &mut CadApp, ui: &mut egui::Ui) {
     let path = std::path::Path::new(pending.path());
     let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| pending.path().to_string());
     let backup = backup_path(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let keeps = match keeps_hint(path, &pending.loss.lost, pending.loss.version) {
-        Keeps::Dxf2007 => crate::tl!("DXF 2007 and later keep them. Use Save As to keep them in the drawing."),
-        Keeps::Dxf2013 => crate::tl!("DXF 2013 and later keep them. Use Save As to keep them in the drawing."),
-        Keeps::Dxf2010 => crate::tl!("DXF 2010 and earlier keep them. Use Save As to keep them in the drawing."),
-        Keeps::Dxf => crate::tl!("DXF keeps them. Use Save As to keep them in the drawing."),
-    };
+    let mut paragraphs = Vec::new();
+    let others = pending.list(|kind| !in_table(kind));
+    if !others.is_empty() {
+        paragraphs.push(crate::tf!("This format can't keep these objects yet: {objects}.", objects = others));
+        let keeps = match keeps_hint(path, &pending.loss.lost, pending.loss.version) {
+            Keeps::Dxf2007 => crate::tl!("DXF 2007 and later keep them. Use Save As to keep them in the drawing."),
+            Keeps::Dxf2013 => crate::tl!("DXF 2013 and later keep them. Use Save As to keep them in the drawing."),
+            Keeps::Dxf2010 => crate::tl!("DXF 2010 and earlier keep them. Use Save As to keep them in the drawing."),
+            Keeps::Dxf => crate::tl!("DXF keeps them. Use Save As to keep them in the drawing."),
+        };
+        paragraphs.push(keeps.to_string());
+    }
+    let table = pending.list(in_table);
+    if !table.is_empty() {
+        paragraphs.push(crate::tf!(
+            "Rows or columns of a table were added or removed, and no format can keep these of its cells: {objects}.",
+            objects = table
+        ));
+        let why =
+            crate::tl!("Fields become plain text, and cells with only a block are saved empty. Use Save As to leave the current file as it is.");
+        paragraphs.push(why.to_string());
+    }
     let on_disk = if save_keeps_current(path) {
         crate::tf!("The current file is kept as {name} until the next save.", name = backup)
     } else if isavebak() {
@@ -194,14 +203,14 @@ pub fn prompt(app: &mut CadApp, ui: &mut egui::Ui) {
     };
     let prompt = crate::modal::SavePrompt {
         title: crate::tf!("Saving {name} will remove content", name = file),
-        paragraphs: vec![crate::tf!("This format can't keep these objects yet: {objects}.", objects = pending.summary()), keeps.to_string()],
+        paragraphs,
         note: Some(on_disk),
         width: Some(craft::ui::contract::LeastWidth::Points(410)),
     };
     let choice = crate::modal::save_choice(
         ui,
         "cc_save_loss_prompt",
-        pending.loss.uid,
+        pending.uid,
         prompt,
         [
             (Choice::SaveAs, crate::tl!("Save As..."), DialogRole::Accept),

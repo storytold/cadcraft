@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use cadcraft_engine::Session;
-use cadcraft_engine::cmd::file::{IoHooks, set_io};
+use cadcraft_engine::cmd::file::{IoHooks, set_dwg_compat_lost, set_io};
 use cadcraft_engine::doc::foreign::Foreign;
 use cadcraft_engine::doc::{Common, Drawing, EntityKind, RawTag, Space, Unknown};
 use serde_json::json;
@@ -169,6 +169,65 @@ fn save_as_from_the_dwg_warning_suggests_dxf_and_leaves_the_default() {
     assert_eq!(app.ui.save_format, cadcraft_ui_egui::SaveFormat::Dwg);
     assert_eq!(std::fs::read(&path).unwrap(), ORIGINAL, "cancelling the dialog writes nothing");
     cleanup(&path);
+}
+
+/// Once a save lost nothing the file has it all again, as after an undo. The user can make that save
+/// under the same name too, and a script can.
+#[test]
+fn a_loss_agreed_to_is_asked_again_after_a_save_without_one() {
+    let user = |app: &mut CadApp, _: &str| menus::activate(app, "qsave");
+    let script = |app: &mut CadApp, _: &str| _ = app.session.execute("qsave", &json!({})).unwrap();
+    let save_as = |app: &mut CadApp, path: &str| _ = app.session.execute("saveas", &json!({ "path": path })).unwrap();
+    for (n, save) in [user, script, save_as as fn(&mut CadApp, &str)].into_iter().enumerate() {
+        let (mut app, path) = opened(&format!("undone-{n}"), &[]);
+        let add = |app: &mut CadApp| app.session.doc_mut().unwrap().add(&Space::Model, Common::default(), unknown("MLINE")).unwrap();
+        let h = add(&mut app);
+        menus::activate(&mut app, "qsave");
+        app.answer_save_loss(Choice::SaveAnyway);
+        app.session.doc_mut().unwrap().remove_entity(h).unwrap();
+        save(&mut app, &path.to_string_lossy());
+        assert!(app.save_loss.is_none());
+        add(&mut app);
+        menus::activate(&mut app, "qsave");
+        assert_eq!(app.save_loss.as_ref().map(Pending::summary).as_deref(), Some("1 MLINE"), "{n}");
+        cleanup(&path);
+    }
+}
+
+/// A save that was not made leaves the file as it was, and the answer too.
+#[test]
+fn a_loss_agreed_to_is_not_asked_again_after_a_save_that_was_not_made() {
+    use cadcraft_ui_egui::save_changed;
+    let (mut app, path) = opened("unmade", &["MLINE"]);
+    let changed = |bytes: &[u8]| std::fs::write(&path, bytes).unwrap();
+    app.session.state_mut().unwrap().disk = Some(cadcraft_engine::disk_stamp::DiskStamp::of(ORIGINAL));
+    changed(b"another program");
+    menus::activate(&mut app, "qsave");
+    app.answer_save_loss(Choice::SaveAnyway);
+    assert!(app.save_changed.is_some());
+    app.answer_save_changed(save_changed::Choice::Cancel);
+    changed(ORIGINAL);
+    menus::activate(&mut app, "qsave");
+    assert!(app.save_loss.is_none());
+    assert_ne!(std::fs::read(&path).unwrap(), ORIGINAL);
+    cleanup(&path);
+}
+
+/// DXF doesn't keep what is in the cells of a table either, so the question doesn't lead there.
+#[test]
+fn save_as_from_a_warning_about_a_table_keeps_the_default_format() {
+    use cadcraft_ui_egui::saveas::FileType;
+    set_dwg_compat_lost(|d, _| d.layers.by_name("TABLE").map(|_| ("table block".to_string(), 1)).into_iter().collect());
+    for (types, summary, suggested) in [(&[][..], "1 table block", FileType::Dwg), (&["MLINE"][..], "1 MLINE, 1 table block", FileType::Dxf)] {
+        let (mut app, path) = opened("table", types);
+        app.run("layer.new", json!({ "name": "TABLE" })).unwrap();
+        app.run("ui.saveformat", json!({ "format": "dwg" })).unwrap();
+        menus::activate(&mut app, "qsave");
+        assert_eq!(app.save_loss.as_ref().map(Pending::summary).as_deref(), Some(summary));
+        app.answer_save_loss(Choice::SaveAs);
+        assert_eq!(app.saveas.as_ref().unwrap().file_type, suggested);
+        cleanup(&path);
+    }
 }
 
 /// Type names come from the file: however many, however long, the warning stays readable.

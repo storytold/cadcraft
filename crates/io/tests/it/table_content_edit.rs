@@ -1043,3 +1043,223 @@ fn an_object_with_other_cells_in_its_rows_is_left_out() {
         assert_eq!(texts(&back), ["alpha", "beta", "NEW", "delta"]);
     }
 }
+
+/// Without a mark of the cell or row that changed, the next mark is that of another one: the object
+/// goes and the other cells are not changed.
+#[test]
+fn an_object_without_a_mark_of_what_changed_is_left_out() {
+    // Whether the object is in the file: a broken one is not read either.
+    let written = |d: &Drawing| String::from_utf8(cadcraft_io::write(d, "saved.dxf").unwrap()).unwrap().contains("LINKEDTABLEDATACELL_BEGIN");
+    // The object with a red first cell, without its group `mark` number `nth`.
+    let without = |code: i32, mark: &str, nth: usize| {
+        let mut d = colored(reopened(), "alpha", "1");
+        let f = std::sync::Arc::make_mut(&mut d.foreign);
+        let o = f.objects.iter_mut().find(|o| o.kind == "TABLECONTENT").unwrap();
+        let at = o.tags.iter().enumerate().filter(|(_, t)| t.code == code && t.value == mark).nth(nth).unwrap().0;
+        o.tags.remove(at);
+        d
+    };
+    let height: fn(&mut Table) = |t| t.cells[0][0].text_height = Some(0.5);
+    let style: fn(&mut Table) = |t| t.cells[0][0].style = "_TITLE".into();
+    let styles: fn(&mut Table) = |t| t.row_styles = vec![String::new(), "Header".into()];
+    let first_row: fn(&mut Table) = |t| t.origin_mut().rows = vec![None, Some(1)];
+    let second_row: fn(&mut Table) = |t| t.origin_mut().rows = vec![Some(0), None];
+    let second_column: fn(&mut Table) = |t| t.origin_mut().columns = vec![Some(0), None];
+    let cases = [
+        ("the end of the first cell, and its height", 309, "TABLECELL_END", 0, height),
+        ("the style of the first cell", 1, "TABLECELL_BEGIN", 0, style),
+        ("the style of the second row", 1, "TABLEROW_BEGIN", 1, styles),
+        ("the end of the first cell, in a new row", 309, "TABLECELL_END", 0, first_row),
+        ("the end of the last cell, in a new row", 309, "TABLECELL_END", 3, second_row),
+        ("the start of the second column, a new one", 1, "LINKEDTABLEDATACOLUMN_BEGIN", 1, second_column),
+    ];
+    for (what, code, mark, nth, change) in cases {
+        let d = without(code, mark, nth);
+        assert!(object(&saved(&d), "TABLECONTENT").is_some(), "{what}: nothing changed");
+        let mut d = d;
+        edit(&mut d, change);
+        let back = saved(&d);
+        assert_eq!(texts(&back), ["alpha", "beta", "gamma", "delta"], "{what}");
+        assert!(!written(&d), "{what}");
+    }
+    // The end of the first cell among the marks of the second.
+    let mut d = without(309, "TABLECELL_END", 0);
+    let f = std::sync::Arc::make_mut(&mut d.foreign);
+    let tags = &mut f.objects.iter_mut().find(|o| o.kind == "TABLECONTENT").unwrap().tags;
+    let second = tags.iter().enumerate().filter(|(_, t)| t.value == "LINKEDTABLEDATACELL_BEGIN").nth(1).unwrap().0;
+    tags.insert(second + 1, RawTag { code: 309, value: "TABLECELL_END".into() });
+    assert!(written(&d));
+    edit(&mut d, |t| t.origin_mut().columns = vec![None, Some(1)]);
+    assert!(!written(&d));
+}
+
+/// Which cells lose what, by where they were when the table was read.
+#[test]
+fn the_cells_that_lose_a_field_or_block_are_known() {
+    let lost = |d: &Drawing| cadcraft_io::table_cells_lost(d).into_iter().map(|((_, r, c), n)| ((r, c), n)).collect::<Vec<_>>();
+    let mut d = rich();
+    assert!(lost(&d).is_empty());
+    edit(&mut d, |t| {
+        t.origin_mut().rows.insert(0, None);
+        t.row_heights.insert(0, 0.4);
+        t.cells.insert(0, vec![cell(""), cell("")]);
+    });
+    assert_eq!(lost(&d), [((1, 0), (1, 0)), ((1, 1), (0, 1))]);
+    edit(&mut d, |t| t.cells[2][0].text = "NEW".into());
+    assert_eq!(lost(&d), [((1, 1), (0, 1))]);
+}
+
+/// A cell without all its marks still has its place, and what it had is lost with the object.
+#[test]
+fn what_a_cell_without_a_mark_has_is_lost_too() {
+    let lost = |d: &Drawing| cadcraft_io::table_cells_lost(d).into_iter().map(|((_, r, c), n)| ((r, c), n)).collect::<Vec<_>>();
+    for (code, mark) in [(1, "LINKEDTABLEDATACELL_BEGIN"), (309, "LINKEDTABLEDATACELL_END")] {
+        for nth in 0..4 {
+            let mut d = rich();
+            let f = std::sync::Arc::make_mut(&mut d.foreign);
+            let tags = &mut f.objects.iter_mut().find(|o| o.kind == "TABLECONTENT").unwrap().tags;
+            let at = tags.iter().enumerate().filter(|(_, t)| t.code == code && t.value == mark).nth(nth).unwrap().0;
+            tags.remove(at);
+            assert!(lost(&d).is_empty(), "{mark} {nth}: nothing changed");
+            edit(&mut d, |t| {
+                t.cells[1][0].text = "NEW".into();
+                t.origin_mut().rows.push(None);
+                t.row_heights.push(0.4);
+                t.cells.push(vec![cell(""), cell("")]);
+            });
+            assert_eq!(lost(&d), [((1, 1), (0, 1))], "{mark} {nth}");
+        }
+    }
+}
+
+/// The format of a value can read like the start of a cell.
+#[test]
+fn a_cell_with_the_value_format_cell_keeps_what_the_others_have() {
+    let mut d = rich();
+    let f = std::sync::Arc::make_mut(&mut d.foreign);
+    let tags = &mut f.objects.iter_mut().find(|o| o.kind == "TABLECONTENT").unwrap().tags;
+    // The first format is that of the first column; the cells' come after the first contents.
+    let first = tags.iter().position(|t| t.code == 309 && t.value == "LINKEDTABLEDATACELL_END").unwrap();
+    let format = first + tags[first..].iter().position(|t| t.code == 309 && t.value == "TABLEFORMAT_END").unwrap();
+    tags.insert(format, RawTag { code: 300, value: "CELL".into() });
+    edit(&mut d, |t| t.cells[0][0].text_height = Some(0.5));
+    assert!(cadcraft_io::table_cells_lost(&d).is_empty());
+    assert_rich(&saved(&d), "another height");
+}
+
+/// The table can list a field that is another object's.
+#[test]
+fn a_field_of_another_object_stays_when_a_cell_with_it_changes() {
+    let mut d = rich();
+    let f = std::sync::Arc::make_mut(&mut d.foreign);
+    let other = f.objects.iter().find(|o| o.kind == "ACAD_TABLESTYLE" || o.kind == "TABLESTYLE").or(f.objects.first()).unwrap().handle.hex();
+    let field = f.objects.iter_mut().find(|o| o.kind == "FIELD").unwrap();
+    field.tags.iter_mut().find(|t| t.code == 330).unwrap().value = other;
+    edit(&mut d, |t| t.cells[1][0].text = "NEW".into());
+    let back = saved(&d);
+    assert_eq!(contents(&back)[2], ["NEW"]);
+    assert!(object(&back, "FIELD").is_some());
+}
+
+/// What a save says it leaves out is what the file has no more (#5239).
+#[test]
+fn the_fields_and_blocks_a_save_leaves_out_are_counted() {
+    fn add_row(t: &mut Table, at: usize) {
+        t.origin_mut().rows.insert(at, None);
+        t.row_heights.insert(at, 0.4);
+        t.cells.insert(at, vec![cell(""), cell("")]);
+    }
+    fn delete_row(t: &mut Table, at: usize) {
+        t.origin_mut().rows.remove(at);
+        t.row_heights.remove(at);
+        t.cells.remove(at);
+    }
+    fn delete_column(t: &mut Table, at: usize) {
+        t.origin_mut().columns.remove(at);
+        t.col_widths.remove(at);
+        t.cells.iter_mut().for_each(|row| _ = row.remove(at));
+    }
+    // The second row of rich has a field in its first cell and a block in the other one. With what
+    // the user took out of the table.
+    type Case = (&'static str, fn(&mut Table), [usize; 2]);
+    let cases: [Case; 10] = [
+        ("nothing", |_| (), [0, 0]),
+        ("another text", |t| t.cells[0][0].text = "NEW".into(), [0, 0]),
+        ("a row at the end", |t| add_row(t, 2), [0, 0]),
+        ("a row at the top", |t| add_row(t, 0), [0, 0]),
+        ("without the first row", |t| delete_row(t, 0), [0, 0]),
+        ("without the second row", |t| delete_row(t, 1), [1, 1]),
+        ("without the first column", |t| delete_column(t, 0), [1, 0]),
+        (
+            "the first row replaced",
+            |t| {
+                delete_row(t, 0);
+                add_row(t, 0);
+            },
+            [0, 0],
+        ),
+        (
+            "the second row moved up",
+            |t| {
+                delete_row(t, 0);
+                add_row(t, 1);
+            },
+            [0, 0],
+        ),
+        (
+            "a row, and a text in place of the field",
+            |t| {
+                t.cells[1][0].text = "NEW".into();
+                add_row(t, 2);
+            },
+            [1, 0],
+        ),
+    ];
+    let merged = {
+        let mut d = rich();
+        edit(&mut d, |t| t.cells[1][0].merged = Some((1, 2)));
+        saved(&d)
+    };
+    let count = |d: &Drawing| match object(d, "TABLECONTENT") {
+        Some(_) => ["2", "4"].map(|kind| kinds(d).iter().filter(|k| **k == kind).count()),
+        None => [0, 0],
+    };
+    let was = rich();
+    assert_eq!((count(&was), count(&merged)), ([1, 1], [1, 1]));
+    // As the command does it: the text of merged cells moves on with their first column.
+    let first_column: fn(&mut Table) = |t| {
+        t.cells[1][1].text = t.cells[1][0].text.clone();
+        delete_column(t, 0);
+    };
+    let cases = cases.map(|(what, change, out)| (&was, what, change, out)).into_iter();
+    let cases = cases.chain([(&merged, "merged cells without their first column", first_column, [0, 0])]);
+    let mut warned = 0;
+    for (was, what, change, taken_out) in cases {
+        let mut d = was.clone();
+        edit(&mut d, change);
+        type Lost = fn(&Drawing, cadcraft_io::Version) -> std::collections::BTreeMap<String, usize>;
+        for (name, lost) in [("saved.dxf", cadcraft_io::dxf_compat_lost as Lost), ("saved.dwg", cadcraft_io::dwg_compat_lost)] {
+            let lost = lost(&d, cadcraft_io::save_version(&d));
+            let said = ["table field", "table block"].map(|kind| lost.get(kind).copied().unwrap_or(0));
+            let left = count(&again(&d, name));
+            assert_eq!([0, 1].map(|i| said[i] + taken_out[i] + left[i]), [1, 1], "{what}, {name}: {lost:?}");
+            warned += usize::from(!lost.is_empty());
+        }
+    }
+    assert!(warned > 0);
+}
+
+/// A file can say that every cell reaches over all the others, in a table with most rows taken out.
+#[test]
+fn merged_cells_of_any_size_are_looked_at_once() {
+    let mut d = reopened();
+    let f = std::sync::Arc::make_mut(&mut d.foreign);
+    for kept in f.tables.values_mut() {
+        let t = &mut std::sync::Arc::make_mut(kept).table;
+        let wide = TableCell { merged: Some((u32::MAX, u32::MAX)), ..cell("") };
+        t.cells = vec![vec![wide; 100]; 10_000];
+        (t.row_heights, t.col_widths) = (vec![0.4; 10_000], vec![2.0; 100]);
+    }
+    edit(&mut d, |t| (t.origin_mut().rows, t.origin_mut().columns) = (vec![Some(0), Some(9_999)], vec![Some(0), Some(99)]));
+    assert!(cadcraft_io::dxf_compat_lost(&d, cadcraft_io::save_version(&d)).is_empty());
+}

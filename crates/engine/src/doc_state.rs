@@ -87,6 +87,9 @@ pub struct DocState {
     /// What the drawing's file held when it was read or last saved here: a save over it checks
     /// that nobody else wrote it in between ([`crate::disk_stamp`]).
     pub disk: Option<crate::disk_stamp::DiskStamp>,
+    /// What the user agreed to lose in the drawing's file, until a save by any route puts something
+    /// else in it.
+    pub loss_agreed: Option<crate::cmd::file::SaveLoss>,
     /// The user was told that the current UCS is tilted ([`Session::note_tilted_ucs`]).
     pub ucs_tilted_noted: bool,
     /// What the last erase removed, for OOPS.
@@ -182,6 +185,7 @@ impl DocState {
             binary_dxf: false,
             block_edit: None,
             disk: None,
+            loss_agreed: None,
             ucs_tilted_noted: false,
             erased: Default::default(),
             fonts_noted: String::new(),

@@ -5,10 +5,11 @@
 mod pgp;
 mod template;
 
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use cadcraft_doc::read_control::{ReadControl, ReadStage};
-use cadcraft_doc::{Drawing, Format};
+use cadcraft_doc::{Drawing, Format, Handle};
 pub use craft_dxf::Version;
 use serde_json::{Value, json};
 
@@ -294,6 +295,17 @@ static DXF_COMPAT_LOST: OnceLock<DxfCompatLost> = OnceLock::new();
 
 pub fn set_dxf_compat_lost(f: DxfCompatLost) {
     let _ = DXF_COMPAT_LOST.set(f);
+}
+
+/// The cells of tables with a field or block that no file keeps: the table, and the row and column
+/// the cell had when that was read, with the number of its fields and of its blocks (see
+/// `cadcraft_io::table_cells_lost`).
+pub type TableCellsLost = fn(&Drawing) -> BTreeMap<(Handle, usize, usize), (usize, usize)>;
+
+static TABLE_CELLS_LOST: OnceLock<TableCellsLost> = OnceLock::new();
+
+pub fn set_table_cells_lost(f: TableCellsLost) {
+    let _ = TABLE_CELLS_LOST.set(f);
 }
 
 /// Writes a drawing as a DXF to recover it from after a crash (see `cadcraft_io::write_recovery`).
@@ -1303,6 +1315,10 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
             std::sync::Arc::make_mut(st.drawing_arc_mut()).header.set_str("ACADVER", v.code());
             st.saved = st.drawing().clone();
         }
+        // The file may hold again what the user agreed to lose, as after an undo.
+        if s.state()?.loss_agreed.is_some() && s.state()?.loss_agreed != save_loss(s) {
+            s.state_mut()?.loss_agreed = None;
+        }
     }
     Ok((n, notes))
 }
@@ -1864,14 +1880,57 @@ pub fn not_saved_as(d: &Drawing, version: Version) -> std::collections::BTreeMap
 
 /// The command-line warning for [`not_saved_as`] entities, or `None` when the file keeps everything.
 pub fn not_saved_message(lost: &std::collections::BTreeMap<String, usize>) -> Option<String> {
-    if lost.is_empty() {
-        return None;
+    let mut parts = Vec::new();
+    let list: Vec<String> = lost.iter().filter(|(t, _)| !in_table(t)).map(|(t, n)| format!("{n} {t}")).collect();
+    if !list.is_empty() {
+        parts.push(format!(
+            "Not saved in the DWG file (its writer can't write these object types yet; DXF keeps them, solids only when saved as 2010 or earlier): {}",
+            list.join(", ")
+        ));
     }
-    let list: Vec<String> = lost.iter().map(|(t, n)| format!("{n} {t}")).collect();
-    Some(format!(
-        "Not saved in the DWG file (its writer can't write these object types yet; DXF keeps them, solids only when saved as 2010 or earlier): {}",
-        list.join(", ")
-    ))
+    parts.extend(table_message("DWG", lost));
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+/// Whether `kind` in a list of what a save leaves out is something in the cells of a table: no
+/// format keeps it, unlike the rest of the list.
+pub fn in_table(kind: &str) -> bool {
+    [cadcraft_doc::foreign::TABLE_FIELD, cadcraft_doc::foreign::TABLE_BLOCK].contains(&kind)
+}
+
+/// The command-line warning for what was in the cells of tables, or `None` when nothing is lost.
+fn table_message(format: &str, lost: &std::collections::BTreeMap<String, usize>) -> Option<String> {
+    let list: Vec<String> = lost.iter().filter(|(t, _)| in_table(t)).map(|(t, n)| format!("{n} {t}")).collect();
+    (!list.is_empty()).then(|| {
+        format!(
+            "Not saved in the {format} file (rows or columns of their table were added or removed; a field becomes plain text, and a cell with only a block is saved empty): {}",
+            list.join(", ")
+        )
+    })
+}
+
+/// What a save leaves out of a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaveLoss {
+    pub path: String,
+    /// The version of the file: which objects a DXF loses depends on it, even when their count is
+    /// the same.
+    pub version: Version,
+    pub lost: std::collections::BTreeMap<String, usize>,
+    /// The cells of tables that lose something, each with how many fields and blocks: another cell
+    /// can lose as much.
+    pub cells: BTreeMap<(Handle, usize, usize), (usize, usize)>,
+}
+
+/// What QSAVE of the active drawing would leave out now, `lost` being empty when nothing; `None`
+/// when the drawing has no file.
+pub fn save_loss(s: &Session) -> Option<SaveLoss> {
+    let st = s.try_state()?;
+    let path = st.path.clone()?;
+    let lost = loss_on_save(s, &path);
+    let of_tables = lost.keys().any(|kind| in_table(kind));
+    let cells = TABLE_CELLS_LOST.get().filter(|_| of_tables).map(|f| f(st.drawing())).unwrap_or_default();
+    Some(SaveLoss { version: drawing_version(s, &path), lost, cells, path })
 }
 
 /// What saving the active drawing to `path` would leave out, before anything is written: empty
@@ -1908,7 +1967,8 @@ fn host_dxf_lost(s: &Session, version: Version) -> std::collections::BTreeMap<St
 /// What a DXF of `version` leaves out of `d`: solid modeler entities whose ACIS geometry that
 /// version has no place for (#2334: SAT text alone from 2013, data store geometry alone before),
 /// before 2007 proxies whose strings it can't hold, with the objects that go with them (#3229),
-/// and from 2013 visual styles that came in the layout of an earlier file (#4785). The first two
+/// from 2013 visual styles that came in the layout of an earlier file (#4785), and in every version
+/// what is in the cells of tables whose rows or columns changed (#5239). The first two
 /// never name the same record: a solid lost before 2013 is lost in 2007 too.
 fn dxf_lost(d: &Drawing, version: Version) -> std::collections::BTreeMap<String, usize> {
     let mut lost = cadcraft_doc::foreign::acis_dropped(d, version >= Version::R2013);
@@ -1997,7 +2057,7 @@ pub(crate) fn lost_message(path: &str, version: Version, lost: &std::collections
     // styles (#4785), each with its reason.
     let list = |solids: bool| -> Vec<String> {
         lost.iter()
-            .filter(|(t, _)| t.as_str() != "attribute lock position")
+            .filter(|(t, _)| t.as_str() != "attribute lock position" && !in_table(t))
             .filter(|(t, _)| MODELER_TYPES.iter().any(|m| t.eq_ignore_ascii_case(m)) == solids)
             .map(|(t, n)| format!("{n} {t}"))
             .collect()
@@ -2021,6 +2081,7 @@ pub(crate) fn lost_message(path: &str, version: Version, lost: &std::collections
         };
         parts.push(format!("Not saved in the DXF file ({why}): {}", others.join(", ")));
     }
+    parts.extend(table_message("DXF", lost));
     if let Some(n) = lost.get("attribute lock position") {
         parts.push(format!("Not saved in the DXF file (the lock-position flag of attributes exists only in 2007 and later; save as 2007 or later to keep it): {n} attribute lock position"));
     }

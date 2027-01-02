@@ -239,6 +239,7 @@ pub fn install_io() {
     cadcraft_engine::cmd::file::set_proxies_lost(cadcraft_io::proxies_lost);
     cadcraft_engine::cmd::file::set_dwg_compat_lost(cadcraft_io::dwg_compat_lost);
     cadcraft_engine::cmd::file::set_dxf_compat_lost(cadcraft_io::dxf_compat_lost);
+    cadcraft_engine::cmd::file::set_table_cells_lost(cadcraft_io::table_cells_lost);
     cadcraft_engine::cmd::file::set_dwg_notes(cadcraft_io::dwg_notes);
     // An autosave holds what a save of its version leaves out (#4870).
     cadcraft_engine::cmd::file::set_recovery_write(|d| cadcraft_io::write_recovery(d).map_err(|e| e.to_string()));

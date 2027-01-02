@@ -16,11 +16,11 @@
 //! the heights of the cells ([`Table::text_height`]), which both have before that. A height given
 //! to a row in the object would come back from a DWG as each cell's own, and be scaled once more.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-use cadcraft_doc::foreign::{Foreign, KeptTable, owner_of};
+use cadcraft_doc::foreign::{Foreign, KeptTable, TABLE_BLOCK, TABLE_FIELD, owner_of};
 use cadcraft_doc::{CellStyle, Drawing, Entity, EntityKind, Handle, RawTag, Table, TableCell, positional_cell_style};
 
 use crate::dxf_clip::{Free, Index, entry, index, object, raw, remove_entry};
@@ -44,6 +44,9 @@ fn entities(d: &Drawing) -> impl Iterator<Item = &Entity> {
 fn is(t: &RawTag, code: i32, value: &str) -> bool {
     t.code == code && t.value.trim() == value
 }
+
+/// A cell of a table: the table, and the row and column it had when the table was read.
+pub type TablePlace = (Handle, usize, usize);
 
 /// Where a table's content is kept.
 struct Place {
@@ -194,7 +197,7 @@ pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
                 if let Some(o) = idx.get(&at.content).and_then(|i| f.objects.get_mut(*i)) {
                     o.tags = tags;
                 }
-                gone.extend(fields);
+                gone.extend(fields.into_iter().filter(|h| object(f, &idx, *h).and_then(|o| owner_of(&o.tags)) == Some(at.content)));
             }
             None => {
                 records.retain(|(record, _)| *record != at.record);
@@ -217,6 +220,83 @@ pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
     }
     f.objects.retain(|o| !gone.contains(&o.handle));
     Some(out)
+}
+
+/// The fields and blocks in cells of `d` that the file leaves out, counted as
+/// [`TABLE_FIELD`] and [`TABLE_BLOCK`]: those of the cells whose row or column has moved, and of
+/// every cell of a table with more or fewer rows or columns ([`prepare`]). What was in a row or
+/// column that was taken out is not counted, nor a field that gave a text that was changed: the
+/// user removed it. But what the first of merged cells had is, when another one shows its text now
+/// ([`taken_over`]).
+pub(crate) fn lost(d: &Drawing) -> BTreeMap<String, usize> {
+    let mut lost = BTreeMap::new();
+    for (fields, blocks) in table_cells_lost(d).into_values() {
+        for (kind, n) in [(TABLE_FIELD, fields), (TABLE_BLOCK, blocks)].into_iter().filter(|(_, n)| *n > 0) {
+            let total: &mut usize = lost.entry(kind.to_string()).or_default();
+            *total = total.saturating_add(n);
+        }
+    }
+    lost
+}
+
+/// The cells of tables with a field or block that a save of `d` leaves out, each with the number of
+/// its fields and of its blocks. The sum of those says less: another cell can lose as many.
+pub fn table_cells_lost(d: &Drawing) -> BTreeMap<TablePlace, (usize, usize)> {
+    let mut lost = BTreeMap::new();
+    if d.foreign.tables.is_empty() {
+        return lost;
+    }
+    let idx = index(&d.foreign);
+    for e in entities(d) {
+        let (EntityKind::Table(now), Some(kept)) = (&e.kind, d.foreign.tables.get(&e.handle)) else { continue };
+        let was = &kept.table;
+        if now.in_place() && same_content(was, now) {
+            continue;
+        }
+        let Some(content) = place(&d.foreign, &idx, e.handle).and_then(|at| object(&d.foreign, &idx, at.content)) else { continue };
+        let stays = same_grid(was, now) && updated(&content.tags, kept, now, None).is_some();
+        let cells = counted_cells(&content.tags);
+        let firsts = taken_over(was, now);
+        // The number of cells before each row.
+        let before: Vec<usize> = was.cells.iter().scan(0, |n: &mut usize, row| Some(std::mem::replace(n, n.saturating_add(row.len())))).collect();
+        for ((r, c), cell) in now.cells.iter().enumerate().flat_map(|(r, row)| row.iter().enumerate().map(move |(c, cell)| ((r, c), cell))) {
+            let Some(at) = now.row_origin(r).zip(now.column_origin(c)) else { continue };
+            let own = (!stays || !now.row_in_place(r) || !now.column_in_place(c)).then_some(at);
+            for (row, column) in own.into_iter().chain(firsts.get(&at).copied()) {
+                let place = before.get(row).and_then(|n| cells.get(n.saturating_add(column)));
+                let Some(contents) = place.and_then(|at| content.tags.get(at.clone())) else { continue };
+                let same_text = was.cells.get(row).and_then(|cells| cells.get(column)).is_some_and(|old| old.text == cell.text);
+                let fields = if same_text { content_fields(contents).len() } else { 0 };
+                let blocks = parts(contents).into_iter().filter(|part| is_block(part)).count();
+                if fields > 0 || blocks > 0 {
+                    let of_cell: &mut (usize, usize) = lost.entry((e.handle, row, column)).or_default();
+                    *of_cell = (of_cell.0.saturating_add(fields), of_cell.1.saturating_add(blocks));
+                }
+            }
+        }
+    }
+    lost
+}
+
+/// The first cells of merged ones whose row or column was taken out, by the cell that is the first
+/// one now and shows the text they had. Both by where they were. Of cells merged, taken apart or put
+/// in since the table was read it doesn't know.
+fn taken_over(was: &Table, now: &Table) -> HashMap<(usize, usize), (usize, usize)> {
+    let rows: BTreeSet<usize> = (0..now.row_heights.len()).filter_map(|r| now.row_origin(r)).collect();
+    let columns: BTreeSet<usize> = (0..now.col_widths.len()).filter_map(|c| now.column_origin(c)).collect();
+    // A file can give every cell any size: only what is left is looked at.
+    let left = |first: usize, n: u32, of: &BTreeSet<usize>| of.range(first..first.saturating_add(n as usize)).next().copied();
+    let mut out = HashMap::new();
+    for (r, row) in was.cells.iter().enumerate() {
+        for (c, cell) in row.iter().enumerate() {
+            let Some((height, width)) = cell.merged else { continue };
+            let first = left(r, height, &rows).zip(left(c, width, &columns));
+            if let Some(first) = first.filter(|first| *first != (r, c)) {
+                out.insert(first, (r, c));
+            }
+        }
+    }
+    out
 }
 
 /// Take the table's part out of the record, with the objects of the record it names; the record goes
@@ -265,7 +345,8 @@ fn unlist(f: &mut Foreign, idx: &Index, tables: &HashSet<Handle>, gone: &mut Has
 /// The groups of a content object with what changed from `was` to `now`, tables with as many rows
 /// and columns, and the fields only the cells with another text now or in another place showed;
 /// `style`: the kept reference to the table style, when that is another one. `None` when the object
-/// has another number of rows or columns, or of cells in a row.
+/// has another number of rows or columns, or of cells in a row, or lacks a mark of what changed: a
+/// complete one has them all, and the next one is that of another cell.
 fn updated(tags: &[RawTag], was: &KeptTable, now: &Table, style: Option<Handle>) -> Option<(Vec<RawTag>, Vec<Handle>)> {
     let KeptTable { table: was, modern_values } = was;
     let cells = cells(tags);
@@ -279,21 +360,45 @@ fn updated(tags: &[RawTag], was: &KeptTable, now: &Table, style: Option<Handle>)
     if cells.len() != texts.len() || columns.len() != was.col_widths.len() || rows.len() != was.row_heights.len() {
         return None;
     }
-    let up_to = |r: usize| was.cells.iter().take(r + 1).map(Vec::len).sum::<usize>();
+    // The number of cells up to the end of each row.
+    let ends: Vec<usize> = was
+        .cells
+        .iter()
+        .scan(0, |n: &mut usize, row| {
+            *n = n.saturating_add(row.len());
+            Some(*n)
+        })
+        .collect();
+    let up_to = |r: usize| ends.get(r).or(ends.last()).copied().unwrap_or(0);
     if rows.iter().enumerate().any(|(r, end)| cells.partition_point(|at| at.start < *end) != up_to(r)) {
         return None;
     }
+    // What a cell has after its contents, up to its end: before the next cell, or the end of its row.
+    let rest_of_cell = |n: usize, r: usize| {
+        let at = cells.get(n)?;
+        let next = cells.get(n + 1).map_or(tags.len(), |next| next.start).min(*rows.get(r)?);
+        // The next cell starts two groups before its count, or more.
+        let rest = tags.get(at.end..next)?;
+        let rest = rest.get(..rest.windows(2).position(starts_cell).unwrap_or(rest.len()))?;
+        let end = at.end + rest.iter().position(|t| is(t, 309, "TABLECELL_END"))?;
+        Some(at.end..end + 1)
+    };
+    // What a row has after the contents of its last cell, up to its size.
+    let rest_of_row = |r: usize, end: usize| {
+        let last = up_to(r).checked_sub(1).and_then(|n| cells.get(n)).map_or(0, |at| at.end);
+        let before = r.checked_sub(1).and_then(|r| rows.get(r)).copied().unwrap_or(0);
+        last.max(before)..end
+    };
     // What takes the place of which groups, by where those start.
     let mut changes: HashMap<usize, (usize, Vec<RawTag>)> = HashMap::new();
     let (mut fields, mut shown) = (BTreeSet::new(), BTreeSet::new());
     let places = now.cells.iter().enumerate().flat_map(|(r, row)| (0..row.len()).map(move |c| (r, c)));
-    for ((at, (old, new)), (r, c)) in cells.iter().zip(&texts).zip(places) {
+    for (n, ((at, (old, new)), (r, c))) in cells.iter().zip(&texts).zip(places).enumerate() {
         let contents = tags.get(at.clone())?;
         if !now.row_in_place(r) || !now.column_in_place(c) {
             fields.extend(content_fields(contents));
-            let begin = tags.get(..at.start)?.iter().rposition(|t| is(t, 1, "LINKEDTABLEDATACELL_BEGIN"))?;
-            let end = at.end + tags.get(at.end..)?.iter().position(|t| is(t, 309, "TABLECELL_END"))?;
-            changes.insert(begin, (end + 1, new_cell(new, *modern_values)));
+            let begin = last_mark(tags, 0..at.start, 1, "LINKEDTABLEDATACELL_BEGIN")?;
+            changes.insert(begin, (rest_of_cell(n, r)?.end, new_cell(new, *modern_values)));
             continue;
         }
         let mut new_contents = None;
@@ -305,17 +410,15 @@ fn updated(tags: &[RawTag], was: &KeptTable, now: &Table, style: Option<Handle>)
         }
         if old.text_height != new.text_height {
             new_contents = Some(contents_with_height(new_contents.as_deref().unwrap_or(contents), new.text_height));
-            if let Some(format) = format_after(tags, at.end) {
-                let own = with_height(tags.get(format.clone())?, new.text_height);
-                changes.insert(format.start, (format.end, own));
-            }
+            let format = format_in(tags, rest_of_cell(n, r)?)?;
+            let own = with_height(tags.get(format.clone())?, new.text_height);
+            changes.insert(format.start, (format.end, own));
         }
         if let Some(new_contents) = new_contents {
             changes.insert(at.start, (at.end, new_contents));
         }
-        if old.style != new.style
-            && let Some(i) = number_after(tags, at.end, "TABLECELL_BEGIN")
-        {
+        if old.style != new.style {
+            let i = number_in(tags, rest_of_cell(n, r)?, "TABLECELL_BEGIN")?;
             changes.insert(i, (i + 1, vec![raw(90, style_number(&new.style).unwrap_or(0))]));
         }
     }
@@ -328,15 +431,15 @@ fn updated(tags: &[RawTag], was: &KeptTable, now: &Table, style: Option<Handle>)
     for (r, end) in rows.iter().enumerate() {
         if !now.row_in_place(r) {
             // What is after its cells is its own.
-            let begin = tags.get(..*end)?.iter().rposition(|t| is(t, 309, "TABLECELL_END"))? + 1;
+            let begin = last_mark(tags, rest_of_row(r, *end), 309, "TABLECELL_END")? + 1;
             changes.insert(begin, (end + 2, new_row(number(now, r), now.row_heights.get(r)?)));
             continue;
         }
         // Its mark comes after its cells, whose texts can read like it.
-        let Some(begin) = tags.get(..*end)?.iter().rposition(|t| is(t, 1, "TABLEROW_BEGIN")) else { continue };
-        let Some(i) = number_after(tags, begin, "TABLEROW_BEGIN") else { continue };
-        let of_file = tags.get(i).and_then(|t| t.value.trim().parse::<i64>().ok()).is_some_and(|n| n > 3);
+        let i = number_in(tags, rest_of_row(r, *end), "TABLEROW_BEGIN");
+        let of_file = i.and_then(|i| tags.get(i)?.value.trim().parse::<i64>().ok()).is_some_and(|n| n > 3);
         if was.row_style(r) != now.row_style(r) || !of_file && number(was, r) != number(now, r) {
+            let i = i?;
             changes.insert(i, (i + 1, vec![raw(90, number(now, r))]));
         }
     }
@@ -349,7 +452,7 @@ fn updated(tags: &[RawTag], was: &KeptTable, now: &Table, style: Option<Handle>)
         changes.insert(i, (i + 1, vec![raw(340, style.hex())]));
     }
     for (c, end) in columns.iter().enumerate().filter(|(c, _)| !now.column_in_place(*c)) {
-        let begin = tags.get(..*end)?.iter().rposition(|t| is(t, 1, "LINKEDTABLEDATACOLUMN_BEGIN"))?;
+        let begin = last_mark(tags, c.checked_sub(1).and_then(|c| columns.get(c)).copied().unwrap_or(0)..*end, 1, "LINKEDTABLEDATACOLUMN_BEGIN")?;
         changes.insert(begin, (end + 2, new_column(now.col_widths.get(c)?)));
     }
     fields.retain(|h| !shown.contains(h));
@@ -392,8 +495,7 @@ fn cells(tags: &[RawTag]) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < tags.len() {
-        let starts = matches!(tags.get(i..i + 2), Some([a, b]) if is(a, 300, "CELL") && is(b, 1, "LINKEDTABLEDATACELL_BEGIN"));
-        if !starts {
+        if !tags.get(i..i + 2).is_some_and(starts_cell) {
             i += 1;
             continue;
         }
@@ -404,6 +506,28 @@ fn cells(tags: &[RawTag]) -> Vec<Range<usize>> {
         i = end;
     }
     out
+}
+
+/// Whether the two groups `w` start a cell. The format of a cell's value is a 300 too, and can read
+/// `CELL`.
+fn starts_cell(w: &[RawTag]) -> bool {
+    matches!(w, [a, b] if is(a, 300, "CELL") && is(b, 1, "LINKEDTABLEDATACELL_BEGIN"))
+}
+
+/// As [`cells`], to count what the cells have: a cell without all its marks is in its place too. An
+/// object with such a cell can't be changed ([`updated`]), but what it had is lost with it.
+fn counted_cells(tags: &[RawTag]) -> Vec<Range<usize>> {
+    // Without its mark a cell starts with its state (90), which comes after no format.
+    let starts = |w: &[RawTag]| starts_cell(w) || matches!(w, [a, b] if is(a, 300, "CELL") && b.code == 90);
+    let starts: Vec<usize> = tags.windows(2).enumerate().filter(|(_, w)| starts(w)).map(|(i, _)| i).collect();
+    let nexts = starts.iter().skip(1).copied().chain([tags.len()]);
+    let contents = starts.iter().zip(nexts).map(|(start, next)| {
+        let cell = tags.get(*start..next).unwrap_or_default();
+        let end = cell.iter().position(|t| is(t, 309, "LINKEDTABLEDATACELL_END")).unwrap_or(cell.len());
+        let count = cell.iter().take(end).position(|t| t.code == 95).unwrap_or(end);
+        start + count..start + end
+    });
+    contents.collect()
 }
 
 /// The groups for the data of applications, here none.
@@ -470,16 +594,21 @@ fn style_number(name: &str) -> Option<i64> {
     [CellStyle::TITLE, CellStyle::HEADER, CellStyle::DATA].iter().position(|n| n.eq_ignore_ascii_case(name.trim())).map(|i| i as i64 + 1)
 }
 
-/// The number (90) that comes right after the first `mark` from `from` on.
-fn number_after(tags: &[RawTag], from: usize, mark: &str) -> Option<usize> {
-    let i = from + tags.get(from..)?.iter().position(|t| is(t, 1, mark))? + 1;
-    tags.get(i).filter(|t| t.code == 90).map(|_| i)
+/// The last `mark` of group `code` in `part` of the groups.
+fn last_mark(tags: &[RawTag], part: Range<usize>, code: i32, mark: &str) -> Option<usize> {
+    tags.get(part.clone())?.iter().rposition(|t| is(t, code, mark)).map(|n| part.start + n)
 }
 
-/// The first format from `at` on: that of a cell, after its contents.
-fn format_after(tags: &[RawTag], at: usize) -> Option<Range<usize>> {
-    let start = at + tags.get(at..)?.iter().position(|t| is(t, 1, "TABLEFORMAT_BEGIN"))?;
-    let end = start + tags.get(start..)?.iter().position(|t| is(t, 309, "TABLEFORMAT_END"))?;
+/// The number (90) that comes right after the last `mark` in `part` of the groups.
+fn number_in(tags: &[RawTag], part: Range<usize>, mark: &str) -> Option<usize> {
+    let i = last_mark(tags, part.clone(), 1, mark)? + 1;
+    tags.get(i).filter(|t| i < part.end && t.code == 90).map(|_| i)
+}
+
+/// The first format in `part` of the groups: that of a cell, after its contents.
+fn format_in(tags: &[RawTag], part: Range<usize>) -> Option<Range<usize>> {
+    let start = part.start + tags.get(part.clone())?.iter().position(|t| is(t, 1, "TABLEFORMAT_BEGIN"))?;
+    let end = start + tags.get(start..part.end)?.iter().position(|t| is(t, 309, "TABLEFORMAT_END"))?;
     Some(start..end + 1)
 }
 
@@ -571,10 +700,14 @@ fn parts(contents: &[RawTag]) -> Vec<&[RawTag]> {
     out
 }
 
+/// Whether a part of a cell's contents is a block.
+fn is_block(part: &[RawTag]) -> bool {
+    part.get(2).is_some_and(|t| is(t, 90, "4"))
+}
+
 /// A cell's `contents` with `text` in place of the values and fields that gave its text before.
 /// Blocks stay: the table does not know of them, so the cell does not show that it has one.
 fn with_text(contents: &[RawTag], text: &str, modern: bool) -> Vec<RawTag> {
-    let is_block = |part: &[RawTag]| part.get(2).is_some_and(|t| is(t, 90, "4"));
     let parts = parts(contents);
     let old = parts.iter().position(|part| !is_block(part));
     let mut new = Some(content(text, old.and_then(|i| parts.get(i)).and_then(|part| format(part)), modern));

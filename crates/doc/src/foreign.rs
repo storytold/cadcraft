@@ -97,6 +97,11 @@ impl ForeignExtra {
     }
 }
 
+/// What a save calls the fields and the blocks in the cells of a table that no file keeps, once rows
+/// or columns of the table changed, in its list of what it left out.
+pub const TABLE_FIELD: &str = "table field";
+pub const TABLE_BLOCK: &str = "table block";
+
 /// The [`Foreign::handles`] kind of an extension dictionary and what it lists, named by its owner
 /// and the keys down to it.
 pub const XDICT_ROLE: &str = "XDICT";
