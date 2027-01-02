@@ -614,6 +614,24 @@ fn a_corner_that_does_not_fit_its_lines_is_refused_before_any_change() {
     assert_eq!((lines(&s), arcs(&s)), (before, 0));
 }
 
+/// The far end given to a ray is no limit when the rays are left alone: they have no end.
+#[test]
+fn a_ray_is_not_cut_short_at_its_synthetic_end_when_not_trimmed() {
+    let mut s = Session::new();
+    for (base, dir) in [([0.0, 0.0, 0.0], [1.0, 0.0, 0.0]), ([0.0, 0.0, 0.0], [0.0, 1.0, 0.0])] {
+        let ray = EntityKind::Ray(RayLine { base: Vec3::new(base[0], base[1], base[2]), dir: Vec3::new(dir[0], dir[1], dir[2]) });
+        s.add_entity(ray).unwrap();
+    }
+    let (a, b) = handles(&s);
+    let params = json!({ "h1": a, "h2": b, "p1": [1, 0], "p2": [0, 1], "radius": 2e8, "trim": false });
+    s.execute("fillet", &params).unwrap();
+    assert_eq!(arcs(&s), 1);
+    assert_eq!(s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, EntityKind::Ray(_))).count(), 2);
+    let mut params = params;
+    params["trim"] = json!(true);
+    assert!(s.execute("fillet", &params).is_err());
+}
+
 /// #5605: what still fits is made, and an exact fit is too when the lines are left alone.
 #[test]
 fn a_corner_that_fits_its_lines_is_still_made() {
