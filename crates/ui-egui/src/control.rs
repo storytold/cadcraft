@@ -285,11 +285,12 @@ pub fn cmdline_state(app: &CadApp) -> Value {
     })
 }
 
-/// Build the `ui.inspect` snapshot: UI state and theme, animations, focus, canvas/window rects, view, cursor, snap, session summary, close prompt and performance counters.
+/// Build the `ui.inspect` snapshot: UI state, effective language, theme, animations, focus,
+/// canvas/window rects, view, cursor, snap, session summary, close prompt and performance counters.
 pub fn inspect(app: &CadApp, ctx: &egui::Context) -> Value {
     let r = ctx.content_rect();
     let view = app.session.state().map(|s| s.view()).ok();
-    json!({
+    let mut report = json!({
         "ui": serde_json::to_value(&app.ui).unwrap_or_default(),
         "theme": if app.shown_theme() == egui::Theme::Light { "light" } else { "dark" },
         "animations": app.shows_animations(),
@@ -303,7 +304,9 @@ pub fn inspect(app: &CadApp, ctx: &egui::Context) -> Value {
         "closePrompt": app.close_prompt(),
         "agents": agents_json(app),
         "perf": {"frameMs": app.frame_ms, "buildMs": app.canvas.build_ms, "drawMs": app.canvas.draw_ms, "meshMs": app.canvas.mesh_ms, "building": app.canvas.building(), "renderer": if app.canvas.gpu.is_some() { "gpu" } else { "cpu" }, "prims": app.canvas.list.as_ref().map(|l| l.prims.len()), "truncated": app.canvas.list.as_ref().map(|l| l.truncated), "uiFrames": app.ui_frames, "passIndex": ctx.current_pass_index()},
-    })
+    });
+    app.report_interface_language(&mut report);
+    report
 }
 
 /// The agent link's state for `ui.inspect` (`port`, `launchFlags`, `error`, `mcpFlag`, `allowed`).
@@ -340,7 +343,7 @@ pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Ou
     let out = handle_request(app, ctx, req);
     app.opening.unattended = false;
     crate::canvas::retire_unowned_window(app);
-    // A command the request ran may have asked for a bar (MENUBAR, TOOLBAR): apply it before
+    // A command the request ran may have asked for a bar (MENUBAR, TOOLBAR, RESTOREINTERFACE): apply it before
     // the next request, so a later query or `ui.set` sees the bars as they are now.
     app.sync_bars();
     out
@@ -362,6 +365,8 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
         "ui.menu.invoke" => {
             let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
             crate::menus::activate(app, id);
+            // A restore the item ran applies now, so a prompt still pending (MENUBAR's default) reads the bars as they are.
+            app.sync_bars();
             ok(cmdline_state(app))
         }
         "cmdline.input" => {
@@ -388,6 +393,8 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
             crate::canvas::discard_uncovered_selection(app);
             let r = app.session.script(s("text").unwrap_or("")).map_err(|e| e.to_string());
             let out: Vec<String> = app.session.log_since(before).to_vec();
+            // A restore the script ran applies now, so a prompt it ended at (MENUBAR's default) reads the bars as they are.
+            app.sync_bars();
             match r {
                 Ok(()) => ok(json!({"output": out, "state": cmdline_state(app)})),
                 Err(e) => err(e),
@@ -462,11 +469,10 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
             // drawn geometry to pick; explicit world coordinates are not restricted.
             if screen {
                 crate::canvas::sync_view_pick_filter(app);
+                // A saved screen window or footprint can no longer be completed if panning
+                // has left one of its points in an undrawn part of the viewport.
+                crate::canvas::discard_uncovered_selection(app);
             }
-            // Drop a selection window or typed footprint whose saved points are in an area the
-            // installed geometry no longer draws before this click can complete it, as a canvas
-            // press does.
-            crate::canvas::discard_uncovered_selection(app);
             let covered = !screen
                 || (crate::canvas::content_covers_model(app, wp)
                     && (app.session.select_mode.is_none() || crate::canvas::select_mode_covered(app, Some(wp))));
@@ -474,11 +480,19 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
             let screen_pointer = app.session.set_screen_pointer(screen);
             let r = match s("button").unwrap_or("left") {
                 "right" => app.session.input(Input::Enter),
-                _ if app.session.prompting() && !covered && app.session.picking_objects() => app.session.click_empty(wp, shift),
-                _ if app.session.prompting() && !covered => app.session.input_point_empty(wp),
-                _ if app.session.prompting() => app.session.input(Input::Point(wp)),
-                _ if !covered => app.session.idle_click_empty(wp, shift),
-                _ => app.session.idle_click(wp, shift),
+                _ => app.session.check_click().and_then(|()| {
+                    if app.session.prompting() && !covered && app.session.picking_objects() {
+                        app.session.click_empty(wp, shift)
+                    } else if app.session.prompting() && !covered {
+                        app.session.input_point_empty(wp)
+                    } else if app.session.prompting() {
+                        app.session.input(Input::Point(wp))
+                    } else if !covered {
+                        app.session.idle_click_empty(wp, shift)
+                    } else {
+                        app.session.idle_click(wp, shift)
+                    }
+                }),
             };
             app.session.set_screen_pointer(screen_pointer);
             match r {
@@ -547,13 +561,16 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
             app.synthetic.push(egui::Event::Text(s("text").unwrap_or("").to_string()));
             ok(Value::Null)
         }
-        "ui.set" => match p.as_object() {
-            Some(src) => match app.set_ui_state(src) {
-                Ok(()) => ok(serde_json::to_value(&app.ui).unwrap_or_default()),
-                Err(e) => err(e),
-            },
-            None => ok(serde_json::to_value(&app.ui).unwrap_or_default()),
-        },
+        "ui.set" => {
+            if let Some(src) = p.as_object()
+                && let Err(e) = app.set_ui_state(src)
+            {
+                return err(e);
+            }
+            let mut report = serde_json::to_value(&app.ui).unwrap_or_default();
+            app.report_interface_language(&mut report);
+            ok(report)
+        }
         "ui.resize" => {
             let (Some(w), Some(h)) = (f("width"), f("height")) else { return err("missing width/height") };
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w as f32, h as f32)));
@@ -775,7 +792,7 @@ fn write_screenshot_png(img: &image::RgbaImage, output: impl std::io::Write) -> 
 }
 
 fn save_explicit_screenshot(img: &image::RgbaImage, path: &str) -> std::io::Result<()> {
-    use craft_image_codecs::{ChannelLayout, EncodeOptions, Format, Image};
+    use craft::image_codecs::{ChannelLayout, EncodeOptions, Format, Image};
     let format = match image::ImageFormat::from_path(path).map_err(std::io::Error::other)? {
         image::ImageFormat::Png => Format::Png,
         image::ImageFormat::Jpeg => Format::Jpeg,
@@ -788,7 +805,7 @@ fn save_explicit_screenshot(img: &image::RgbaImage, path: &str) -> std::io::Resu
     }
     let pixels = Image::from_u8(img.width(), img.height(), ChannelLayout::Rgba, img.as_raw().clone()).map_err(std::io::Error::other)?;
     let opts = EncodeOptions { jpeg_quality: 75, jpeg_chroma_subsampling: false, ..EncodeOptions::default() };
-    let bytes = craft_image_codecs::encode(&pixels, format, &opts).map_err(std::io::Error::other)?;
+    let bytes = craft::image_codecs::encode(&pixels, format, &opts).map_err(std::io::Error::other)?;
     std::fs::write(path, bytes)
 }
 

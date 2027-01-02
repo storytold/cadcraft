@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use super::draw::draw_list;
+use super::draw::{Background, draw_list_on_background};
 use super::{Bounds2, CadApp, DisplayList, Handle, Kind, Mat3, Rect, Rgb, Vec2, Weights, Xf, rebuild};
 
 /// The active MSPACE viewport when its contents are drawn apart from the layout's list (see
@@ -30,11 +30,7 @@ pub(super) fn projection_xf(xf_paper: &Xf, vp: &cadcraft_doc::Viewport) -> Optio
 /// installed list only has geometry inside the area it was built for; a newly exposed area is
 /// still blank until its rebuild lands, so a pick there must not reach live drawing geometry.
 pub(crate) fn content_covers_model(app: &CadApp, raw: Vec2) -> bool {
-    let Ok(st) = app.session.state() else { return true };
-    let Some((_, vp)) = st.active_viewport() else { return true };
-    if split_viewport(st, stencil_clip(app)).is_none() {
-        return true;
-    }
+    let Some((_, vp)) = installed_split_viewport(app) else { return true };
     app.canvas.vp.covers(&vp, vp.model_to_paper(raw))
 }
 
@@ -43,15 +39,23 @@ pub(crate) fn content_covers_model(app: &CadApp, raw: Vec2) -> bool {
 /// uncovered. A typed coordinate or saved selection corner off screen is not a blank visible
 /// area and must not be rejected by coverage.
 pub(super) fn content_covers_visible_model(app: &CadApp, raw: Vec2) -> bool {
-    let Ok(st) = app.session.state() else { return true };
-    let Some((_, vp)) = st.active_viewport() else { return true };
-    if split_viewport(st, stencil_clip(app)).is_none() {
-        return true;
-    }
+    let Some((st, vp)) = installed_split_viewport(app) else { return true };
     if !model_point_on_screen(app, st, &vp, raw) {
         return true;
     }
     app.canvas.vp.covers(&vp, vp.model_to_paper(raw))
+}
+
+/// The active split viewport whose content is installed. A viewport or document switch can
+/// precede the next paint; the old list's coverage does not apply to the new viewport.
+pub(super) fn installed_split_viewport(app: &CadApp) -> Option<(&cadcraft_engine::DocState, cadcraft_doc::Viewport)> {
+    let st = app.session.state().ok()?;
+    let key = app.canvas.vp.key?;
+    if key.0 != st.uid || st.mspace != Some(key.2) {
+        return None;
+    }
+    let (_, vp, _) = split_viewport(st, stencil_clip(app))?;
+    Some((st, vp))
 }
 
 /// Whether `raw` maps inside the canvas rectangle and inside the viewport's paper rectangle at
@@ -434,6 +438,7 @@ fn vp_options(band: i32, lwdisplay: bool, paper_height: f64, plot_scale: f64, ar
         min_dash: 2f64.powi(band) * 2.0,
         text: true,
         linetypes: true,
+        curves: false,
         fill: true,
         lineweights: lwdisplay,
         view_height: paper_height,
@@ -481,7 +486,7 @@ fn rebuild_vp_content_on_ui(c: &mut VpContent, build: &VpBuild, opts: &cadcraft_
 
 /// Build or reuse the active viewport's [`VpContent`] for this frame.
 pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Context, bg: Rgb) -> Option<VpFrame> {
-    let (lwdisplay, transparency) = (app.session.settings.lwdisplay, app.session.settings.transparency_display);
+    let (lwdisplay, transparency) = (app.session.lwdisplay(), app.session.settings.transparency_display);
     let stencil = stencil_clip(app);
     let prepared = app.session.state().ok().zip(app.session.shown_doc().ok()).and_then(|(st, doc)| {
         let (h, vp, clip) = split_viewport(st, stencil)?;
@@ -578,10 +583,10 @@ fn vp_mesh_key(builds: u64, origin: Vec2, bg: Rgb, weights: Weights) -> u64 {
 /// Draw the active viewport's contents (see [`VpContent`]) as [`ensure_vp_content`] set out;
 /// `p` clips them to the viewport's rectangle, and a clipped viewport's outline is masked with
 /// the stencil buffer first.
-pub(super) fn draw_vp_content(c: &mut VpContent, gpu: bool, p: &egui::Painter, f: &VpFrame, xf_paper: &Xf, bg: Rgb, weights: Weights) {
+pub(super) fn draw_vp_content(c: &mut VpContent, gpu: bool, p: &egui::Painter, f: &VpFrame, xf_paper: &Xf, bg: Background, weights: Weights) {
     let xf = &f.xf;
     if !gpu {
-        draw_list(p, xf, &c.list, bg, weights);
+        draw_list_on_background(p, xf, &c.list, bg, weights);
         return;
     }
     // Images first, under the lines, as in `draw_list_gpu` (`p` clips them to the viewport's
@@ -592,13 +597,13 @@ pub(super) fn draw_vp_content(c: &mut VpContent, gpu: bool, p: &egui::Painter, f
         draw_vp_mask(c, p, outline, xf_paper);
         stencil = crate::gpu::Stencil::Inside;
     }
-    let mesh_hash = |o: Vec2| vp_mesh_key(c.builds, o, bg, weights);
+    let mesh_hash = |o: Vec2| vp_mesh_key(c.builds, o, bg.base, weights);
     let view_height = f64::from(xf.rect.height()) / xf.scale.max(1e-300);
     let reuse = c.mesh_key == Some(mesh_hash(c.mesh_origin)) && crate::gpu::origin_usable(c.mesh_origin, &c.list.bounds, xf.center, view_height);
     let origin = if reuse { c.mesh_origin } else { crate::gpu::choose_origin(&c.list.bounds, xf.center, view_height) };
     let key = mesh_hash(origin);
     if c.mesh_key != Some(key) {
-        let mesh = crate::gpu::build_mesh(&c.list, origin, bg, weights);
+        let mesh = crate::gpu::build_mesh(&c.list, origin, bg.base, weights);
         if let Ok(mut slot) = c.mesh_slot.lock() {
             *slot = Some(mesh);
         }
@@ -606,8 +611,7 @@ pub(super) fn draw_vp_content(c: &mut VpContent, gpu: bool, p: &egui::Painter, f
         c.mesh_origin = origin;
     }
     let center = xf.rect.center();
-    p.add(egui_wgpu::Callback::new_paint_callback(
-        xf.rect,
+    p.add(
         crate::gpu::CanvasCallback {
             key,
             slot: c.mesh_slot.clone(),
@@ -619,8 +623,9 @@ pub(super) fn draw_vp_content(c: &mut VpContent, gpu: bool, p: &egui::Painter, f
             dash: 0.0,
             points_per_mm: weights.points_per_mm(),
             stencil,
-        },
-    ));
+        }
+        .paint_callback(xf.rect, bg.surround),
+    );
 }
 
 /// Mask a clipped viewport's `outline` (paper units) in the stencil buffer: a triangle fan from

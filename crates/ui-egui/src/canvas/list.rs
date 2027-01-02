@@ -71,7 +71,7 @@ pub(super) fn saved_scale(doc: &cadcraft_doc::Drawing, space: &cadcraft_doc::Spa
 /// looks like the plot at any zoom; in model space, which has no paper size, its width on screen
 /// is fixed. `points_per_unit` is then the layout's own, not that of a viewport in it.
 pub(super) fn weights(session: &cadcraft_engine::Session, points_per_unit: f64) -> Weights {
-    if !session.settings.lwdisplay {
+    if !session.lwdisplay() {
         return Weights::Off;
     }
     let Some((st, page)) = session.state().ok().and_then(|st| Some((st, &st.doc.layout(st.space.layout()?)?.page))) else {
@@ -188,7 +188,7 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
         layout_vp_view_hash(st, split, &mut app.canvas.vp_view_cache).hash(&mut s);
         s.finish()
     };
-    let (lwdisplay, transparency_display) = (app.session.settings.lwdisplay, app.session.settings.transparency_display);
+    let (lwdisplay, transparency_display) = (app.session.lwdisplay(), app.session.settings.transparency_display);
     // LAYWALK puts another drawing on show while editing the stored one: the key sees that
     // without treating a view-only copy of the same stored drawing as different content.
     let shown_override = !std::sync::Arc::ptr_eq(&doc, &st.doc);
@@ -259,6 +259,7 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
         min_dash: 2f64.powi(lod_band) * 2.0,
         text: true,
         linetypes: true,
+        curves: false,
         fill: true,
         lineweights: lwdisplay,
         view_height: st.paper_view().height,

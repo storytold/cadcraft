@@ -43,7 +43,10 @@ use entity::entity;
 pub(crate) use header::code_page;
 pub(crate) use sections::{GENERIC_APPLICATION, class_application, page_setups_foreign};
 
-struct W {
+struct W<'a> {
+    // DXF tag emission is infallible. The DWG bridge checks this result before encoding;
+    // recording the first error here validates only records that are actually emitted.
+    dwg_text: Option<&'a mut crate::Result<()>>,
     t: Vec<Tag>,
     next: u64,
     /// Handles the drawing's objects already hold: structural records skip them, so writing a
@@ -73,6 +76,16 @@ fn structural_start(d: &Drawing) -> u64 {
     d.handseed.max(0x100).max(highest.saturating_add(1)).saturating_add(0x1000)
 }
 
+/// The handles the records and objects of the file read have: no new record takes one, so that
+/// saving can give each back to its own ([`Foreign::keep_handles`]).
+///
+/// [`Foreign::keep_handles`]: cadcraft_doc::foreign::Foreign::keep_handles
+pub(crate) fn file_handles(d: &Drawing) -> impl Iterator<Item = u64> + '_ {
+    let f = &d.foreign;
+    let named = f.handles.keys().chain(f.targets.keys()).copied();
+    named.chain(f.objects.iter().map(|o| o.handle)).filter(|_| f.keep_handles).map(|h| h.0)
+}
+
 /// Every handle an object holds, plus the drawing's next one.
 pub(crate) fn entity_handles(d: &Drawing) -> impl Iterator<Item = u64> + '_ {
     let model = d.model.iter().map(|e| e.handle.0);
@@ -81,7 +94,7 @@ pub(crate) fn entity_handles(d: &Drawing) -> impl Iterator<Item = u64> + '_ {
     model.chain(layouts).chain(blocks).chain(std::iter::once(d.handseed))
 }
 
-impl W {
+impl W<'_> {
     fn s(&mut self, c: i32, v: impl Into<String>) {
         self.t.push(Tag::s(c, v));
     }
@@ -226,8 +239,86 @@ pub(crate) fn record_tags(d: &Drawing) -> Vec<Tag> {
     file_tags(d, Version::R2018, true).0
 }
 
+/// The drawing a DXF file is written from, when the current table style needs a record of its own.
+/// AutoCAD keeps that style in the variable dictionary (a DICTIONARYVAR `CTABLESTYLE`), not in
+/// HEADER (#3972). `None` when the kept dictionary's record takes it, or none is needed.
+fn with_table_style_variable(d: &Drawing) -> Option<Drawing> {
+    const DICTIONARY: &str = "AcDbVariableDictionary";
+    const VARIABLE: &str = "CTABLESTYLE";
+    let current = d.header.str(VARIABLE, "Standard");
+    let name = &d.table_styles.iter().find(|s| s.name.eq_ignore_ascii_case(current.trim()))?.name;
+    if crate::dxf_raw::current_table_style(&d.foreign, d).is_some() {
+        return None;
+    }
+    let is_key = |key: &str| key.trim().eq_ignore_ascii_case(DICTIONARY);
+    let kept = d.foreign.dictionary.iter().find(|(k, _)| is_key(k)).and_then(|(_, h)| d.foreign.objects.iter().position(|o| o.handle == *h));
+    let entry = |o: &ForeignObject| o.tags.iter().position(|t| t.code == 3 && t.value.trim().eq_ignore_ascii_case(VARIABLE));
+    // A reader takes "Standard" where no record names a table style.
+    let named =
+        kept.and_then(|i| d.foreign.objects.get(i)).and_then(|o| o.tags.get(entry(o)? + 1).filter(|t| matches!(t.code, 350 | 360))).and_then(|t| {
+            let listed = Handle::parse_hex(t.value.trim())?;
+            let record = d.foreign.objects.iter().find(|o| o.handle == listed)?;
+            record.tags.iter().find(|t| t.code == 1)
+        });
+    let names_a_style = named.is_some_and(|v| d.table_styles.iter().any(|s| s.name.eq_ignore_ascii_case(v.value.trim())));
+    if name.eq_ignore_ascii_case("Standard") && !names_a_style {
+        return None;
+    }
+    let mut out = d.clone();
+    let mut free = crate::dxf_clip::Free::new(d);
+    let record = free.take();
+    let group = |code, value: String| RawTag { code, value };
+    let f = Arc::make_mut(&mut out.foreign);
+    let listed = [group(3, VARIABLE.into()), group(350, record.hex())];
+    let dictionary = if let Some(i) = kept {
+        let o = f.objects.get_mut(i)?;
+        match entry(o) {
+            Some(at) if o.tags.get(at + 1).is_some_and(|t| matches!(t.code, 350 | 360)) => {
+                o.tags.get_mut(at + 1)?.value = record.hex();
+            }
+            // A key with no handle after it: the reader stops at the first such key.
+            Some(at) => o.tags.insert(at + 1, group(350, record.hex())),
+            None => {
+                let at = o.tags.iter().position(|t| t.code >= 1000).unwrap_or(o.tags.len());
+                o.tags.splice(at..at, listed);
+            }
+        }
+        o.handle
+    } else {
+        let (root, dictionary) = (free.take(), free.take());
+        let mut tags = vec![group(5, dictionary.hex()), group(330, root.hex()), group(100, "AcDbDictionary".into()), group(281, "1".into())];
+        tags.extend(listed);
+        f.targets.insert(root, ("NOD".to_string(), String::new()));
+        f.dictionary.retain(|(k, _)| !is_key(k));
+        f.dictionary.push((DICTIONARY.to_string(), dictionary));
+        f.objects.push(ForeignObject { handle: dictionary, kind: "DICTIONARY".to_string(), tags });
+        dictionary
+    };
+    let tags = vec![
+        group(5, record.hex()),
+        group(330, dictionary.hex()),
+        group(100, "DictionaryVariables".into()),
+        group(280, "0".into()),
+        group(1, name.clone()),
+    ];
+    f.objects.push(ForeignObject { handle: record, kind: "DICTIONARYVAR".to_string(), tags });
+    if !f.classes.iter().any(|c| c.iter().any(|t| t.code == 1 && t.value.trim().eq_ignore_ascii_case("DICTIONARYVAR"))) {
+        f.classes.push(vec![
+            group(1, "DICTIONARYVAR".into()),
+            group(2, "AcDbDictionaryVar".into()),
+            group(3, sections::GENERIC_APPLICATION.into()),
+            group(90, "0".into()),
+            group(280, "0".into()),
+            group(281, "0".into()),
+        ]);
+    }
+    Some(out)
+}
+
 fn file_tags(d: &Drawing, version: Version, old_visual_styles: bool) -> (Vec<Tag>, std::collections::HashSet<cadcraft_doc::Handle>) {
-    let (mut tags, kept, _) = sections::tags_kept_for(d, version, version, version < Version::R2004, false, old_visual_styles);
+    let styled = with_table_style_variable(d);
+    let d = styled.as_ref().unwrap_or(d);
+    let (mut tags, kept, _) = sections::tags_kept_for(d, version, version, version < Version::R2004, false, old_visual_styles, None);
     // Kept proxies in this version's layout (#3229). Not for the DWG bridge, whose writer reads
     // them in the layout of the DWG they came from.
     proxy::proxy_layout(&mut tags, version);
@@ -267,6 +358,7 @@ pub fn entity_sub_record(d: &Drawing, e: &Entity, index: usize) -> Option<(Strin
         return None;
     }
     let mut w = W {
+        dwg_text: None,
         t: Vec::new(),
         next: d.handseed.max(0x100).saturating_add(0x1000),
         used: HashSet::new(),
@@ -301,26 +393,93 @@ pub const DWG_MAX_LINETYPE_ELEMENTS: usize = 255;
 /// The R2000 DXF the DWG bridge converts to a `dwg` version DWG: its entity types are the DWG
 /// version's (MULTILEADER from 2007), and its linetypes have at most
 /// [`DWG_MAX_LINETYPE_ELEMENTS`] elements, and no two of its blocks have names that differ only
-/// in case ([`block_names`]).
-pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwritten) {
+/// in case ([`block_names`]). Before 2007 the texts of extended data fit it too.
+pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> crate::Result<(String, craft_dwg::Unwritten)> {
     let renamed = block_names::apart(d);
     let d = renamed.as_ref().unwrap_or(d);
-    let (mut tags, _, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true, true);
+    let mut text_result = Ok(());
+    let (mut tags, _, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true, true, Some(&mut text_result));
+    text_result?;
+    if dwg < Version::R2007 {
+        cut_long_xdata(&mut tags, &code_page(d, Version::R2000));
+    }
     bridge_markers(&mut tags);
     crate::dxf_table::table_json_to_bridge(&mut tags, dwg);
     if dwg >= Version::R2013 {
         action_param_markers(&mut tags);
     }
     crate::dxf_raw::seed_past_arbitrary_handles(&mut tags);
-    (craft_dxf::write_ascii(&tags), craft_dwg::Unwritten::new())
+    Ok((craft_dxf::write_ascii(&tags), craft_dwg::Unwritten::new()))
 }
+
+/// Most bytes a DWG before 2007 holds in one text of extended data: its length is one byte, and a
+/// longer text would make the application's whole record unreadable.
+const DWG_MAX_XDATA_TEXT: usize = 255;
+
+/// Cut the extended data texts of `tags` that take more than [`DWG_MAX_XDATA_TEXT`] bytes in
+/// `code_page` (seven for a character it lacks), between characters. For each, what it belongs to:
+/// the object, by its name or handle, and the application. The tables' JSON is left alone, as
+/// [`crate::dxf_table::table_json_to_bridge`] splits it to fit.
+fn cut_long_xdata(tags: &mut [Tag], code_page: &str) -> Vec<String> {
+    let code_page = crate::dxf_table::dwg_code_page(code_page);
+    let len = |text: &str| craft_dxf::write_ascii_in_page(&[Tag::s(1000, text)], code_page).len();
+    let empty = len("");
+    let mut cut = Vec::new();
+    let mut is_json = crate::dxf_table::is_table_json();
+    let (mut kind, mut name, mut handle, mut app) = (String::new(), None, None, None);
+    for tag in tags {
+        let json = is_json(tag);
+        match tag.code {
+            0 => (kind, name, handle, app) = (tag.str().trim().to_string(), None, None, None),
+            // Only group 1000 strings under a 1001 application are extended data, even in an XRECORD.
+            1001 => app = Some(tag.str().to_string()),
+            code if code < 1000 => {
+                app = None;
+                match code {
+                    2 if name.is_none() => name = Some(tag.str().to_string()),
+                    5 | 105 if handle.is_none() => handle = Some(tag.str().to_string()),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        let Some(app) = app.as_deref().filter(|_| tag.code == 1000 && !json) else { continue };
+        let craft_dxf::Value::Str(text) = &mut tag.value else { continue };
+        // A character takes at most two escapes of seven bytes, so most texts need no measuring.
+        if text.len() * 14 <= DWG_MAX_XDATA_TEXT || len(text) - empty <= DWG_MAX_XDATA_TEXT {
+            continue;
+        }
+        let mut used = 0;
+        let end = text.char_indices().find_map(|(at, c)| {
+            used += len(c.encode_utf8(&mut [0; 4])) - empty;
+            (used > DWG_MAX_XDATA_TEXT).then_some(at)
+        });
+        let Some(end) = end else { continue };
+        text.truncate(end);
+        // Only a table record's group 2 is its own name.
+        let named = name.as_deref().filter(|n| !n.is_empty() && NAMED_RECORDS.contains(&kind.as_str()));
+        let object = named.map_or_else(|| format!("{kind} {}", handle.as_deref().unwrap_or_default()), |n| format!("{kind} \"{n}\""));
+        cut.push(if app.eq_ignore_ascii_case(dxf_ext::LAYER_DESCRIPTION_APP) && kind == "LAYER" {
+            format!("the description of {object}")
+        } else {
+            format!("a text of {app} on {object}")
+        });
+    }
+    cut
+}
+
+/// The symbol table records, whose group 2 is their name.
+const NAMED_RECORDS: [&str; 8] = ["LAYER", "LTYPE", "STYLE", "DIMSTYLE", "VIEW", "UCS", "APPID", "BLOCK_RECORD"];
+
+/// Most cut texts a note names; the rest are counted.
+const NAMED_CUTS: usize = 5;
 
 /// Version-specific DWG compatibility omissions, counted from the actual saved view.
 /// Hosts use this before saving and when reporting saves through their byte-only I/O hooks.
 pub fn dwg_compat_lost(d: &Drawing, version: Version) -> craft_dwg::Unwritten {
     let mut lost = craft_dwg::Unwritten::new();
     if version == Version::R2007 && d.foreign.objects.iter().any(legacy_visual_style) {
-        let (_, kept, _) = sections::tags_kept_for(d, Version::R2000, version, false, true, true);
+        let (_, kept, _) = sections::tags_kept_for(d, Version::R2000, version, false, true, true, None);
         let omitted = legacy_visualstyles_kept(d, &kept);
         if omitted != 0 {
             lost.insert("VISUALSTYLE".into(), omitted);
@@ -371,30 +530,47 @@ fn legacy_visual_style(object: &cadcraft_doc::foreign::ForeignObject) -> bool {
 
 /// What a DWG of `version` keeps of `d` otherwise than `d` has it, as notes for the user: one on the
 /// blocks it saves under another name ([`block_names`]), one counting the linetypes with more dash
-/// elements than a DWG counts, which it saves with their first [`DWG_MAX_LINETYPE_ELEMENTS`], and
-/// one naming the tables whose formulas and styles it leaves out. Empty when the DWG keeps every
-/// block name, every linetype and every table whole.
+/// elements than a DWG counts, which it saves with their first [`DWG_MAX_LINETYPE_ELEMENTS`],
+/// before 2007 one naming the extended data texts cut to what the file can hold, and one naming the
+/// tables whose formulas and styles it leaves out. Empty when the DWG keeps them all whole.
 pub fn dwg_notes(d: &Drawing, version: Version) -> Vec<String> {
     block_names::note(d).into_iter().chain(cut_data_notes(d, version)).collect()
 }
 
-/// The notes of [`dwg_notes`] on the linetypes and tables a DWG of `version` cuts.
+/// The notes of [`dwg_notes`] on the linetypes, extended data texts and tables a DWG of `version` cuts.
 fn cut_data_notes(d: &Drawing, version: Version) -> Vec<String> {
+    // Of the drawing the file is written from, as in [`dwg_bridge`].
+    let renamed = block_names::apart(d);
+    let d = renamed.as_ref().unwrap_or(d);
     let max = DWG_MAX_LINETYPE_ELEMENTS;
+    let short_texts = version < Version::R2007;
     let long_linetypes = d.linetypes.iter().any(|l| l.pattern.len() > max);
     let large_tables = crate::dxf_raw::all_entities(d).any(|e| matches!(&e.kind, EntityKind::Table(t) if crate::dxf_table::may_exceed_dwg(t)));
-    if !long_linetypes && !large_tables {
+    if !short_texts && !long_linetypes && !large_tables {
         return Vec::new();
     }
     // The writer decides which linetypes the file holds (an xref's own only when a layer uses
-    // them) and which tables, so it does the counting.
-    let (mut tags, _, cut) = sections::tags_kept_for(d, Version::R2000, version, false, true, true);
+    // them), what extended data and which tables, so it does the counting.
+    let (mut tags, _, cut) = sections::tags_kept_for(d, Version::R2000, version, false, true, true, None);
+    // In the order of [`dwg_bridge`].
+    let texts = if short_texts { cut_long_xdata(&mut tags, &code_page(d, Version::R2000)) } else { Vec::new() };
     crate::dxf_table::table_json_to_bridge(&mut tags, version);
     let mut notes = match cut {
         0 => Vec::new(),
         1 => vec![format!("DWG: 1 linetype has more than {max} dash elements; only its first {max} were saved.")],
         n => vec![format!("DWG: {n} linetypes have more than {max} dash elements; only the first {max} of each were saved.")],
     };
+    if !texts.is_empty() {
+        // The names come from the file; a control character in one would reach the terminal.
+        let named = texts.iter().take(NAMED_CUTS).map(String::as_str).collect::<Vec<_>>().join("; ").replace(char::is_control, "");
+        let more = match texts.len().saturating_sub(NAMED_CUTS) {
+            0 => String::new(),
+            n => format!("; and {n} more"),
+        };
+        notes.push(format!(
+            "DWG: shortened in the file, as a DWG before 2007 holds at most {DWG_MAX_XDATA_TEXT} bytes of each: {named}{more}. Save the drawing as 2007 or later to keep them whole."
+        ));
+    }
     let tables = if large_tables { crate::dxf_table::tables_exceeding_dwg(&tags, version, &code_page(d, Version::R2000)) } else { Vec::new() };
     if !tables.is_empty() {
         let named = tables.iter().take(NAMED_TABLES).map(String::as_str).collect::<Vec<_>>().join(", ");
@@ -477,6 +653,7 @@ pub fn entity_groups(d: &Drawing, e: &Entity) -> (String, Vec<Tag>) {
     // SEQEND), which are dropped below, so no walk over the drawing's handles is needed: AutoLISP
     // calls this once per entity, and that walk would make a loop over a drawing quadratic.
     let mut w = W {
+        dwg_text: None,
         t: Vec::new(),
         next: d.handseed.max(0x100).saturating_add(0x1000),
         used: HashSet::new(),

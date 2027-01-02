@@ -150,9 +150,7 @@ fn constrained(pts: &[Vec2], angles: [f64; 2], p: Vec2) -> Vec2 {
 /// Make `p`, the point a command took in place of the one given (an angle constraint turned it),
 /// LASTPOINT, and the segment from `base` to it the last segment.
 pub(super) fn note_point(s: &mut Session, base: Option<Vec2>, p: Vec2) {
-    s.last_point = p;
-    // With the Z it was given (a typed `x,y,z`), as LASTPOINT keeps it.
-    s.last_point_z = (p, s.point_z());
+    s.set_last_point_with_height(p, s.entered_height());
     if let Some(b) = base.filter(|b| b.dist(p) > 1e-12) {
         s.last_segment = Some((b, p));
     }

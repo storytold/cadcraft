@@ -479,6 +479,39 @@ fn unifont_text_and_specials() {
     assert!((crate::text_width(&f, "%%c", 6.0, 1.0) - 2.0).abs() < 1e-9);
 }
 
+/// A `\f` font that isn't installed leaves the text in its style's font, a found one switches it.
+#[test]
+fn a_missing_inline_mtext_font_keeps_the_styles_font() {
+    reg("cadcraft-test-inline.shx", UNI_FONT);
+    let style = TextFont::resolve("cadcraft-test-inline.shx");
+    let width = |contents: &str| {
+        let p = crate::MTextParams { font: style.clone(), ..crate::MTextParams::new(Vec2::ZERO, 6.0) };
+        crate::layout_mtext_with(contents, &p).bounds.width()
+    };
+    let (plain, stroke) = (width("AAAA"), width(&format!("\\f{};AAAA", crate::BUILTIN_FONT)));
+    assert!((plain - stroke).abs() > 0.1, "the two fonts differ in width");
+    assert!((width("{\\fNoSuchFontAnywhere|b0|i0|c161|p34;AAAA}") - plain).abs() < 1e-9);
+    // Not the font in effect before the switch, which is another inline one here.
+    assert!((width(&format!("\\f{};\\fNoSuchFontAnywhere;AAAA", crate::BUILTIN_FONT)) - plain).abs() < 1e-9);
+}
+
+/// `\F` can name an SHX font and its big font, which both draw the text that follows.
+#[test]
+fn an_inline_mtext_font_pair_switches_both_fonts() {
+    reg("cadcraft-test-pair.shx", UNI_FONT);
+    reg("cadcraft-test-pair-big.shx", BIG_FONT);
+    let strokes = |font: TextFont, contents: &str| {
+        let p = crate::MTextParams { font, ..crate::MTextParams::new(Vec2::ZERO, 6.0) };
+        crate::layout_mtext_with(contents, &p).strokes
+    };
+    let text = "AA\u{3042}";
+    let pair = TextFont::resolve_style("cadcraft-test-pair.shx", "cadcraft-test-pair-big.shx", false);
+    let inline = strokes(TextFont::Stroke, &format!("\\Fcadcraft-test-pair,cadcraft-test-pair-big;{text}"));
+    assert_ne!(inline, strokes(TextFont::Stroke, text));
+    // The strokes, not the width: a fallback font can draw \u{3042} as wide as the big font does.
+    assert_eq!(inline, strokes(pair, text));
+}
+
 #[test]
 fn big_font_draws_double_byte_characters() {
     reg("cadcraft-test-main.shx", TEXT_FONT);
@@ -685,5 +718,76 @@ fn soft_insulation_source_matches_embedded_non_intersecting_shape() {
         for other in edges.iter().skip(i + 2) {
             assert!(cadcraft_geom::line_line(edge, other).is_none(), "self-intersecting insulation shape");
         }
+    }
+}
+
+/// A combining mark the SHX font lacks, from a fallback font that gives it a width of its own with
+/// its ink right of its origin (a font that leaves marks to a shaper), is centred on the letter
+/// before it and adds no width, measured or drawn (#5377).
+#[test]
+fn a_fallback_mark_sits_on_its_shx_letter() {
+    let t = advancing_font(&[(0x6C, 4)]);
+    let mark = crate::ttf::synthetic_face(&[('\u{301}', 1000)]);
+    let marked = crate::ttf::with_fallback_face("cadcraft-spacing-mark", &mark, || {
+        let w = super::text::width(&t, "l\u{301}", 6.0, 1.0);
+        let shaped = super::text::shape(&t, "l\u{301}", 6.0, 1.0, 0.0);
+        assert!((w - shaped.width).abs() < 1e-9, "width {w}, shaped {}", shaped.width);
+        shaped
+    });
+    let letter = units(&t, "l");
+    let accent = cadcraft_geom::Bounds2::from_points(marked.glyphs.iter().flatten().flatten().copied());
+    assert!(!accent.is_empty(), "the mark is drawn from the fallback font");
+    let mid = (accent.min.x + accent.max.x) / 2.0;
+    assert!(mid > 0.0 && mid < letter, "the mark ({accent:?}) is over the letter (0 to {letter})");
+    assert!((marked.width - letter).abs() < 1e-9, "the mark adds no width");
+}
+
+/// A line made right to left by an escaped control is measured as it is drawn, combining mark
+/// from a fallback font included (#5377).
+#[test]
+fn an_escaped_right_to_left_line_is_measured_as_drawn() {
+    let t = advancing_font(&[(0x6C, 4)]);
+    let mark = crate::ttf::synthetic_face(&[('\u{301}', 1000)]);
+    let s = "\\U+202El\\U+0301\\U+202C";
+    let (w, shaped) = crate::ttf::with_fallback_face("cadcraft-spacing-mark", &mark, || {
+        (super::text::width(&t, s, 6.0, 1.0), super::text::shape(&t, s, 6.0, 1.0, 0.0).width)
+    });
+    assert!((w - shaped).abs() < 1e-9, "width {w}, shaped {shaped}");
+}
+
+/// Combining marks with no letter before them have nothing to be drawn on: they are measured
+/// with the widths they are drawn with.
+#[test]
+fn shx_marks_without_a_letter_are_measured_as_drawn() {
+    let t = advancing_font(&[(0x6C, 4)]);
+    let mark = crate::ttf::synthetic_face(&[('\u{301}', 1000)]);
+    crate::ttf::with_fallback_face("cadcraft-spacing-mark", &mark, || units(&t, "\u{301}\u{301}"));
+}
+
+/// COMBINING HORN, which attaches to the right of its letter, keeps that side when an SHX font
+/// lacks it and a fallback font draws it, whether or not that font gives it a width: it is drawn
+/// in the right of the letter, within its span, so it doesn't run into the letter after it. It
+/// adds no width (#5377).
+#[test]
+fn a_fallback_horn_keeps_the_right_of_its_shx_letter() {
+    // U+031B has Canonical_Combining_Class 216, Attached_Above_Right (UCD DerivedCombiningClass.txt).
+    // The letters are wider than the mark's ink, so the side it is drawn at shows.
+    let t = advancing_font(&[(0x6F, 12), (0x6E, 12)]);
+    let (letter, plain) = (units(&t, "o"), units(&t, "on"));
+    for advance in [1000, 0] {
+        // With no width, its font hangs its ink from the pen after its letter, left of its origin.
+        let mark = crate::ttf::synthetic_face_at(&[('\u{31B}', advance)], if advance > 0 { 0 } else { -250 });
+        let marked = crate::ttf::with_fallback_face("cadcraft-side-mark", &mark, || {
+            let w = super::text::width(&t, "o\u{31B}n", 6.0, 1.0);
+            let shaped = super::text::shape(&t, "o\u{31B}n", 6.0, 1.0, 0.0);
+            assert!((w - shaped.width).abs() < 1e-9, "width {w}, shaped {}", shaped.width);
+            shaped
+        });
+        let horn = cadcraft_geom::Bounds2::from_points(marked.glyphs.iter().flatten().flatten().copied());
+        assert!(!horn.is_empty(), "advance {advance}: the mark is drawn from the fallback font");
+        // The n starts where the o ends.
+        assert!(horn.min.x > -1e-9 && horn.max.x < letter + 1e-9, "advance {advance}: the horn ({horn:?}) leaves the o (0 to {letter})");
+        assert!(horn.min.x > letter - horn.max.x, "advance {advance}: the horn ({horn:?}) isn't at the right of the letter (0 to {letter})");
+        assert!((marked.width - plain).abs() < 1e-9, "advance {advance}: the mark adds no width");
     }
 }

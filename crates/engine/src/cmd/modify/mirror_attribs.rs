@@ -26,6 +26,18 @@ pub(super) fn turned_over_by(d: &Drawing, t: &Text) -> f64 {
     if t.upside_down { -by } else { by }
 }
 
+/// MIRROR shifts the baseline across the letters. A grip edit can move it by
+/// any other distance and does not change the stretch that Scale must remove.
+pub(in crate::cmd) fn has_mirror_shift(d: &Drawing, a: &Attrib, placed: Vec2) -> bool {
+    let t = &a.text;
+    let offset = t.justify_point() - placed;
+    if a.multiline.is_some() || offset.len() <= 1e-7 {
+        return false;
+    }
+    let shift = Vec2::from_angle(angle(t)).perp() * turned_over_by(d, t);
+    offset.near(shift, 1e-7) || offset.near(-shift, 1e-7)
+}
+
 /// Whether the justified and distributed paragraphs of multiline attribute `a` are drawn
 /// left-aligned (none of its lines is spread), so that reversing it makes them right-aligned.
 pub(super) fn justified_left(d: &Drawing, a: &Attrib) -> bool {

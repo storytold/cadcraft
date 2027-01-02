@@ -10,7 +10,8 @@ use super::{CadApp, Handle, Input, Vec2};
 /// 1 page for a notch, so those convert to one [`WHEEL_NOTCH`]. macOS speeds a wheel up: the faster it
 /// turns, the more lines each event has, hundreds from a free-spinning one. Such an event, which
 /// names a wheel as its source, counts for one notch at most (#4930). Events egui turns into a pinch zoom
-/// (⌘/Ctrl) or a sideways scroll (⇧) are left out, as it does.
+/// (⌘/Ctrl) or a sideways scroll (⇧) are left out, as it does. So is the scroll that runs
+/// on after the fingers leave a trackpad: the zoom stops with them.
 pub(super) fn wheel_zoom_points(events: &[egui::Event], opts: &egui::InputOptions, page: f32) -> f32 {
     let (line, page) = if cfg!(target_arch = "wasm32") {
         let notch = WHEEL_NOTCH as f32;
@@ -22,7 +23,9 @@ pub(super) fn wheel_zoom_points(events: &[egui::Event], opts: &egui::InputOption
         .iter()
         .filter_map(|e| match e {
             egui::Event::MouseWheel { unit, delta, source, modifiers, .. }
-                if !modifiers.matches_any(opts.zoom_modifier) && !modifiers.matches_any(opts.horizontal_scroll_modifier) =>
+                if *source != egui::MouseWheelSource::Momentum
+                    && !modifiers.matches_any(opts.zoom_modifier)
+                    && !modifiers.matches_any(opts.horizontal_scroll_modifier) =>
             {
                 Some(match (unit, source) {
                     (egui::MouseWheelUnit::Point, _) => delta.y,

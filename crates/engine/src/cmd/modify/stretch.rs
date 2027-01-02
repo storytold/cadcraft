@@ -3,7 +3,8 @@ use super::{
     Accept, Entity, EntityKind, Handle, Input, Interactive, Mat3, Prompt, Result, SelectKind, SelectMode, Session, Step, Value, Vec2, bad, json,
     line, points_param,
 };
-use crate::select::SelectArea;
+use crate::ViewPickFilter;
+use crate::select::{PickCoverage, SelectArea};
 use cadcraft_geom::Arc;
 
 /// Add to `hs` the multilines in the edit space that a selection can take there (visible, and
@@ -24,6 +25,14 @@ fn add_mline_vertex_hits(s: &Session, area: &SelectArea, hs: &mut Vec<Handle>) {
             hs.push(e.handle);
         }
     }
+}
+
+/// A screen selection can use only the part of the model the current viewport has drawn.
+/// Coverage is convex, so testing the footprint's vertices also covers its edges and interior.
+fn installed_covers(filter: Option<&ViewPickFilter>, points: impl IntoIterator<Item = Vec2>) -> bool {
+    filter
+        .and_then(|f| f.coverage)
+        .is_none_or(|corners| PickCoverage::new(corners).is_some_and(|coverage| points.into_iter().all(|p| coverage.contains(p))))
 }
 
 /// The bulge that keeps an arc's height (bulge × chord / 2) when its chord changes length; none
@@ -204,8 +213,8 @@ pub(super) struct StretchM {
     removing: bool,
     /// `C`, `W`, `BOX`, `CP`, `WP` or `F` was typed: the next points are that kind of selection.
     mode: Option<SelectMode>,
-    /// First corner of the window being drawn.
-    corner: Option<Vec2>,
+    /// First corner of the implied window, and whether it came from the screen.
+    corner: Option<(Vec2, bool)>,
     base: Option<Vec2>,
     /// The base point taken as a displacement (Enter at the second point prompt), worked out when
     /// the base point was entered: typed text is a vector, anything else the point itself. Kept
@@ -245,6 +254,16 @@ impl StretchM {
     /// Select with a typed mode that has its points. With too few (a fence of one point, a polygon
     /// of two) the mode is dropped.
     fn finish_mode(&mut self, s: &mut Session, m: SelectMode) -> Result<()> {
+        let filter = s.screen_pick_filter(m.screen);
+        let covered = match (m.kind, m.pts.as_slice()) {
+            (SelectKind::Window | SelectKind::Crossing | SelectKind::Box, [a, b, ..]) => {
+                installed_covers(filter, cadcraft_geom::Bounds2::new(*a, *b).corners())
+            }
+            (_, pts) => installed_covers(filter, pts.iter().copied()),
+        };
+        if !covered {
+            return Ok(());
+        }
         let space = s.space();
         let drawing = &*s.pick_doc_for_screen(m.screen)?;
         let frozen = s.viewport_frozen();
@@ -269,7 +288,12 @@ impl StretchM {
         if let (Some(a), true, false) = (&area, crossing, self.removing) {
             add_mline_vertex_hits(s, a, &mut hs);
         }
-        if let (Some(a), false) = (area, self.removing) {
+        if let Some(f) = filter {
+            hs.retain(|h| f.handles.contains(h));
+        }
+        if let (Some(a), false) = (area, self.removing)
+            && (filter.is_none() || !hs.is_empty())
+        {
             self.windows.push(a);
         }
         self.add(s, hs, whole);
@@ -277,6 +301,10 @@ impl StretchM {
     }
 
     fn select(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        // An undrawn point cannot start, add to or finish a stretch selection.
+        if s.click_is_empty() && matches!(i, Input::Point(_)) {
+            return Ok(Step::Continue);
+        }
         if let Some(mut m) = self.mode.take() {
             match &i {
                 Input::Point(p) => {
@@ -304,14 +332,22 @@ impl StretchM {
         }
         match i {
             Input::Point(p) => match self.corner.take() {
-                Some(c) => {
+                Some((c, screen)) => {
                     let bx = cadcraft_geom::Bounds2::new(c, p);
+                    let screen = screen || s.screen_pointer_input();
+                    let filter = s.screen_pick_filter(screen);
+                    if !installed_covers(filter, bx.corners()) {
+                        return Ok(Step::Continue);
+                    }
                     let space = s.space();
-                    let mut hs = crate::select::select_window_in(&*s.pick_doc()?, &space, s.viewport_frozen(), bx, p.x < c.x);
-                    if !self.removing {
-                        if p.x < c.x {
-                            add_mline_vertex_hits(s, &SelectArea::Box(bx), &mut hs);
-                        }
+                    let mut hs = crate::select::select_window_in(&*s.pick_doc_for_screen(screen)?, &space, s.viewport_frozen(), bx, p.x < c.x);
+                    if !self.removing && p.x < c.x {
+                        add_mline_vertex_hits(s, &SelectArea::Box(bx), &mut hs);
+                    }
+                    if let Some(f) = filter {
+                        hs.retain(|h| f.handles.contains(h));
+                    }
+                    if !self.removing && (filter.is_none() || !hs.is_empty()) {
                         self.windows.push(SelectArea::Box(bx));
                     }
                     self.add(s, hs, false);
@@ -322,7 +358,7 @@ impl StretchM {
                     // A removal names its object (`picks_one`): the named one is found, not another lying there.
                     match s.pick_object(&space, p, aperture)? {
                         Some(h) => self.add(s, vec![h], true),
-                        None => self.corner = Some(p),
+                        None => self.corner = Some((p, s.screen_pointer_input())),
                     }
                 }
             },
@@ -466,7 +502,7 @@ impl Interactive for StretchM {
             return m.prompt();
         }
         match (self.phase, self.corner) {
-            (StretchPhase::Select, Some(c)) => Prompt::new("Specify opposite corner", Accept::POINT).corner(c),
+            (StretchPhase::Select, Some((c, _))) => Prompt::new("Specify opposite corner", Accept::POINT).corner(c),
             (StretchPhase::Select, None) => {
                 Prompt { picks_one: self.removing, ..Prompt::new(if self.removing { "Remove objects" } else { "Select objects" }, Accept::POINT) }
             }
@@ -521,7 +557,7 @@ impl Interactive for StretchM {
             return out;
         }
         match (self.phase, self.corner, self.base) {
-            (StretchPhase::Select, Some(a), _) => rect(a),
+            (StretchPhase::Select, Some((a, _)), _) => rect(a),
             (StretchPhase::Second, _, Some(base)) => {
                 let Ok(doc) = s.doc() else { return Vec::new() };
                 let m = Mat3::translate(c - base);

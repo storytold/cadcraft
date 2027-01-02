@@ -1,6 +1,6 @@
 //! Table data in DXF beyond the plain table: cell styles and per-cell styles and formulas.
 //!
-//! TABLESTYLE: the Data, Header and Title cell types are written in the groups the public DXF
+//! TABLESTYLE: the Data, Title and Header cell types are written in the groups the public DXF
 //! Reference documents (text style 7, height 140, alignment 170, text colour 62, fill colour 63
 //! with flag 283, border lineweights 274–279, visibility 284–289 and colours 64–69). Everything
 //! else — custom cell styles, per-style margins, data format and precision, true colours — goes
@@ -16,12 +16,17 @@ use crate::dxf_ext::{APP, xdata, xdata_chunks};
 
 /// Marker of the cell styles in a TABLESTYLE's xdata.
 pub(crate) const CELLSTYLES: &str = "CELLSTYLES";
+/// Written on every TABLESTYLE, before any [`CELLSTYLES`] so older readers skip it.
+pub(crate) const ROW_ORDER: &str = "TITLEFIRST";
 /// Marker of the extra table data in an ACAD_TABLE's xdata.
 pub(crate) const TABLEX: &str = "TABLEX";
 /// Largest JSON payload read back, a caret's or a backslash's escape counted as what it stands for.
 const MAX_PAYLOAD: usize = 8 << 20;
-/// The documented cell types of a TABLESTYLE, in file order.
-pub(crate) const CELL_TYPES: [&str; 3] = [CellStyle::DATA, CellStyle::HEADER, CellStyle::TITLE];
+/// TABLESTYLE group 7 blocks in file order (Open Design Specification for .dwg files,
+/// version 5.4.1, section 20.4.101.1).
+pub(crate) const CELL_TYPES: [&str; 3] = [CellStyle::DATA, CellStyle::TITLE, CellStyle::HEADER];
+/// The order older CADCraft versions wrote.
+const OLD_CELL_TYPES: [&str; 3] = [CellStyle::DATA, CellStyle::HEADER, CellStyle::TITLE];
 
 /// The `1000` strings after `marker` in our xdata, joined; `None` without the marker.
 fn payload(tags: &[Tag], marker: &str) -> Option<String> {
@@ -84,13 +89,23 @@ pub(crate) fn cell_styles_xdata(s: &TableStyle) -> Vec<String> {
     std::iter::once(CELLSTYLES.to_string()).chain(json_strings(&json)).collect()
 }
 
+/// A style's own order, if known. Older files start with CELLSTYLES even if its payload
+/// is damaged or too large to read. Strings inside the payload are never markers.
+pub(crate) fn title_first(tags: &[Tag]) -> Option<bool> {
+    xdata(tags, APP).iter().filter(|t| t.code == 1000).find_map(|t| match t.str().trim() {
+        ROW_ORDER => Some(true),
+        CELLSTYLES => Some(false),
+        _ => None,
+    })
+}
+
 /// A colour from an ACI group value.
 fn aci(v: i64) -> Color {
     Color::from_aci(i16::try_from(v).unwrap_or(256))
 }
 
 /// A table style from a TABLESTYLE object's groups.
-pub(crate) fn read_table_style(name: &str, tags: &[Tag]) -> TableStyle {
+pub(crate) fn read_table_style(name: &str, tags: &[Tag], old_file: bool) -> TableStyle {
     let first = |code: i32, set: &[Tag]| set.iter().find(|t| t.code == code).map(|t| t.f64()).filter(|v| v.is_finite());
     let def = TableStyle::default();
     // Groups up to the first cell type (code 7) are the style's own.
@@ -120,7 +135,8 @@ pub(crate) fn read_table_style(name: &str, tags: &[Tag]) -> TableStyle {
         cell_styles: Vec::new(),
     };
     let margin_v = first(41, head).filter(|m| *m >= 0.0);
-    for (kind, block) in CELL_TYPES.iter().zip(&blocks) {
+    let kinds = if title_first(tags).unwrap_or(!old_file) { CELL_TYPES } else { OLD_CELL_TYPES };
+    for (kind, block) in kinds.iter().zip(&blocks) {
         let Some(base) = st.base_cell_style(kind) else { continue };
         let mut cs = base.clone();
         if let Some(v) = margin_v {
@@ -352,7 +368,7 @@ pub(crate) fn text_style_of_bridge(name: &str) -> String {
 
 /// Tells, given the tags of a file in order, which are the strings with CADCraft's JSON of the tables
 /// and table styles. A table's style comes before it and is not one: the style itself has that name.
-fn is_table_json() -> impl FnMut(&Tag) -> bool {
+pub(crate) fn is_table_json() -> impl FnMut(&Tag) -> bool {
     let (mut table, mut ours, mut json) = (false, false, false);
     move |t| {
         match t.code {
@@ -447,17 +463,17 @@ pub(crate) fn may_exceed_dwg(t: &Table) -> bool {
     (table_xdata(t).iter().map(|s| s.len() + 1).sum::<usize>() + t.style.len() + 16) * 4 > DWG_MAX_XDATA
 }
 
-/// The code page a DWG before 2007 is written in for the bridge's `code_page`: acadrust takes the
-/// names it doesn't know, such as `GBK`, for Windows-1252.
-fn dwg_code_page(code_page: &str) -> &str {
+/// The code page to measure a DWG before 2007 in for the bridge's `code_page`: acadrust takes the
+/// names it doesn't know, such as `GBK`, for Windows-1252. It writes Johab, which `craft_dxf` only
+/// reads; its characters are those of `ANSI_949`, with as many bytes each.
+pub(crate) fn dwg_code_page(code_page: &str) -> &str {
     let name = code_page.to_ascii_lowercase();
+    if name == "johab" {
+        return "ANSI_949";
+    }
     let known = match name.strip_prefix("ansi_").or_else(|| name.strip_prefix("dos")) {
         Some(number) => number.bytes().all(|b| b.is_ascii_digit()),
-        None => {
-            matches!(name.as_str(), "gb2312" | "big5" | "korean" | "johab" | "mac-roman")
-                || name.starts_with("iso8859-")
-                || name.starts_with("iso_8859-")
-        }
+        None => matches!(name.as_str(), "gb2312" | "big5" | "korean" | "mac-roman") || name.starts_with("iso8859-") || name.starts_with("iso_8859-"),
     };
     if known { code_page } else { "ANSI_1252" }
 }
@@ -504,6 +520,25 @@ pub(crate) fn read_table_xdata(tags: &[Tag], t: &mut Table) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_legacy_cell_styles_still_identify_the_row_order() {
+        let mut tags = vec![
+            Tag::s(7, "Standard"),
+            Tag::f(140, 2.5),
+            Tag::s(7, "Standard"),
+            Tag::f(140, 3.0),
+            Tag::s(7, "Standard"),
+            Tag::f(140, 5.0),
+            Tag::s(1001, APP),
+            Tag::s(1000, CELLSTYLES),
+        ];
+        tags.extend(std::iter::repeat_n(Tag::s(1000, "x".repeat(250)), MAX_PAYLOAD / 250 + 1));
+        // Even when the file's handle record is gone, the style has its own marker.
+        let style = read_table_style("Parts", &tags, false);
+        assert_eq!(style.cell_style(CellStyle::TITLE).text_height, 5.0);
+        assert_eq!(style.cell_style(CellStyle::HEADER).text_height, 3.0);
+    }
 
     #[test]
     fn chunks_respect_byte_limit_and_characters() {

@@ -80,6 +80,10 @@ pub struct MTextLayout {
     /// Geometry by colour run (strokes plus fillable glyph outlines).
     pub pieces: Vec<MTextPiece>,
     pub bounds: Bounds2,
+    /// How far the baseline of the first line is below the top: the height of the tallest text in it.
+    pub first_line_height: f64,
+    /// Length along the first baseline, excluding paragraph indents.
+    pub first_line_width: f64,
     /// The box of each column, in the order the text flows through them, measured like `bounds`
     /// but without the gutters and to each column's own height. One column: `bounds`.
     pub column_bounds: Vec<Bounds2>,
@@ -200,7 +204,7 @@ fn num(a: &str) -> Option<f64> {
 }
 
 /// `\fArial|b1|i0|c0|p34;` → the font, trying a bold/italic face first.
-fn font_switch(a: &str) -> Option<TextFont> {
+fn font_switch(a: &str, base: &TextFont) -> Option<TextFont> {
     let mut parts = a.split('|');
     let name = parts.next().unwrap_or("").trim();
     if name.is_empty() {
@@ -227,7 +231,10 @@ fn font_switch(a: &str) -> Option<TextFont> {
             }
         }
     }
-    Some(TextFont::resolve(name))
+    // Autodesk's "About Substitute Fonts": the style's font replaces a missing one before FONTALT.
+    // `\Ftxt,hztxt;` names an SHX font and its big font.
+    let (main, big) = if crate::ttf::available(name) { (name, "") } else { name.split_once(',').unwrap_or((name, "")) };
+    Some(if crate::ttf::available(main) { TextFont::resolve_style(main, big, false) } else { base.clone() })
 }
 
 /// Parse MTEXT contents into words, spaces and paragraph breaks with their formats.
@@ -306,7 +313,7 @@ fn parse(contents: &str, base: Fmt) -> (Vec<Atom>, Vec<Fmt>) {
                 word.push((Seg::Stack(top, bottom, sep.unwrap_or('/')), cur));
             }
             Token::Argument('f' | 'F', a) => {
-                if let Some(font) = font_switch(a) {
+                if let Some(font) = font_switch(a, &fmts[0].font) {
                     derive(&mut fmts, &mut cur, &|f| f.font = font.clone());
                 }
             }
@@ -1265,7 +1272,8 @@ fn layout_with(contents: &str, p: &MTextParams, shape: bool) -> MTextLayout {
             1 => -l.width / 2.0,
             _ => -l.width,
         };
-        out.line_starts.push(xf(Vec2::new(x0, top + base_y)));
+        let off = Vec2::new(x0, top + base_y);
+        out.line_starts.push(xf(off));
         if !shape {
             continue;
         }
@@ -1281,7 +1289,6 @@ fn layout_with(contents: &str, p: &MTextParams, shape: bool) -> MTextLayout {
                 out.truncated = true;
                 continue;
             }
-            let off = Vec2::new(x0, top + base_y);
             sh.map(|q| xf(q + off));
             match out.pieces.last_mut() {
                 Some(pc) if pc.color == fm.color => pc.shaped.extend(sh),
@@ -1301,6 +1308,8 @@ fn layout_with(contents: &str, p: &MTextParams, shape: bool) -> MTextLayout {
         [Vec2::new(x0, top), Vec2::new(x0 + block_w, top), Vec2::new(x0 + block_w, top - block_h), Vec2::new(x0, top - block_h)].map(xf),
     );
     out.column_bounds = vec![out.bounds];
+    out.first_line_width = lines.first().map_or(0.0, |l| l.width);
+    out.first_line_height = lines.first().map_or(h, |l| if l.max_h > 0.0 { l.max_h } else { h });
     out
 }
 

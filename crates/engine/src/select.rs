@@ -10,7 +10,8 @@ use hit_geom_cache::Part;
 use crate::spatial::{self, SpatialIndex};
 use crate::{Accept, Prompt, ViewPickFilter};
 
-/// A dimension kept as read whose graphics are a reference to its `*D` block (#3438).
+/// An entity kept as read whose graphics are a block reference: a dimension drawing its `*D`
+/// block (#3438) or a drawing view (#5428).
 fn draws_a_block(e: &Entity) -> bool {
     matches!(&e.kind, EntityKind::Unknown(u) if u.graphics.iter().any(|g| matches!(g.kind, EntityKind::Insert(_))))
 }
@@ -1103,7 +1104,7 @@ fn dist_to_polyline(pts: &[Vec2], p: Vec2) -> f64 {
 /// quad (the built paper area mapped back through the viewport). A screen pick may only hit
 /// geometry inside it.
 #[derive(Clone, Copy)]
-struct PickCoverage {
+pub(crate) struct PickCoverage {
     corners: [Vec2; 4],
 }
 
@@ -1111,7 +1112,7 @@ impl PickCoverage {
     /// Build the convex coverage quad from its four corners; `None` when degenerate or non-finite.
     /// Orientation is measured after normalizing local corner coordinates, so tiny valid coverage
     /// stays usable while collapsed or sliver quads are rejected.
-    fn new(mut corners: [Vec2; 4]) -> Option<Self> {
+    pub(crate) fn new(mut corners: [Vec2; 4]) -> Option<Self> {
         if !corners.iter().all(|c| c.is_finite()) {
             return None;
         }
@@ -1133,7 +1134,7 @@ impl PickCoverage {
     }
 
     /// Whether `p` lies inside or on the coverage quad.
-    fn contains(&self, p: Vec2) -> bool {
+    pub(crate) fn contains(&self, p: Vec2) -> bool {
         if !p.is_finite() {
             return false;
         }
@@ -1145,7 +1146,7 @@ impl PickCoverage {
     }
 
     /// Clip the segment `a`→`b` to the convex quad; returns its kept endpoints.
-    fn clip_segment(&self, a: Vec2, b: Vec2) -> Option<(Vec2, Vec2)> {
+    pub(crate) fn clip_segment(&self, a: Vec2, b: Vec2) -> Option<(Vec2, Vec2)> {
         if !a.is_finite() || !b.is_finite() {
             return None;
         }
@@ -2076,7 +2077,14 @@ fn touch_box_in<'a>(d: &'a Drawing, e: &Entity, known: Option<Bounds2>, view: &m
 /// holds these. A selection that only has to touch an MTEXT tests the box around these
 /// ([`drawn_text_box`]).
 fn drawn_text(d: &Drawing, e: &Entity) -> Option<Vec<Vec<Vec2>>> {
-    drawn_text_placed(d, e, false).map(|(strokes, _, _)| strokes)
+    // A text frame is drawn too: its corners go with the letters.
+    let framed = matches!(&e.kind, EntityKind::MText(t) if e.mtext_as_drawn(t).framed());
+    drawn_text_placed(d, e, framed).map(|(mut strokes, _, corners)| {
+        if framed {
+            strokes.push(corners);
+        }
+        strokes
+    })
 }
 
 /// Whether the block reference `ins` carries attributes or draws text or a tolerance frame
@@ -2189,6 +2197,7 @@ fn drawn_text_placed(d: &Drawing, e: &Entity, background: bool) -> Option<(Vec<V
         EntityKind::Text(t) => line(t, &t.value),
         EntityKind::AttDef(a) => line(&a.text, &a.tag),
         EntityKind::MText(t) => {
+            let t = &*e.mtext_as_drawn(t);
             let upright;
             let t = if e.common.matches_layout_orientation() && t.rotation != 0.0 {
                 upright = cadcraft_doc::MText { rotation: 0.0, ..t.clone() };
@@ -2967,7 +2976,7 @@ impl SelectMode {
     pub fn prompt(&self) -> Prompt {
         let last = self.pts.last().copied();
         let (first, next) = match self.kind {
-            SelectKind::Group => return Prompt::new("Enter group name", Accept::TEXT),
+            SelectKind::Group => return Prompt::new("Enter group name", Accept::TEXT).quoted_name(),
             SelectKind::Window | SelectKind::Crossing | SelectKind::Box => ("Specify first corner", "Specify opposite corner"),
             SelectKind::Fence => ("Specify first fence point", "Specify next fence point"),
             SelectKind::WPolygon | SelectKind::CPolygon => ("Specify first polygon point", "Specify endpoint of line"),

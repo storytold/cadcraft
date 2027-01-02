@@ -238,7 +238,7 @@ impl Interactive for DivideM {
                 let p = if self.measure { p.base_opt(self.obj.map(|o| o.1)) } else { p };
                 if self.block.is_some() { p } else { p.kw(&["Block"]) }
             }
-            DivPhase::BlockName => Prompt::new("Enter name of block to insert", Accept::TEXT),
+            DivPhase::BlockName => Prompt::new("Enter name of block to insert", Accept::TEXT).quoted_name(),
             DivPhase::Align => Prompt::new("Align block with object?", curves::KW).kw(&["Yes", "No"]).default("Y"),
         }
     }

@@ -481,4 +481,118 @@ mod tests {
         assert!(s.running.is_none(), "the resumed routine's command finished: {:?}", s.log);
         assert!(!s.log.iter().any(|l| l.contains("*Invalid selection*")), "{:?}", s.log);
     }
+
+    /// A routine resumed by a real screen point uses its own coordinates for subsequent picks.
+    #[test]
+    fn a_resumed_lisp_routine_does_not_inherit_screen_pick_coverage() {
+        let mut s = Session::new();
+        s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+        s.cmdline(r#"(progn (getpoint) (command "_.BREAK" '(5 0) '(6 0)))"#).unwrap();
+        s.set_view_pick_filter(Some(std::sync::Arc::new(crate::ViewPickFilter { handles: Default::default(), coverage: None })));
+        s.set_screen_pointer(true);
+        s.input(Input::Point(Vec2::new(1.0, -1.0))).unwrap();
+        assert!(s.screen_pointer_input(), "the routine returned to the caller's pointer scope");
+        assert!(s.running.is_none(), "{:?}", s.log);
+        assert_eq!(s.doc().unwrap().model.iter().count(), 2, "the explicit pick split the line");
+    }
+
+    /// Even when the raw click was covered, the point filter can produce a point out of coverage.
+    #[test]
+    fn a_screen_point_filter_cannot_start_a_trim_fence_in_an_undrawn_area() {
+        let mut s = Session::new();
+        s.doc_mut().unwrap().header.set_i64("TRIMEXTENDMODE", 1);
+        s.start("trim").unwrap();
+        let pick_prompt = s.prompt_text();
+        s.cmdline(".x 20,0").unwrap();
+        s.set_view_pick_filter(Some(std::sync::Arc::new(crate::ViewPickFilter {
+            handles: Default::default(),
+            coverage: Some([Vec2::new(-5.0, -5.0), Vec2::new(5.0, -5.0), Vec2::new(5.0, 5.0), Vec2::new(-5.0, 5.0)]),
+        })));
+        s.set_screen_pointer(true);
+        s.input(Input::Point(Vec2::ZERO)).unwrap();
+        assert_eq!(s.prompt_text(), pick_prompt, "the filtered point outside coverage must not start a fence");
+    }
+
+    /// A blank click must not add to or complete any TRIM/EXTEND area selection.
+    #[test]
+    fn an_undrawn_point_does_not_advance_trim_area_selection() {
+        for (mode, option) in [(1, Some("Crossing")), (1, Some("Fence")), (1, None), (0, None)] {
+            let mut s = Session::new();
+            s.doc_mut().unwrap().header.set_i64("TRIMEXTENDMODE", mode);
+            s.start("trim").unwrap();
+            if mode == 0 {
+                s.input(Input::Enter).unwrap();
+            }
+            if let Some(option) = option {
+                s.input(Input::Keyword(option.into())).unwrap();
+            }
+            let a = Vec2::new(-1.0, -1.0);
+            s.input(Input::Point(a)).unwrap();
+            let prompt = s.current_prompt().unwrap();
+            let b = Vec2::new(1.0, 1.0);
+            s.input_point_empty(b).unwrap();
+            let after = s.current_prompt().unwrap();
+            assert_eq!(after.message, prompt.message, "{mode} {option:?}");
+            assert_eq!(after.base, prompt.base, "{mode} {option:?}");
+        }
+    }
+
+    /// Crossing and fence only act on installed objects when one of their points came from the
+    /// screen. An explicit selection with the same points still acts on live geometry.
+    #[test]
+    fn trim_area_selections_use_installed_handles_for_screen_input() {
+        for (option, screen) in [("Crossing", true), ("Fence", true), ("Crossing", false), ("Fence", false)] {
+            let mut s = Session::new();
+            s.execute("line", &json!({"points": [[0, -1], [0, 1]]})).unwrap();
+            s.doc_mut().unwrap().header.set_i64("TRIMEXTENDMODE", 1);
+            s.set_view_pick_filter(Some(std::sync::Arc::new(crate::ViewPickFilter { handles: Default::default(), coverage: None })));
+            s.start("trim").unwrap();
+            s.input(Input::Keyword(option.into())).unwrap();
+            s.set_screen_pointer(screen);
+            s.input(Input::Point(Vec2::new(-1.0, -0.5))).unwrap();
+            s.input(Input::Point(Vec2::new(1.0, 0.5))).unwrap();
+            s.set_screen_pointer(false);
+            if option == "Fence" {
+                s.input(Input::Enter).unwrap();
+            }
+            assert_eq!(s.doc().unwrap().model.iter().count(), usize::from(screen), "{option} {screen}: {:?}", s.log);
+        }
+    }
+
+    /// A blank click cannot open an implied window or add a vertex to a typed fence.
+    #[test]
+    fn an_undrawn_point_does_not_advance_stretch_selection() {
+        for mode in [None, Some("f")] {
+            let mut s = Session::new();
+            s.start("stretch").unwrap();
+            if let Some(mode) = mode {
+                s.cmdline(mode).unwrap();
+            }
+            let before = s.prompt_text();
+            s.input_point_empty(Vec2::new(10.0, 10.0)).unwrap();
+            assert_eq!(s.prompt_text(), before);
+        }
+    }
+
+    /// A screen fence may neither select new objects missing from the installed handles nor
+    /// complete after panning leaves its footprint undrawn. Explicit coordinates stay free.
+    #[test]
+    fn a_stretch_fence_respects_installed_geometry_only_for_screen_input() {
+        for (screen, handle_drawn) in [(true, true), (true, false), (false, false)] {
+            let mut s = Session::new();
+            s.execute("line", &json!({"points": [[0, -1], [0, 1]]})).unwrap();
+            let line = s.doc().unwrap().model.iter().next().unwrap().handle;
+            s.start("stretch").unwrap();
+            s.cmdline("f").unwrap();
+            s.set_screen_pointer(screen);
+            s.input(Input::Point(Vec2::new(-2.0, 0.0))).unwrap();
+            s.input(Input::Point(Vec2::new(2.0, 0.0))).unwrap();
+            s.set_screen_pointer(false);
+            let coverage = handle_drawn.then(|| Bounds2::new(Vec2::new(-1.0, -1.0), Vec2::new(3.0, 1.0)).corners());
+            let handles = std::sync::Arc::new(handle_drawn.then_some(line).into_iter().collect());
+            s.set_view_pick_filter(Some(std::sync::Arc::new(crate::ViewPickFilter { handles, coverage })));
+            s.input(Input::Enter).unwrap();
+            assert_eq!(s.selection().contains(&line), !screen, "{screen} {handle_drawn}: {:?}", s.log);
+        }
+    }
 }

@@ -774,6 +774,18 @@ fn a_screen_control_click_drops_an_uncovered_window_before_completing_it() {
     assert!(corner.near(click, 1e-3), "the old uncovered corner was completed instead: {corner:?}");
 }
 
+/// A window entered with two world-coordinate control clicks is independent of painted coverage.
+#[test]
+fn world_control_clicks_can_complete_a_window_in_unrendered_model_space() {
+    let (mut h, _at) = unrendered_far_line();
+    let ctx = h.ctx.clone();
+    control(h.state_mut(), &ctx, "ui.pointer", json!({"x": -62.0, "y": -7.0}));
+    assert!(h.state().session.pending_window.is_some());
+    control(h.state_mut(), &ctx, "ui.pointer", json!({"x": -54.0, "y": 7.0}));
+    assert!(h.state().session.pending_window.is_none(), "both world points completed the window");
+    assert!(!h.state().session.selection().is_empty(), "the window selected live model geometry");
+}
+
 /// A separately drawn active viewport holding a line far outside its initially built area, with
 /// the view panned quietly so that line is visible only in the area still waiting to be drawn.
 /// Runs `setup` before the quiet pan, then returns the harness, the screen point at `model`, and

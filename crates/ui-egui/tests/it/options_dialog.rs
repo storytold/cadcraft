@@ -355,7 +355,12 @@ fn zoom_settings_on_user_preferences_apply_at_once_and_survive_a_restart() {
     let chosen = h.state().session.wheel_zoom_factor(40.0);
     assert!(chosen < 1.0, "reversed: {chosen}");
 
-    h.get_by_label("Close").click();
+    let options = h.get_by_role_and_label(Role::Dialog, "Options");
+    options
+        .get_all_by_role_and_label(Role::Button, "Close")
+        .find(|button| button.rect().is_positive() && button.rect().top() > options.rect().center().y)
+        .unwrap()
+        .click();
     h.run_steps(2);
     assert!(h.state().ui.dialog.is_none());
     assert_eq!(h.state().session.wheel_zoom_factor(40.0), chosen, "Close keeps the change");
@@ -448,12 +453,53 @@ fn the_open_and_save_tab_sets_what_proxy_objects_become_through_the_options_comm
     assert!(a.run("options", json!({"PROXYOBJECTSIMPORT": 3})).is_err(), "a value out of range is refused");
 }
 
+/// The filtered settings list should take less space, with Close still visible.
+#[test]
+fn filtering_all_settings_fits_the_dialog_to_the_list() {
+    use egui::accesskit::Role;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    let mut a = app();
+    a.ui.dialog = Some("options:advanced".into());
+    let mut h =
+        Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            a,
+        );
+    let height = |h: &Harness<'_, CadApp>| {
+        let dialog = h.get_by_role_and_label(Role::Dialog, "Options");
+        let rect = dialog.rect();
+        let close = dialog
+            .get_all_by_role_and_label(Role::Button, "Close")
+            .find(|button| button.rect().is_positive() && button.rect().top() > rect.center().y)
+            .expect("visible footer");
+        assert!(rect.contains_rect(close.rect()));
+        assert!(rect.bottom() - close.rect().bottom() < close.rect().height(), "space below Close");
+        rect.height()
+    };
+    h.run_steps(4);
+    let full = height(&h);
+    h.get_by_role_and_label(Role::TextInput, "Filter").focus();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "Filter").type_text("pickbox");
+    h.run_steps(4);
+    let filtered = height(&h);
+    assert!(filtered < full);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(4);
+    assert!(height(&h) > filtered);
+}
+
 /// With the suite's `AI-MCP` flag the AI Agents tab is the shared Agents page (folders and the
 /// closed-app choice, no switch of its own); without it, one line pointing to the launcher.
 #[test]
 fn the_ai_agents_tab_shows_the_launchers_switch() {
     use cadcraft_ui_egui::agents::Agents;
-    use craft_automation::agents::{AgentLink, AgentSwitch};
+    use craft::automation::agents::{AgentLink, AgentSwitch};
     let ctx = egui::Context::default();
     cadcraft_ui_egui::framework::install_headless(&ctx);
     let mut a = app();
@@ -467,4 +513,199 @@ fn the_ai_agents_tab_shows_the_launchers_switch() {
         assert!(text.contains(shown), "{shown}: {text}");
     }
     assert!(!text.contains("Allow Agent Control"), "the launcher's switch decides: {text}");
+}
+
+#[test]
+fn browsing_options_and_language_lists_with_arrows_does_not_apply_until_commit() {
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    let mut a = app();
+    a.ui.dialog = Some("options:display".into());
+    let initial_scale = a.options.interface_scale;
+    let initial_theme = a.ui.theme;
+    let mut h =
+        Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            a,
+        );
+    h.run_steps(5);
+
+    // Open Interface scale, step with Down arrow, verify highlight moved without applying before commit, then Escape.
+    let initial_scale_text = h.get_by_role_and_label(Role::ComboBox, "Interface scale").value();
+    h.get_by_role_and_label(Role::ComboBox, "Interface scale").click();
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    assert_ne!(
+        h.get_by_role_and_label(Role::ComboBox, "Interface scale").value(),
+        initial_scale_text,
+        "Down arrow in open scale list moves the highlighted entry"
+    );
+    assert_eq!(h.state().options.interface_scale, initial_scale, "Down arrow in open scale list must not apply yet");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().options.interface_scale, initial_scale, "Escape keeps original scale");
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Interface scale").value(), initial_scale_text, "Escape restores shown scale");
+
+    // Reopen Interface scale, step Down and commit with Enter.
+    h.get_by_role_and_label(Role::ComboBox, "Interface scale").click();
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    assert_ne!(
+        h.get_by_role_and_label(Role::ComboBox, "Interface scale").value(),
+        initial_scale_text,
+        "Down arrow moves highlighted scale before Enter"
+    );
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_ne!(h.state().options.interface_scale, initial_scale, "Enter commits the highlighted scale");
+
+    // Open Interface theme (default Dark, last of [System, Light, Dark]), step Up, verify highlight
+    // moved without applying before commit, then commit with Enter.
+    let initial_theme_text = h.get_by_role_and_label(Role::ComboBox, "Interface theme").value();
+    h.get_by_role_and_label(Role::ComboBox, "Interface theme").click();
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(3);
+    assert_ne!(
+        h.get_by_role_and_label(Role::ComboBox, "Interface theme").value(),
+        initial_theme_text,
+        "Up arrow in open theme list moves the highlighted entry"
+    );
+    assert_eq!(h.state().ui.theme, initial_theme, "Up arrow in open theme list must not apply yet");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_ne!(h.state().ui.theme, initial_theme, "Enter commits the highlighted theme");
+
+    // Standalone Interface Language window: Down arrow moves highlight without switching language before commit.
+    let initial_lang = h.state().ui.interface_language;
+    h.state_mut().ui.dialog = Some("language".into());
+    h.run_steps(5);
+    let initial_lang_text = h.get_by_role_and_label(Role::ComboBox, "Interface language").value();
+    h.get_by_role_and_label(Role::ComboBox, "Interface language").click();
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    assert_ne!(
+        h.get_by_role_and_label(Role::ComboBox, "Interface language").value(),
+        initial_lang_text,
+        "Down arrow in Interface Language window moves the highlighted entry"
+    );
+    assert_eq!(h.state().ui.interface_language, initial_lang, "Down arrow in Interface Language window must not apply yet");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().ui.interface_language, initial_lang, "Escape keeps original language");
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Interface language").value(), initial_lang_text, "Escape restores shown language");
+
+    // Reopen Interface language, step Down and commit with Enter.
+    h.get_by_role_and_label(Role::ComboBox, "Interface language").click();
+    h.run_steps(3);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    assert_ne!(
+        h.get_by_role_and_label(Role::ComboBox, "Interface language").value(),
+        initial_lang_text,
+        "Down arrow moves highlighted language before Enter"
+    );
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_ne!(h.state().ui.interface_language, initial_lang, "Enter commits the highlighted language");
+}
+
+#[test]
+fn escape_in_live_options_number_fields_restores_previous_setting_and_arrows_use_step() {
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    let mut a = app();
+    a.ui.dialog = Some("options:display".into());
+    let mut h =
+        Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            a,
+        );
+    h.run_steps(5);
+
+    // Command line history: typing applies live, Escape restores the previous value.
+    let history_before = h.state().ui.history_lines;
+    let typed_history = if history_before == 12 { 15 } else { 12 };
+    h.get_by_role_and_label(Role::SpinButton, "Command line history").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.event(egui::Event::Text(typed_history.to_string()));
+    h.run_steps(3);
+    assert_eq!(h.state().ui.history_lines, typed_history, "typing updates history lines live");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().ui.history_lines, history_before, "Escape restores previous history lines");
+
+    // Crosshair size (SliderField): dragging the slider applies live, Escape while dragging restores the previous value.
+    let crosshair_before = h.state().session.settings.cursorsize;
+    let slider_rect = h.get_by_role_and_label(Role::Slider, "Crosshair size").rect();
+    let mid = slider_rect.center();
+    let dragged = egui::pos2((mid.x + 20.0).min(slider_rect.right() - 2.0), mid.y);
+    h.event(egui::Event::PointerMoved(mid));
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: mid, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.run_steps(1);
+    h.event(egui::Event::PointerMoved(dragged));
+    h.run_steps(2);
+    assert_ne!(h.state().session.settings.cursorsize, crosshair_before, "dragging Crosshair size slider updates CURSORSIZE live");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    h.event(egui::Event::PointerButton { pos: dragged, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(3);
+    assert_eq!(h.state().session.settings.cursorsize, crosshair_before, "Escape during slider drag restores previous CURSORSIZE");
+
+    // Preferences tab: Largest array steps by 1000 on Up and restores on Escape.
+    h.state_mut().ui.dialog = Some("options:preferences".into());
+    h.run_steps(5);
+    let max_before = h.state().session.settings.maxarray;
+    h.get_by_role_and_label(Role::SpinButton, "Largest array").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(3);
+    assert_eq!(h.state().session.settings.maxarray, max_before + 1000, "Up steps Largest array by 1000");
+
+    let after_step = h.state().session.settings.maxarray;
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.event(egui::Event::Text("250000".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().session.settings.maxarray, 250_000, "typing updates Largest array live");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().session.settings.maxarray, after_step, "Escape restores previous Largest array");
+
+    // Right-Click Customization: Longer click duration steps by 10 on Up and restores on Escape.
+    h.state_mut().run("options", json!({ "timeSensitiveRightClick": true })).unwrap();
+    h.ctx.data_mut(|d| d.insert_temp(egui::Id::unique("cc_options_right_click"), true));
+    h.run_steps(5);
+    let ms_before = h.state().options.right_click_hold_ms;
+    h.get_by_role_and_label(Role::SpinButton, "Longer click duration:").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::ArrowUp);
+    h.run_steps(3);
+    assert_eq!(h.state().options.right_click_hold_ms, ms_before + 10, "Up steps Longer click duration by 10 ms");
+
+    let ms_after_step = h.state().options.right_click_hold_ms;
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.event(egui::Event::Text("400".into()));
+    h.run_steps(3);
+    assert_eq!(h.state().options.right_click_hold_ms, 400, "typing updates Longer click duration live");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(h.state().options.right_click_hold_ms, ms_after_step, "Escape restores previous Longer click duration");
 }

@@ -49,8 +49,15 @@ impl Session {
     }
 
     /// The installed pick filter while processing screen-pointer input; explicit input is free.
-    fn screen_pick_filter(&self) -> Option<&super::ViewPickFilter> {
-        if self.screen_pointer { self.view_pick_filter.as_deref() } else { None }
+    pub(crate) fn screen_pick_filter(&self, screen: bool) -> Option<&super::ViewPickFilter> {
+        if screen { self.view_pick_filter.as_deref() } else { None }
+    }
+
+    /// Whether the point a screen modifier produced is outside the installed geometry.
+    pub(crate) fn modified_point_is_undrawn(&self, p: Vec2) -> bool {
+        self.screen_pick_filter(self.screen_pointer)
+            .and_then(|f| f.coverage)
+            .is_some_and(|corners| select::PickCoverage::new(corners).is_none_or(|coverage| !coverage.contains(p)))
     }
 
     /// Pick the topmost object in `space` at `p` shown by the active viewport's installed
@@ -67,7 +74,7 @@ impl Session {
     pub(crate) fn pick_here(&self, space: &Space, p: Vec2, aperture: f64) -> Result<Option<Handle>> {
         let d = self.pick_doc()?;
         let frozen = if *space == Space::Model { self.viewport_frozen() } else { &[] };
-        Ok(select::pick_in_filter(&d, space, frozen, p, aperture, self.screen_pick_filter()))
+        Ok(select::pick_in_filter(&d, space, frozen, p, aperture, self.screen_pick_filter(self.screen_pointer)))
     }
 }
 
@@ -78,11 +85,12 @@ pub(crate) struct PendingInput {
     /// Where the points below were given ([`Session::pick_space`]).
     space: Option<(u64, u64, Space, Option<Handle>, u64)>,
     point_mods: Vec<pointmod::Frame>,
+    point_mod_fallbacks: Vec<Option<pointmod::Frame>>,
     window: Option<PendingWindow>,
     select_mode: Option<select::SelectMode>,
     select_single: bool,
     /// LASTPOINT and its Z, unless the transparent command is there to set it.
-    last_point: Option<(Vec2, (Vec2, f64))>,
+    last_point: Option<(Vec2, (Vec2, crate::PointHeight))>,
 }
 
 impl PendingInput {

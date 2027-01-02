@@ -15,7 +15,7 @@ const TALL: egui::Vec2 = egui::vec2(900.0, 1000.0);
 fn harness(screen: egui::Vec2) -> Harness<'static, CadApp> {
     let mut app = CadApp::new(Session::new(), Services::default());
     app.ui.dialog = Some("dsettings".into());
-    let mut h = Harness::builder().with_size(screen).build_ui_state(
+    let mut h = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(screen).build_ui_state(
         |ui, app: &mut CadApp| {
             theme::apply(ui.ctx(), egui::Theme::Dark, false);
             dialogs::show(app, ui.ctx());
@@ -27,7 +27,7 @@ fn harness(screen: egui::Vec2) -> Harness<'static, CadApp> {
 }
 
 fn window(h: &Harness<'_, CadApp>) -> egui::Rect {
-    h.get_by_role_and_label(Role::Window, "Drafting Settings").rect()
+    h.get_by_role_and_label(Role::Dialog, "Drafting Settings").rect()
 }
 
 /// Ortho (F8), the last option.

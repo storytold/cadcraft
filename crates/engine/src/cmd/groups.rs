@@ -110,27 +110,44 @@ fn append_group_copies(d: &mut Drawing, groups: Vec<Group>) {
     d.groups.extend(groups.into_iter().zip(names).map(|(g, name)| Group { name, ..g }));
 }
 
+/// The first of `groups` that `d` still has room for, and how many are left over.
+fn that_fit(d: &Drawing, mut groups: impl Iterator<Item = Group>) -> (Vec<Group>, usize) {
+    let fit = groups.by_ref().take(MAX_GROUPS.saturating_sub(d.groups.len())).collect();
+    (fit, groups.count())
+}
+
+/// The message for `n` groups that were not copied with their objects.
+pub(crate) fn left_out_note(n: usize) -> Option<String> {
+    match n {
+        0 => None,
+        1 => Some("1 group was left out: the drawing has too many groups. Its objects were copied without it.".into()),
+        n => Some(format!("{n} groups were left out: the drawing has too many groups. Their objects were copied without them.")),
+    }
+}
+
 /// When entities are copied, replicate the groups of `src_groups` whose members were all copied, up
-/// to the drawing's group limit. Source handles may come from another drawing.
-pub(crate) fn replicate_groups_from(d: &mut Drawing, src_groups: &[Group], copies: &[(Handle, Handle)]) {
+/// to the drawing's group limit. Source handles may come from another drawing. Returns how many
+/// groups the limit left out, for [`Session::groups_left_out`].
+pub(crate) fn replicate_groups_from(d: &mut Drawing, src_groups: &[Group], copies: &[(Handle, Handle)]) -> usize {
     if copies.is_empty() || src_groups.is_empty() {
-        return;
+        return 0;
     }
     let map: HashMap<_, _> = copies.iter().copied().collect();
-    let groups = mapped_groups(src_groups, |_| true, |h| map.get(&h).copied()).take(MAX_GROUPS.saturating_sub(d.groups.len())).collect();
+    let (groups, left_out) = that_fit(d, mapped_groups(src_groups, |_| true, |h| map.get(&h).copied()));
     append_group_copies(d, groups);
+    left_out
 }
 
 /// When entities in the drawing `d` are copied, replicate any whole groups among them, up to the
-/// drawing's group limit.
-pub(crate) fn replicate_groups_for_copies(d: &mut Drawing, copies: &[(Handle, Handle)]) {
+/// drawing's group limit. Returns how many the limit left out, for [`Session::groups_left_out`].
+pub(crate) fn replicate_groups_for_copies(d: &mut Drawing, copies: &[(Handle, Handle)]) -> usize {
     if copies.is_empty() || d.groups.is_empty() {
-        return;
+        return 0;
     }
     let map: HashMap<_, _> = copies.iter().copied().collect();
-    let groups =
-        mapped_groups(&d.groups, |h| d.entity(h).is_some(), |h| map.get(&h).copied()).take(MAX_GROUPS.saturating_sub(d.groups.len())).collect();
+    let (groups, left_out) = that_fit(d, mapped_groups(&d.groups, |h| d.entity(h).is_some(), |h| map.get(&h).copied()));
     append_group_copies(d, groups);
+    left_out
 }
 
 /// `hs` without repeats and without handles of objects that don't exist.
@@ -465,7 +482,7 @@ impl Interactive for GroupM {
         match self.stage {
             GroupStage::Select if self.sel.removing => self.sel.prompt(),
             GroupStage::Select => Prompt::new("Select objects", Accept::SELECT).kw(&["Name", "Description"]),
-            GroupStage::Name => Prompt::new("Enter a group name", Accept::TEXT).kw(&["?"]),
+            GroupStage::Name => Prompt::new("Enter a group name", Accept::TEXT).quoted_name().kw(&["?"]),
             GroupStage::Description => Prompt::new("Enter group description", Accept::TEXT),
         }
     }
@@ -566,7 +583,7 @@ impl Interactive for UngroupM {
     }
     fn prompt(&self, _s: &Session) -> Prompt {
         if self.by_name {
-            Prompt::new("Enter a group name", Accept::TEXT).kw(&["?"])
+            Prompt::new("Enter a group name", Accept::TEXT).quoted_name().kw(&["?"])
         } else {
             Prompt::new("Select group", Accept::SELECT).kw(&["Name"])
         }
@@ -641,12 +658,12 @@ impl Interactive for GroupEditM {
     fn prompt(&self, _s: &Session) -> Prompt {
         match self.stage {
             EditStage::Pick => Prompt::new("Select group", Accept::SELECT).kw(&["Name"]),
-            EditStage::Name => Prompt::new("Enter a group name", Accept::TEXT).kw(&["?"]),
+            EditStage::Name => Prompt::new("Enter a group name", Accept::TEXT).quoted_name().kw(&["?"]),
             EditStage::Option => Prompt::new("Enter an option", super::curves::KW).kw(&["Add objects", "Remove objects", "REName"]),
             EditStage::Add if self.sel.removing => self.sel.prompt(),
             EditStage::Add => Prompt::new("Select objects to add to the group", Accept::SELECT),
             EditStage::Remove => Prompt::new("Select objects to remove from the group", Accept::SELECT),
-            EditStage::Rename => Prompt::new("Enter a new name for the group", Accept::TEXT).kw(&["?"]).default(self.group.clone()),
+            EditStage::Rename => Prompt::new("Enter a new name for the group", Accept::TEXT).quoted_name().kw(&["?"]).default(self.group.clone()),
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
