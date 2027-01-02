@@ -151,7 +151,7 @@ fn editor(ui: &mut egui::Ui, editor: &mut Editor, drawing: &Drawing, current: bo
                 && !reserved(name.trim())
                 && drawing.linetypes.colliding(name.trim()).is_none()
                 && valid_description(description);
-            if ui.add_enabled(allowed && parsed.is_some(), egui::Button::new(crate::tl!("Create"))).clicked()
+            if Button::new(crate::tl!("Create")).enabled(allowed && parsed.is_some()).show(ui).clicked()
                 && let Some(values) = parsed
             {
                 let name = name.trim().to_string();
@@ -177,11 +177,9 @@ fn editor(ui: &mut egui::Ui, editor: &mut Editor, drawing: &Drawing, current: bo
             } else if !unchanged {
                 ui.label(crate::tl!("The definition changed. Cancel and reopen the editor."));
             }
-            if ui
-                .add_enabled(
-                    unchanged && valid_description(description) && (is_complex || parsed.is_some() || *pattern == pattern_text(original)),
-                    egui::Button::new(crate::tl!("Apply")),
-                )
+            if Button::new(crate::tl!("Apply"))
+                .enabled(unchanged && valid_description(description) && (is_complex || parsed.is_some() || *pattern == pattern_text(original)))
+                .show(ui)
                 .clicked()
             {
                 let mut define = json!({"name":original.name,"description":description,"replace":true});
@@ -207,7 +205,7 @@ fn editor(ui: &mut egui::Ui, editor: &mut Editor, drawing: &Drawing, current: bo
             } else if drawing.linetype(&original.name) != Some(&*original) {
                 ui.label(crate::tl!("The definition changed. Cancel and reopen the editor."));
             }
-            if ui.add_enabled(allowed, egui::Button::new(crate::tl!("Rename"))).clicked() {
+            if Button::new(crate::tl!("Rename")).enabled(allowed).show(ui).clicked() {
                 action = Some(Action::new("linetype", json!({"rename":{"from":original.name,"to":target}})).select(target.into()).finish());
             }
         }
@@ -221,12 +219,12 @@ fn editor(ui: &mut egui::Ui, editor: &mut Editor, drawing: &Drawing, current: bo
             } else if !unchanged {
                 ui.label(crate::tl!("The definition changed. Cancel and reopen the editor."));
             }
-            if ui.add_enabled(unchanged, egui::Button::new(crate::tl!("Delete"))).clicked() {
+            if Button::new(crate::tl!("Delete")).enabled(unchanged).show(ui).clicked() {
                 action = Some(Action::new("linetype", json!({"delete":original.name})).finish());
             }
         }
     }
-    if ui.button(crate::tl!("Cancel")).clicked() {
+    if Button::new(crate::tl!("Cancel")).show(ui).clicked() {
         cancel = true;
     }
     (action, cancel)
@@ -352,10 +350,10 @@ pub(crate) fn panel(app: &mut CadApp, ui: &mut egui::Ui, raised: bool) {
                     }
                 }
             });
-            if ui.add_enabled(app.services.pick_open.is_some(), egui::Button::new(crate::tl!("From File..."))).clicked() {
+            if Button::new(crate::tl!("From File...")).enabled(app.services.pick_open.is_some()).show(ui).clicked() {
                 import = true;
             }
-            if ui.add_enabled(state.editor.is_none(), egui::Button::new(crate::tl!("New..."))).clicked() {
+            if Button::new(crate::tl!("New...")).enabled(state.editor.is_none()).show(ui).clicked() {
                 state.editor = Some(Editor::New { name: String::new(), description: String::new(), pattern: "10, -5".into() });
                 state.editor_doc = None;
                 state.message = None;
@@ -366,7 +364,7 @@ pub(crate) fn panel(app: &mut CadApp, ui: &mut egui::Ui, raised: bool) {
         if raised {
             search.request_focus();
         }
-        if ui.button(if state.descending { crate::tl!("Name (Z–A)") } else { crate::tl!("Name (A–Z)") }).clicked() {
+        if Button::new(if state.descending { crate::tl!("Name (Z–A)") } else { crate::tl!("Name (A–Z)") }).show(ui).clicked() {
             state.descending = !state.descending;
         }
         let query = state.search.to_lowercase();
@@ -400,23 +398,24 @@ pub(crate) fn panel(app: &mut CadApp, ui: &mut egui::Ui, raised: bool) {
         }
         let editable = lt.is_some() && !reserved(&state.selected) && state.editor.is_none();
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(state.editor.is_none() && !current.eq_ignore_ascii_case(&state.selected), egui::Button::new(crate::tl!("Set Current")))
+            if Button::new(crate::tl!("Set Current"))
+                .enabled(state.editor.is_none() && !current.eq_ignore_ascii_case(&state.selected))
+                .show(ui)
                 .clicked()
             {
                 actions.push(Action::new("linetype", json!({"current":state.selected})));
             }
-            if ui.add_enabled(editable, egui::Button::new(crate::tl!("Edit..."))).clicked()
+            if Button::new(crate::tl!("Edit...")).enabled(editable).show(ui).clicked()
                 && let Some(lt) = lt
             {
                 state.edit_existing(Editor::Edit { original: lt.clone(), description: lt.description.clone(), pattern: pattern_text(lt) }, &doc.doc);
             }
-            if ui.add_enabled(editable, egui::Button::new(crate::tl!("Rename..."))).clicked()
+            if Button::new(crate::tl!("Rename...")).enabled(editable).show(ui).clicked()
                 && let Some(lt) = lt
             {
                 state.edit_existing(Editor::Rename { original: lt.clone(), name: lt.name.clone() }, &doc.doc);
             }
-            if ui.add_enabled(editable && !current.eq_ignore_ascii_case(&state.selected), egui::Button::new(crate::tl!("Delete"))).clicked()
+            if Button::new(crate::tl!("Delete")).enabled(editable && !current.eq_ignore_ascii_case(&state.selected)).show(ui).clicked()
                 && let Some(lt) = lt
             {
                 state.edit_existing(Editor::Delete(lt.clone()), &doc.doc);
