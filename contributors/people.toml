@@ -148,3 +148,7 @@ real_name = "Ashok Ram"
 [people.francescoBV]
 display_name = "FraCiro"
 sync_github_name = false
+
+[people.engdennylsonsantos-cloud]
+real_name = "Dennylson Santos"
+sync_github_name = true

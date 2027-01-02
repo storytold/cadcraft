@@ -265,11 +265,12 @@ pub(crate) fn check_join_space<'a>(d: &cadcraft_doc::Drawing, hs: impl IntoItera
     Ok(())
 }
 
-/// Join lines/arcs/polylines that share endpoints into one polyline (or merge collinear lines).
-pub(crate) fn join(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
+/// Join lines/arcs/polylines that share endpoints into polylines, one for each
+/// connected chain (or merge collinear lines).
+pub(crate) fn join(s: &mut Session, hs: &[Handle]) -> Result<Vec<Handle>> {
     check_join_space(s.doc()?, hs)?;
     if let Some(h) = crate::cmd::modify2::join_curves(s, hs)? {
-        return Ok(Some(h));
+        return Ok(vec![h]);
     }
     if hs.iter().any(|h| crate::cmd::curves::is_locked(s, *h)) {
         return Err(EngineError::Other("An object is on a locked layer.".into()));
@@ -277,7 +278,7 @@ pub(crate) fn join(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
     let hs = joinable_picks(s.doc()?, hs);
     let hs = &hs[..];
     if let Some(h) = join_on_source(s, hs)? {
-        return Ok(Some(h));
+        return Ok(vec![h]);
     }
     let d = s.doc()?;
     // Each object JOIN can take, as the pieces it is made of: a line or an arc is one piece, an
@@ -318,25 +319,47 @@ pub(crate) fn join(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
     if units.iter().map(|u| u.1.len()).sum::<usize>() < 2 {
         return Err(EngineError::Other("Select at least two objects to join.".into()));
     }
-    // An object facing the other way from a polyline source stays out (AutoCAD 2024, measured: one
-    // facing up takes no arc facing down, and one facing down no arc or polyline facing up). Onto a
-    // line or an arc it wasn't measured (the core console's JOIN takes only collinear lines or arcs
-    // on one circle onto those), so objects facing either way still join there.
-    let polyline_source = units.first().filter(|u| u.1.first().is_some_and(|p| p.widths.is_some())).map(|u| u.0);
-    let units: Vec<Vec<Piece>> = units.into_iter().filter(|u| polyline_source.is_none_or(|down| u.0 == down)).map(|u| u.1).collect();
-    // A new polyline takes the source's properties.
-    let first = units.first().and_then(|u| u.first()).map(|p| p.owner);
-    let common = first.and_then(|h| d.entity(h)).map(|e| e.common.clone());
     let tol = 1e-6;
-    let links = chain_units(units, tol);
-    // One object alone joins nothing, even a polyline whose ends meet: AutoCAD 2024 leaves it open
-    // ("0 segments added to polyline").
-    let closed = links.first().zip(links.last()).is_some_and(|(a, b)| curves::ends_meet(a.start(), b.end(), tol, Some(tol)));
-    let one_object = links.first().is_some_and(|f| links.iter().all(|l| l.owner == f.owner));
-    if links.len() < 2 || one_object {
+    // A chain from the first object, then one from the first object left, until none is left.
+    let mut chains: Vec<Vec<Piece>> = Vec::new();
+    while let Some(source) = units.first() {
+        // An object facing the other way from a polyline source stays out (AutoCAD 2024, measured: one
+        // facing up takes no arc facing down, and one facing down no arc or polyline facing up). Onto a
+        // line or an arc it wasn't measured (the core console's JOIN takes only collinear lines or arcs
+        // on one circle onto those), so objects facing either way still join there.
+        let facing = source.1.first().is_some_and(|p| p.widths.is_some()).then_some(source.0);
+        let links = chain_units(&mut units, facing, tol);
+        // One object alone joins nothing, even a polyline whose ends meet: AutoCAD 2024 leaves it open
+        // ("0 segments added to polyline").
+        let one_object = links.first().is_some_and(|f| links.iter().all(|l| l.owner == f.owner));
+        if links.len() >= 2 && !one_object {
+            chains.push(links);
+        }
+        // Only the first pick's chain may take a sloped line into a flat polyline; no later chain does.
+        units.retain(|(_, u)| u.iter().all(|p| (p.heights.0 - p.heights.1).abs() < tol));
+    }
+    // An object that joins nothing stays, the first pick too; only no chain at all is refused.
+    if chains.is_empty() {
         return Err(EngineError::Other("Objects are not connected.".into()));
     }
-    let used = |h: &Handle| links.iter().any(|l| l.owner == *h);
+    let mut out = Vec::with_capacity(chains.len());
+    for links in chains {
+        out.push(join_chain(s, hs, &links, tol)?);
+    }
+    s.set_selection(Vec::new());
+    Ok(out)
+}
+
+/// Replaces the objects of one chain with its polyline: a polyline source keeps its handle,
+/// otherwise a new polyline takes the source's properties. `hs` are the picks.
+fn join_chain(s: &mut Session, hs: &[Handle], links: &[Piece], tol: f64) -> Result<Handle> {
+    let d = s.doc()?;
+    let taken: std::collections::HashSet<Handle> = links.iter().map(|l| l.owner).collect();
+    let used = |h: &Handle| taken.contains(h);
+    // The chain may have grown before its source, which is its earliest pick.
+    let first = hs.iter().copied().find(used);
+    let common = first.and_then(|h| d.entity(h)).map(|e| e.common.clone());
+    let closed = links.first().zip(links.last()).is_some_and(|(a, b)| curves::ends_meet(a.start(), b.end(), tol, Some(tol)));
     // A polyline's own segments keep their widths.
     let mut vs: Vec<PolyVertex> = links
         .iter()
@@ -357,15 +380,14 @@ pub(crate) fn join(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
     // added to polyline").
     if let Some(src) = first
         && let Some(EntityKind::LwPolyline(sp)) = doc.entity(src).map(|e| &e.kind)
-        && let Some(onto) = onto_polyline(sp, src, &links, closed)
+        && let Some(onto) = onto_polyline(sp, src, links, closed)
     {
         for h in hs.iter().filter(|h| **h != src && used(h)) {
             doc.remove_entity(*h);
         }
         doc.modify_entity(src, |e| e.kind = EntityKind::LwPolyline(onto))?;
         crate::assoc::follow_join(doc, &was, src);
-        s.set_selection(Vec::new());
-        return Ok(Some(src));
+        return Ok(src);
     }
     for h in hs.iter().filter(|h| used(h)) {
         doc.remove_entity(*h);
@@ -385,8 +407,7 @@ pub(crate) fn join(s: &mut Session, hs: &[Handle]) -> Result<Option<Handle>> {
         st.push(Entity { handle: nh, common, kind });
     }
     crate::assoc::follow_join(doc, &was, nh);
-    s.set_selection(Vec::new());
-    Ok(Some(nh))
+    Ok(nh)
 }
 
 /// The picks JOIN can take, each once, in the order picked: lines, arcs and open polylines. The
@@ -441,12 +462,13 @@ fn arc_reach(g: &cadcraft_doc::Arc, others: &[&cadcraft_doc::Arc], tol: f64) -> 
     others.iter().all(|o| same_circle(o)).then(|| others.iter().map(|o| reach(o)).fold(reach(g), f64::max))
 }
 
-/// The chain JOIN builds from the first object: each next object with an end on one of the
+/// The chain JOIN builds from the first object of `units`, which it takes out along with what
+/// joins it (only objects facing `facing`, when given): each next object with an end on one of the
 /// chain's ends joins whole, turned round where needed, as AutoCAD 2024 joins them, until a join
 /// closes the chain; one that the chain meets only at an inner vertex of a polyline stays out.
 /// Ends are compared at the objects' own end points, not ones worked out again from arcs, and at
 /// their heights.
-fn chain_units(mut units: Vec<Vec<Piece>>, tol: f64) -> Vec<Piece> {
+fn chain_units(units: &mut Vec<(bool, Vec<Piece>)>, facing: Option<bool>, tol: f64) -> Vec<Piece> {
     let ends = |u: &[Piece]| u.first().zip(u.last()).map(|(a, b)| (a.start(), b.end()));
     let near = |p, q| curves::ends_meet(p, q, tol, Some(tol));
     if units.is_empty() {
@@ -455,14 +477,16 @@ fn chain_units(mut units: Vec<Vec<Piece>>, tol: f64) -> Vec<Piece> {
     // A source that already ends where it starts still takes more, unless it has no length at all
     // (AutoCAD 2024, measured with a polyline that ends where it starts and with a line of no
     // length).
-    let mut chain: std::collections::VecDeque<Piece> = units.remove(0).into();
+    let mut chain: std::collections::VecDeque<Piece> = units.remove(0).1.into();
     if chain.iter().all(|p| p.ends.0.near(p.ends.1, tol)) {
         return chain.into();
     }
     while let (Some(start), Some(end)) = (chain.front().map(Piece::start), chain.back().map(Piece::end)) {
-        let meets = |u: &Vec<Piece>| ends(u).is_some_and(|(a, b)| near(a, end) || near(b, end) || near(a, start) || near(b, start));
+        let meets = |(down, u): &(bool, Vec<Piece>)| {
+            facing.is_none_or(|f| *down == f) && ends(u).is_some_and(|(a, b)| near(a, end) || near(b, end) || near(a, start) || near(b, start))
+        };
         let Some(i) = units.iter().position(meets) else { break };
-        let unit = units.remove(i);
+        let unit = units.remove(i).1;
         let Some((a, b)) = ends(&unit) else { break };
         // Where an object that meets the chain at more than one place goes, as AutoCAD 2024 puts
         // it (measured): a polyline by its first vertex if it can, and before the chain rather
@@ -706,10 +730,13 @@ pub(super) fn run_join(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if close {
         let h = crate::cmd::modify2::join_close(s, &hs)?;
-        return Ok(json!({ "handle": h.hex() }));
+        return Ok(json!({ "handle": h.hex(), "handles": [h.hex()] }));
     }
-    let r = join(s, &hs)?;
-    Ok(json!({ "handle": r.map(|h| h.hex()) }))
+    let rs = join(s, &hs)?;
+    Ok(json!({
+        "handle": rs.first().map(|h| h.hex()),
+        "handles": rs.iter().map(|h| h.hex()).collect::<Vec<_>>()
+    }))
 }
 
 /// The object picked at `p` for BREAK and BREAKATPOINT ("*Invalid selection*" when there is none).
