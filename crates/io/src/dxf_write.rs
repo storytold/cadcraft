@@ -594,7 +594,7 @@ const NAMED_TABLES: usize = 5;
 fn bridge_markers(tags: &mut [Tag]) {
     for tag in tags.iter_mut().filter(|tag| tag.code == 0) {
         for name in ["ACAD_PROXY_ENTITY", "ACAD_PROXY_OBJECT"] {
-            if tag.str().trim().eq_ignore_ascii_case(name) {
+            if tag.str_ref().unwrap_or_default().trim().eq_ignore_ascii_case(name) {
                 *tag = Tag::s(0, name);
                 break;
             }
@@ -605,8 +605,8 @@ fn bridge_markers(tags: &mut [Tag]) {
     for t in tags.iter_mut() {
         match t.code {
             0 => in_group = false,
-            102 => in_group = t.str().trim().starts_with('{'),
-            100 if !in_group && t.str().trim().eq_ignore_ascii_case("AcDbBlockLookupParameter") => {
+            102 => in_group = t.str_ref().unwrap_or_default().trim().starts_with('{'),
+            100 if !in_group && t.str_ref().unwrap_or_default().trim().eq_ignore_ascii_case("AcDbBlockLookupParameter") => {
                 *t = Tag::s(100, "AcDbBlockLookupParameter");
             }
             _ => {}
@@ -627,12 +627,12 @@ fn action_param_markers(tags: &mut [Tag]) {
         match t.code {
             0 => {
                 in_group = false;
-                in_xrecord = t.str().trim().eq_ignore_ascii_case("XRECORD");
+                in_xrecord = t.str_ref().unwrap_or_default().trim().eq_ignore_ascii_case("XRECORD");
             }
-            102 => in_group = t.str().trim().starts_with('{'),
+            102 => in_group = t.str_ref().unwrap_or_default().trim().starts_with('{'),
             100 if !in_xrecord
                 && !in_group
-                && t.str().trim() == "AcDbAssocActionParam"
+                && t.str_ref().unwrap_or_default().trim() == "AcDbAssocActionParam"
                 && marker.code == 90
                 && marker.i64() == 0
                 && next.code == 1 =>

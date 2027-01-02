@@ -372,10 +372,10 @@ pub(crate) fn is_table_json() -> impl FnMut(&Tag) -> bool {
     let (mut table, mut ours, mut json) = (false, false, false);
     move |t| {
         match t.code {
-            0 => (table, ours, json) = (matches!(t.str().trim(), "ACAD_TABLE" | "TABLESTYLE"), false, false),
-            1001 => (ours, json) = (table && t.str().trim().eq_ignore_ascii_case(APP), false),
+            0 => (table, ours, json) = (matches!(t.str_ref().unwrap_or_default().trim(), "ACAD_TABLE" | "TABLESTYLE"), false, false),
+            1001 => (ours, json) = (table && t.str_ref().unwrap_or_default().trim().eq_ignore_ascii_case(APP), false),
             // No name has a quote.
-            1000 if ours => json |= t.str().starts_with("{\""),
+            1000 if ours => json |= t.str_ref().unwrap_or_default().starts_with("{\""),
             _ => {}
         }
         json && t.code == 1000
@@ -385,6 +385,10 @@ pub(crate) fn is_table_json() -> impl FnMut(&Tag) -> bool {
 /// Write the tables' JSON for the bridge to a DWG of `version`: its carets and backslashes as
 /// [`short_escapes`] has them, and in as few strings as the DWG allows.
 pub(crate) fn table_json_to_bridge(tags: &mut Vec<Tag>, version: Version) {
+    // Most drawings have no table JSON: leave their groups in place instead of moving them all.
+    if !tags.iter().any(is_table_json()) {
+        return;
+    }
     let mut is_json = is_table_json();
     let mut out = Vec::with_capacity(tags.len());
     let mut json = String::new();
