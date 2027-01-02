@@ -47,3 +47,4 @@ naga = { version = "30", features = ["wgsl-in", "glsl-out", "msl-out"] }
 [build-dependencies]
 serde_json = { workspace = true }
 toml = "1"
+winresource = "0.1"

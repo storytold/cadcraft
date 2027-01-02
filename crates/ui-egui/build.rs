@@ -16,6 +16,7 @@ const SHARED_ZH_KEY: &str = "Construction Geometry";
 
 fn main() {
     verify_shared_zh();
+    windows_gnu_manifest();
     // Cargo runs build scripts from the package root, so this relative path is this checkout's
     // contributors folder even when a shared target directory reuses the compiled build script.
     let dir = std::path::Path::new("../../contributors");
@@ -28,6 +29,21 @@ fn main() {
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default()).join("credits.rs");
     if let Err(e) = std::fs::write(&out, generate(&json, &people)) {
         println!("cargo::warning=writing {}: {e}", out.display());
+    }
+}
+
+/// Gives this crate's test programs the manifest `cadcraft.exe` gets in a Windows GNU build
+/// (apps/cadcraft/build.rs says why): they link the same Windows libraries and don't start without it.
+fn windows_gnu_manifest() {
+    println!("cargo::rerun-if-changed=../../packaging/windows/common-controls.manifest");
+    let is = |key: &str, value: &str| std::env::var(key).as_deref() == Ok(value);
+    if !(is("CARGO_CFG_TARGET_OS", "windows") && is("CARGO_CFG_TARGET_ENV", "gnu")) {
+        return;
+    }
+    let mut res = winresource::WindowsResource::new();
+    res.set_manifest(include_str!("../../packaging/windows/common-controls.manifest"));
+    if let Err(e) = res.compile() {
+        println!("cargo::warning=the test programs were built without a Windows manifest and won't start: {e}");
     }
 }
 
