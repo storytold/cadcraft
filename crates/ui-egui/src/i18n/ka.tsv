@@ -14,6 +14,1192 @@
 # Keep command IDs, keywords (Top, Zero, Bottom, _tan to, nX/nXP, Multiple, PICKADD, QPMODE),
 # technology/product names and user data unchanged.
 
+	0 is any angle	0 — ნებისმიერი კუთხე
+	A multiline style with this name already exists.	მულტიხაზის სტილი ამ სახელით უკვე არსებობს.
+	A name has up to 31 characters and none of < > / \ " : ; ? * | , = `	სახელი შეიცავს არაუმეტეს 31 სიმბოლოს და არცერთს ამათგან: < > / \ " : ; ? * | , = `
+	Add a boundary to enable OK: use {pick} or {select}.	OK ღილაკის გასააქტიურებლად დაამატეთ საზღვარი: გამოიყენეთ {pick} ან {select}.
+	Always left justify	ყოველთვის მარცხნივ სწორება
+	Angle Constraints	კუთხის შეზღუდვები
+	Angle: enter 10 to 170 degrees	კუთხე: შეიყვანეთ 10-დან 170 გრადუსამდე
+	Annotation Reuse	ანოტაციის ხელახლა გამოყენება
+	Annotation Type	ანოტაციის ტიპი
+	Arrowhead	ისრის წვერი
+	Attach the image in the desktop app,	მიამაგრეთ გამოსახულება სამაგიდო აპში
+	Automatic	ავტომატური
+	Browse Layers	შრეების დათვალიერება
+	Caps	დაბოლოებები
+	Click empty space to clear the selection	ცარიელ ადგილზე დაწკაპუნებით მონიშვნის მოხსნა
+	Close and show the layers as they were	დახურვა და შრეების წინანდელი სახით ჩვენება
+	Color, element {number}	ფერი, ელემენტი {number}
+	Comma-separated lengths: positive = dash, negative = gap, zero = dot.	მძიმით გამოყოფილი სიგრძეები: დადებითი = ტირე, უარყოფითი = შუალედი, ნული = წერტილი.
+	Command line width	ბრძანების სტრიქონის სიგანე
+	Complex pattern: only its description can be edited here.	რთული ნიმუში: აქ მხოლოდ მისი აღწერის რედაქტირებაა შესაძლებელი.
+	Current linetype: {name}	ხაზის მიმდინარე ტიპი: {name}
+	Current multiline style: {style}	მულტიხაზის მიმდინარე სტილი: {style}
+	Current object scale	მიმდინარე ობიექტის მასშტაბი
+	Dash pattern	წყვეტილი ხაზის ნიმუში
+	Delete linetype	ხაზის ტიპის წაშლა
+	Dimension style's	ზომის სტილის მიხედვით
+	Display joints	შეერთებების ჩვენება
+	Edit linetype	ხაზის ტიპის რედაქტირება
+	Elements	ელემენტები
+	Every library linetype is loaded.	ბიბლიოთეკის ყველა ხაზის ტიპი ჩატვირთულია.
+	Fill	შევსება
+	Fill color	შევსების ფერი
+	From File...	ფაილიდან...
+	Global scale factor	მასშტაბის გლობალური კოეფიციენტი
+	Hold	დამაგრება
+	Hold {layer}	შრის დამაგრება: {layer}
+	How many drawing units a length on paper shows. A ratio such as 1:50 typed in either field sets both.	ნახაზის რამდენ ერთეულს აჩვენებს სიგრძე ქაღალდზე. რომელიმე ველში აკრეფილი თანაფარდობა, მაგალითად 1:50, ორივეს აყენებს.
+	How much one notch of the mouse wheel zooms.	რამდენად ცვლის მასშტაბს მაუსის ბორბლის ერთი ნაბიჯი.
+	IMAGEATTACH: no file system here to read an image from.	IMAGEATTACH: აქ არ არის ფაილური სისტემა, საიდანაც გამოსახულება წაიკითხება.
+	IMAGEATTACH: no file system here; see the command history	IMAGEATTACH: აქ ფაილური სისტემა არ არის; იხილეთ ბრძანებების ისტორია
+	Inner arcs	შიდა რკალები
+	Keep	შენარჩუნება
+	Keep this layer in view while you look at others	ამ შრის ხილულად დატოვება სხვების დათვალიერებისას
+	LISP command	LISP ბრძანება
+	Leader Line	მიმთითებლის ხაზი
+	Leave these layers on, turn the others off, and close	ამ შრეების ჩართულად დატოვება, დანარჩენების გამორთვა და დახურვა
+	Linetype, element {number}	ხაზის ტიპი, ელემენტი {number}
+	MText options	MText-ის პარამეტრები
+	Maximum	მაქსიმუმი
+	Model space	მოდელის სივრცე
+	Modify Multiline Style: {style}	მულტიხაზის სტილის შეცვლა: {style}
+	Mouse wheel zoom speed	მაუსის ბორბლით მასშტაბის ცვლის სიჩქარე
+	Multiline Style Manager	მულტიხაზის სტილების მენეჯერი
+	Multilines use this style, so only its description can change. New makes a copy to edit.	ამ სტილს მულტიხაზები იყენებს, ამიტომ მხოლოდ მისი აღწერის შეცვლაა შესაძლებელი. „ახალი“ ქმნის რედაქტირებად ასლს.
+	Name (Z–A)	სახელი (ჰ–ა)
+	New Multiline Style	მულტიხაზის ახალი სტილი
+	New linetype	ხაზის ახალი ტიპი
+	Next vertex	შემდეგი წვერო
+	No limit	ულიმიტო
+	No matching layers	შესაბამისი შრეები არ არის
+	No pattern preview available.	ნიმუშის წინასწარი ნახვა მიუწვდომელია.
+	Not in this drawing	ამ ნახაზში არ არის
+	Number of Points	წერტილების რაოდენობა
+	Object Frames	ობიექტების ჩარჩოები
+	Objects: {n}	ობიექტები: {n}
+	Offset, element {number}	წანაცვლება, ელემენტი {number}
+	Offset: enter a valid number	წანაცვლება: შეიყვანეთ სწორი რიცხვი
+	Only layers with objects	მხოლოდ ობიექტებიანი შრეები
+	Only unused linetypes can be deleted.	მხოლოდ გამოუყენებელი ხაზის ტიპების წაშლაა შესაძლებელი.
+	Outer arc	გარე რკალი
+	Part of a name, or a pattern such as A-*	სახელის ნაწილი ან შაბლონი, მაგალითად A-*
+	Pattern preview (normalized)	ნიმუშის წინასწარი ნახვა (ნორმალიზებული)
+	Pick Objects	ობიექტების არჩევა
+	Previous vertex	წინა წვერო
+	Prompt for width	სიგანის მოთხოვნა
+	Remove, element {number}	ამოშლა, ელემენტი {number}
+	Rename linetype	ხაზის ტიპის სახელის შეცვლა
+	Repeat length at these scales: {length}	გამეორების სიგრძე ამ მასშტაბებით: {length}
+	Reuse Current	მიმდინარეს ხელახლა გამოყენება
+	Reuse Next	შემდეგის ხელახლა გამოყენება
+	Reverse wheel zoom direction	ბორბლით მასშტაბის ცვლის მიმართულების შებრუნება
+	SVG draws the sheet at 1:1: Fit to paper and the scale do not apply	SVG ფურცელს 1:1 მასშტაბით ხატავს: „ფურცელში ჩატევა“ და მასშტაბი არ მოქმედებს
+	Scale must be a finite positive number.	მასშტაბი სასრული დადებითი რიცხვი უნდა იყოს.
+	Scale: drawing units	მასშტაბი: ნახაზის ერთეულები
+	Scale: in on paper	მასშტაბი: დუიმი ქაღალდზე
+	Scale: mm on paper	მასშტაბი: მმ ქაღალდზე
+	Search linetypes	ხაზის ტიპების ძებნა
+	Select objects on the layers to show, then press Enter	მონიშნეთ ობიექტები საჩვენებელ შრეებზე, შემდეგ დააჭირეთ Enter-ს
+	Show every layer, also those off or frozen	ყველა შრის ჩვენება, გამორთულებისა და გაყინულებისაც
+	Show the layers of the objects you select	თქვენ მიერ მონიშნული ობიექტების შრეების ჩვენება
+	Showing {shown} of {total} layers	ნაჩვენებია შრეები: {shown} / {total}
+	Straight	სწორი
+	Text on left side	ტექსტი მარცხენა მხარეს
+	Text on right side	ტექსტი მარჯვენა მხარეს
+	The definition changed. Cancel and reopen the editor.	განსაზღვრება შეიცვალა. გააუქმეთ და ხელახლა გახსენით რედაქტორი.
+	The drawing changed. Cancel and reopen the editor.	ნახაზი შეიცვალა. გააუქმეთ და ხელახლა გახსენით რედაქტორი.
+	This multiline style was changed or removed meanwhile. Cancel and open it again.	მულტიხაზის ეს სტილი ამასობაში შეიცვალა ან წაიშალა. გააუქმეთ და ხელახლა გახსენით.
+	Turned off, the click starts a selection window and keeps what is selected.	გამორთვისას დაწკაპუნება მონიშვნის ფანჯარას იწყებს და მონიშნულს ინარჩუნებს.
+	Underline bottom line	ქვედა სტრიქონის ხაზგასმა
+	Vertex	წვერო
+	Z	Z
+	Zoom to model extents on open	გახსნისას მოდელის საზღვრებზე მორგება
+	drawing units	ნახაზის ერთეული
+	in =	დუიმი =
+	mm =	მმ =
+	no alias	ფსევდონიმი არ არის
+	or with IMAGEATTACH's JSON form and the file's `data`.	ან IMAGEATTACH-ის JSON ფორმითა და ფაილის `data`-თი.
+	{n} object(s) selected	მონიშნულია {n} ობიექტი
+	{path}: a drawing can't store this file name. Take the backslash, or the space or quotation mark at its end, out of the name first.	{path}: ნახაზი ამ ფაილის სახელს ვერ შეინახავს. ჯერ სახელიდან ამოიღეთ უკუდახრილი ხაზი ან ბოლოში მდებარე ჰარი ან ბრჭყალი.
+	{sheet} (exports only this sheet)	{sheet} (ექსპორტირდება მხოლოდ ეს ფურცელი)
+	{total} match(es) in {objects} object(s)	{total} დამთხვევა {objects} ობიექტში
+	Settings	პარამეტრები
+	Alias files (PGP)	ფსევდონიმების ფაილები (PGP)
+	Raster images (PNG, JPEG, BMP, TIFF)	რასტრული გამოსახულებები (PNG, JPEG, BMP, TIFF)
+	Workspace	სამუშაო სივრცე
+	Preferences	პარამეტრები
+	Render	რენდერი
+	LwPolyline	2D ტეხილი
+	Tolerance	დაშვება
+	Bottom	ქვემოთ
+	Top	ზემოთ
+	Continuous	უწყვეტი
+	Hidden	დამალული
+	End	დასასრული
+	Phantom	ფანტომური
+	Dash	წყვეტილი
+	Black	შავი
+	Drawing	ნახაზი
+	Enter name for new scale	შეიყვანეთ ახალი მასშტაბის სახელი
+	Enter name of scale to delete	შეიყვანეთ წასაშლელი მასშტაბის სახელი
+	Enter named scale to add	შეიყვანეთ დასამატებელი დასახელებული მასშტაბი
+	Enter named scale to delete	შეიყვანეთ წასაშლელი დასახელებული მასშტაბი
+	Enter option	შეიყვანეთ ვარიანტი
+	Enter scale ratio (paper units:drawing units)	შეიყვანეთ მასშტაბის თანაფარდობა (ფურცლის ერთეულები:ნახაზის ერთეულები)
+	Remove objects	მონიშნეთ მოსაშორებელი ობიექტები
+	Reset	ჩამოყრა
+	Reset the scale list to the defaults?	დაბრუნდეს მასშტაბების სია ნაგულისხმევ მდგომარეობაში?
+	Select annotative objects	მონიშნეთ ანოტაციური ობიექტები
+	Leader Settings	მიმთითებლის პარამეტრები
+	Quick Leader	სწრაფი მიმთითებელი
+	Specify first point for arc length dimension	მიუთითეთ რკალის სიგრძის ზომის პირველი წერტილი
+	Specify quadrant	მიუთითეთ კვადრანტი
+	Specify second point for arc length dimension	მიუთითეთ რკალის სიგრძის ზომის მეორე წერტილი
+	Enter value	შეიყვანეთ მნიშვნელობა
+	Select base dimension	მონიშნეთ საბაზო ზომა
+	Select dimensions to space	მონიშნეთ ზომები, რომელთა შორის ინტერვალი უნდა გასწორდეს
+	Annotation	ანოტაცია
+	Enter X scale factor, specify opposite corner	შეიყვანეთ X მასშტაბის კოეფიციენტი, მიუთითეთ მოპირდაპირე კუთხე
+	Enter Y scale factor	შეიყვანეთ Y მასშტაბის კოეფიციენტი
+	Enter an annotation option	შეიყვანეთ ანოტაციის ვარიანტი
+	Enter first line of annotation text or	შეიყვანეთ ანოტაციის ტექსტის პირველი სტრიქონი ან
+	Enter leader format option	შეიყვანეთ მიმთითებლის ფორმატის ვარიანტი
+	Enter next line of annotation text	შეიყვანეთ ანოტაციის ტექსტის შემდეგი სტრიქონი
+	Select an object to copy	მონიშნეთ დასაკოპირებელი ობიექტი
+	Specify leader start point	მიუთითეთ მიმთითებლის საწყისი წერტილი
+	Enter first angle constraint	შეიყვანეთ პირველი კუთხის შეზღუდვა
+	Enter second angle constraint	შეიყვანეთ მეორე კუთხის შეზღუდვა
+	Enter the maximum points for leader line	შეიყვანეთ მიმთითებლის ხაზის წერტილების მაქსიმალური რაოდენობა
+	Insertion point	ჩასმის წერტილი
+	Select a content type	აირჩიეთ შიგთავსის ტიპი
+	Select a leader type	აირჩიეთ მიმთითებლის ტიპი
+	Specify block attachment	მიუთითეთ ბლოკის მიმაგრება
+	Specify location of the text	მიუთითეთ ტექსტის მდებარეობა
+	Use landing	თაროს გამოყენება
+	Enter first line of annotation text	შეიყვანეთ ანოტაციის ტექსტის პირველი სტრიქონი
+	Specify first leader point,	მიუთითეთ მიმთითებლის პირველი წერტილი
+	Specify text width	მიუთითეთ ტექსტის სიგანე
+	Enter inspection rate	შეიყვანეთ შემოწმების სიხშირე
+	Enter inspection shape	შეიყვანეთ შემოწმების ჩარჩოს ფორმა
+	Enter label (press ENTER for none)	შეიყვანეთ წარწერა (თუ არ გჭირდებათ, დააჭირეთ ENTER-ს)
+	Enter new dimension text	შეიყვანეთ ზომის ახალი ტექსტი
+	Enter obliquing angle (press ENTER for none)	შეიყვანეთ დახრის კუთხე (თუ არ გჭირდებათ, დააჭირეთ ENTER-ს)
+	Enter type of dimension editing	შეიყვანეთ ზომის რედაქტირების ტიპი
+	Select dimension to add jog	მონიშნეთ ზომა გადატეხის დასამატებლად
+	Select dimension to add/remove break	მონიშნეთ ზომა გაწყვეტის დასამატებლად/მოსაშორებლად
+	Select jog to remove	მონიშნეთ მოსაშორებელი გადატეხა
+	Select object to break dimension	მონიშნეთ ობიექტი, რომელთანაც ზომა უნდა გაწყდეს
+	Specify angle for dimension text	მიუთითეთ ზომის ტექსტის კუთხე
+	Specify center location override	მიუთითეთ ცენტრის შემცვლელი მდებარეობა
+	Specify first break point	მიუთითეთ გაწყვეტის პირველი წერტილი
+	Specify jog location	მიუთითეთ გადატეხის მდებარეობა
+	Specify jog location (or press ENTER)	მიუთითეთ გადატეხის მდებარეობა (ან დააჭირეთ ENTER-ს)
+	Associative dimension priority	ასოციაციური ზომის პრიორიტეტი
+	Indicate dimension point to add	მიუთითეთ ზომის დასამატებელი წერტილი
+	Indicate dimension point to remove	მიუთითეთ ზომის მოსაშორებელი წერტილი
+	Select geometry to dimension	მონიშნეთ გეომეტრია ზომების დასატანად
+	Select new datum point	აირჩიეთ ათვლის ახალი წერტილი
+	Specify dimension line position	მიუთითეთ ზომის ხაზის პოზიცია
+	Select dimension	მონიშნეთ ზომა
+	Specify new location for dimension text	მიუთითეთ ზომის ტექსტის ახალი მდებარეობა
+	Angle between	კუთხე ელემენტებს შორის
+	Base point	საბაზო წერტილი
+	Create associative array	ასოციაციური მასივის შექმნა
+	Enter array type	შეიყვანეთ მასივის ტიპი
+	Enter number of items in array	შეიყვანეთ მასივის ელემენტების რაოდენობა
+	Enter the number of columns	შეიყვანეთ სვეტების რაოდენობა
+	Enter the number of levels	შეიყვანეთ დონეების რაოდენობა
+	Enter the number of rows	შეიყვანეთ სტრიქონების რაოდენობა
+	Fill angle	შევსების კუთხე
+	Items	ელემენტები
+	Levels	დონეები
+	Rotate arrayed items?	შემობრუნდეს მასივის ელემენტები?
+	Rows	სტრიქონები
+	Select grip to edit array	აირჩიეთ სახელური მასივის რედაქტირებისთვის
+	Spacing	ინტერვალი
+	Specify first corner of the unit cell	მიუთითეთ ერთეულოვანი უჯრის პირველი კუთხე
+	Specify other corner	მიუთითეთ მეორე კუთხე
+	Specify the angle between items	მიუთითეთ კუთხე ელემენტებს შორის
+	Specify the angle to fill (+=ccw, -=cw)	მიუთითეთ შევსების კუთხე (+=საათის ისრის საწინააღმდეგოდ, -=საათის ისრის მიმართულებით)
+	Specify the incrementing elevation between rows	მიუთითეთ დონის ნამატი სტრიქონებს შორის
+	Enter the distance between rows or specify unit cell (---)	შეიყვანეთ მანძილი სტრიქონებს შორის ან მიუთითეთ ერთეულოვანი უჯრა (---)
+	Enter the number of items in the array	შეიყვანეთ მასივის ელემენტების რაოდენობა
+	Enter the number of rows (---)	შეიყვანეთ სტრიქონების რაოდენობა (---)
+	Enter the type of array	შეიყვანეთ მასივის ტიპი
+	Polar	პოლარული
+	Rotate arrayed objects?	შემობრუნდეს მასივის ობიექტები?
+	Specify base point of objects	მიუთითეთ ობიექტების საბაზო წერტილი
+	Columns	სვეტები
+	Save changes to array?	შევინახო ცვლილებები მასივში?
+	Select an item in array to replace	აირჩიეთ მასივის ჩასანაცვლებელი ელემენტი
+	Select array	მონიშნეთ მასივი
+	Select base point of replacement objects	აირჩიეთ შემცვლელი ობიექტების საბაზო წერტილი
+	Select item in array	აირჩიეთ მასივის ელემენტი
+	Select replacement objects	მონიშნეთ შემცვლელი ობიექტები
+	Source	წყარო
+	Specify key point on replacement objects to use as base point	მიუთითეთ შემცვლელი ობიექტების საკვანძო წერტილი, რომელიც საბაზო წერტილად გამოიყენება
+	Enter name of drawing file to recover	შეიყვანეთ აღსადგენი ნახაზის ფაილის სახელი
+	Fix any errors detected?	გასწორდეს აღმოჩენილი შეცდომები?
+	Annotative	ანოტაციური
+	Enter distance between rows or specify unit cell (---)	შეიყვანეთ მანძილი სტრიქონებს შორის ან მიუთითეთ ერთეულოვანი უჯრა (---)
+	Enter number of rows (---)	შეიყვანეთ სტრიქონების რაოდენობა (---)
+	Enter pick mode	შეიყვანეთ არჩევის რეჟიმი
+	Objects	ობიექტები
+	Specify X scale factor	მიუთითეთ X მასშტაბის კოეფიციენტი
+	Specify Z scale factor or	მიუთითეთ Z მასშტაბის კოეფიციენტი ან
+	Specify scale factor for XYZ axes	მიუთითეთ მასშტაბის კოეფიციენტი XYZ ღერძებისთვის
+	Write Block Pick	ჩასაწერი ბლოკის არჩევა
+	Align below previous attribute definition	წინა ატრიბუტის განსაზღვრის ქვეშ სწორება
+	Constant	მუდმივი
+	Enter an option to change	შეიყვანეთ შესაცვლელი ვარიანტი
+	Enter style name	შეიყვანეთ სტილის სახელი
+	Fit	ჩატევა
+	Invisible	უხილავი
+	Lock position	პოზიციის ჩაკეტვა
+	Middle	შუაში
+	Preset	პრესეტი
+	Style	სტილი
+	Verify	შემოწმება
+	invisible	უხილავი
+	Edit attributes one at a time?	დარედაქტირდეს ატრიბუტები სათითაოდ?
+	Edit only attributes visible on screen?	დარედაქტირდეს მხოლოდ ეკრანზე ხილული ატრიბუტები?
+	Enter attribute tag specification	შეიყვანეთ ატრიბუტის ტეგის შაბლონი
+	Enter attribute value specification	შეიყვანეთ ატრიბუტის მნიშვნელობის შაბლონი
+	Enter block name specification	შეიყვანეთ ბლოკის სახელის შაბლონი
+	Enter new attribute value	შეიყვანეთ ატრიბუტის ახალი მნიშვნელობა
+	Enter new color	შეიყვანეთ ახალი ფერი
+	Enter new layer name	შეიყვანეთ შრის ახალი სახელი
+	Enter new string	შეიყვანეთ ახალი ტექსტი
+	Enter new text height	შეიყვანეთ ტექსტის ახალი სიმაღლე
+	Enter new text insertion point	შეიყვანეთ ტექსტის ჩასმის ახალი წერტილი
+	Enter new text rotation angle	შეიყვანეთ ტექსტის შემობრუნების ახალი კუთხე
+	Enter new text style	შეიყვანეთ ტექსტის ახალი სტილი
+	Enter string to change	შეიყვანეთ შესაცვლელი ტექსტი
+	Enter type of value modification	შეიყვანეთ მნიშვნელობის შეცვლის ტიპი
+	Position	პოზიცია
+	Red, Green, Blue	წითელი, მწვანე, ლურჯი
+	Select attributes	მონიშნეთ ატრიბუტები
+	Select block reference	მონიშნეთ ბლოკის ეგზემპლარი
+	locked	ჩაკეტილი
+	Import Attribute Values...	ატრიბუტების მნიშვნელობების იმპორტი...
+	Enter attribute visibility setting	შეიყვანეთ ატრიბუტების ხილვადობის პარამეტრი
+	Enter block(s) to list	შეიყვანეთ სიაში საჩვენებელი ბლოკები
+	Enter name of block to sync	შეიყვანეთ დასასინქრონებელი ბლოკის სახელი
+	Select a block	მონიშნეთ ბლოკი
+	Constant?	მუდმივი?
+	Enter attribute tag	შეიყვანეთ ატრიბუტის ტეგი
+	Enter layer name	შეიყვანეთ შრის სახელი
+	Enter name of block to manage	შეიყვანეთ სამართავი ბლოკის სახელი
+	Enter new default value	შეიყვანეთ ახალი ნაგულისხმევი მნიშვნელობა
+	Enter new prompt	შეიყვანეთ ახალი მოთხოვნა
+	Enter new tag	შეიყვანეთ ახალი ტეგი
+	Invisible?	უხილავი?
+	Prompt	მოთხოვნა
+	Specify text height	მიუთითეთ ტექსტის სიმაღლე
+	Tag	ტეგი
+	Enter block name or select a block reference [?]	შეიყვანეთ ბლოკის სახელი ან მონიშნეთ ბლოკის ეგზემპლარი [?]
+	Enter the name of the block to replace	შეიყვანეთ ჩასანაცვლებელი ბლოკის სახელი
+	Select a block reference	მონიშნეთ ბლოკის ეგზემპლარი
+	Enter block name or select a block reference	შეიყვანეთ ბლოკის სახელი ან მონიშნეთ ბლოკის ეგზემპლარი
+	Both	ორივე
+	Combine identical rows?	გაერთიანდეს ერთნაირი სტრიქონები?
+	Enter file name	შეიყვანეთ ფაილის სახელი
+	Export Attribute Values...	ატრიბუტების მნიშვნელობების ექსპორტირება...
+	Specify insertion point of the table	მიუთითეთ ცხრილის ჩასმის წერტილი
+	Where should the data go?	სად განთავსდეს მონაცემები?
+	Grid	ბადე
+	Outside	გარეთ
+	folder	საქაღალდე
+	Enter name(s) to purge	შეიყვანეთ გასაწმენდი სახელები
+	Enter type of unused objects to purge	შეიყვანეთ გასაწმენდი გამოუყენებელი ობიექტების ტიპი
+	Verify each name to be purged?	დადასტურდეს თითოეული გასაწმენდი სახელი?
+	Enter an option [Add/Remove] <Add>	შეიყვანეთ ვარიანტი [Add/Remove] <Add>
+	Enter option [Save/Discard reference changes] <Save>	შეიყვანეთ ვარიანტი [Save/Discard reference changes] <Save>
+	Reference Nesting Levels	მიმართვის ჩადგმის დონეები
+	Select nesting level	აირჩიეთ ჩადგმის დონე
+	Select reference	მონიშნეთ მიმართვა
+	Room Label...	ოთახის წარწერა...
+	Choose mode for selected object conversion	აირჩიეთ მონიშნული ობიექტების გარდაქმნის რეჟიმი
+	Enter decimal places of accuracy (0 to 16)	შეიყვანეთ სიზუსტე: ციფრების რაოდენობა მძიმის შემდეგ (0-დან 16-მდე)
+	Enter name of existing block	შეიყვანეთ არსებული ბლოკის სახელი
+	Enter name of output file	შეიყვანეთ გამოსატანი ფაილის სახელი
+	Delete old boundary(s)?	წაიშალოს ძველი საზღვრები?
+	Enter clipping option	შეიყვანეთ მოჭრის ვარიანტი
+	Enter new value for XCLIPFRAME	შეიყვანეთ XCLIPFRAME-ის ახალი მნიშვნელობა
+	Specify clipping boundary or select invert option	მიუთითეთ მოჭრის საზღვარი ან აირჩიეთ შებრუნების ვარიანტი
+	Edit path for which xref(s)	შეიყვანეთ გარე მიმართვები, რომელთა გზაც უნდა შეიცვალოს
+	Enter symbol type to bind	შეიყვანეთ მისაბმელი სიმბოლოს ტიპი
+	Enter xref(s) to list	შეიყვანეთ სიაში საჩვენებელი გარე მიმართვები
+	Coordinate	კოორდინატი
+	Coordinates	კოორდინატები
+	Enter new value for CONSTRAINTINFER	შეიყვანეთ CONSTRAINTINFER-ის ახალი მნიშვნელობა
+	Create annotative dimension style	ანოტაციური ზომის სტილის შექმნა
+	Dimension Style	ზომის სტილი
+	Dimension Style Overrides	ზომის სტილის ლოკალური ცვლილებები
+	Enter a dimension style name, [?] or <select dimension>	შეიყვანეთ ზომის სტილის სახელი, [?] ან <მონიშნეთ ზომა>
+	Enter a dimension style name, [?] or <select dimensions>	შეიყვანეთ ზომის სტილის სახელი, [?] ან <მონიშნეთ ზომები>
+	Enter a dimension style option	შეიყვანეთ ზომის სტილის ვარიანტი
+	Enter dimension style(s) to list	შეიყვანეთ სიაში საჩვენებელი ზომის სტილები
+	Enter name for new dimension style or [?]	შეიყვანეთ ზომის ახალი სტილის სახელი ან [?]
+	That name is already in use, redefine it?	ეს სახელი უკვე გამოყენებულია. განისაზღვროს ხელახლა?
+	Enter name of new dimension style	შეიყვანეთ ზომის ახალი სტილის სახელი
+	Remove Style Overrides	სტილის ლოკალური ცვლილებების მოცილება
+	Save as New Style...	ახალ სტილად შენახვა...
+	Select a dimension	მონიშნეთ ზომა
+	Specify diameter	მიუთითეთ დიამეტრი
+	Included angle	შიგა კუთხე
+	Specify included angle for arc	მიუთითეთ რკალის შიგა კუთხე
+	Specify rotation around major axis	მიუთითეთ შემობრუნება დიდი ღერძის გარშემო
+	Specify length of line	მიუთითეთ ხაზის სიგრძე
+	Width	სიგანე
+	Specify fourth point or	მიუთითეთ მეოთხე წერტილი ან
+	Specify third point	მიუთითეთ მესამე წერტილი
+	Enter spline creation method	შეიყვანეთ სპლაინის შექმნის მეთოდი
+	Enter next line of text (empty line to finish)	შეიყვანეთ ტექსტის შემდეგი სტრიქონი (დასასრულებლად დატოვეთ ცარიელი)
+	Breakline extension distance	წყვეტის ხაზის გაგრძელების მანძილი
+	Breakline symbol size	წყვეტის ხაზის სიმბოლოს ზომა
+	Enter name of breakline symbol block (. for the built-in symbol)	შეიყვანეთ წყვეტის ხაზის სიმბოლოს ბლოკის სახელი (. ჩაშენებული სიმბოლოსთვის)
+	Size	ზომა
+	Specify first point for breakline	მიუთითეთ წყვეტის ხაზის პირველი წერტილი
+	Specify location for break symbol	მიუთითეთ წყვეტის სიმბოლოს მდებარეობა
+	Specify second point for breakline	მიუთითეთ წყვეტის ხაზის მეორე წერტილი
+	Turns	ხვიები
+	Align block with object?	გასწორდეს ბლოკი ობიექტის მიხედვით?
+	Enter mline editing option	შეიყვანეთ მულტიხაზის რედაქტირების ვარიანტი
+	Enter mline style name or [?]	შეიყვანეთ მულტიხაზის სტილის სახელი ან [?]
+	Justification	სწორება
+	Select first mline	მონიშნეთ პირველი მულტიხაზი
+	Select mline	მონიშნეთ მულტიხაზი
+	Select second mline	მონიშნეთ მეორე მულტიხაზი
+	Calculate rectangle dimensions based on	მართკუთხედის ზომების გამოთვლის საფუძველი
+	Dimensions	ზომები
+	Arc length	რკალის სიგრძე
+	Guide crosshairs along cloud path	გაატარეთ ჯვარედინი კურსორი ღრუბლის ტრაექტორიაზე
+	Reverse direction	მიმართულების შებრუნება
+	Specify maximum length of arc	მიუთითეთ რკალის მაქსიმალური სიგრძე
+	Erase polyline?	წაიშალოს ტეხილი?
+	Back	უკნიდან
+	Bring to front	წინა პლანზე გადმოტანა
+	Enter object ordering option	შეიყვანეთ ობიექტების რიგის ვარიანტი
+	Front	წინიდან
+	Select reference objects	მონიშნეთ საყრდენი ობიექტები
+	Combine layer property changes into one undo step?	გაერთიანდეს შრის თვისებების ცვლილებები დაბრუნების ერთ ნაბიჯად?
+	Combine zooms and pans into one undo step?	გაერთიანდეს მასშტაბისა და პანორამის ცვლილებები დაბრუნების ერთ ნაბიჯად?
+	Enter UNDO Auto mode	შეიყვანეთ UNDO-ს ავტომატური რეჟიმი
+	Enter an UNDO control option	შეიყვანეთ UNDO-ს მართვის ვარიანტი
+	Enter number of actions	შეიყვანეთ მოქმედებების რაოდენობა
+	Enter the number of operations to undo	შეიყვანეთ დასაბრუნებელი ოპერაციების რაოდენობა
+	No mark: undo everything?	ნიშნული არ არის. შესრულდეს ყველაფრის დაბრუნება?
+	Import PDF...	PDF-ის იმპორტი...
+	Enter name of script file	შეიყვანეთ სკრიპტის ფაილის სახელი
+	Next Drawing	შემდეგი ნახაზი
+	Previous Drawing	წინა ნახაზი
+	Who Has	ვის აქვს გახსნილი
+	Enter the drawing to compare with (an open drawing's name or a file path)	შეიყვანეთ შესადარებელი ნახაზი (გახსნილი ნახაზის სახელი ან ფაილის გზა)
+	Specify new angle	მიუთითეთ ახალი კუთხე
+	Specify new length	მიუთითეთ ახალი სიგრძე
+	Specify radius	მიუთითეთ რადიუსი
+	Specify reference angle	მიუთითეთ საყრდენი კუთხე
+	Specify reference length	მიუთითეთ საყრდენი სიგრძე
+	Enter a group name	შეიყვანეთ ჯგუფის სახელი
+	Enter a new name for the group	შეიყვანეთ ჯგუფის ახალი სახელი
+	Enter group description	შეიყვანეთ ჯგუფის აღწერა
+	Select group	მონიშნეთ ჯგუფი
+	Select objects to add to the group	მონიშნეთ ჯგუფში დასამატებელი ობიექტები
+	Select objects to remove from the group	მონიშნეთ ჯგუფიდან მოსაშორებელი ობიექტები
+	Create	შექმნა
+	Enter a group description	შეიყვანეთ ჯგუფის აღწერა
+	Enter a group option	შეიყვანეთ ჯგუფის ვარიანტი
+	Enter group name(s) to list	შეიყვანეთ სიაში საჩვენებელი ჯგუფების სახელები
+	Enter new group name	შეიყვანეთ ჯგუფის ახალი სახელი
+	Enter old group name	შეიყვანეთ ჯგუფის ძველი სახელი
+	Number of objects to move	გადასაადგილებელი ობიექტების რაოდენობა
+	Enter new value for PICKSTYLE	შეიყვანეთ PICKSTYLE-ის ახალი მნიშვნელობა
+	Capture hatch tile	დაშტრიხვის ფილის აღება
+	Current	მიმდინარე
+	Double hatch area?	დაიშტრიხოს არე ორმაგად?
+	Generate Boundary	საზღვრის შექმნა
+	Object type	ობიექტის ტიპი
+	Origin	სათავე
+	Pick internal point	აირჩიეთ შიდა წერტილი
+	Specify a spacing between the lines	მიუთითეთ ინტერვალი ხაზებს შორის
+	Specify the pattern origin	მიუთითეთ ნიმუშის საწყისი წერტილი
+	A segment is too small for the tile capture precision.	სეგმენტი ზედმეტად მცირეა ფილის აღების სიზუსტისთვის.
+	No complete line segments in the selected tile.	მონიშნულ ფილაში ხაზის სრული სეგმენტები არ არის.
+	Pick two opposite corners for the tile	აირჩიეთ ფილის ორი მოპირდაპირე კუთხე
+	Associate the hatch with the new boundary?	დაუკავშირდეს დაშტრიხვა ახალ საზღვარს?
+	Enter a boundary loop number to remove (starting at 1)	შეიყვანეთ მოსაშორებელი საზღვრის კონტურის ნომერი (ნუმერაცია იწყება 1-დან)
+	Enter a hatch option	შეიყვანეთ დაშტრიხვის ვარიანტი
+	Island detection style	კუნძულების აღმოჩენის სტილი
+	Pick an internal point for the new boundary	აირჩიეთ შიდა წერტილი ახალი საზღვრისთვის
+	Select boundary objects (Enter finds them)	მონიშნეთ საზღვრის ობიექტები (Enter ავტომატურად იპოვის მათ)
+	Select closed boundary objects to add	მონიშნეთ დასამატებელი საზღვრის შეკრული ობიექტები
+	Select hatch object	მონიშნეთ დაშტრიხვის ობიექტი
+	Type of boundary object	საზღვრის ობიექტის ტიპი
+	Enter what to pick	შეიყვანეთ, რისი არჩევა გსურთ
+	Height:	სიმაღლე:
+	Image Frame	გამოსახულების ჩარჩო
+	Image Position Lock	გამოსახულების პოზიციის ჩაკეტვა
+	Unlock	განბლოკვა
+	Adjust...	კორექცია...
+	Image	გამოსახულება
+	Paste Image	გამოსახულების ჩასმა
+	Perimeter	პერიმეტრი
+	World UCS	გლობალური UCS
+	Select object to count or [List/Spaces]	მონიშნეთ დასათვლელი ობიექტი ან [List/Spaces]
+	Enter new value for MENUBAR	შეიყვანეთ MENUBAR-ის ახალი მნიშვნელობა
+	Enter tool bar option	შეიყვანეთ ხელსაწყოთა ზოლის ვარიანტი
+	Hide	დამალვა
+	Menu Bar	მენიუს ზოლი
+	Browse Layers...	შრეების დათვალიერება...
+	Change to ByLayer	„შრის მიხედვით“ რეჟიმზე გადაყვანა
+	Copy Objects to New Layer	ობიექტების ახალ შრეზე კოპირება
+	Invert Other Layer States	სხვა შრეების მდგომარეობის შებრუნება
+	Specify displacement	მიუთითეთ წანაცვლება
+	Enter target layer name	შეიყვანეთ სამიზნე შრის სახელი
+	Select object on target layer	მონიშნეთ ობიექტი სამიზნე შრეზე
+	Enter a loaded linetype name	შეიყვანეთ ჩატვირთული ხაზის ტიპის სახელი
+	Enter a plotting preference	შეიყვანეთ ბეჭდვის პარამეტრი
+	Enter color name or number (1-255)	შეიყვანეთ ფერის სახელი ან ნომერი (1-255)
+	Enter layer description	შეიყვანეთ შრის აღწერა
+	Enter layer name to make current	შეიყვანეთ იმ შრის სახელი, რომელიც მიმდინარე გახდება
+	Enter layer name(s) to list	შეიყვანეთ სიაში საჩვენებელი შრეების სახელები
+	Enter lineweight (0.0mm - 2.11mm)	შეიყვანეთ ხაზის სისქე (0.0mm - 2.11mm)
+	Enter name for new layer (becomes the current layer)	შეიყვანეთ ახალი შრის სახელი (გახდება მიმდინარე შრე)
+	Enter name list for new layer(s)	შეიყვანეთ ახალი შრეების სახელების სია
+	Enter old layer name	შეიყვანეთ შრის ძველი სახელი
+	Enter transparency value (0-90)	შეიყვანეთ გამჭვირვალობის მნიშვნელობა (0-90)
+	Locked	ჩაკეტილი
+	Rename	სახელის შეცვლა
+	Enter new layer state name	შეიყვანეთ შრის მდგომარეობის ახალი სახელი
+	Enter states to change	შეიყვანეთ შესაცვლელი მდგომარეობები
+	Enter name of new layout	შეიყვანეთ ახალი განლაგების სახელი
+	Layout Areas	განლაგების არეები
+	Layout from Template...	განლაგება შაბლონიდან...
+	Model Space	მოდელის სივრცე
+	New Layout from Area...	ახალი განლაგება არიდან...
+	Set Layout Area	განლაგების არის დაყენება
+	Specify first corner of the model area to show in the layout, or press ENTER for the whole drawing	მიუთითეთ განლაგებაში საჩვენებელი მოდელის არის პირველი კუთხე, ან მთელი ნახაზისთვის დააჭირეთ ENTER-ს
+	Enter output device or [?]	შეიყვანეთ გამოტანის მოწყობილობა ან [?]
+	Enter output file name	შეიყვანეთ გამოსატანი ფაილის სახელი
+	Enter page setup to plot with	შეიყვანეთ ბეჭდვისთვის გამოსაყენებელი გვერდის პარამეტრების სახელი
+	Enter paper size or [?]	შეიყვანეთ ფურცლის ზომა ან [?]
+	Enter plot style table or [?] (. for none)	შეიყვანეთ ბეჭდვის სტილების ცხრილი ან [?] (. თუ არ გჭირდებათ)
+	Enter view name	შეიყვანეთ ხედის სახელი
+	Specify lower left corner of window	მიუთითეთ ფანჯრის ქვედა მარცხენა კუთხე
+	Specify upper right corner of window	მიუთითეთ ფანჯრის ზედა მარჯვენა კუთხე
+	Which drawing orientation?	ნახაზის რომელი ორიენტაცია?
+	Which paper units?	ფურცლის რომელი ერთეულები?
+	Which plot area?	ბეჭდვის რომელი არე?
+	Which shade plot setting?	დაჩრდილული ბეჭდვის რომელი პარამეტრი?
+	Wireframe	კარკასი
+	drawing	ნახაზი
+	Enter layout name for copy	შეიყვანეთ განლაგების ასლის სახელი
+	Enter layout name(s) to list	შეიყვანეთ სიაში საჩვენებელი განლაგებების სახელები
+	Enter layout option	შეიყვანეთ განლაგების ვარიანტი
+	Enter layout to make current	შეიყვანეთ განლაგება, რომელიც მიმდინარე გახდება
+	Enter layout to rename	შეიყვანეთ განლაგება, რომლის სახელიც უნდა შეიცვალოს
+	Enter layout to save to template	შეიყვანეთ შაბლონში შესანახი განლაგება
+	Enter name of layout to copy	შეიყვანეთ დასაკოპირებელი განლაგების სახელი
+	Enter name of layout to delete	შეიყვანეთ წასაშლელი განლაგების სახელი
+	Enter new layout name	შეიყვანეთ განლაგების ახალი სახელი
+	Enter template file name	შეიყვანეთ შაბლონის ფაილის სახელი
+	Above	ზემოთ
+	Below	ქვემოთ
+	Enter viewport arrangement	შეიყვანეთ ხედვის არეების განთავსება
+	Enter viewport configuration name	შეიყვანეთ ხედვის არეების კონფიგურაციის სახელი
+	Lock the view of viewports?	ჩაიკეტოს ხედვის არეების ხედი?
+	Select clipping object	მონიშნეთ მომჭრელი ობიექტი
+	Select object to clip viewport	მონიშნეთ ობიექტი ხედვის არის მოსაჭრელად
+	Select viewport to clip	მონიშნეთ მოსაჭრელი ხედვის არე
+	Select viewports	მონიშნეთ ხედვის არეები
+	Enter a default viewport visibility option	შეიყვანეთ ხედვის არეში ნაგულისხმევი ხილვადობის ვარიანტი
+	Enter layer name(s) to change default viewport visibility	შეიყვანეთ იმ შრეების სახელები, რომელთა ნაგულისხმევი ხილვადობა ხედვის არეებში უნდა შეიცვალოს
+	Enter name(s) of new layers frozen in all viewports	შეიყვანეთ ყველა ხედვის არეში გაყინული ახალი შრეების სახელები
+	Select a viewport	მონიშნეთ ხედვის არე
+	Select a multileader	მონიშნეთ მულტიმიმთითებელი
+	Select multileader to align to or [Options]	მონიშნეთ მულტიმიმთითებელი, რომლის მიხედვითაც უნდა გასწორდეს, ან [Options]
+	Specify collected multileader location or [Vertical/Horizontal/Wrap]	მიუთითეთ შეგროვებული მულტიმიმთითებლების მდებარეობა ან [Vertical/Horizontal/Wrap]
+	Specify direction	მიუთითეთ მიმართულება
+	Specify direction (first point)	მიუთითეთ მიმართულება (პირველი წერტილი)
+	Specify direction (second point)	მიუთითეთ მიმართულება (მეორე წერტილი)
+	Specify first point or [Options]	მიუთითეთ პირველი წერტილი ან [Options]
+	Specify leader arrowhead location or [Remove leaders]	მიუთითეთ მიმთითებლის ისრის წვერის მდებარეობა ან [Remove leaders]
+	Specify leaders to remove	მიუთითეთ მოსაშორებელი მიმთითებლები
+	Specify leaders to remove or [Add leaders]	მიუთითეთ მოსაშორებელი მიმთითებლები ან [Add leaders]
+	Specify spacing	მიუთითეთ ინტერვალი
+	Specify width	მიუთითეთ სიგანე
+	Specify break point	მიუთითეთ გაწყვეტის წერტილი
+	Extended Trim	გაფართოებული მოკვეთა
+	Select the cutting edge (line, arc, circle, ellipse, polyline or spline)	მონიშნეთ მკვეთი წიბო (ხაზი, რკალი, წრე, ელიფსი, ტეხილი ან სპლაინი)
+	Specify the side to trim on	მიუთითეთ მოსაკვეთი მხარე
+	Enter Trim mode option	შეიყვანეთ მოკვეთის რეჟიმის ვარიანტი
+	Enter trim method	შეიყვანეთ მოკვეთის მეთოდი
+	Specify chamfer angle from the first line	მიუთითეთ ფასკის კუთხე პირველი ხაზიდან
+	Specify chamfer length on the first line	მიუთითეთ ფასკის სიგრძე პირველ ხაზზე
+	Enter layer option for offset objects	შეიყვანეთ შრის ვარიანტი წანაცვლებული ობიექტებისთვის
+	Erase source object after offsetting?	წაიშალოს საწყისი ობიექტი წანაცვლების შემდეგ?
+	Combined arc segments form a circle.  Convert to circle?	გაერთიანებული რკალის სეგმენტები წრეს ქმნის. გარდაიქმნას წრედ?
+	Enter a copy mode option	შეიყვანეთ კოპირების რეჟიმის ვარიანტი
+	Enter number of items to array	შეიყვანეთ მასივის ელემენტების რაოდენობა
+	Erase source objects?	წაიშალოს საწყისი ობიექტები?
+	Specify the new angle	მიუთითეთ ახალი კუთხე
+	Specify the reference angle	მიუთითეთ საყრდენი კუთხე
+	Scale objects based on alignment points?	შეიცვალოს ობიექტების მასშტაბი სწორების წერტილების მიხედვით?
+	Object selected is not a polyline. Do you want to turn it into one?	მონიშნული ობიექტი ტეხილი არ არის. გსურთ მისი ტეხილად გარდაქმნა?
+	Specify a precision	მიუთითეთ სიზუსტე
+	Specify direction of vertex tangent	მიუთითეთ მხების მიმართულება წვეროში
+	Enter fuzz distance	შეიყვანეთ დასაშვები დაშორება
+	Enter fit tolerance	შეიყვანეთ მისადაგების დაშვება
+	Enter new order	შეიყვანეთ ახალი რიგი
+	Specify a point on the spline <exit>	მიუთითეთ წერტილი სპლაინზე <გასვლა>
+	Specify control point	მიუთითეთ მართვის წერტილი
+	Specify control point <exit>	მიუთითეთ მართვის წერტილი <გასვლა>
+	Specify end tangent	მიუთითეთ ბოლო მხები
+	Specify existing fit point <exit>	მიუთითეთ მისადაგების არსებული წერტილი <გასვლა>
+	Specify fit point	მიუთითეთ მისადაგების წერტილი
+	Specify new fit point <exit>	მიუთითეთ მისადაგების ახალი წერტილი <გასვლა>
+	Specify new location	მიუთითეთ ახალი მდებარეობა
+	Specify new point on spline <exit>	მიუთითეთ ახალი წერტილი სპლაინზე <გასვლა>
+	Specify start tangent	მიუთითეთ საწყისი მხები
+	Enter a text edit mode option	შეიყვანეთ ტექსტის რედაქტირების რეჟიმის ვარიანტი
+	Mode	რეჟიმი
+	At least	მინიმუმ
+	Enter column type	შეიყვანეთ სვეტების ტიპი
+	Enter justification	შეიყვანეთ სწორების ტიპი
+	Enter line spacing factor or distance	შეიყვანეთ სტრიქონთა დაშორების კოეფიციენტი ან მანძილი
+	Enter line spacing type	შეიყვანეთ სტრიქონთა დაშორების ტიპი
+	Exactly	ზუსტად
+	Specify column height	მიუთითეთ სვეტის სიმაღლე
+	Specify column width	მიუთითეთ სვეტის სიგანე
+	Specify gutter width	მიუთითეთ სვეტებს შორის დაშორება
+	Specify number of columns	მიუთითეთ სვეტების რაოდენობა
+	Specify total width	მიუთითეთ სრული სიგანე
+	Combine collinear objects that meet end to end	ბოლოებით შეხებული კოლინეარული ობიექტების გაერთიანება
+	Combine collinear objects that partially overlap	ნაწილობრივ გადამფარავი კოლინეარული ობიექტების გაერთიანება
+	Keep associative objects	ასოციაციური ობიექტების შენარჩუნება
+	Optimize segments within polylines	ტეხილების სეგმენტების ოპტიმიზაცია
+	Specify tolerance	მიუთითეთ დაშვება
+	Specify direction of chord for arc	მიუთითეთ რკალის ქორდის მიმართულება
+	Specify endpoint of the arc	მიუთითეთ რკალის ბოლო წერტილი
+	Specify second point on arc	მიუთითეთ რკალის მეორე წერტილი
+	Specify the tangent direction for the start point of arc	მიუთითეთ მხების მიმართულება რკალის საწყის წერტილში
+	Enter a name for the new plotter	შეიყვანეთ ახალი პლოტერის სახელი
+	Enter a plotter option	შეიყვანეთ პლოტერის ვარიანტი
+	Enter the output	შეიყვანეთ გამოტანის ფორმატი
+	Enter the paper name	შეიყვანეთ ფურცლის სახელი
+	Enter the paper width,height in mm	შეიყვანეთ ფურცლის სიგანე,სიმაღლე მილიმეტრებში
+	Enter the plotter to add a paper size to	შეიყვანეთ პლოტერი, რომელსაც ფურცლის ზომა უნდა დაემატოს
+	Enter the plotter to delete	შეიყვანეთ წასაშლელი პლოტერი
+	Describe Properties	თვისებების აღწერა
+	Enter new linetype scale factor	შეიყვანეთ ხაზის ტიპის მასშტაბის ახალი კოეფიციენტი
+	Enter new value for THICKNESS	შეიყვანეთ THICKNESS-ის ახალი მნიშვნელობა
+	Specify change point	მიუთითეთ ცვლილების წერტილი
+	Specify new block insertion point	მიუთითეთ ბლოკის ჩასმის ახალი წერტილი
+	Specify new block rotation angle	მიუთითეთ ბლოკის შემობრუნების ახალი კუთხე
+	Specify new circle radius	მიუთითეთ წრის ახალი რადიუსი
+	Specify new height	მიუთითეთ ახალი სიმაღლე
+	Specify new rotation angle	მიუთითეთ შემობრუნების ახალი კუთხე
+	Specify new text insertion point	მიუთითეთ ტექსტის ჩასმის ახალი წერტილი
+	Z coordinate	Z კოორდინატი
+	Enter new linetype name	შეიყვანეთ ხაზის ახალი ტიპის სახელი
+	Enter new lineweight	შეიყვანეთ ხაზის ახალი სისქე
+	Enter property to change	შეიყვანეთ შესაცვლელი თვისება
+	Enter transparency value	შეიყვანეთ გამჭვირვალობის მნიშვნელობა
+	New color	ახალი ფერი
+	Red,Green,Blue	წითელი,მწვანე,ლურჯი
+	Specify new elevation	მიუთითეთ ახალი დონე
+	Specify new linetype scale	მიუთითეთ ხაზის ტიპის ახალი მასშტაბი
+	Specify new thickness	მიუთითეთ ახალი სისქე
+	(1, 2, 4, 8, 16, 32, 64, 128, or 256)	(1, 2, 4, 8, 16, 32, 64, 128 ან 256)
+	Enter choice, 1 to 5	შეიყვანეთ არჩევანი, 1-დან 5-მდე
+	Enter number of digits to right of decimal point (0 to 8)	შეიყვანეთ ციფრების რაოდენობა მძიმის შემდეგ (0-დან 8-მდე)
+	Enter number of fractional places for display of angles (0 to 8)	შეიყვანეთ ციფრების რაოდენობა მძიმის შემდეგ კუთხეების ჩვენებისთვის (0-დან 8-მდე)
+	Measure angles clockwise?	გაიზომოს კუთხეები საათის ისრის მიმართულებით?
+	Enter linetype(s) to load	შეიყვანეთ ჩასატვირთი ხაზის ტიპები
+	Enter name of linetype file	შეიყვანეთ ხაზის ტიპების ფაილის სახელი
+	Specify linetype name	მიუთითეთ ხაზის ტიპის სახელი
+	Enter a property to turn on or off	შეიყვანეთ ჩასართავი ან გამოსართავი თვისება
+	Select destination object(s)	მონიშნეთ სამიზნე ობიექტები
+	Select source object	მონიშნეთ საწყისი ობიექტი
+	Enter object type to rename	შეიყვანეთ იმ ობიექტის ტიპი, რომლის სახელიც უნდა შეიცვალოს
+	UCS	UCS
+	Enter properties to match (SELECTSIMILARMODE bit code)	შეიყვანეთ თვისებები, რომლებიც უნდა ემთხვეოდეს (SELECTSIMILARMODE-ის ბიტური კოდი)
+	Enter variable name	შეიყვანეთ ცვლადის სახელი
+	Ortho	ორთო
+	Drafting mode?	ხაზვის რომელი რეჟიმი?
+	Isometric plane?	რომელი იზომეტრიული სიბრტყე?
+	Specify center of isocircle	მიუთითეთ იზომეტრიული წრის ცენტრი
+	Specify diameter of isocircle	მიუთითეთ იზომეტრიული წრის დიამეტრი
+	Specify radius of isocircle	მიუთითეთ იზომეტრიული წრის რადიუსი
+	Enter knot parameterization	შეიყვანეთ კვანძების პარამეტრიზაცია
+	Specify a fit tolerance	მიუთითეთ მისადაგების დაშვება
+	Paste Table	ცხრილის ჩასმა
+	Enter maximum part height	შეიყვანეთ ნაწილის მაქსიმალური სიმაღლე
+	Select a table	მონიშნეთ ცხრილი
+	Pick a table cell	აირჩიეთ ცხრილის უჯრა
+	Change Text Case	ტექსტის რეგისტრის შეცვლა
+	Number Text	ტექსტის დანომვრა
+	Overwrite	გადაწერა
+	Prefix	პრეფიქსი
+	Suffix	სუფიქსი
+	Enter a base point option for scaling	შეიყვანეთ მასშტაბირების საბაზო წერტილის ვარიანტი
+	Enter a justification option	შეიყვანეთ სწორების ვარიანტი
+	Justify Text	ტექსტის სწორების შეცვლა
+	Match object	ობიექტის მიხედვით
+	Scale Text	ტექსტის მასშტაბირება
+	Scale factor	მასშტაბის კოეფიციენტი
+	Select a text object with the height to match	მონიშნეთ ტექსტური ობიექტი, რომლის სიმაღლეც გამოიყენება
+	Fit Text	ტექსტის მორგება
+	Rotate Text in Place	ტექსტის ადგილზე შემობრუნება
+	Backwards	უკუღმა
+	List Fonts	შრიფტების სია
+	Regular	ჩვეულებრივი
+	Text Style	ტექსტის სტილი
+	Enter first tolerance value	შეიყვანეთ პირველი დაშვების მნიშვნელობა
+	Enter second tolerance value	შეიყვანეთ მეორე დაშვების მნიშვნელობა
+	Enter tolerance location	შეიყვანეთ დაშვების მდებარეობა
+	Enter a projection option	შეიყვანეთ პროექციის ვარიანტი
+	Enter an implied edge extension mode	შეიყვანეთ წიბოს წარმოსახვითი გაგრძელების რეჟიმი
+	Select objects or	მონიშნეთ ობიექტები ან
+	Select objects to erase or	მონიშნეთ წასაშლელი ობიექტები ან
+	Specify first fence point	მიუთითეთ გადამკვეთი ხაზის პირველი წერტილი
+	Specify next fence point	მიუთითეთ გადამკვეთი ხაზის შემდეგი წერტილი
+	Combine text into a single MTEXT?	გავაერთიანო ტექსტი ერთ MTEXT ობიექტად?
+	Sort text top-down?	დავალაგო ტექსტი ზემოდან ქვემოთ?
+	Word-wrap text?	გადავიტანო ტექსტი სიტყვებით ახალ სტრიქონზე?
+	3 Point	3 წერტილი
+	Enter UCS name(s) to delete	შეიყვანეთ წასაშლელი UCS-ის სახელი (ან სახელები)
+	Enter UCS name(s) to list	შეიყვანეთ სიაში საჩვენებელი UCS-ის სახელი (ან სახელები)
+	Enter name of UCS to restore	შეიყვანეთ აღსადგენი UCS-ის სახელი
+	Enter name to save current UCS	შეიყვანეთ სახელი მიმდინარე UCS-ის შესანახად
+	Face	წახნაგი
+	New UCS	ახალი UCS
+	Select object to align UCS	მონიშნეთ ობიექტი, რომელსაც UCS გაუსწორდება
+	Specify new origin point	მიუთითეთ ახალი სათავის წერტილი
+	Specify origin of UCS	მიუთითეთ UCS-ის სათავე
+	Specify point on X-axis	მიუთითეთ წერტილი X ღერძზე
+	Specify point on the XY plane	მიუთითეთ წერტილი XY სიბრტყეზე
+	Specify rotation angle about Z axis	მიუთითეთ Z ღერძის გარშემო შემობრუნების კუთხე
+	World	გლობალური
+	>> Expression	>> გამოსახულება
+	Check Parallel	პარალელურობის შემოწმება
+	Get from the drawing or [Point/Distance/Angle/Intersection]	აიღეთ ნახაზიდან ან [Point/Distance/Angle/Intersection]
+	Edit Selected Vertices	მონიშნული წვეროების რედაქტირება
+	Edit Selected Vertices...	მონიშნული წვეროების რედაქტირება...
+	Specify displacement base point	მიუთითეთ წანაცვლების საბაზო წერტილი
+	Enter a scale factor (nX or nXP)	შეიყვანეთ მასშტაბის კოეფიციენტი (nX ან nXP)
+	Enter magnification or height	შეიყვანეთ გადიდება ან სიმაღლე
+	Specify center of view box	მიუთითეთ ხედის ჩარჩოს ცენტრი
+	Specify center point	მიუთითეთ ცენტრის წერტილი
+	Specify size of view box	მიუთითეთ ხედის ჩარჩოს ზომა
+	Specify view twist angle	მიუთითეთ ხედის შემობრუნების კუთხე
+	Specify zoom scale factor	მიუთითეთ ხედის მასშტაბის კოეფიციენტი
+	Enter view name to restore	შეიყვანეთ აღსადგენი ხედის სახელი
+	Enter view name to save	შეიყვანეთ შესანახი ხედის სახელი
+	Enter view name(s) to delete	შეიყვანეთ წასაშლელი ხედის სახელი (ან სახელები)
+	Enter view name(s) to list	შეიყვანეთ სიაში საჩვენებელი ხედის სახელი (ან სახელები)
+	Save layer settings with views?	შევინახო შრეების პარამეტრები ხედებთან ერთად?
+	Enter a configuration option	შეიყვანეთ კონფიგურაციის ვარიანტი
+	Enter name for new viewport configuration	შეიყვანეთ ხედვის არეების ახალი კონფიგურაციის სახელი
+	Enter name of viewport configuration to restore	შეიყვანეთ ხედვის არეების აღსადგენი კონფიგურაციის სახელი
+	Enter name(s) of viewport configurations to delete	შეიყვანეთ ხედვის არეების წასაშლელი კონფიგურაციის სახელი (ან სახელები)
+	Enter name(s) of viewport configurations to list	შეიყვანეთ ხედვის არეების სიაში საჩვენებელი კონფიგურაციის სახელი (ან სახელები)
+	Internal error; press Enter to end the command	შიდა შეცდომა; ბრძანების დასასრულებლად დააჭირეთ Enter-ს
+	<Offset>	<წანაცვლება>
+	First point of mid	შუა წერტილისთვის: პირველი წერტილი
+	First tracking point	მიდევნების პირველი წერტილი
+	Next point (Press ENTER to end tracking)	შემდეგი წერტილი (მიდევნების დასასრულებლად დააჭირეთ ENTER-ს)
+	Second point of mid	შუა წერტილისთვის: მეორე წერტილი
+	Specify temporary OTRACK point	მიუთითეთ დროებითი მიდევნების წერტილი (OTRACK)
+	Above text	ტექსტის ზემოთ
+	Alt enabled	ალტერნატიული ერთეულების ჩვენება
+	Alt format	ალტერნატიული ფორმატი
+	Alt precision	ალტერნატიული სიზუსტე
+	Alt prefix	ალტერნატიული პრეფიქსი
+	Alt prefix and suffix	ალტერნატიული პრეფიქსი და სუფიქსი
+	Alt round	ალტერნატიული დამრგვალება
+	Alt scale factor	ალტერნატიული მასშტაბის კოეფიციენტი
+	Alt suffix	ალტერნატიული სუფიქსი
+	Alt zero suppression	ალტერნატიული ერთეულების ნულების დამალვა
+	Alternate Units	ალტერნატიული ერთეულები
+	Angle format	კუთხის ფორმატი
+	Angle precision	კუთხის სიზუსტე
+	Angular zero suppression	კუთხის ნულების დამალვა
+	Arc length symbol	რკალის სიგრძის სიმბოლო
+	Architectural stacked	არქიტექტურული (დასტად)
+	Architectural tick	არქიტექტურული ჭდე
+	Arrow 1	ისარი 1
+	Arrow 2	ისარი 2
+	Arrowheads	ისრის წვერები
+	Arrows	ისრები
+	At Ext Line 1	პირველ გამოსატან ხაზთან
+	At Ext Line 2	მეორე გამოსატან ხაზთან
+	Baseline spacing	საბაზისო ზომების ბიჯი
+	Before text	ტექსტამდე
+	Best fit	საუკეთესო მისადაგება
+	Bottom center	ქვედა ცენტრი
+	Box blank	ცარიელი კვადრატი
+	Box filled	შევსებული კვადრატი
+	Center mark size	ცენტრის ნიშნის ზომა
+	Closed blank	შეკრული ცარიელი
+	Closed filled	შეკრული შევსებული
+	Comma	მძიმე
+	Datum triangle	ბაზის სამკუთხედი
+	Datum triangle filled	ბაზის შევსებული სამკუთხედი
+	Decimal degrees	ათწილადი გრადუსები
+	Decimal separator	ათწილადის გამყოფი
+	Degrees Minutes Seconds	გრადუსი, წუთი, წამი
+	Diagonal stacking	დასტად, დიაგონალურად
+	Dim line color	ზომის ხაზის ფერი
+	Dim line ext	ზომის ხაზის გაგრძელება
+	Dim line forced	ზომის ხაზი ყოველთვის იხაზება
+	Dim line linetype	ზომის ხაზის ტიპი
+	Dim line lineweight	ზომის ხაზის სისქე
+	Dim prefix	ზომის პრეფიქსი
+	Dim roundoff	ზომის დამრგვალება
+	Dim scale linear	ზომის წრფივი მასშტაბი
+	Dim suffix	ზომის სუფიქსი
+	Dim units	ზომის ერთეულები
+	Dot	წერტილი
+	Dot blank	ცარიელი წერტილი
+	Dot small	პატარა წერტილი
+	Ext line 1 linetype	პირველი გამოსატანი ხაზის ტიპი
+	Ext line 2 linetype	მეორე გამოსატანი ხაზის ტიპი
+	Ext line color	გამოსატანი ხაზის ფერი
+	Ext line ext	გამოსატანი ხაზის გაგრძელება
+	Ext line fixed	ფიქსირებული გამოსატანი ხაზი
+	Ext line length	გამოსატანი ხაზის სიგრძე
+	Ext line lineweight	გამოსატანი ხაზის სისქე
+	Ext line offset	გამოსატანი ხაზის დაშორება
+	Fraction format	წილადის ფორმატი
+	Fractional stacked	წილადური (დასტად)
+	Gradians	გრადი
+	Hide dim line 1	ზომის პირველი ხაზის დამალვა
+	Hide dim line 2	ზომის მეორე ხაზის დამალვა
+	Hide ext line 1	პირველი გამოსატანი ხაზის დამალვა
+	Hide ext line 2	მეორე გამოსატანი ხაზის დამალვა
+	Horizontal stacking	დასტად, ჰორიზონტალურად
+	Integral	ინტეგრალი
+	JIS	JIS
+	Jog angle	გატეხვის კუთხე
+	Keep dim line with text	ზომის ხაზი ტექსტთან ერთად
+	Leader arrow	მიმთითებლის ისარი
+	Line space distance	სტრიქონთა დაშორების მანძილი
+	Line space factor	სტრიქონთა დაშორების კოეფიციენტი
+	Line space style	სტრიქონთა დაშორების სტილი
+	Lines & Arrows	ხაზები და ისრები
+	Lower tolerance	ქვედა დაშვება
+	Measurement	გაზომილი მნიშვნელობა
+	Middle center	შუა ცენტრი
+	Middle left	შუა მარცხენა
+	Middle right	შუა მარჯვენა
+	Misc	სხვადასხვა
+	Move text, add leader	ტექსტის გადატანა მიმთითებლით
+	Move text, no leader	ტექსტის გადატანა მიმთითებლის გარეშე
+	Not stacked	დასტის გარეშე
+	Obliquing	დახრა
+	Open 30	ღია, 30°
+	Open arrow	ღია ისარი
+	Origin indicator	სათავის ნიშანი
+	Origin indicator 2	სათავის ნიშანი 2
+	Over Ext Line 1	პირველი გამოსატანი ხაზის თავზე
+	Over Ext Line 2	მეორე გამოსატანი ხაზის თავზე
+	Period	წერტილი
+	Prefix and suffix	პრეფიქსი და სუფიქსი
+	Primary Units	ძირითადი ერთეულები
+	Right angle	მართი კუთხე
+	Small	პატარა
+	Some of these dimensions take their text height from a fixed-height text style.	ამ ზომების ნაწილი ტექსტის სიმაღლეს ფიქსირებული სიმაღლის მქონე ტექსტის სტილიდან იღებს.
+	Space	შორისი
+	Suppress arrows	ისრების დამალვა
+	Text alignment X	ტექსტის სწორება X
+	Text alignment Y	ტექსტის სწორება Y
+	Text and arrows	ტექსტი და ისრები
+	Text inside	ტექსტი შიგნით
+	Text inside align	შიგა ტექსტის სწორება
+	Text movement	ტექსტის გადაადგილება
+	Text offset	ტექსტის დაშორება
+	Text outside align	გარე ტექსტის სწორება
+	Text pos hor	ტექსტის ჰორიზონტალური პოზიცია
+	Text pos vert	ტექსტის ვერტიკალური პოზიცია
+	Text position X	ტექსტის პოზიცია X
+	Text position Y	ტექსტის პოზიცია Y
+	Text rotation	ტექსტის შემობრუნება
+	Text vertical position	ტექსტის ვერტიკალური წანაცვლება
+	Tick size	ჭდის ზომა
+	Tolerance height	დაშვების სიმაღლე
+	Tolerance pos vert	დაშვების ვერტიკალური პოზიცია
+	Tolerance precision	დაშვების სიზუსტე
+	Tolerance zero suppression	დაშვების ნულების დამალვა
+	Tolerances	დაშვებები
+	Top center	ზედა ცენტრი
+	Upper tolerance	ზედა დაშვება
+	Upside down	თავდაყირა
+	Windows desktop	Windows-ის სისტემური ფორმატი
+	Zero suppression	ნულების დამალვა
+	Enter group name	შეიყვანეთ ჯგუფის სახელი
+	Construction Geometry	დამხმარე გეომეტრია
+	Column spacing	სვეტებს შორის დაშორება
+	Level spacing	დონეებს შორის დაშორება
+	Pick center	ცენტრის არჩევა
+	Rotate items	ელემენტების შემობრუნება
+	Row elevation	სტრიქონების დონის ნამატი
+	Row spacing	სტრიქონებს შორის დაშორება
+	Select objects first	ჯერ მონიშნეთ ობიექტები
+	ATTDEF could not start	ATTDEF ვერ გაეშვა
+	Insertion Point	ჩასმის წერტილი
+	Not a point: {text}	ეს წერტილი არ არის: {text}
+	Not a positive height: {text}	სიმაღლე დადებითი რიცხვი უნდა იყოს: {text}
+	Not an angle: {text}	ეს კუთხე არ არის: {text}
+	Specify on-screen	ეკრანზე მითითება
+	Text Settings	ტექსტის პარამეტრები
+	The tag must not be empty or contain spaces	ტეგი ცარიელი არ უნდა იყოს და შორისებს არ უნდა შეიცავდეს
+	ATTEDIT: another command is still active.	ATTEDIT: ჯერ სხვა ბრძანებაა აქტიური.
+	Attribute Editor	ატრიბუტების რედაქტორი
+	Block:	ბლოკი:
+	The attributes changed while this dialog was open. Review them and apply again.	სანამ ეს დიალოგი ღია იყო, ატრიბუტები შეიცვალა. გადახედეთ მათ და ხელახლა გამოიყენეთ.
+	Block name:	ბლოკის სახელი:
+	Edit Attributes	ატრიბუტების რედაქტირება
+	Tag: {tag}	ტეგი: {tag}
+	Values typed at the command line work too	მნიშვნელობების აკრეფა ბრძანების სტრიქონშიც შეგიძლიათ
+	({} times)	 ({}-ჯერ)
+	A recovery copy of the open drawing with unsaved changes was autosaved.	შეუნახავი ცვლილებების მქონე ღია ნახაზის აღდგენის ასლი ავტომატურად შეინახა.
+	Autosave failed	ავტოშენახვა ვერ მოხერხდა
+	CADCraft could not write a recovery copy, so recent changes would be lost if the app stopped now.	CADCraft-მა აღდგენის ასლის ჩაწერა ვერ შეძლო, ამიტომ აპლიკაცია ახლა რომ გაჩერდეს, ბოლო ცვლილებები დაიკარგება.
+	CADCraft did not close normally. These drawings were autosaved:	CADCraft წესისამებრ არ დახურულა. ეს ნახაზები ავტომატურად შეინახა:
+	Graphics error	გრაფიკის შეცდომა
+	Keep the files and ask again next time	ფაილების შენარჩუნება და შემდეგ ჯერზე ხელახლა კითხვა
+	Nothing needed autosaving.	ავტოშენახვა არაფერს დასჭირდა.
+	Opened drawings have no file name: save them to keep them.	გახსნილ ნახაზებს ფაილის სახელი არ აქვს: მათ შესანარჩუნებლად შეინახეთ ისინი.
+	Recovery copies of {k} drawings with unsaved changes were autosaved.	შეუნახავი ცვლილებების მქონე {k} ნახაზის აღდგენის ასლები ავტომატურად შეინახა.
+	Save your work and restart CADCraft. Recovery copies are offered at the next start if needed.	შეინახეთ ნამუშევარი და გადატვირთეთ CADCraft. საჭიროების შემთხვევაში აღდგენის ასლებს შემდეგ გაშვებაზე შემოგთავაზებთ.
+	Save your work. Autosave tries again after the SAVETIME interval; its folder is in Options.	შეინახეთ ნამუშევარი. ავტოშენახვა ხელახლა SAVETIME ინტერვალის შემდეგ სცდის; მისი საქაღალდე პარამეტრებშია მითითებული.
+	The graphics device stopped working (a driver reset or a GPU that stopped responding). CADCraft can't draw again until it restarts.	გრაფიკულმა მოწყობილობამ მუშაობა შეწყვიტა (დრაივერი გადაიტვირთა ან GPU აღარ პასუხობს). გადატვირთვამდე CADCraft ხატვას ვეღარ შეძლებს.
+	The graphics driver reported an error{times}. CADCraft kept running, but the drawing may not display correctly.	გრაფიკის დრაივერმა შეცდომა შეატყობინა{times}. CADCraft მუშაობას აგრძელებს, მაგრამ ნახაზი შეიძლება სწორად არ ჩანდეს.
+	Base radius	ფუძის რადიუსი
+	Delta Z	დელტა Z
+	Major radius	დიდი რადიუსი
+	Minor radius	მცირე რადიუსი
+	Segment {n}	სეგმენტი {n}
+	Top radius	ზედა რადიუსი
+	Discard Changes	ცვლილებების უარყოფა
+	Edit Reference	მიმართვის რედაქტირება
+	Remove from Working Set	სამუშაო ნაკრებიდან მოშორება
+	Save Changes	ცვლილებების შენახვა
+	Saving writes {file}	შენახვისას ჩაიწერება ფაილი {file}
+	{n} in the working set	სამუშაო ნაკრებში: {n}
+	2D Wireframe	2D კარკასი
+	Unnamed	უსახელო
+	Layout Mode	განლაგების რეჟიმი
+	Show Menu Bar	მენიუს ზოლის ჩვენება
+	Show, move, resize and add the model area of every layout	ყველა განლაგების მოდელის არის ჩვენება, გადაადგილება, ზომის შეცვლა და დამატება
+	{n} commit	{n} კომიტი
+	{n} contributor	{n} მონაწილე
+	Linetype Manager	ხაზის ტიპების მენეჯერი
+	Text Style Manager	ტექსტის სტილების მენეჯერი
+	Import PDF	PDF-ის იმპორტი
+	Import Page	გვერდის იმპორტი
+	Import failed: {error}	იმპორტი ვერ მოხერხდა: {error}
+	Import filled shapes as solid hatches	შევსებული ფიგურების იმპორტი მთლიან დაშტრიხვებად
+	Import text as TEXT	ტექსტის იმპორტი TEXT ობიექტებად
+	Page number	გვერდის ნომერი
+	Password	პაროლი
+	The drawing this window was opened for is closed; nothing was imported.	ნახაზი, რომლისთვისაც ეს ფანჯარა გაიხსნა, დახურულია; არაფერი დაიმპორტდა.
+	Use the PDF's line widths	PDF-ის ხაზის სისქეების გამოყენება
+	A recovery copy of the drawing with unsaved changes was autosaved.	შეუნახავი ცვლილებების მქონე ნახაზის აღდგენის ასლი ავტომატურად შეინახა.
+	CADCraft has to close	CADCraft უნდა დაიხუროს
+	Close CADCraft	CADCraft-ის დახურვა
+	Drawing Recovery offers them at the next start.	„ნახაზების აღდგენა“ მათ შემდეგ გაშვებაზე შემოგთავაზებთ.
+	No drawing needed a new recovery copy.	აღდგენის ახალი ასლი არცერთ ნახაზს არ დასჭირდა.
+	Part of CADCraft failed, and the app kept running.	CADCraft-ის ნაწილში შეცდომა მოხდა, მაგრამ აპლიკაცია მუშაობას აგრძელებს.
+	Part of CADCraft keeps failing, so it can't continue.	CADCraft-ის ნაწილში შეცდომა მეორდება, ამიტომ მუშაობის გაგრძელება შეუძლებელია.
+	Report: {}	ანგარიში: {}
+	Type something to find	აკრიფეთ საძებნი ტექსტი
+	Add line family	ხაზების ჯგუფის დამატება
+	Capture square tile from drawing	კვადრატული ფილის აღება ნახაზიდან
+	Check the pattern name, spacing and dash values.	შეამოწმეთ ნიმუშის სახელი, ხაზებს შორის დაშორება და ტირეების მნიშვნელობები.
+	Create a custom hatch pattern	დაშტრიხვის საკუთარი ნიმუშის შექმნა
+	Dashes	ტირეები
+	Invalid captured PAT definition	აღებული PAT განსაზღვრება არასწორია
+	Missing captured PAT definition	აღებული PAT განსაზღვრება ვერ მოიძებნა
+	Pattern name	ნიმუშის სახელი
+	Pick two opposite corners to define the repeating tile	განმეორებადი ფილის განსასაზღვრად აირჩიეთ ორი მოპირდაპირე კუთხე
+	Save pattern	ნიმუშის შენახვა
+	Use spaces between dashes: positive draws, negative skips, zero marks a dot.	მნიშვნელობები გამოყავით შორისებით: დადებითი ხაზავს, უარყოფითი ტოვებს, ნული წერტილს სვამს.
+	Current:	მიმდინარე:
+	Shift-click: invert this state on all other layers	Shift-ით დაწკაპება: ამ მდგომარეობის შებრუნება ყველა სხვა შრეზე
+	Layout mode: click a rectangle to select it, click a grip and then where to put it, click twice on empty ground to add a layout, double-click to open	განლაგების რეჟიმი: მართკუთხედის მოსანიშნად დაწკაპეთ მასზე; დაწკაპეთ სახელურზე, შემდეგ კი იქ, სადაც გინდათ მისი გადატანა; განლაგების დასამატებლად ცარიელ ადგილას ორ წერტილში დაწკაპეთ; გასახსნელად ორმაგად დაწკაპეთ
+	The viewport of layout {name} is locked: unlock it to change its area	განლაგების „{name}“ ხედვის არე ჩაკეტილია: არის შესაცვლელად განბლოკეთ ის
+	Select all	ყველაფრის მონიშვნა
+	Purple	იისფერი
+	A sheet of the width and height you type	ფურცელი თქვენ მიერ აკრეფილი სიგანითა და სიმაღლით
+	All layouts	ყველა განლაგება
+	Center the plotted model bounds on the printable area	დასაბეჭდი მოდელის საზღვრების ცენტრირება საბეჭდ არეში
+	Create a plot style table and use it here	ბეჭდვის სტილების ცხრილის შექმნა და აქ გამოყენება
+	Custom size	მორგებული ზომა
+	Distance from the printable area's lower-left corner; values range from −100000 to 100000 mm	მანძილი საბეჭდი არის ქვედა მარცხენა კუთხიდან; დასაშვებია −100000-დან 100000 მმ-მდე
+	Edit this plot style table in the Plot Style Manager	ბეჭდვის სტილების ამ ცხრილის რედაქტირება ბეჭდვის სტილების მენეჯერში
+	Edit...	რედაქტირება...
+	Every layout, in tab order (not the Model tab)	ყველა განლაგება ჩანართების რიგის მიხედვით („მოდელის“ ჩანართის გარეშე)
+	Height (in)	სიმაღლე (დუიმი)
+	Height (mm)	სიმაღლე (მმ)
+	Looking for the printer {device}...	პრინტერის ძებნა: {device}...
+	Looking for the system printers	სისტემური პრინტერების ძებნა
+	Model-space offset placement is not supported by SVG	SVG-ში მოდელის სივრცის წანაცვლებით განთავსება მხარდაჭერილი არ არის
+	New style name	ახალი სტილის სახელი
+	New...	ახალი...
+	Number of copies	ასლების რაოდენობა
+	Offsets must be within ±100000 mm	წანაცვლება ±100000 მმ-ის ფარგლებში უნდა იყოს
+	Only this one	მხოლოდ ეს
+	PDF on the paper chosen below	PDF ქვემოთ არჩეულ ფურცელზე
+	Paper units	ფურცლის ერთეულები
+	Pick the window's corners in the drawing	აირჩიეთ ფანჯრის კუთხეები ნახაზში
+	Plot objects with their transparency (PLOTTRANSPARENCYOVERRIDE can override it)	ობიექტების ბეჭდვა მათი გამჭვირვალობით (PLOTTRANSPARENCYOVERRIDE-ს შეუძლია ამის გადაფარვა)
+	Plot several sheets	რამდენიმე ფურცლის ბეჭდვა
+	Remember this plot style table for Model	ბეჭდვის სტილების ამ ცხრილის დამახსოვრება მოდელისთვის
+	Save these settings in the layout's page setup	ამ პარამეტრების შენახვა განლაგების გვერდის პარამეტრებში
+	Sent {target} to {device} (job {job})	{target} გაიგზავნა მოწყობილობაზე {device} (დავალება {job})
+	Styles	სტილები
+	The sheet as these settings plot it	ფურცელი ისე, როგორც ამ პარამეტრებით დაიბეჭდება
+	Type a paper size first	ჯერ აკრიფეთ ფურცლის ზომა
+	Type a size from {min} to {max} in	აკრიფეთ ზომა {min}-დან {max} დუიმამდე
+	Type a size from {min} to {max} mm	აკრიფეთ ზომა {min}-დან {max} მმ-მდე
+	What one paper-space unit is on this layout	რას უდრის ფურცლის სივრცის ერთი ერთეული ამ განლაგებაში
+	Width (in)	სიგანე (დუიმი)
+	Width (mm)	სიგანე (მმ)
+	{n} layouts selected: a change applies to all of them	მონიშნულია {n} განლაგება: ცვლილება ყველა მათგანზე იმოქმედებს
+	{n} sheets	{n} ფურცელი
+	{n} sheets in one PDF, each with its own page setup (change them in the Page Setup Manager):	{n} ფურცელი ერთ PDF-ში, თითოეული გვერდის საკუთარი პარამეტრებით (შეცვალეთ გვერდის პარამეტრების მენეჯერში):
+	{sheet} (prints only this sheet)	{sheet} (იბეჭდება მხოლოდ ეს ფურცელი)
+	Apply changes to existing references	ცვლილებების გამოყენება ბლოკის არსებულ ჩასმებზე
+	Bring every reference in line with these definitions	ბლოკის ყველა ჩასმის ამ განსაზღვრებებთან შესაბამისობაში მოყვანა
+	Modes	რეჟიმები
+	This drawing has no blocks with attributes.	ამ ნახაზში ატრიბუტებიანი ბლოკები არ არის.
+	<style overrides>	<სტილის ლოკალური ცვლილებები>
+	A dimension style with this name already exists.	ამ სახელის ზომის სტილი უკვე არსებობს.
+	All properties of {style}	{style}: ყველა თვისება
+	All styles	ყველა სტილი
+	Compare	შედარება
+	Compare Dimension Styles	ზომის სტილების შედარება
+	Compare...	შედარება...
+	Create New Dimension Style	ზომის ახალი სტილის შექმნა
+	Current dimension style: {style}	ზომის მიმდინარე სტილი: {style}
+	Dimension Style Manager	ზომის სტილების მენეჯერი
+	Leading	წინა ნულები
+	Lines	ხაზები
+	Modify Dimension Style: {style}	ზომის სტილის შეცვლა: {style}
+	Modify...	შეცვლა...
+	New Dimension Style: {style}	ზომის ახალი სტილი: {style}
+	Override Current Style: {style}	მიმდინარე სტილის გადაფარვა: {style}
+	Override...	გადაფარვა...
+	Preview of: {style}	წინასწარი ნახვა: {style}
+	Preview of: {style} (overrides)	წინასწარი ნახვა: {style} (ლოკალური ცვლილებებით)
+	Save to current style	მიმდინარე სტილში შენახვა
+	Set by text style "{style}", which has a fixed height. Give the style a height of 0 to use the dimension text height.	განსაზღვრულია ტექსტის სტილით „{style}“, რომელსაც ფიქსირებული სიმაღლე აქვს. ზომის ტექსტის სიმაღლის გამოსაყენებლად სტილს სიმაღლედ 0 მიუთითეთ.
+	Start with	საწყისი სტილი
+	Styles in use	გამოყენებული სტილები
+	Symbols and Arrows	სიმბოლოები და ისრები
+	Trailing	ბოლო ნულები
+	Variable	ცვლადი
+	With	რასთან
+	{count} differences	{count} განსხვავება
+	New name	ახალი სახელი
+	Delete the saved configuration	შენახული კონფიგურაციის წაშლა
+	Named Viewports	დასახელებული ხედვის არეები
+	Place this configuration's viewports in the layout	ამ კონფიგურაციის ხედვის არეების განლაგებაში განთავსება
+	Saved model space configurations to place in this layout	მოდელის სივრცის შენახული კონფიგურაციები ამ განლაგებაში განსათავსებლად
+	Show this configuration's viewports	ამ კონფიგურაციის ხედვის არეების ჩვენება
+	This drawing has no named viewport configurations.	ამ ნახაზში ხედვის არეების დასახელებული კონფიგურაციები არ არის.
+	0 asks for the height each time text is placed; a fixed height is used for all text in the style.	0-ის შემთხვევაში სიმაღლე ტექსტის ყოველი განთავსებისას მოგეთხოვებათ; ფიქსირებული სიმაღლე ამ სტილის მთელ ტექსტზე მოქმედებს.
+	A text style with this name already exists.	ამ სახელის ტექსტის სტილი უკვე არსებობს.
+	Big Font	დიდი შრიფტი (Big Font)
+	Current text style	ტექსტის მიმდინარე სტილი
+	Current text style: {style}	ტექსტის მიმდინარე სტილი: {style}
+	Editing text styles in the dialog.	ტექსტის სტილების რედაქტირება დიალოგში მიმდინარეობს.
+	Effects	ეფექტები
+	Font Name	შრიფტის სახელი
+	Font Style	შრიფტის სტილი
+	Match text orientation to layout	ტექსტის ორიენტაციის განლაგებასთან შესაბამისობა
+	New Text Style	ტექსტის ახალი სტილი
+	No drawing open.	ნახაზი გახსნილი არ არის.
+	Not available yet: CADCraft doesn't keep this setting.	ჯერ ხელმისაწვდომი არ არის: CADCraft ამ პარამეტრს არ ინახავს.
+	Oblique Angle	დახრის კუთხე
+	Paper Text Height	ტექსტის სიმაღლე ფურცელზე
+	Search fonts	შრიფტების ძიება
+	Style Name	სტილის სახელი
+	The changes were not applied: {reason}	ცვლილებები არ გამოყენებულა: {reason}
+	The height must be a number, 0 or more.	სიმაღლე უნდა იყოს რიცხვი, 0 ან მეტი.
+	The oblique angle must be between -85 and 85 degrees.	დახრის კუთხე უნდა იყოს -85-დან 85 გრადუსამდე.
+	The style was not renamed: {reason}	სტილის სახელი არ შეიცვალა: {reason}
+	The style {style} has been modified. Do you want to save your changes?	სტილი {style} შეიცვალა. გსურთ ცვლილებების შენახვა?
+	The width factor must be above 0 and at most 100.	სიგანის კოეფიციენტი უნდა იყოს 0-ზე მეტი და არაუმეტეს 100-ისა.
+	Use Big Font	დიდი შრიფტის (Big Font) გამოყენება
+	Vertical text isn't available yet.	ვერტიკალური ტექსტი ჯერ ხელმისაწვდომი არ არის.
+	Width Factor	სიგანის კოეფიციენტი
+	{font} (not installed)	{font} (არ არის დაინსტალირებული)
+	{style} (annotative)	{style} (ანოტაციური)
+	Command Line Width	ბრძანების სტრიქონის სიგანე
+	Open Provider File	პროვაიდერის ფაილის გახსნა
+	Save As (file picker)	შენახვა როგორც (ფაილის არჩევის ფანჯარა)
+	Save As and Export will write DXF and DWG files as version {version}	„შენახვა როგორც“ და „ექსპორტირება“ DXF და DWG ფაილებს ამ ვერსიით ჩაწერს: {version}
+	UCS Icon at Origin	UCS-ის ხატულა სათავეში
+	Undo Group of commands	ბრძანებების ჯგუფის დაბრუნება
+	Object color	ობიექტის ფერი
+	Converting the DWG	DWG-ის გარდაქმნა
+	Putting the drawing together	ნახაზის აწყობა
+	Reading objects	ობიექტების წაკითხვა
+	Reading the DXF	DXF-ის წაკითხვა
+	Reading the file	ფაილის წაკითხვა
+	Edit as JSON	რედაქტირება JSON-ად
+	Interface state	ინტერფეისის მდგომარეობა
+	Not valid JSON	არასწორი JSON
+	Panels, toolbars and recent files	პანელები, ხელსაწყოთა ზოლები და ბოლოდროინდელი ფაილები
+	The settings must be a JSON object.	პარამეტრები JSON ობიექტი უნდა იყოს.
+	Unknown setting	უცნობი პარამეტრი
+	{n} settings	{n} პარამეტრი
+	AI Agents	AI აგენტები
+	AI apps reach the open CADCraft window once ArtCraft Launcher › Settings › AI agents is available on this computer. Until then they work with CADCraft without a window.	AI აპლიკაციები CADCraft-ის ღია ფანჯარას დაუკავშირდება, როცა ამ კომპიუტერზე ხელმისაწვდომი გახდება ArtCraft Launcher › პარამეტრები › AI აგენტები. მანამდე ისინი CADCraft-თან ფანჯრის გარეშე მუშაობს.
+	AI apps work with the desktop app; the web version has no connection for them.	AI აპლიკაციები დესკტოპის აპლიკაციასთან მუშაობს; ვებვერსიას მათთან კავშირი არ აქვს.
+	All settings	ყველა პარამეტრი
+	Become blocks	ბლოკებად გარდაქმნა
+	Become ordinary objects	ჩვეულებრივ ობიექტებად გარდაქმნა
+	Check for updates when CADCraft starts	განახლებების შემოწმება CADCraft-ის გაშვებისას
+	Dashed	ტირეებიანი
+	Default template	ნაგულისხმევი შაბლონი
+	Dock the command line below the drawing	ბრძანების სტრიქონის ნახაზის ქვემოთ მიმაგრება
+	Files	ფაილები
+	Leave the default template empty to start from a blank drawing.	ცარიელი ნახაზით დასაწყებად ნაგულისხმევი შაბლონი ცარიელი დატოვეთ.
+	New and the first drawing at startup use these units.	„ახალი“ და გაშვებისას პირველი ნახაზი ამ ერთეულებს იყენებს.
+	Proxy objects made into blocks or ordinary objects are saved as those, not as the custom objects they were.	ბლოკებად ან ჩვეულებრივ ობიექტებად გარდაქმნილი პროქსი ობიექტები სწორედ ასეთებად ინახება და არა თავდაპირველ სპეციალურ ობიექტებად.
+	Proxy objects of opened drawings	გახსნილი ნახაზების პროქსი ობიექტები
+	Selected Objects Effect	მონიშნული ობიექტების ეფექტი
+	Selection Preview Effect	მონიშვნის წინასწარი ნახვის ეფექტი
+	Selection color	მონიშვნის ფერი
+	Show object details when the cursor rests on an object	ობიექტის დეტალების ჩვენება, როცა კურსორი მასზე ჩერდება
+	Stay as they were read	წაკითხული სახით დატოვება
+	Thicken	გასქელება
+	Turned off, CADCraft never offers an update on its own; Help ▸ Check for Updates… still looks.	გამორთვისას CADCraft განახლებას თავისით არ შემოგთავაზებთ; „დახმარება ▸ განახლებების შემოწმება…“ მაინც ამოწმებს.
+	Turned off, it floats over the drawing. Drag its top edge to show more or fewer lines.	გამორთვისას ის ნახაზის ზემოთ ცურავს. მეტი ან ნაკლები სტრიქონის საჩვენებლად გადაათრიეთ მისი ზედა კიდე.
+	With no command running, a quick click repeats the last command or runs what was typed.	როცა არცერთი ბრძანება არ სრულდება, მოკლე დაწკაპება ბოლო ბრძანებას იმეორებს ან აკრეფილს უშვებს.
+	Angular precision	კუთხის სიზუსტე
+	Angular units	კუთხის ერთეულები
+	Changes apply to the current dimension style at once and are kept for new drawings. Other drawings keep their own styles.	ცვლილებები მაშინვე მოქმედებს ზომის მიმდინარე სტილზე და ახალი ნახაზებისთვისაც ინახება. სხვა ნახაზები საკუთარ სტილებს ინარჩუნებს.
+	Comma (,)	მძიმე (,)
+	Current dimension style	ზომის მიმდინარე სტილი
+	Degrees, minutes, seconds	გრადუსი, წუთი, წამი
+	Extension beyond dimension line	გაგრძელება ზომის ხაზის მიღმა
+	Extension line offset	გამოსატანი ხაზის დაშორება
+	Forget defaults for new drawings	ახალი ნახაზების ნაგულისხმევი მნიშვნელობების დავიწყება
+	Linear scale factor	წრფივი მასშტაბის კოეფიციენტი
+	Linear units	წრფივი ერთეულები
+	No drawing is open: these values are kept for new drawings.	ნახაზი გახსნილი არ არის: ეს მნიშვნელობები ახალი ნახაზებისთვის ინახება.
+	Offset from dimension line	დაშორება ზომის ხაზიდან
+	Overall scale	საერთო მასშტაბი
+	Period (.)	წერტილი (.)
+	Precision (decimal places)	სიზუსტე (ციფრები მძიმის შემდეგ)
+	Round off to	დამრგვალება ამ სიდიდემდე
+	Suppress leading zeros	წინა ნულების დამალვა
+	Suppress trailing zeros	ბოლო ნულების დამალვა
+	Text position	ტექსტის პოზიცია
+	Alternate font	ალტერნატიული შრიფტი
+	Fallback fonts	სათადარიგო შრიფტები
+	Fallback fonts (names separated by commas) are searched for characters a text's own font lacks.	სათადარიგო შრიფტებში (სახელები გამოყავით მძიმეებით) იძებნება სიმბოლოები, რომლებიც ტექსტის საკუთარ შრიფტს აკლია.
+	The alternate font replaces a text style font that can't be found; empty: the built-in drafting font.	ალტერნატიული შრიფტი ცვლის ტექსტის სტილის შრიფტს, რომელიც ვერ მოიძებნა; თუ ცარიელია, გამოიყენება ხაზვის ჩაშენებული შრიფტი.
+	The default template and the automatic save file location are on Open and Save.	ნაგულისხმევი შაბლონი და ავტომატური შენახვის ფაილის მდებარეობა მითითებულია გვერდზე „გახსნა და შენახვა“.
+	Attributes	ატრიბუტები
+	Multiline: edit it with Edit Attributes	მრავალსტრიქონიანი: შეცვალეთ „ატრიბუტების რედაქტირებაში“
+	Not changed (edit them one reference at a time, in Edit Attributes): {tags}	არ შეიცვალა (შეცვალეთ ბლოკის თითოეულ ჩასმაში ცალ-ცალკე, „ატრიბუტების რედაქტირებაში“): {tags}
+	Rename Drawing Objects...	ნახაზის ობიექტების სახელის შეცვლა...
+	The attributes changed: the value was not applied.	ატრიბუტები შეიცვალა: მნიშვნელობა არ გამოყენებულა.
+	{property}: that value can't be used here.	{property}: ამ მნიშვნელობის აქ გამოყენება შეუძლებელია.
+	Overrides the dimension style. Right-click to use the style's value.	გადაფარავს ზომის სტილს. სტილის მნიშვნელობის გამოსაყენებლად დაწკაპეთ მარჯვენა ღილაკით.
+	Use the style's value	სტილის მნიშვნელობის გამოყენება
+	Can't open the plot styles folder: {why}	ბეჭდვის სტილების საქაღალდე ვერ გაიხსნა: {why}
+	Color-dependent (.ctb): a style for each color	ფერზე დამოკიდებული (.ctb): თითო სტილი ყოველი ფერისთვის
+	Delete {name}?	წავშალო {name}?
+	Delete...	წაშლა...
+	Editing plot styles in the dialog.	ბეჭდვის სტილების რედაქტირება დიალოგში მიმდინარეობს.
+	Export JSON...	JSON ექსპორტი...
+	Gray	ნაცრისფერი
+	Import JSON into drawing...	JSON-ის ნახაზში იმპორტი...
+	Kept in this drawing only.	ინახება მხოლოდ ამ ნახაზში.
+	Kept in this drawing, which plots with it. The plot styles folder has a file of the same name, listed apart.	ინახება ამ ნახაზში, რომელიც მისით იბეჭდება. ბეჭდვის სტილების საქაღალდეში იმავე სახელის ფაილია, რომელიც სიაში ცალკე ჩანს.
+	Model: {table}	მოდელი: {table}
+	Named (.stb): styles that layers and objects name	დასახელებული (.stb): სტილები, რომლებსაც შრეები და ობიექტები სახელით იყენებს
+	New plot style table	ბეჭდვის სტილების ახალი ცხრილი
+	No file picker available for export.	ექსპორტისთვის ფაილის არჩევის ფანჯარა მიუწვდომელია.
+	No file picker available for import.	იმპორტისთვის ფაილის არჩევის ფანჯარა მიუწვდომელია.
+	No table: object properties	ცხრილის გარეშე: ობიექტის თვისებები
+	Only the file is renamed: drawings that keep a copy of the table keep its old name.	სახელი მხოლოდ ფაილს ეცვლება: ნახაზებში, რომლებიც ცხრილის ასლს ინახავს, ძველი სახელი რჩება.
+	Open folder	საქაღალდის გახსნა
+	Plot styles folder:	ბეჭდვის სტილების საქაღალდე:
+	Plot styles folder: every drawing can use it	ბეჭდვის სტილების საქაღალდე: გამოყენება ყველა ნახაზს შეუძლია
+	Rename {name}	სახელის შეცვლა: {name}
+	Save in	შენახვის ადგილი
+	Saved in the plot styles folder. A layout that chooses it takes a copy into the drawing; later changes to the file don't reach that copy.	შენახულია ბეჭდვის სტილების საქაღალდეში. განლაგება, რომელიც მას აირჩევს, ნახაზში მის ასლს ინახავს; ფაილის შემდგომი ცვლილებები ამ ასლზე არ აისახება.
+	Skipped: {why}	გამოტოვებულია: {why}
+	Start from	საწყისი ვარიანტი
+	The file is removed from the plot styles folder. Undo doesn't bring it back. Drawings that keep a copy of the table still plot with it.	ფაილი ბეჭდვის სტილების საქაღალდიდან იშლება. „დაბრუნება“ მას ვერ აღადგენს. ნახაზები, რომლებიც ცხრილის ასლს ინახავს, კვლავ მისით დაიბეჭდება.
+	The table is removed from this drawing. Undo brings it back.	ცხრილი ამ ნახაზიდან იშლება. „დაბრუნება“ მას აღადგენს.
+	There is no plot styles folder here: tables are kept in the drawing.	აქ ბეჭდვის სტილების საქაღალდე არ არის: ცხრილები ნახაზში ინახება.
+	This drawing only	მხოლოდ ეს ნახაზი
+	This drawing's layouts that use the table follow the new name.	ამ ნახაზის განლაგებები, რომლებიც ცხრილს იყენებს, ახალ სახელზე გადავა.
+	Use for Model	მოდელისთვის გამოყენება
+	Named UCS	დასახელებული UCS
+	Another program or person saved this file after you opened it. Overwrite replaces their changes with this drawing.	მას შემდეგ, რაც ეს ფაილი გახსენით, ის სხვა პროგრამამ ან ადამიანმა შეინახა. გადაწერა მათ ცვლილებებს ამ ნახაზით ჩაანაცვლებს.
+	Save As keeps both: this drawing goes to a new file and the file on disk stays as it is.	„შენახვა როგორც“ ორივეს ინარჩუნებს: ეს ნახაზი ახალ ფაილში ჩაიწერება, დისკზე არსებული ფაილი კი უცვლელი დარჩება.
+	The file could not be read to check whether someone else saved it ({reason}). Overwrite may replace their changes.	ვერ მოხერხდა ფაილის წაკითხვა იმის შესამოწმებლად, შეინახა თუ არა ის სხვამ ({reason}). გადაწერამ შეიძლება მათი ცვლილებები ჩაანაცვლოს.
+	{name} changed on disk	{name} დისკზე შეიცვალა
+	{name} could not be checked	{name} ვერ შემოწმდა
+	DXF 2007 and later keep them. Use Save As to keep them in the drawing.	DXF 2007 და უფრო ახალი ვერსიები მათ ინახავს. ნახაზში მათ შესანარჩუნებლად გამოიყენეთ „შენახვა როგორც“.
+	DXF 2013 and later keep them. Use Save As to keep them in the drawing.	DXF 2013 და უფრო ახალი ვერსიები მათ ინახავს. ნახაზში მათ შესანარჩუნებლად გამოიყენეთ „შენახვა როგორც“.
+	Save cancelled: the drawing is no longer saved to {path}. Save again to check the file it uses now.	შენახვა გაუქმდა: ნახაზი აღარ ინახება ფაილში {path}. ხელახლა შეინახეთ, რომ შემოწმდეს ფაილი, რომელსაც ის ახლა იყენებს.
+	An export of the drawing as shown: the drawing keeps its own file.	ნახაზის ექსპორტი ისე, როგორც ჩანს: ნახაზს საკუთარი ფაილი რჩება.
+	Binary DXF	ორობითი DXF
+	File type	ფაილის ტიპი
+	Save...	შენახვა...
+	Check for Updates	განახლებების შემოწმება
+	Release updates are disabled for this development build.	შემუშავების ამ ვერსიაში გამოშვებების განახლებები გამორთულია.
+	(select)	(აირჩიეთ)
+@plural	{n} object selected	მონიშნულია {n} ობიექტი
+@plural	{n} object	{n} ობიექტი
+	A file path is required.	აუცილებელია ფაილის გზის მითითება.
+	Destination	დანიშნულების ადგილი
+	File name and path	ფაილის სახელი და გზა
+	Invalid base X coordinate.	საბაზო წერტილის X კოორდინატი არასწორია.
+	Invalid base Y coordinate.	საბაზო წერტილის Y კოორდინატი არასწორია.
+	No objects selected	ობიექტები არ არის მონიშნული
+	Pick point	წერტილის არჩევა
+	Select a block.	აირჩიეთ ბლოკი.
+	Write Block was opened on another drawing; open it again.	„ბლოკის ჩაწერა“ სხვა ნახაზისთვის გაიხსნა; გახსენით ხელახლა.
+	X coordinate	X კოორდინატი
+	Y coordinate	Y კოორდინატი
+	{objects} written to "{path}".	ფაილში „{path}“ ჩაიწერა {objects}.
+	3D Views	3D ხედები
+	ACIS File...	ACIS ფაილი...
+	Attach...	მიმაგრება...
+	Camera	კამერა
+	DWG Compare...	DWG შედარება...
+	Drawing Exchange Binary...	ნახაზების გაცვლის ორობითი ფაილი...
+	Edit Xref in Place	გარე მიმართვის ადგილზე რედაქტირება
+	Enter Full Screen	სრულეკრანიან რეჟიმში გადასვლა
+	Export Layout to Model...	განლაგების მოდელში ექსპორტი...
+	Field...	ველი...
+	Lights	სინათლის წყაროები
+	Markup Import...	მარკირების იმპორტი...
+	New Sheet Set...	ფურცლების ახალი ნაკრები...
+	Open Sheet Set...	ფურცლების ნაკრების გახსნა...
+	PDF Underlay...	PDF ფონად...
+	Package Drawing...	ნახაზის შეფუთვა...
+	Share...	გაზიარება...
+	Spelling	მართლწერა
+	Update Fields	ველების განახლება
+	Visual Styles	ვიზუალური სტილები
+	Orange	ნარინჯისფერი
+	Realistic	რეალისტური
 	Apply	გამოყენება
 	Attach DWG...	DWG-ის მიმაგრება...
 	Bind	მიბმა
@@ -105,7 +1291,7 @@
 	Block Attribute Manager...	ბლოკის ატრიბუტების მენეჯერი...
 	Block Description...	ბლოკის აღწერა...
 	Block Editor	ბლოკის რედაქტორი
-	Block Reference	ბლოკის ჩასმა
+	Block Reference	ბლოკის ეგზემპლარი
 	Block...	ბლოკი...
 	Blocks	ბლოკები
 	Blue	ლურჯი
@@ -541,7 +1727,7 @@
 	Measure Geometry	გეომეტრიის გაზომვა
 	Merge Cells	უჯრების შერწყმა
 	Merged PRs	გაერთიანებული PR-ები
-	Mid Between 2 Points	შუა 2 წერტილს შორის
+	Mid Between 2 Points	შუა წერტილი 2 წერტილს შორის
 	Midpoint	შუა წერტილი
 	Mirror	არეკვლა
 	Model	მოდელი
@@ -792,7 +1978,7 @@
 	Select Objects	ობიექტების მონიშვნა
 	Select Similar	მსგავსის მონიშვნა
 	Select a 2D polyline.	მონიშნეთ 2D ტეხილი.
-	Select a block reference.	მონიშნეთ ბლოკის ჩასმა.
+	Select a block reference.	მონიშნეთ ბლოკის ეგზემპლარი.
 	Select a circle or arc.	მონიშნეთ წრე ან რკალი.
 	Select a closed polyline	მონიშნეთ შეკრული ტეხილი
 	Select a closed polyline, circle, ellipse or closed spline.	მონიშნეთ შეკრული ტეხილი, წრე, ელიფსი ან შეკრული სპლაინი.
@@ -1109,7 +2295,7 @@
 	Switch Drawing	ნახაზის გადართვა
 	Switch Layout	განლაგების გადართვა
 	Switch between model space in a viewport and paper space	გადართვა ხედვის არეში მოდელის სივრცესა და ფურცლის სივრცეს შორის
-	Symmetric	სიმეტრია
+	Symmetric	სიმეტრიული
 	Synchronize Attributes	ატრიბუტების სინქრონიზაცია
 	To	სადამდე
 	Toggle PICKADD (off: each pick replaces the selection)	PICKADD-ის გადართვა (გამორთული: ყოველი არჩევა ცვლის მონიშნულს)
@@ -1381,7 +2567,7 @@
 	Not a number or distance: {text}	არც რიცხვია და არც მანძილი: {text}
 	Dynamic Block Data	დინამიკური ბლოკის მონაცემები
 	Custom	მორგებული
-	Dynamic Block Reference	დინამიკური ბლოკის ჩასმა
+	Dynamic Block Reference	დინამიკური ბლოკის ეგზემპლარი
 	Set Dynamic Property	დინამიკური თვისების დაყენება
 	Dynamic Block Grips	დინამიკური ბლოკის სახელურები
 	Drag Dynamic Grip	დინამიკური სახელურის გადათრევა
