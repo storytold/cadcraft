@@ -9,8 +9,9 @@ use cadcraft_doc::{Common, Drawing, Entity, EntityKind, Handle, Lineweight, TagK
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
+use crate::cmd::griphot::Base;
 use crate::cmd::{bad, point_param, str_param};
-use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Running, Session, Step};
+use crate::{Accept, EngineError, Input, Interactive, PointHeight, Prompt, Result, Running, Session, Step};
 
 /// Most objects one preview draws.
 const MAX_PREVIEW: usize = 2000;
@@ -136,8 +137,9 @@ struct DynGripEdit {
     handle: Handle,
     node: i32,
     part: GripPart,
-    /// Where the grip is (the rubber band's start).
-    from: Vec2,
+    /// Where the grip is, on the reference's plane (the rubber band's start, and what `@` is
+    /// measured from).
+    from: Base,
     /// The property it changes, and the grip's shape (a typed number sets a distance or angle).
     property: String,
     shape: GripShape,
@@ -164,7 +166,7 @@ impl Interactive for DynGripEdit {
             GripShape::Alignment => ("Specify point location", Accept::POINT),
             _ => ("** STRETCH ** Specify stretch point", Accept::POINT),
         };
-        let p = Prompt::new(msg, accept).kw(&["eXit"]).base(self.from);
+        let p = Prompt::new(msg, accept).kw(&["eXit"]).base(self.from.at);
         // A rotation grip asks for an angle: Dynamic Input shows one angle box.
         if self.shape == GripShape::Rotation { p.angle() } else { p }
     }
@@ -183,8 +185,13 @@ impl Interactive for DynGripEdit {
             Input::Enter | Input::Cancel => return Ok(Step::Done),
             _ => return Err(EngineError::Other("Requires a point.".into())),
         };
-        drag(s, self.handle, self.node, self.part, to).map_err(EngineError::Other)?;
+        // After a refused point the next one is measured from the grip again.
+        drag(s, self.handle, self.node, self.part, to).inspect_err(|_| s.measure_from(self.from)).map_err(EngineError::Other)?;
         Ok(Step::Done)
+    }
+
+    fn modifiers_dropped(&mut self, s: &mut Session) {
+        s.measure_from(self.from);
     }
 
     /// The rubber band from the grip, and ticks at the stops of a value list or increments.
@@ -198,7 +205,7 @@ impl Interactive for DynGripEdit {
                 crate::cmd::helpers::line(*at - n, *at + n)
             })
             .collect();
-        out.push(crate::cmd::helpers::line(self.from, c));
+        out.push(crate::cmd::helpers::line(self.from.at, c));
         out
     }
 
@@ -248,7 +255,12 @@ impl Session {
         }
         let label = if g.shape == GripShape::Rotation { "** ROTATE **" } else { "** STRETCH **" };
         let stops = dynblock::grip_stops(self.doc()?, handle, node, part);
-        let edit = DynGripEdit { handle, node, part, from: g.at, property: g.property, shape: g.shape, stops };
+        let z = match self.doc()?.entity(handle).map(|e| &e.kind) {
+            Some(EntityKind::Insert(i)) if i.insert.z.is_finite() => i.insert.z,
+            _ => 0.0,
+        };
+        let from = Base { at: g.at, height: PointHeight::supplied(z) };
+        let edit = DynGripEdit { handle, node, part, from, property: g.property, shape: g.shape, stops };
         let machine = crate::guard::Guarded::wrap(Box::new(edit));
         let st = self.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
@@ -267,6 +279,7 @@ impl Session {
         });
         self.pending_window = None;
         self.clear_point_modifiers();
+        self.measure_from(from);
         self.echo(label);
         Ok(())
     }

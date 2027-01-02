@@ -159,7 +159,7 @@ pub struct EnteredZ {
 }
 
 /// The numeric height and its provenance while a point is being entered or held as LASTPOINT.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct PointHeight {
     entered: EnteredZ,
     /// A snap supplied only a numeric fallback, which cannot anchor a relative height.

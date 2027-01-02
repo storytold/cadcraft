@@ -94,9 +94,47 @@ fn a_grip_drag_previews_the_reference_and_takes_a_point_or_a_distance() {
     s.start_dyn_grip(h, 2, GripPart::End).unwrap();
     s.input(Input::Text("29".into())).unwrap();
     assert_eq!(width(&mut s, h), "30.0000");
+    // A relative point starts at the grip, wherever the last point was, also after a refused one.
+    for (refused, by, to) in [(None, "@2,0", "32.0000"), (Some("10,0"), "@-2,0", "30.0000")] {
+        s.cmdline("ID 500,600").unwrap();
+        s.start_dyn_grip(h, 2, GripPart::End).unwrap();
+        if let Some(p) = refused {
+            s.cmdline(p).unwrap();
+            assert!(s.running.is_some(), "{p} is refused");
+        }
+        s.cmdline(by).unwrap();
+        assert_eq!(width(&mut s, h), to, "{refused:?} {by}");
+    }
+    // FROM makes its point the last one; without FROM it is the grip again.
+    s.start_dyn_grip(h, 2, GripPart::End).unwrap();
+    for t in ["FROM", "500,600", "", "@2,0"] {
+        s.cmdline(t).unwrap();
+    }
+    assert_eq!(width(&mut s, h), "32.0000");
     // A list grip offers its choices instead; a grip that isn't there is refused.
     assert!(s.start_dyn_grip(h, 1, GripPart::At).is_err());
     assert!(s.start_dyn_grip(h, 2, GripPart::Base).is_err());
+}
+
+#[test]
+fn a_dynamic_grip_has_the_height_of_its_reference() {
+    let (mut s, h) = session();
+    let raise = |e: &mut cadcraft_doc::Entity| match &mut e.kind {
+        cadcraft_doc::EntityKind::Insert(i) => i.insert.z = 5.0,
+        k => panic!("{k:?}"),
+    };
+    s.doc_mut().unwrap().modify_entity(h, raise).unwrap();
+    s.start_dyn_grip(h, 2, GripPart::End).unwrap();
+    let grip = s.last_point3();
+    assert_eq!(grip.z, 5.0);
+    // Also after a refused point with a height of its own, and after FROM was dropped.
+    for typed in [&["10,0,7"][..], &["FROM", "1,2,9", ""]] {
+        for t in typed {
+            s.cmdline(t).unwrap();
+        }
+        assert!(s.running.is_some(), "{typed:?}");
+        assert_eq!(s.last_point3(), grip, "{typed:?}");
+    }
 }
 
 /// Width with its base grip too (grip 8, shown in the Open state).

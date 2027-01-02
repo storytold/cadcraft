@@ -127,6 +127,11 @@ impl Interactive for Guarded {
             s.echo(e.to_string());
         }
     }
+    fn modifiers_dropped(&mut self, s: &mut Session) {
+        if self.broken.get().is_none() && catch_unwind(AssertUnwindSafe(|| self.inner.modifiers_dropped(s))).is_err() {
+            self.broken.set(Some("panic in dropped modifiers"));
+        }
+    }
     fn preview(&self, s: &Session, cursor: Vec2) -> Vec<EntityKind> {
         if self.broken.get().is_some() {
             return Vec::new();

@@ -20,10 +20,17 @@ use super::modify::{
     selection_extents, transform_entities, transform_reading_forward,
 };
 use crate::grips::{GripAction, GripMode, grip_action, grip_action_hint, grip_actions, mode_matrix};
-use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Running, Session, Step};
+use crate::{Accept, EngineError, Input, Interactive, PointHeight, Prompt, Result, Running, Session, Step};
 
 /// At most this many grips are hot at once (input-derived: a cap on the work per edit).
 const MAX_HOT: usize = 1000;
+
+/// A point with its height: what the next `@` is measured from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Base {
+    pub(crate) at: Vec2,
+    pub(crate) height: PointHeight,
+}
 
 /// What the prompt asks for besides the mode's own point.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -35,7 +42,7 @@ enum Ask {
     /// Reference: the reference angle/length, typed or as a first point.
     RefFirst,
     /// Reference: the second point of the reference angle/length.
-    RefSecond(Vec2),
+    RefSecond(Base),
     /// Reference: the new angle/length (the reference value is known).
     RefNew(f64),
     /// A multifunctional grip option that takes a point or value (Add Vertex, Lengthen…).
@@ -52,6 +59,8 @@ pub(crate) struct GripEdit {
     targets: Vec<Handle>,
     base: Vec2,
     base_z: Option<f64>,
+    /// `base` with its height: what `@` is measured from.
+    origin: Base,
     mode: GripMode,
     copy: bool,
     ask: Ask,
@@ -96,6 +105,7 @@ impl GripEdit {
             targets: Vec::new(),
             base: Vec2::ZERO,
             base_z: None,
+            origin: Base { at: Vec2::ZERO, height: PointHeight::default() },
             mode: GripMode::Stretch,
             copy: false,
             ask: Ask::Mode,
@@ -126,6 +136,8 @@ impl GripEdit {
         if self.hot.is_empty() {
             self.base = p;
             self.base_z = z;
+            let height = z.filter(|z| z.is_finite()).map_or_else(|| s.entered_height(), PointHeight::supplied);
+            self.origin = Base { at: p, height };
             self.targets.push(h);
             self.targets.extend(s.selection().into_iter().filter(|x| *x != h && shown(s, *x)));
         } else if !self.targets.contains(&h) {
@@ -396,10 +408,10 @@ impl GripEdit {
             Ok(if rotate { a.angle_to(b) } else { a.dist(b) })
         };
         match (self.ask, i) {
-            (Ask::RefFirst, Input::Point(p)) => self.ask = Ask::RefSecond(p),
+            (Ask::RefFirst, Input::Point(p)) => self.ask = Ask::RefSecond(Base { at: p, height: s.entered_height() }),
             (Ask::RefFirst, Input::Text(t)) => self.ask = Ask::RefNew(value(&t)?),
             (Ask::RefFirst, Input::Enter) => self.ask = Ask::RefNew(if rotate { 0.0 } else { 1.0 }),
-            (Ask::RefSecond(a), Input::Point(p)) => self.ask = Ask::RefNew(between(a, p)?),
+            (Ask::RefSecond(a), Input::Point(p)) => self.ask = Ask::RefNew(between(a.at, p)?),
             (Ask::RefNew(r), Input::Point(p)) => {
                 if rotate {
                     let m = self.matrix(p).ok_or_else(|| other("Requires a positive length."))?;
@@ -420,6 +432,50 @@ impl GripEdit {
             _ => {}
         }
         Ok(Step::Continue)
+    }
+
+    /// Take the answer to the prompt.
+    fn answer(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        if self.picking {
+            return match i {
+                Input::Point(p) => {
+                    let found = Self::grips_at(s, p);
+                    if found.is_empty() {
+                        return Err(other("No grip of a selected object there."));
+                    }
+                    for g in found {
+                        self.add_hot(s, g)?;
+                    }
+                    Ok(Step::Continue)
+                }
+                Input::Enter if !self.hot.is_empty() => {
+                    self.picking = false;
+                    s.echo(self.label());
+                    Ok(Step::Continue)
+                }
+                Input::Enter => Ok(Step::Done),
+                _ => Err(other("Requires a point on a grip.")),
+            };
+        }
+        match self.ask {
+            Ask::Mode => self.mode_input(s, i),
+            Ask::Base => match i {
+                Input::Point(p) if p.is_finite() => {
+                    self.base = p;
+                    self.base_z = None;
+                    self.origin = Base { at: p, height: s.entered_height() };
+                    self.ask = Ask::Mode;
+                    Ok(Step::Continue)
+                }
+                Input::Enter => {
+                    self.ask = Ask::Mode;
+                    Ok(Step::Continue)
+                }
+                _ => Err(other("Requires a point.")),
+            },
+            Ask::Action(a) => self.action_input(s, a, i),
+            _ => self.reference_input(s, i),
+        }
     }
 }
 
@@ -442,7 +498,7 @@ impl Interactive for GripEdit {
             Ask::Base => Prompt::new("Specify base point", Accept::POINT),
             Ask::RefFirst if self.mode == GripMode::Rotate => Prompt::new("Specify reference angle", Accept::POINT_OR_NUMBER).default("0"),
             Ask::RefFirst => Prompt::new("Specify reference length", Accept::POINT_OR_NUMBER).default("1"),
-            Ask::RefSecond(a) => Prompt::new("Specify second point", Accept::POINT).base(a),
+            Ask::RefSecond(a) => Prompt::new("Specify second point", Accept::POINT).base(a.at),
             Ask::RefNew(_) if self.mode == GripMode::Rotate => Prompt::new("Specify new angle", Accept::POINT_OR_NUMBER).base(base),
             Ask::RefNew(_) => Prompt::new("Specify new length", Accept::POINT_OR_NUMBER).base(base),
             Ask::Action(a) => {
@@ -494,44 +550,18 @@ impl Interactive for GripEdit {
         self.undo.leave(s);
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
-        if self.picking {
-            return match i {
-                Input::Point(p) => {
-                    let found = Self::grips_at(s, p);
-                    if found.is_empty() {
-                        return Err(other("No grip of a selected object there."));
-                    }
-                    for g in found {
-                        self.add_hot(s, g)?;
-                    }
-                    Ok(Step::Continue)
-                }
-                Input::Enter if !self.hot.is_empty() => {
-                    self.picking = false;
-                    s.echo(self.label());
-                    Ok(Step::Continue)
-                }
-                Input::Enter => Ok(Step::Done),
-                _ => Err(other("Requires a point on a grip.")),
-            };
+        let step = self.answer(s, i);
+        // The next point is measured from the base again, not from the one just given (a copy, a
+        // reference point, the pick of a grip, a point that was refused). The second reference
+        // point is measured from the first.
+        if !matches!(step, Ok(Step::Done | Step::Cancel)) {
+            self.modifiers_dropped(s);
         }
-        match self.ask {
-            Ask::Mode => self.mode_input(s, i),
-            Ask::Base => match i {
-                Input::Point(p) => {
-                    self.base = p;
-                    self.base_z = None;
-                    self.ask = Ask::Mode;
-                    Ok(Step::Continue)
-                }
-                Input::Enter => {
-                    self.ask = Ask::Mode;
-                    Ok(Step::Continue)
-                }
-                _ => Err(other("Requires a point.")),
-            },
-            Ask::Action(a) => self.action_input(s, a, i),
-            _ => self.reference_input(s, i),
+        step
+    }
+    fn modifiers_dropped(&mut self, s: &mut Session) {
+        if !self.picking {
+            s.measure_from(if let Ask::RefSecond(first) = self.ask { first } else { self.origin });
         }
     }
 
@@ -546,7 +576,7 @@ impl Interactive for GripEdit {
                 return out;
             }
             Ask::Mode | Ask::RefNew(_) => self.base,
-            Ask::RefSecond(a) => return vec![line(a, c)],
+            Ask::RefSecond(a) => return vec![line(a.at, c)],
             Ask::Base | Ask::RefFirst => return Vec::new(),
         };
         let Ok(d) = s.doc() else { return Vec::new() };
@@ -590,6 +620,13 @@ impl Interactive for GripEdit {
 }
 
 impl Session {
+    /// Make `base` LASTPOINT. A point that is not finite is left out, as in [`Session::feed`].
+    pub(crate) fn measure_from(&mut self, base: Base) {
+        if base.at.is_finite() {
+            self.set_last_point_with_height(base.at, base.height);
+        }
+    }
+
     /// Make grips hot and start editing them (the UI's click on a grip; Shift+click collects
     /// several first). `hot` lists (object, grip index); the first is the base grip. The grip
     /// modes and their options then run at the command line like any prompt. Grips of objects the
@@ -610,6 +647,7 @@ impl Session {
             return Err(other("no grip"));
         }
         let label = g.label();
+        let origin = g.origin;
         let machine = crate::guard::Guarded::wrap(Box::new(g));
         let st = self.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
@@ -628,6 +666,7 @@ impl Session {
         });
         self.pending_window = None;
         self.clear_point_modifiers();
+        self.measure_from(origin);
         self.echo(label);
         Ok(())
     }
