@@ -254,7 +254,11 @@ fn explode_block_ref(d: &cadcraft_doc::Drawing, e: &Entity, ins: &cadcraft_doc::
         kept = false;
         let mut pieces = stretched.then(|| stretched_pieces(&be, &m)).flatten().unwrap_or_else(|| {
             let mut ne = (*be).clone();
+            if let EntityKind::Hatch(h) = &mut ne.kind {
+                h.keep_lines_for(d, &m);
+            }
             ne.kind.transform(&m);
+            crate::cmd::hatch::mark_changed_lines(&mut ne, &m);
             vec![ne]
         });
         for ne in &mut pieces {

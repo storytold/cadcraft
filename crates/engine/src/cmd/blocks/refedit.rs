@@ -96,6 +96,7 @@ fn to_host(to_world: &Mat3, e: &Entity, h: Handle) -> Entity {
     let mut c = e.clone();
     c.handle = h;
     c.kind.transform(to_world);
+    crate::cmd::hatch::mark_changed_lines(&mut c, to_world);
     c
 }
 
@@ -104,6 +105,7 @@ fn to_block(inv: &Mat3, e: &Entity, h: Handle) -> Entity {
     let mut c = e.clone();
     c.handle = h;
     c.kind.transform(inv);
+    crate::cmd::hatch::mark_changed_lines(&mut c, inv);
     c
 }
 

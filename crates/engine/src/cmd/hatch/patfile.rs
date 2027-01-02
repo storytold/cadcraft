@@ -10,6 +10,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use cadcraft_doc::library::files::{UserPattern, parse_pat};
 use cadcraft_doc::library::{PatternLine, is_reserved_pattern_name, standard_patterns};
+use cadcraft_doc::{Drawing, Entity, EntityKind, Hatch, RawTag, check_xdata_groups, set_xdata_app, xdata_of};
 use serde_json::{Value, json};
 
 use super::super::helpers::support_text;
@@ -70,12 +71,89 @@ pub fn pattern_choices() -> Vec<PatternChoice> {
     v
 }
 
-fn embedded(d: &cadcraft_doc::Drawing) -> impl Iterator<Item = &cadcraft_doc::Hatch> {
+/// The xdata application that marks a hatch whose line families a mirrored or stretched block, or
+/// grip MIRROR, changed: they are no longer those of its pattern. Its group 1000 is the pattern's name; a group
+/// 1070 of 1 says that they are only mirrored, so another mirror gives the pattern's lines back.
+const CHANGED_APP: &str = "CADCRAFT_HATCH_CHANGED";
+
+/// Mark `e`, just moved by `m`, when that changed the lines of a pattern the drawing defines, or
+/// end its mark when `m` mirrored them back.
+pub(crate) fn mark_changed_lines(e: &mut Entity, m: &cadcraft_geom::Mat3) {
+    let EntityKind::Hatch(h) = &e.kind else { return };
+    if Hatch::angle_and_scale_hold(m) || h.pattern_lines.is_empty() || is_reserved_pattern_name(&h.pattern) {
+        return;
+    }
+    let mut mark = vec![RawTag { code: 1000, value: h.pattern.clone() }];
+    if m.similarity_scale().is_some() {
+        if has_changed_lines(e, h) {
+            let mirrored = |g: &[RawTag]| g.iter().any(|t| t.code == 1070 && t.value.trim() == "1");
+            if xdata_of(&e.common.xdata, CHANGED_APP).is_some_and(mirrored) {
+                set_xdata_app(&mut e.common.xdata, CHANGED_APP, None);
+            }
+            return;
+        }
+        mark.push(RawTag { code: 1070, value: "1".into() });
+    }
+    if check_xdata_groups(&mark).is_ok() {
+        set_xdata_app(&mut e.common.xdata, CHANGED_APP, Some(&mark));
+    }
+}
+
+/// End the mark of `e` once it has another pattern: if it takes the first one again, it takes that
+/// pattern's own lines.
+pub(crate) fn end_left_mark(e: &mut Entity) {
+    if !matches!(&e.kind, EntityKind::Hatch(h) if has_changed_lines(e, h)) {
+        set_xdata_app(&mut e.common.xdata, CHANGED_APP, None);
+    }
+}
+
+/// Give `e` the lines and the mark of the hatch among `source` whose lines it has again but for
+/// rounding, after it was shown stretched and moved back.
+pub(crate) fn take_back_lines<'a>(e: &mut Entity, source: impl Iterator<Item = &'a Entity>) {
+    let EntityKind::Hatch(h) = &mut e.kind else { return };
+    if h.pattern_lines.is_empty() {
+        return;
+    }
+    let original = source.filter_map(|o| if let EntityKind::Hatch(was) = &o.kind { Some((o, was)) } else { None });
+    for (o, was) in original {
+        if was.pattern.eq_ignore_ascii_case(&h.pattern) && near_lines(&h.pattern_lines, &was.pattern_lines) {
+            h.pattern_lines.clone_from(&was.pattern_lines);
+            copy_changed_mark(&o.common.xdata, &mut e.common.xdata);
+            return;
+        }
+    }
+}
+
+/// Whether two patterns have the same line families but for the rounding of a transform and back.
+fn near_lines(a: &[PatternLine], b: &[PatternLine]) -> bool {
+    const T: f64 = 1e-9;
+    let near = |a: &PatternLine, b: &PatternLine| {
+        let lengths = |l: &PatternLine| [&[l.origin.0, l.origin.1, l.delta.0, l.delta.1], l.dashes.as_slice()].concat();
+        let (x, y) = (lengths(a), lengths(b));
+        let size = x.iter().chain(&y).fold(0.0, |m: f64, v| m.max(v.abs()));
+        let turn = (a.angle - b.angle).rem_euclid(360.0);
+        turn.min(360.0 - turn) <= T * 360.0 && x.len() == y.len() && x.iter().zip(&y).all(|(p, q)| (p - q).abs() <= T * size)
+    };
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| near(a, b))
+}
+
+/// Give `to` the mark of `from`, whose pattern and lines it takes.
+pub(crate) fn copy_changed_mark(from: &[RawTag], to: &mut Vec<RawTag>) {
+    set_xdata_app(to, CHANGED_APP, xdata_of(from, CHANGED_APP));
+}
+
+fn has_changed_lines(e: &Entity, h: &Hatch) -> bool {
+    xdata_of(&e.common.xdata, CHANGED_APP).is_some_and(|g| g.iter().any(|t| t.code == 1000 && t.value.eq_ignore_ascii_case(&h.pattern)))
+}
+
+/// The hatches that define their pattern in `d`: those with lines of their own that are still the
+/// pattern's.
+fn embedded(d: &Drawing) -> impl Iterator<Item = &Hatch> {
     let stores = std::iter::once(&d.model)
         .chain(d.layouts.iter().map(|l| &l.entities))
         .chain(d.blocks.values().filter(|b| b.xref_path.is_none()).map(|b| &b.entities));
     stores.flat_map(|s| s.iter()).filter_map(|e| match &e.kind {
-        cadcraft_doc::EntityKind::Hatch(h) if !h.pattern_lines.is_empty() => Some(h),
+        EntityKind::Hatch(h) if !h.pattern_lines.is_empty() && !has_changed_lines(e, h) => Some(h),
         _ => None,
     })
 }
