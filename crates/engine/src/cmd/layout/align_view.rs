@@ -38,6 +38,7 @@ fn turn_error(a: Vec2, b: Vec2) -> f64 {
 /// scaled and turned for two. Refuses a view that cannot place the points at the requested sheet positions.
 fn aligned(v: &Viewport, model: &[Vec2], paper: &[Vec2]) -> Result<Viewport> {
     let mut v = v.clone();
+    let mut dropped_turn = None;
     let (first, to) = match (model, paper) {
         ([m], [p]) => (*m, *p),
         ([m, m2], [p, p2]) => {
@@ -59,11 +60,31 @@ fn aligned(v: &Viewport, model: &[Vec2], paper: &[Vec2]) -> Result<Viewport> {
             // Two lines that run the same way differ by the rounding of the points they are drawn
             // through, which grows with the coordinates and shrinks with the distance between them.
             let error = 1e-12 + turn_error(*m, *m2) + turn_error(*p, *p2);
-            v.twist = if turn.abs() <= error { 0.0 } else { turn };
+            if turn.abs() <= error {
+                v.twist = 0.0;
+                dropped_turn = Some(turn);
+            } else {
+                v.twist = turn;
+            }
             (*m, *p)
         }
         _ => return Err(bad(CMD, "`model` and `paper` must hold the same number of points: one or two each")),
     };
+    let placed = place(&v, model, paper, first, to);
+    // A turn left out as rounding is kept when the points cannot be placed without it.
+    match (placed, dropped_turn) {
+        (Err(_), Some(turn)) => {
+            v.twist = turn;
+            place(&v, model, paper, first, to)
+        }
+        (placed, _) => placed,
+    }
+}
+
+/// `v` with its centre set so that `first` is seen at `to`, when that puts every pair of `model`
+/// and `paper` at its place on the sheet.
+fn place(v: &Viewport, model: &[Vec2], paper: &[Vec2], first: Vec2, to: Vec2) -> Result<Viewport> {
+    let mut v = v.clone();
     // Invert the sheet offset with a zero model centre to keep small pans at large coordinates.
     v.view_center = Vec2::ZERO;
     v.view_center = first - v.paper_to_model(to);

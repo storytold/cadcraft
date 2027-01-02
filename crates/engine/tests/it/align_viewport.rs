@@ -366,6 +366,21 @@ fn rounded_coordinates_do_not_turn_the_view() {
     assert!(viewport(&s, h).twist > 0.0);
 }
 
+/// A turn that is meant is kept when leaving it out would put the points off their places.
+#[test]
+fn a_meant_turn_is_kept_when_dropping_it_would_miss_the_sheet_points() {
+    let (mut s, [h, _]) = session();
+    change(&mut s, h, |v| {
+        (v.center.x, v.center.y) = (55.0, 50.0);
+        v.height = 60.0;
+    });
+    let params = json!({ "handle": h.hex(), "model": [[1e9, 0], [1e9 + 0.01, 0]], "paper": [[55, 50], [95, 50.001]] });
+    s.execute("alignspace", &params).unwrap();
+    let v = viewport(&s, h);
+    assert!(v.twist > 0.0, "{v:?}");
+    assert!(v.model_to_paper(p(1e9 + 0.01, 0.0)).near(p(95.0, 50.001), 1e-4), "{v:?}");
+}
+
 #[test]
 fn a_turn_too_small_to_read_is_not_reported() {
     let (mut s, [_, right]) = session();
