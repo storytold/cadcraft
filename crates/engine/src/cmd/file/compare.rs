@@ -216,6 +216,7 @@ impl<'a> Signer<'a> {
             EntityKind::Insert(i) => Some(&i.block),
             EntityKind::MLeader(m) if self.frames.is_some() => m.block.as_ref().map(|b| b.block.as_str()),
             EntityKind::Dimension(dm) if self.frames.is_some() => dm.block.as_deref(),
+            EntityKind::Unknown(u) if u.is_view_reference() => u.drawn_block(),
             _ => None,
         }
     }

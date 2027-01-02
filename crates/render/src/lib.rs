@@ -162,6 +162,8 @@ struct Ctx<'a> {
     /// The entities drawn are a dimension's block: its POINT objects are the dimension's
     /// definition points, drawn as dots whatever the point style (`PDMODE`).
     dim_block: bool,
+    /// The viewport being drawn, when drawing views name it: it shows no other view (#5428).
+    views_of: Option<Handle>,
     /// The entities drawn are proxy graphics: a text in them may lean further than ordinary text, as the matrices
     /// of the picture turn and stretch it.
     proxy: bool,

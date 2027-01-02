@@ -569,3 +569,85 @@ fn join_checks_total_rise() {
     let (mut s, p) = raised_polyline_and_line([7. - 7.5e-7, 7. + 7.5e-7], true);
     assert!(s.execute("fillet", &with(p, &json!({"radius":2}))).is_err());
 }
+
+fn handles(s: &Session) -> (String, String) {
+    let hs: Vec<String> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+    (hs[0].clone(), hs[1].clone())
+}
+
+/// #5605: a radius or chamfer distance longer than what a line has on the picked side is refused
+/// before anything changes; so is one that takes the whole of it, when the lines are trimmed.
+#[test]
+fn a_corner_that_does_not_fit_its_lines_is_refused_before_any_change() {
+    // The lines meet at (10, 0). Picked at (5, 0) the first has 10 left, at (11, 0) only 2;
+    // picked at (10, 5) the second has 12.
+    let cases = [
+        ("fillet", json!({ "radius": 11 }), 5.0, true),
+        ("fillet", json!({ "radius": 11 }), 5.0, false),
+        ("fillet", json!({ "radius": 3 }), 11.0, true),
+        ("fillet", json!({ "radius": 10 }), 5.0, true),
+        ("chamfer", json!({ "d1": 11, "d2": 1 }), 5.0, true),
+        ("chamfer", json!({ "d1": 11, "d2": 1 }), 5.0, false),
+        ("chamfer", json!({ "d1": 1, "d2": 13 }), 5.0, true),
+        ("chamfer", json!({ "d1": 10, "d2": 1 }), 5.0, true),
+    ];
+    for (command, mut params, x, trim) in cases {
+        let mut s = corner(false);
+        let before = lines(&s);
+        let (a, b) = handles(&s);
+        for (key, value) in [("h1", json!(a)), ("h2", json!(b)), ("p1", json!([x, 0])), ("p2", json!([10, 5])), ("trim", json!(trim))] {
+            params[key] = value;
+        }
+        let what = format!("{command} {params}");
+        let made = s.execute(command, &params);
+        assert!(made.as_ref().is_err_and(|e| e.to_string().contains("too large")), "{what}: {made:?}");
+        assert_eq!(lines(&s), before, "{what}");
+        assert_eq!(s.doc().unwrap().model.len(), 2, "{what}");
+    }
+    // Typed at the command line.
+    let mut s = corner(false);
+    let before = lines(&s);
+    s.script("FILLET R 11 5,0\n").unwrap();
+    let mark = s.log_mark();
+    s.cmdline("10,5").unwrap();
+    assert!(s.log_since(mark).iter().any(|m| m.contains("too large")), "{:?}", s.log_since(mark));
+    assert_eq!((lines(&s), arcs(&s)), (before, 0));
+}
+
+/// The far end given to a ray is no limit when the rays are left alone: they have no end.
+#[test]
+fn a_ray_is_not_cut_short_at_its_synthetic_end_when_not_trimmed() {
+    let mut s = Session::new();
+    for (base, dir) in [([0.0, 0.0, 0.0], [1.0, 0.0, 0.0]), ([0.0, 0.0, 0.0], [0.0, 1.0, 0.0])] {
+        let ray = EntityKind::Ray(RayLine { base: Vec3::new(base[0], base[1], base[2]), dir: Vec3::new(dir[0], dir[1], dir[2]) });
+        s.add_entity(ray).unwrap();
+    }
+    let (a, b) = handles(&s);
+    let params = json!({ "h1": a, "h2": b, "p1": [1, 0], "p2": [0, 1], "radius": 2e8, "trim": false });
+    s.execute("fillet", &params).unwrap();
+    assert_eq!(arcs(&s), 1);
+    assert_eq!(s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, EntityKind::Ray(_))).count(), 2);
+    let mut params = params;
+    params["trim"] = json!(true);
+    assert!(s.execute("fillet", &params).is_err());
+}
+
+/// #5605: what still fits is made, and an exact fit is too when the lines are left alone.
+#[test]
+fn a_corner_that_fits_its_lines_is_still_made() {
+    let mut s = corner(false);
+    let (a, b) = handles(&s);
+    let before = lines(&s);
+    let picks = json!({ "h1": a, "h2": b, "p1": [5, 0], "p2": [10, 5] });
+    let with = |more: serde_json::Value| {
+        let mut p = picks.clone();
+        for (k, v) in more.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        p
+    };
+    s.execute("fillet", &with(json!({ "radius": 10, "trim": false }))).unwrap();
+    assert_eq!((lines(&s), arcs(&s)), (before, 1));
+    s.execute("fillet", &with(json!({ "radius": 9.999 }))).unwrap();
+    assert_eq!(lines(&s), [((0.0, 0.0), (0.001, 0.0)), ((10.0, 9.999), (10.0, 12.0))]);
+}

@@ -295,6 +295,7 @@ fn relink_kind(kind: &mut EntityKind, copies: &BTreeMap<Handle, Handle>) {
                 }
             }
         }
+        EntityKind::Unknown(u) => u.relink_view_viewport(copies),
         _ => {}
     }
 }

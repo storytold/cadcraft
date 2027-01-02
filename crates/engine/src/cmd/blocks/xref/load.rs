@@ -119,6 +119,11 @@ pub(crate) fn rename_refs(e: &mut Entity, f: &dyn Fn(Sym, &str) -> Option<String
             }
         }
         EntityKind::Table(t) => fix(Sym::TableStyle, &mut t.style),
+        EntityKind::Unknown(u) => {
+            if let Some(to) = u.drawn_block().and_then(|b| f(Sym::Block, b)) {
+                u.set_drawn_block(&to);
+            }
+        }
         _ => {}
     }
 }

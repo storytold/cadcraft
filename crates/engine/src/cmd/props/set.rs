@@ -716,6 +716,9 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                 EntityKind::Image(i) => image(i, &c, took),
                 _ => {}
             }
+            if took.contains("pattern") {
+                crate::cmd::hatch::end_left_mark(e);
+            }
             if let Some(changes) = &xd {
                 super::xdata::apply(&mut e.common.xdata, changes);
                 took.insert("xdata");
