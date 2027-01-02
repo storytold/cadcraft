@@ -260,13 +260,13 @@ fn dimordinate_zero_replaces_an_origin_chosen_before_it() {
 fn dimordinate_next_dimensions_run_the_same_way_as_the_one_that_marks_the_zero() {
     let mut s = Session::new();
     s.script("dimordinate o 0,0 10,10 10,20\n").unwrap();
-    assert_eq!(last_dim(&s).kind, DimKind::Ordinate { x_type: true });
+    assert_eq!(last_dim(&s).kind, DimKind::Ordinate { x_type: true, rotation: 0.0 });
     // A leader pointed sideways would make a Y dimension on its own; the next ones follow the first.
     s.script("14,13 25,14\n").unwrap();
-    assert_eq!(last_dim(&s).kind, DimKind::Ordinate { x_type: true });
+    assert_eq!(last_dim(&s).kind, DimKind::Ordinate { x_type: true, rotation: 0.0 });
     // Ydatum asked for a dimension is used, and the ones after it follow that one.
     s.script("18,15 y 18,25\n").unwrap();
-    assert_eq!(last_dim(&s).kind, DimKind::Ordinate { x_type: false });
+    assert_eq!(last_dim(&s).kind, DimKind::Ordinate { x_type: false, rotation: 0.0 });
     s.script("20,16 20,30\n").unwrap();
-    assert_eq!(last_dim(&s).kind, DimKind::Ordinate { x_type: false });
+    assert_eq!(last_dim(&s).kind, DimKind::Ordinate { x_type: false, rotation: 0.0 });
 }
