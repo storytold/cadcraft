@@ -1027,6 +1027,9 @@ fn arc_text(t: &mut ArcText, c: &Call<'_>, used: &mut Used<'_>) {
         t.set_font(font);
         used.insert("font");
     }
+    if str_param(c.p, "bigFont").is_some_and(|font| t.set_big_font(font)) {
+        used.insert("bigFont");
+    }
     if let Some(align) = str_param(c.p, "justify").and_then(|v| serde_json::from_value(json!(v.to_ascii_lowercase())).ok()) {
         t.align = align;
         used.insert("justify");

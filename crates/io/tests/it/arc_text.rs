@@ -151,6 +151,39 @@ fn a_text_follows_its_style_after_a_save() {
     }
 }
 
+/// A text that follows its style names the font as the STYLE record does, for other programs to
+/// find, and follows it again when read. A font of its own that the style's would be written as
+/// with portable fonts stays its own without them.
+#[test]
+fn a_text_names_the_font_its_style_is_written_with() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let full = text(&read(&record(FULL))).unwrap();
+    for (font, portable, written, shapes) in
+        [("CADCraft Stroke", false, "txt", "1"), ("DejaVuSans.ttf", true, "verdana.ttf", "0"), ("DejaVuSans.ttf", false, "DejaVuSans.ttf", "0")]
+    {
+        let mut d = Drawing { portable_fonts: portable, ..Drawing::new_metric() };
+        let style = cadcraft_doc::TextStyle { name: "Ring".into(), font: font.into(), ..Default::default() };
+        d.text_styles.push(style);
+        let t = ArcText { style: "Ring".into(), font: String::new(), big_font: String::new(), ..full.clone() };
+        d.add(&Space::Model, Common::default(), EntityKind::ArcText(t.clone())).unwrap();
+        let out = cadcraft_io::write(&d, "t.dxf").unwrap();
+        let tags = craft_dxf::parse(&out).unwrap();
+        let own = tags.iter().skip_while(|t| !(t.code == 100 && t.str() == "AcDbArcAlignedText"));
+        let group = |code: i32| own.clone().find(|t| t.code == code).unwrap().str().trim().to_string();
+        assert_eq!((group(2).as_str(), group(79).as_str()), (written, shapes), "{font}");
+        if !portable {
+            d.add(&Space::Model, Common::default(), EntityKind::ArcText(ArcText { font: "verdana.ttf".into(), ..t })).unwrap();
+        }
+        for name in ["t.dxf", "t.dwg"] {
+            let back = cadcraft_io::read(&cadcraft_io::write(&d, name).unwrap(), name).unwrap();
+            let fonts: Vec<&str> =
+                back.model.iter().filter_map(|e| if let EntityKind::ArcText(t) = &e.kind { Some(t.font.as_str()) } else { None }).collect();
+            assert_eq!(fonts, if portable { vec![""] } else { vec!["", "verdana.ttf"] }, "{font} {name}");
+            assert_eq!(back.text_style("Ring").unwrap().font, font, "{name}");
+        }
+    }
+}
+
 /// Two styles whose names differ by the case of a letter outside ASCII are two styles: a font of
 /// the one is a font of its own for a text in the other.
 #[test]

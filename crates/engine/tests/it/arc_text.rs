@@ -161,6 +161,72 @@ fn each_described_row_can_be_changed() {
     assert_eq!(get(&s, h), t);
 }
 
+/// The big font is that of the text's own font: without one the style's is drawn, and can't be set here.
+#[test]
+fn the_big_font_goes_with_a_font_of_its_own() {
+    let (mut s, h) = session(text());
+    let mut set = |p: Value| {
+        let mut p = p;
+        p["handles"] = json!([h.hex()]);
+        let r = s.execute("properties.set", &p).unwrap();
+        (r["changed"].clone(), get(&s, h).font, get(&s, h).big_font)
+    };
+    assert_eq!(set(json!({ "bigFont": "big.shx" })), (json!(0), String::new(), String::new()));
+    let both = (json!(1), "txt.shx".to_string(), "big.shx".to_string());
+    assert_eq!(set(json!({ "bigFont": " big.shx ", "font": "txt.shx" })), both);
+    assert_eq!(set(json!({ "font": "" })), (json!(1), String::new(), String::new()));
+}
+
+/// A row that changes nothing that is drawn, as the text runs now, is shown but not offered.
+#[test]
+fn offsets_the_justification_does_not_use_are_read_only() {
+    use ArcTextAlign::{Center, Fit, Left, Right};
+    for (align, left, right) in [(Fit, false, false), (Left, false, true), (Right, true, false), (Center, true, true)] {
+        let (mut s, h) = session(ArcText { align, ..text() });
+        let r = s.execute("properties.describe", &json!({ "handles": [h.hex()] })).unwrap();
+        let rows: Vec<&Value> = r["groups"].as_array().unwrap().iter().flat_map(|g| g["rows"].as_array().unwrap()).collect();
+        let shut = |key: &str| {
+            let row = rows.iter().find(|r| r["key"] == key).unwrap();
+            assert_eq!(row["editable"] == json!(false), row["note"].is_string(), "{key}: {row}");
+            row["editable"] == json!(false)
+        };
+        assert_eq!((shut("leftOffset"), shut("rightOffset")), (left, right), "{align:?}");
+        // What it says of the offsets is so.
+        let at = drawn(&s);
+        for (key, unused) in [("leftOffset", left), ("rightOffset", right)] {
+            s.execute("properties.set", &json!({ "handles": [h.hex()], key: 4.0 })).unwrap();
+            assert_eq!(drawn(&s) == at, unused, "{align:?} {key}");
+            s.execute("properties.set", &json!({ "handles": [h.hex()], key: 0.0 })).unwrap();
+        }
+    }
+}
+
+/// Scaled by X and Y together with its arc, it still stands on the arc; its letters keep their
+/// size, as a TEXT's do.
+#[test]
+fn a_text_scaled_by_equal_x_and_y_stays_on_its_arc() {
+    let (mut s, h) = session(text());
+    let (c, t) = (text().center.xy(), text());
+    let arc = s.execute("arc", &json!({ "center": [c.x, c.y], "radius": t.radius, "start": 0, "end": 180 })).unwrap();
+    let arc = Handle::parse_hex(arc["handle"].as_str().unwrap()).unwrap();
+    s.execute("scale", &json!({ "handles": [h.hex(), arc.hex()], "base": [0, 0], "x": 2, "y": 2 })).unwrap();
+    let EntityKind::Arc(a) = s.doc().unwrap().entity(arc).unwrap().kind.clone() else { panic!() };
+    let now = get(&s, h);
+    assert!(now.center.xy().dist(a.center.xy()) < 1e-9 && (now.radius - a.radius).abs() < 1e-9 && a.radius > t.radius);
+    assert_eq!(now.height, t.height);
+    // Apart, there is no arc for it to stay on: it only moves.
+    s.execute("scale", &json!({ "handles": [h.hex()], "base": [0, 0], "x": 2, "y": 1 })).unwrap();
+    assert_eq!(get(&s, h).radius, now.radius);
+}
+
+/// Without words there would be nothing left to see or pick.
+#[test]
+fn an_edit_cannot_blank_it() {
+    let (mut s, h) = session(text());
+    assert!(s.execute("textedit", &json!({ "handles": [h.hex()], "text": "  " })).is_err());
+    assert_eq!(get(&s, h), text());
+}
+
 /// A style chosen for it is seen: the font it had of its own goes.
 #[test]
 fn a_new_style_replaces_its_own_font() {
@@ -416,12 +482,15 @@ fn explode_keeps_the_line_under_a_text_on_a_nearly_straight_arc() {
     assert_eq!(lines, 1);
 }
 
-/// A size no TEXT is drawn at, or a width no MTEXT is: it stays one object, not other letters.
+/// A size no TEXT is drawn at, or a width no MTEXT is: it stays one object, not other letters, and
+/// that is said.
 #[test]
 fn explode_leaves_what_its_pieces_cannot_show() {
     for t in [ArcText { height: 1e-9, ..text() }, ArcText { width_factor: 0.005, font: "arial.ttf".into(), ..text() }] {
         let (mut s, h) = session(t);
+        let mark = s.log_mark();
         let _ = s.execute("explode", &json!({ "handles": [h.hex()] }));
         assert_eq!(s.doc().unwrap().model.iter().map(|e| e.handle).collect::<Vec<_>>(), [h]);
+        assert!(s.log_since(mark).iter().any(|l| l.contains("can't be exploded")), "{:?}", s.log_since(mark));
     }
 }

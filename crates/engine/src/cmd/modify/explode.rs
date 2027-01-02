@@ -428,7 +428,8 @@ fn explode_arc_text(d: &cadcraft_doc::Drawing, e: &Entity, t: &cadcraft_doc::Arc
         .chain(laid.rules.iter().filter_map(|r| {
             let (center, radius) = (t.center, r.radius);
             let (start, end) = (norm_angle(r.from), norm_angle(r.from + r.turn));
-            let kind = if r.turn >= TAU {
+            // A turn that only rounding keeps from a whole one is one: its two ends could be one point.
+            let kind = if r.turn >= TAU - 1e-12 {
                 EntityKind::Circle(cadcraft_doc::Circle { center, radius })
             } else if ccw_sweep(start, end) < TAU {
                 EntityKind::Arc(cadcraft_doc::Arc { center, radius, start, end })
@@ -724,18 +725,22 @@ pub(super) fn explode(s: &mut Session, hs: &[Handle]) -> Result<Vec<Handle>> {
     for _ in 0..splined {
         s.echo("A spline leader was exploded into a polyline that approximates its curve.");
     }
-    // An MTEXT with more text than a layout reads stays whole (see `explode_mtext`): said so.
+    // Texts that stay whole (see `explode_mtext` and `explode_arc_text`): said so.
     let d = s.doc()?;
-    let mtexts: Vec<Handle> = hs
-        .iter()
-        .filter(|h| !crate::cmd::curves::is_locked(s, **h) && d.entity(**h).is_some_and(|e| matches!(e.kind, EntityKind::MText(_))))
-        .copied()
-        .collect();
+    let stays = |e: &Entity| match e.kind {
+        EntityKind::MText(_) => Some("An MTEXT with more text than a layout reads can't be exploded."),
+        EntityKind::ArcText(_) => Some(
+            "A text along an arc that shows nothing, has too many letters, or has a size or width its letters can't be drawn at can't be exploded.",
+        ),
+        _ => None,
+    };
+    let texts: Vec<(Handle, &str)> =
+        hs.iter().filter(|h| !crate::cmd::curves::is_locked(s, **h)).filter_map(|h| Some((*h, d.entity(*h).and_then(|e| stays(e))?))).collect();
     let exploded = explode_with(s, hs, explode_kind)?;
     let d = s.doc()?;
-    let kept = mtexts.iter().filter(|h| d.entity(**h).is_some()).count();
-    for _ in 0..kept {
-        s.echo("An MTEXT with more text than a layout reads can't be exploded.");
+    let kept: Vec<&str> = texts.iter().filter(|(h, _)| d.entity(*h).is_some()).map(|(_, why)| *why).collect();
+    for why in kept {
+        s.echo(why);
     }
     Ok(exploded)
 }

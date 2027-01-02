@@ -7,7 +7,7 @@ use crate::dxf_read::mtext_dxf::{decode_line, encode_line};
 use cadcraft_color::Color;
 use cadcraft_doc::{ArcText, ArcTextAlign, ArcTextKept, Common, Drawing, Entity, EntityKind, EntityStore, Handle};
 use cadcraft_geom::{Mat3, Vec3};
-use craft_dxf::Tag;
+use craft_dxf::{SectionRef, Tag};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -119,18 +119,30 @@ fn follows(st: &EntityStore, t: &ArcText, arc: Handle) -> bool {
 }
 
 /// A text whose fonts are those of its style is one that follows the style: a file always names
-/// both, so the two are told apart by that.
-pub(crate) fn follow_styles(d: &mut Drawing) {
+/// both, so the two are told apart by that. The style's font is also the one its record in `secs`
+/// names: CADCraft's own name for it is beside that ([`crate::dxf_write::style_font_file`]).
+pub(crate) fn follow_styles(secs: &[SectionRef<'_>], d: &mut Drawing) {
+    let key = |s: &str| s.trim().to_ascii_lowercase();
+    let mut files: HashMap<String, String> = HashMap::new();
+    for s in secs.iter().filter(|s| s.name == "TABLES") {
+        crate::dxf_mline::each_record(s.tags, |kind, tags| {
+            let find = |code: i32| tags.iter().find(|t| t.code == code).map(Tag::str);
+            if kind == "STYLE"
+                && let (Some(name), Some(file)) = (find(2), find(3))
+            {
+                files.insert(name.to_ascii_lowercase(), key(&file));
+            }
+        });
+    }
     // Names are matched as `Drawing::text_style` does: `Ä` and `ä` are two styles.
-    let styles: HashMap<String, (String, String)> = d
-        .text_styles
-        .iter()
-        .rev()
-        .map(|s| (s.name.to_ascii_lowercase(), (s.font.trim().to_ascii_lowercase(), s.big_font.trim().to_ascii_lowercase())))
-        .collect();
-    let own = |t: &ArcText| (t.font.trim().to_ascii_lowercase(), t.big_font.trim().to_ascii_lowercase());
+    let styles: HashMap<String, (String, String)> =
+        d.text_styles.iter().rev().map(|s| (s.name.to_ascii_lowercase(), (key(&s.font), key(&s.big_font)))).collect();
+    let follows = |t: &ArcText| {
+        let (style, font) = (t.style.to_ascii_lowercase(), key(&t.font));
+        styles.get(&style).is_some_and(|(own, big)| *big == key(&t.big_font) && (*own == font || files.get(&style) == Some(&font)))
+    };
     let of_style = |e: &Entity| match &e.kind {
-        EntityKind::ArcText(t) => styles.get(&t.style.to_ascii_lowercase()).filter(|fonts| **fonts == own(t)).map(|_| ()),
+        EntityKind::ArcText(t) if follows(t) => Some(()),
         _ => None,
     };
     let follow = |e: &mut Entity, (): ()| {
@@ -154,7 +166,11 @@ pub(crate) fn follow_styles(d: &mut Drawing) {
 /// The groups after the subclass marker, for a text with these common properties. `linked`: it names
 /// its arc.
 pub(crate) fn groups(d: &Drawing, c: &Common, t: &ArcText, linked: bool) -> Vec<Tag> {
-    let (font, big) = cadcraft_render::arc_text_fonts(d, t);
+    let (mut font, big) = cadcraft_render::arc_text_fonts(d, t);
+    // The style's font, by the name its record gives other programs.
+    if t.font.trim().is_empty() {
+        font = crate::dxf_write::style_font_file(d, &font).to_string();
+    }
     let shx = cadcraft_fonts::is_shx_name(&font);
     let flag = |on: bool| i64::from(on);
     let which = |second: bool| if second { 2 } else { 1 };

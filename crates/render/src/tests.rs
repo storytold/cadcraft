@@ -4349,6 +4349,26 @@ fn a_viewport_after_the_block_budget_leaves_its_model_out_and_says_so() {
     assert!(!off.truncated && !off.left_out, "a viewport that is off leaves nothing out");
 }
 
+/// The same for a model of one text along an arc: with text display off it would not show anyway.
+#[test]
+fn a_text_along_an_arc_is_not_left_out_while_text_is_off() {
+    let mut d = Drawing::new_imperial();
+    d.blocks.insert("B".into(), std::sync::Arc::new(cadcraft_doc::Block::new("B")));
+    let arc = serde_json::json!({
+        "center": Vec3::ZERO, "radius": 5.0, "start": 0.0, "end": 3.0, "value": "ROAD", "height": 1.0
+    });
+    d.add(&Space::Model, Common::default(), EntityKind::ArcText(serde_json::from_value(arc).unwrap())).unwrap();
+    let paper = Space::Paper("Layout1".into());
+    let EntityKind::Insert(mut ins) = insert_of("B") else { panic!("an insert") };
+    (ins.cols, ins.rows) = (10_000, u32::try_from(MAX_BLOCK_EXPANSION / 10_000).unwrap());
+    d.add(&paper, Common::default(), EntityKind::Insert(ins)).unwrap();
+    d.add(&paper, Common::default(), EntityKind::Viewport(vp(Vec2::new(5.0, 5.0), 20.0, 20.0, Vec2::new(0.0, 0.0), 20.0, 2))).unwrap();
+    for text in [false, true] {
+        let l = build(&d, &paper, &Options { text, ..Options::default() });
+        assert_eq!((l.truncated, l.left_out), (text, text), "texts shown: {text}");
+    }
+}
+
 fn point_at(x: f64) -> EntityKind {
     EntityKind::Point(cadcraft_doc::Point { p: Vec3::new(x, 0.0, 0.0), angle: 0.0 })
 }

@@ -20,7 +20,20 @@ pub enum ArcTextAlign {
     Left,
     /// Up to the end the reader has on the right.
     Right,
+    /// In the middle of the arc, whatever the offsets from its ends.
     Center,
+}
+
+impl ArcTextAlign {
+    /// Whether the letters are placed by the offset from the reader's left end.
+    pub fn uses_left_offset(self) -> bool {
+        matches!(self, ArcTextAlign::Fit | ArcTextAlign::Left)
+    }
+
+    /// Whether the letters are placed by the offset from the reader's right end.
+    pub fn uses_right_offset(self) -> bool {
+        matches!(self, ArcTextAlign::Fit | ArcTextAlign::Right)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -41,7 +54,8 @@ pub struct ArcText {
     /// Gap between the arc and the letters.
     #[serde(default)]
     pub offset: f64,
-    /// Distance along the arc kept free at the reader's left and right end.
+    /// Distance along the arc kept free at the reader's left and right end, for the alignments
+    /// that use it ([`ArcTextAlign::uses_left_offset`]).
     #[serde(default)]
     pub left_offset: f64,
     #[serde(default)]
@@ -125,6 +139,16 @@ impl ArcText {
         self.font = font.trim().to_string();
         self.big_font.clear();
         (self.kept.charset, self.kept.pitch) = (0, 0);
+    }
+
+    /// Draw it with `font` as the big font beside its own font. False without one: the style's
+    /// two fonts are drawn then.
+    pub fn set_big_font(&mut self, font: &str) -> bool {
+        let own = !self.font.trim().is_empty();
+        if own {
+            self.big_font = font.trim().to_string();
+        }
+        own
     }
 
     /// The arc's sweep: a full turn when both ends are one point.
