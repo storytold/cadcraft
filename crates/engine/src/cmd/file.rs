@@ -1152,8 +1152,9 @@ pub(crate) fn save_to(s: &mut Session, path: &str, overwrite: bool) -> Result<(u
     save_as(s, "save", path, &opts, overwrite)
 }
 
-/// `overwrite`: allow replacing a changed drawing or one another instance has open.
-fn overwrite_param(cmd: &str, p: &Value) -> Result<bool> {
+/// `overwrite`: allow replacing a changed drawing or one another instance has open, or exporting
+/// over a file that is there.
+pub(super) fn overwrite_param(cmd: &str, p: &Value) -> Result<bool> {
     match p.get("overwrite") {
         None | Some(Value::Null) => Ok(false),
         Some(Value::Bool(b)) => Ok(*b),

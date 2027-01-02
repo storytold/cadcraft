@@ -191,6 +191,9 @@ fn route_ui_subsystems(app: &mut CadApp, id: &str, params: &Value) -> Option<Res
     if let Some(r) = crate::layout_template::route(app, id, params) {
         return Some(r);
     }
+    if let Some(r) = export_layout(app, id, params) {
+        return Some(r);
+    }
     if let Some(r) = crate::attdefdlg::route(app, id, params) {
         return Some(r);
     }
@@ -227,6 +230,41 @@ fn route_ui_subsystems(app: &mut CadApp, id: &str, params: &Value) -> Option<Res
         return Some(r);
     }
     None
+}
+
+/// EXPORTLAYOUT from the menu or typed: pick the new drawing's file, then the command writes
+/// it and asks whether to open it. Without a picker (the web), or with no layout to export,
+/// the command line asks or says why not.
+fn export_layout(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    if id != "exportlayout" || !params.is_null() || app.session.state().is_err() {
+        return None;
+    }
+    let (layout, name) = cadcraft_engine::cmd::suggested_export(&app.session)?;
+    let was_prompting = app.session.prompting();
+    app.pick_then(Pick::Save(name), move |app, path| {
+        if cadcraft_engine::cmd::suggested_export(&app.session).is_none_or(|(now, _)| now != layout) {
+            return Err(crate::tf!(
+                "EXPORTLAYOUT: another layout than \"{layout}\" was made current while the file dialog was open; run it again.",
+                layout = layout
+            ));
+        }
+        // The dialog asked before giving a file that is there. It did not for a name the
+        // command changes: one without an extension, or with spaces or quotes at an end.
+        let replace = cadcraft_engine::cmd::keeps_export_path(&path) && std::path::Path::new(&path).exists();
+        app.start_after_pick("exportlayout", was_prompting)?;
+        app.session.input(cadcraft_engine::Input::Text(path)).map_err(|e| e.to_string())?;
+        if replace && cadcraft_engine::cmd::asks_to_replace(&app.session) {
+            app.session.input(cadcraft_engine::Input::Keyword("Yes".into())).map_err(|e| e.to_string())?;
+        }
+        // Refused, it asks for another name. The name came from the dialog, so end it and
+        // say why where it shows with the command history closed too.
+        if app.session.current_prompt().is_some_and(|p| p.keywords.is_empty()) {
+            let why = app.session.log.last().cloned().unwrap_or_default();
+            app.session.cancel();
+            app.set_status(why);
+        }
+        Ok(Value::Null)
+    })
 }
 
 fn run_recent_file_command(app: &mut CadApp, id: &str) -> Option<Result<Value, String>> {

@@ -172,6 +172,18 @@ impl Foreign {
         out
     }
 
+    /// Forget what is kept for objects not among `kept`, and for the attributes of those: they are
+    /// no longer what it describes.
+    pub fn keep_only(&mut self, kept: &BTreeSet<Handle>) {
+        self.entities.retain(|h, _| kept.contains(h));
+        self.text_fits.retain(|h, _| kept.contains(h));
+        self.text_fit_tags.retain(|h, _| kept.contains(h));
+        self.placements.retain(|h, _| kept.contains(h));
+        let of_kept = |insert: &str| Handle::parse_hex(insert).is_some_and(|h| kept.contains(&h));
+        self.records.retain(|k, _| k.0 != "ATTRIB" || k.1.split_once('/').is_some_and(|(insert, _)| of_kept(insert)));
+        self.data_store = geometry_of(&self.data_store, kept);
+    }
+
     /// Copy the dictionaries `roots` with what they own; `links` gains each object's copy.
     fn copy_dictionaries(&mut self, roots: &[Handle], links: &mut BTreeMap<Handle, Handle>, mut fresh: impl FnMut() -> Handle) {
         let index = self.object_index();
@@ -277,6 +289,13 @@ mod tests {
         let part = f.for_copies_elsewhere(&mut BTreeMap::from([(solid, Handle(0x31))]), || Handle(0));
         let owners: Vec<_> = data_store_records(&part.data_store).iter().filter_map(|r| data_store_owner(r)).map(|t| t.value.clone()).collect();
         assert_eq!(owners, ["31"]);
+
+        // An object that became something else keeps nothing.
+        for (kept, attributes, geometry) in [(insert, true, false), (solid, false, true)] {
+            let mut part = f.clone();
+            part.keep_only(&BTreeSet::from([kept]));
+            assert_eq!((part.records.contains_key(&key("10")), !part.data_store.is_empty()), (attributes, geometry));
+        }
 
         let records = data_store_records(&f.data_store);
         assert_eq!(f.data_store[..stored.len()], stored);

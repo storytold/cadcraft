@@ -79,11 +79,34 @@ pub fn missing_folder(path: &Path) -> Option<PathBuf> {
 /// mistyped folder costs less than a drawing that could not be written. The caller reports
 /// [`missing_folder`], asked before this call, so the new folder is never a surprise.
 pub fn write_atomic_making_folders(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    make_folders(path)?;
+    write_atomic(path, bytes)
+}
+
+/// Create the folders missing above `path`.
+fn make_folders(path: &Path) -> io::Result<()> {
     if let Some(folder) = missing_folder(path) {
         let dir = path.parent().unwrap_or(&folder);
         std::fs::create_dir_all(dir).map_err(|e| io::Error::new(e.kind(), format!("the folder {} could not be created: {e}", dir.display())))?;
     }
-    write_atomic(path, bytes)
+    Ok(())
+}
+
+/// Write `bytes` to a file that is not there yet, first creating the folders missing above it.
+/// [`io::ErrorKind::AlreadyExists`] when something has that name, also a file another program made a
+/// moment ago: the system checks and creates in one step, which a look before [`write_atomic`]
+/// can't. A file that could not be written whole is removed.
+pub fn write_new_making_folders(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    make_folders(path)?;
+    let mut file = create_exclusive(path, None)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(path);
+        return Err(e);
+    }
+    sync_dir(path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")));
+    Ok(())
 }
 
 /// [`write_atomic`] filling the temporary file through `fill` (streamed rather than one buffer),
@@ -236,6 +259,23 @@ fn create_exclusive(path: &Path, permissions: Option<&Permissions>) -> io::Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file that is there, or a link by that name, is never written over.
+    #[test]
+    fn a_new_file_takes_no_ones_place() {
+        let dir = std::env::temp_dir().join(format!("cadcraft-aw-new-{}-{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+        let dest = dir.join("folder").join("out.bin");
+        write_new_making_folders(&dest, b"mine").unwrap();
+        assert_eq!(write_new_making_folders(&dest, b"theirs").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"mine");
+        #[cfg(unix)]
+        {
+            let (link, target) = (dir.join("link"), dir.join("target"));
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert!(write_new_making_folders(&link, b"x").is_err() && !target.exists());
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn creates_missing_parent_directories() {

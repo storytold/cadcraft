@@ -66,7 +66,6 @@ pub const HEADLESS: &[(&str, &str, &str, &str)] = &[
     ("File > New Sheet Set...", "no", "engine-gap", "sheet sets could be commands"),
     ("File > Open Sheet Set...", "no", "engine-gap", "sheet sets could be commands"),
     ("File > Package Drawing...", "no", "engine-gap", "packaging a drawing could be a command"),
-    ("File > Export Layout to Model...", "no", "engine-gap", "the export could be a command"),
     ("File > DWG Compare...", "no", "engine-gap", "comparing drawings could be a command"),
     ("File > Markup Import...", "no", "engine-gap", "the import could be a command"),
     ("File > Attach...", "no", "engine-gap", "attaching a reference could be a command"),

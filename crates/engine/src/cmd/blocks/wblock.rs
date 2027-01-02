@@ -176,7 +176,7 @@ fn echo_not_saved(s: &mut Session, path: &str, version: Version, lost: &BTreeMap
 /// A new drawing of `ents`, with `src`'s settings and the layers, linetypes, styles and blocks
 /// they use, as AutoCAD's WBLOCK writes them (#2423): what nothing in it uses is purged, and
 /// the defaults and the current ones stay. Its insertion base is 0,0.
-fn with_objects(src: &Drawing, ents: impl Iterator<Item = Entity>) -> Drawing {
+pub(crate) fn with_objects(src: &Drawing, ents: impl Iterator<Item = Entity>) -> Drawing {
     let mut d = Drawing::new_imperial();
     d.header = src.header.clone();
     // Its objects are all in model space: it opens there, whatever tab the drawing was saved on.

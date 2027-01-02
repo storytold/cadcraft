@@ -1150,6 +1150,9 @@ pub use pipeline::{
     Options, build, build_entities, build_entities_in_viewport, build_entities_near, build_plot, build_straight_entities_in_viewport,
 };
 pub use plotted_blocks::plotted_blocks;
+/// Whether points of a `PDMODE` draw a figure with a size.
+pub use point::sized as point_mode_sized;
+pub use props::DYNAMIC_CONSTRAINT_LAYER;
 use props::{default_lineweight, resolve_common};
 use text_entity::text_style;
 pub use text_entity::{

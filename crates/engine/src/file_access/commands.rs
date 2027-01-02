@@ -30,6 +30,7 @@ pub const FILES: &[&str] = &[
     "datalinkupdate",
     "eattext",
     "export",
+    "exportlayout",
     "exportpdf",
     "hatch",
     "hatch.patterns",

@@ -322,7 +322,7 @@ struct ViewportNotes {
     differed: BTreeSet<String>,
 }
 
-pub(super) fn bind(d: &mut Drawing, keys: &[String], insert: bool) -> crate::Result<Vec<String>> {
+pub(crate) fn bind(d: &mut Drawing, keys: &[String], insert: bool) -> crate::Result<Vec<String>> {
     let renames = insert.then(|| insert_renames(d, keys)).transpose()?;
     let planned = renames.iter().flat_map(HashMap::values).map(|name| name.to_ascii_uppercase()).collect();
     let mut notes = Vec::new();
