@@ -8,7 +8,7 @@ use cadcraft_doc::{AssocSnap, Drawing, Entity, EntityKind, Handle};
 use cadcraft_geom::{Mat3, Vec2, Vec3};
 use serde_json::{Value, json};
 
-use super::super::curves::KW;
+use super::super::curves::{KW, on_locked_layer};
 use super::super::file::{
     Version, drops_unknown, dwg_notes, lost_message, lost_writing, new_folder, own_version, report_dwg_notes, report_lost, report_new_folder,
 };
@@ -76,6 +76,7 @@ fn run_dash_wblock(s: &mut Session, p: &Value) -> Result<Value> {
             if !hs.iter().any(|h| s.doc().is_ok_and(|d| d.entity(*h).is_some())) {
                 return Err(bad("-wblock", "no objects selected"));
             }
+            refuse_locked(s, &hs)?;
             let written = write(s, "-wblock", &path, Source::Objects(&hs, base.unwrap_or(Vec2::ZERO)))?;
             erase(s, &hs)?;
             written
@@ -305,6 +306,16 @@ fn moved(e: &Entity, m: &Mat3) -> Entity {
     e
 }
 
+/// -WBLOCK erases the objects it writes, so it refuses, before writing, any on a locked layer.
+fn refuse_locked(s: &Session, hs: &[Handle]) -> Result<()> {
+    let why = match hs.iter().collect::<std::collections::HashSet<_>>().into_iter().filter(|h| on_locked_layer(s, **h)).count() {
+        0 => return Ok(()),
+        1 => "1 object is on a locked layer; unlock it or use WBLOCK, which keeps the objects".to_string(),
+        n => format!("{n} objects are on a locked layer; unlock them or use WBLOCK, which keeps the objects"),
+    };
+    Err(bad("-wblock", why))
+}
+
 fn erase(s: &mut Session, hs: &[Handle]) -> Result<()> {
     erase_kept(s, hs)?;
     s.set_selection(Vec::new());
@@ -496,6 +507,10 @@ impl DashWblockM {
 
     fn write_objects(&self, s: &mut Session, hs: &[Handle]) -> Result<Step> {
         if hs.is_empty() {
+            return Ok(Step::Done);
+        }
+        if let Err(e) = refuse_locked(s, hs) {
+            s.echo(e.to_string());
             return Ok(Step::Done);
         }
         match write(s, "-wblock", &self.path, Source::Objects(hs, self.base)) {

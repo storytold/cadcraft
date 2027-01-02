@@ -15,6 +15,7 @@ use super::{
     gradient_name, island_style, joined_vertices, loops_at, same_joined,
 };
 use crate::cmd::helpers::lwpoly;
+use crate::cmd::props::LeftOut;
 use crate::cmd::{bad, bool_or, point_param, points_param, size_param, str_param, targets};
 use crate::{Accept, Input, Interactive, Picker, Prompt, Result, Session, Step};
 
@@ -538,8 +539,11 @@ fn edit_loops(h: &mut Hatch, added: &[HatchLoop], removed: &[usize]) -> Result<(
 
 pub(super) fn run_hatchedit(s: &mut Session, p: &Value) -> Result<Value> {
     check_numbers(p)?;
-    let hs = hatches(s, p)?;
-    let changes = boundary_changes(s, p, &hs)?;
+    let all = hatches(s, p)?;
+    let (hs, left_out) = LeftOut::split(s, all.clone())?;
+    // With every hatch locked, the parameters are still checked, against the hatches named.
+    let checked = if hs.is_empty() { &all } else { &hs };
+    let changes = boundary_changes(s, p, checked)?;
     let style = match str_param(p, "style") {
         Some(t) => Some(island_style(t).ok_or_else(|| bad("hatchedit", "`style` is \"normal\", \"outer\" or \"ignore\""))?),
         None => None,
@@ -570,7 +574,7 @@ pub(super) fn run_hatchedit(s: &mut Session, p: &Value) -> Result<Value> {
         && !defined_pattern(&up)
     {
         let d = s.doc()?;
-        let own = hs.iter().all(|h| matches!(d.entity(*h).map(|e| &e.kind), Some(EntityKind::Hatch(x)) if x.pattern == up));
+        let own = checked.iter().all(|h| matches!(d.entity(*h).map(|e| &e.kind), Some(EntityKind::Hatch(x)) if x.pattern == up));
         if !own {
             return Err(bad("hatchedit", format!("unknown pattern {up}")));
         }
@@ -583,7 +587,22 @@ pub(super) fn run_hatchedit(s: &mut Session, p: &Value) -> Result<Value> {
     let associate = bool_or(p, "associate", false);
     if recreate {
         // Every hatch before the first change, so a refused call leaves nothing behind.
-        hs.iter().try_for_each(|h| check_in_current_space(s, "hatchedit", *h))?;
+        checked.iter().try_for_each(|h| check_in_current_space(s, "hatchedit", *h))?;
+    }
+    if hs.is_empty() {
+        // The loop edit is refused as it would be on an unlocked hatch, on a copy.
+        if !changes.added.is_empty() || !changes.removed.is_empty() {
+            let d = s.doc()?;
+            let mut budget = MAX_LOOPS;
+            for handle in checked {
+                if let Some(EntityKind::Hatch(h)) = d.entity(*handle).map(|e| &e.kind) {
+                    changes.apply(d, *handle, &mut h.clone(), p, &mut budget)?;
+                }
+            }
+        }
+        let mut r = json!({ "changed": 0, "handles": [], "messages": [] });
+        left_out.add_to(&mut r, 0);
+        return Ok(r);
     }
     let mut created = Vec::new();
     let mut notes = Vec::new();
@@ -636,7 +655,9 @@ pub(super) fn run_hatchedit(s: &mut Session, p: &Value) -> Result<Value> {
     for n in &notes {
         s.echo(n.clone());
     }
-    Ok(json!({ "changed": hs.len(), "handles": created.iter().map(|h| h.hex()).collect::<Vec<_>>(), "messages": notes }))
+    let mut r = json!({ "changed": hs.len(), "handles": created.iter().map(|h| h.hex()).collect::<Vec<_>>(), "messages": notes });
+    left_out.add_to(&mut r, hs.len());
+    Ok(r)
 }
 
 /// What a -HATCHEDIT prompt asks for.
@@ -703,6 +724,9 @@ impl HatchEditM {
             Ok(v) => {
                 if let Some(n) = v.get("handles").and_then(Value::as_array).map(Vec::len).filter(|n| *n > 0) {
                     s.echo(format!("{n} object(s) created."));
+                }
+                if let Some(m) = v.get("message").and_then(Value::as_str) {
+                    s.echo(m.to_string());
                 }
             }
             Err(e) => s.echo(e.to_string()),

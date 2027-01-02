@@ -7,9 +7,10 @@ use std::sync::Arc;
 use cadcraft_doc::{Attrib, Block, Drawing, EntityKind, EntityStore, Handle};
 use serde_json::{Value, json};
 
-use super::attribs::{attdefs, blocks_with_attdefs, check_sync, entry, flag, has_attdefs, reference_count, rename_tag, sync};
+use super::attribs::{attdefs, blocks_with_attdefs, check_sync, entry, flag, has_attdefs, locked_reference_count, reference_count, rename_tag, sync};
 use super::block_entry;
 use crate::cmd::curves::KW;
+use crate::cmd::props::LeftOut;
 use crate::cmd::{CommandSpec, bad, str_param};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -215,14 +216,26 @@ fn remove(s: &mut Session, name: &str, tag: &str, sync_now: bool) -> Result<()> 
     })
 }
 
+/// Refuse to change the definitions while a reference that should follow them is on a locked layer.
+fn refuse_locked_references(s: &Session, name: &str) -> Result<()> {
+    let (key, _) = entry(s, name)?;
+    let why = match locked_reference_count(s.doc()?, &key) {
+        0 => return Ok(()),
+        1 => "1 reference is on a locked layer; unlock it or turn off sync".to_string(),
+        n => format!("{n} references are on a locked layer; unlock them or turn off sync"),
+    };
+    Err(EngineError::Other(why))
+}
+
 /// Existing references follow the definitions: attributes renamed from `renamed` (old, new) keep
-/// their values. Returns how many references were updated and the conflicts [`sync`] found.
-fn apply(s: &mut Session, name: &str, renamed: Option<(&str, &str)>) -> Result<(usize, Vec<Value>)> {
+/// their values. Returns how many references were updated, how many were left on locked layers and
+/// the conflicts [`sync`] found.
+fn apply(s: &mut Session, name: &str, renamed: Option<(&str, &str)>) -> Result<(usize, usize, Vec<Value>)> {
     if let Some((old, new)) = renamed.filter(|(o, n)| !o.trim().eq_ignore_ascii_case(n)) {
         rename_tag(s, name, old, new, true)?;
     }
-    let (_, n, lost) = sync(s, name)?;
-    Ok((n, lost))
+    let (_, n, locked, lost) = sync(s, name)?;
+    Ok((n, locked, lost))
 }
 
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
@@ -235,13 +248,19 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     if check && matches!(action.as_str(), "edit" | "remove" | "up" | "down" | "order") {
         return Err(bad("battman", format!("`check` works only with \"sync\"; it can't report what \"{action}\" would drop")));
     }
+    if follow && matches!(action.as_str(), "edit" | "remove" | "up" | "down" | "order") {
+        refuse_locked_references(s, &name)?;
+    }
     let mut renamed = None;
     match action.as_str() {
         "list" => return listing(s, &name),
         "sync" if check => {
-            let (_, _, lost) = check_sync(s, &name)?;
+            let (_, n, locked, lost) = check_sync(s, &name)?;
             let mut r = listing(s, &name)?;
             r["checked"] = json!(true);
+            if locked > 0 {
+                LeftOut::on_locked(locked).add_to(&mut r, n);
+            }
             if !lost.is_empty() {
                 r["conflicts"] = json!(lost);
             }
@@ -293,10 +312,13 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         None
     };
     let mut r = listing(s, &name)?;
-    if let (Some((n, lost)), Some(o)) = (synced, r.as_object_mut()) {
-        o.insert("synced".into(), json!(n));
+    if let Some((n, locked, lost)) = synced {
+        r["synced"] = json!(n);
         if !lost.is_empty() {
-            o.insert("conflicts".into(), json!(lost));
+            r["conflicts"] = json!(lost);
+        }
+        if locked > 0 {
+            LeftOut::on_locked(locked).add_to(&mut r, n);
         }
     }
     Ok(r)
@@ -397,6 +419,7 @@ impl BattmanM {
     fn change(&mut self, s: &mut Session, c: Change) -> Result<()> {
         let old = self.tag.clone();
         let name = self.block.clone();
+        refuse_locked_references(s, &name)?;
         let (new, was_editable) = edit(s, &name, &old, &c, true)?;
         apply(s, &name, was_editable.then_some((&old, &new)))?;
         self.tag = new;
@@ -485,8 +508,11 @@ impl Interactive for BattmanM {
                     "moveUp" => self.stage = Stage::Tag(Op::Up),
                     "moveDown" => self.stage = Stage::Tag(Op::Down),
                     "Sync" => {
-                        let (name, n, _) = sync(s, &self.block)?;
+                        let (name, n, locked, _) = sync(s, &self.block)?;
                         s.echo(format!("ATTSYNC block {name}: {n} reference{} synchronized.", if n == 1 { "" } else { "s" }));
+                        if let Some(note) = LeftOut::on_locked(locked).note(n) {
+                            s.echo(note);
+                        }
                     }
                     "List" => self.list(s)?,
                     _ => return Ok(Step::Done),
@@ -506,9 +532,14 @@ impl Interactive for BattmanM {
                             self.stage = Stage::Prop;
                             return Ok(Step::Continue);
                         }
-                        Op::Remove => remove(s, &name, &tag, true)?,
-                        Op::Up => shift(s, &name, &tag, -1)?,
-                        Op::Down => shift(s, &name, &tag, 1)?,
+                        Op::Remove => {
+                            refuse_locked_references(s, &name)?;
+                            remove(s, &name, &tag, true)?;
+                        }
+                        Op::Up | Op::Down => {
+                            refuse_locked_references(s, &name)?;
+                            shift(s, &name, &tag, if op == Op::Up { -1 } else { 1 })?;
+                        }
                     }
                     apply(s, &name, None)?;
                     self.stage = Stage::Option;
