@@ -478,7 +478,7 @@ fn cluster_chars(chars: &[char], ids: &[Option<u32>], gids: &[u32], typed: bool)
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A single empty glyph with a positive advance, without relying on installed fonts.
@@ -936,7 +936,7 @@ mod tests {
     /// A TrueType font that maps `chars` to glyphs 1, 2, ... in code point order (each with the
     /// same advance) and nothing else: a character map and metrics, no outlines. Enough for
     /// `has_glyph` and the shaper, with a coverage the test chooses, whatever fonts are installed.
-    fn font_mapping(chars: &[char]) -> Face {
+    pub(crate) fn font_mapping(chars: &[char]) -> Face {
         // Big-endian fields: (width in bytes, value).
         fn table(fields: &[(usize, i64)]) -> Vec<u8> {
             fields.iter().flat_map(|&(w, x)| x.to_be_bytes()[8 - w..].to_vec()).collect()

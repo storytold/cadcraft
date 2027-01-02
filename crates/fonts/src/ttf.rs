@@ -327,10 +327,12 @@ struct Fallback {
     next: usize,
     files: usize,
     bytes: usize,
-    /// Faces of the loaded candidates, in candidate order.
+    /// Faces of the loaded candidates, in candidate order. A face found for one script
+    /// ([`Db::search_script_fallback`]) is not added: many also have Latin letters and digits, so
+    /// which text was looked up first would decide the font of every later character.
     faces: Vec<Face>,
-    /// Character → index in `faces` (None: nothing covers it).
-    by_char: HashMap<char, Option<usize>>,
+    /// Character → the face that draws it (None: nothing covers it).
+    by_char: HashMap<char, Option<Face>>,
 }
 
 /// Where a font file's bytes come from.
@@ -791,9 +793,9 @@ impl Db {
         }
     }
 
-    /// Index in `fallback.faces` of a face of a font known to cover `c`'s script (loaded and
-    /// added on demand), if one is installed and has `c`.
-    fn search_script_fallback(&mut self, c: char) -> Option<usize> {
+    /// A face of a font known to cover `c`'s script (loaded on demand), if one is installed and
+    /// has `c`.
+    fn search_script_fallback(&mut self, c: char) -> Option<Face> {
         let names = script_fallback(c);
         if names.is_empty() {
             return None;
@@ -801,23 +803,19 @@ impl Db {
         let stems: Vec<String> = self.paths.keys().chain(self.files.keys()).cloned().collect();
         for stem in script_candidates(&stems, names).into_iter().take(MAX_SCRIPT_FILES) {
             let Some(bytes) = self.file(&stem) else { continue };
-            let Some(face) = faces(&bytes).into_iter().find(|f| f.has_glyph(c)) else { continue };
-            if let Some(i) = self.fallback.faces.iter().position(|f| f.same(&face)) {
-                return Some(i);
+            if let Some(face) = faces(&bytes).into_iter().find(|f| f.has_glyph(c)) {
+                return Some(face);
             }
-            if self.fallback.faces.len() >= MAX_FALLBACK_FACES {
-                return None;
-            }
-            self.fallback.faces.push(face);
-            return Some(self.fallback.faces.len() - 1);
         }
         None
     }
 
-    /// Index in `fallback.faces` of the first face that has `c`.
-    fn search_fallback(&mut self, c: char) -> Option<usize> {
+    /// The first face that has `c`: of the fonts for its script, then of the general candidates
+    /// in order. What was looked up before does not change the answer while the load budget
+    /// ([`MAX_LOADED_BYTES`]) lasts.
+    fn search_fallback(&mut self, c: char) -> Option<Face> {
         if let Some(r) = self.fallback.by_char.get(&c) {
-            return *r;
+            return r.clone();
         }
         let mut found = self.search_script_fallback(c);
         let mut i = 0;
@@ -825,16 +823,13 @@ impl Db {
             if i >= self.fallback.faces.len() && !self.load_next_fallback() {
                 break;
             }
-            if self.fallback.faces.get(i).is_some_and(|f| f.has_glyph(c)) {
-                found = Some(i);
-                break;
-            }
+            found = self.fallback.faces.get(i).filter(|f| f.has_glyph(c)).cloned();
             i += 1;
         }
         if self.fallback.by_char.len() >= MAX_CACHED_CHARS {
             self.fallback.by_char.clear();
         }
-        self.fallback.by_char.insert(c, found);
+        self.fallback.by_char.insert(c, found.clone());
         found
     }
 }
@@ -1253,9 +1248,7 @@ fn fallback_shared(c: char) -> Option<Face> {
     if let Some(f) = list.iter().filter_map(|n| find(n)).chain(std::iter::once_with(|| find_alt(&alt)).flatten()).find(|f| f.has_glyph(c)) {
         return Some(f);
     }
-    let mut g = lock();
-    let i = g.search_fallback(c)?;
-    g.fallback.faces.get(i).cloned()
+    lock().search_fallback(c)
 }
 
 /// A glyph outline in font units (at 1000 units per em), flattened, plus its advance and the
@@ -1962,6 +1955,29 @@ mod family_tests {
         let family = db.face_names("face").and_then(|n| n.family.clone());
         assert_eq!(family.as_deref(), Some("Face Family"), "the names are read from the file");
         assert!(db.files.is_empty() && db.loaded_bytes == 0);
+    }
+
+    /// Which font draws a character is the same whatever was looked up before it: a font found
+    /// for an Arabic letter, which also has digits, does not take the digits from the wide-coverage
+    /// font the general search tries first.
+    #[test]
+    fn a_fallback_does_not_depend_on_earlier_lookups() {
+        let (arabic, digit) = ('\u{0633}', '5');
+        let vazirmatn = crate::complex::tests::font_mapping(&[arabic, digit]).bytes;
+        let cjk = crate::complex::tests::font_mapping(&[digit]).bytes;
+        let font_of = |asked: &[char], c: char| {
+            let mut db = Db::default();
+            db.files.insert("vazirmatn-regular".into(), vazirmatn.clone());
+            db.files.insert("notosanscjk-regular".into(), cjk.clone());
+            for a in asked {
+                let _ = db.search_fallback(*a);
+            }
+            db.search_fallback(c).map(|f| f.bytes)
+        };
+        for asked in [&[][..], &[arabic], &[digit], &[arabic, digit], &[digit, arabic]] {
+            assert!(font_of(asked, digit).is_some_and(|b| Arc::ptr_eq(&b, &cjk)), "the digit after {asked:?}");
+            assert!(font_of(asked, arabic).is_some_and(|b| Arc::ptr_eq(&b, &vazirmatn)), "the Arabic letter after {asked:?}");
+        }
     }
 
     /// A family name is read past name records that read as blank: an empty Unicode-platform
