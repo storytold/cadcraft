@@ -63,7 +63,7 @@ fn recoverable_files() -> Vec<crate::autosave::Recoverable> {
     if dir.is_empty() {
         return Vec::new();
     }
-    // This app's own files are never listed: its lock file is fresh.
+    // This app's own files, recovered ones too, are never listed: its lock file is fresh.
     crate::autosave::recoverable(std::path::Path::new(&dir), "")
 }
 
