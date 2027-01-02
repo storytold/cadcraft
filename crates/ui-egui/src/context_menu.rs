@@ -581,6 +581,10 @@ pub fn in_command(app: &mut CadApp, ui: &mut egui::Ui, resp: &egui::Response, in
     let hold = f64::from(o.right_click_hold_ms) / 1000.0;
     let mut open = false;
     let mut quick = false;
+    if app.canvas.ownership.foreign() {
+        // A right press on the drawing shown before.
+        ctx.data_mut(|d| d.remove_temp::<Press>(press_id));
+    }
     if released && let Some(Press(t0, p0)) = ctx.data_mut(|d| d.remove_temp::<Press>(press_id)) {
         // A drag isn't a click; a click held long enough asks for the menu.
         let still = pos.is_some_and(|p| p.distance(p0) <= 6.0);

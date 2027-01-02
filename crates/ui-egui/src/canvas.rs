@@ -22,6 +22,7 @@ mod grid;
 mod grips;
 mod hover_details;
 mod list;
+pub(crate) mod ownership;
 mod pick;
 mod press;
 mod scroll;
@@ -30,7 +31,8 @@ mod widgets;
 
 use area_fill::{AreaPreviewCache, area_preview_fill};
 use cursor::{crosshair_spot, draw_crosshair, draw_snap_marker, draw_tracking, effective_point, on_run, override_cursor};
-use cycle::{CycleList, cycle_badge, cycle_click, cycle_list, over_canvas_menu, shift_space_cycle};
+pub(crate) use cycle::close_menus;
+use cycle::{CycleList, canvas_menu_open, cycle_badge, cycle_click, cycle_list, over_canvas_menu, shift_space_cycle};
 use draw::{
     Background, CLIP_MARGIN, dashed_path, dashed_polygon, dashed_rect, draw_drag_gpu, draw_highlight_gpu, draw_list_gpu, draw_list_on_background,
     list_mesh_key, selection_area_fill,
@@ -44,6 +46,7 @@ pub(crate) use hover_details::{REST_SLOP, path_len};
 use list::{AnnoOthers, OnlyList, PrimIndex, draw_anno_others, ensure_list, rebuilt_preview, weights};
 #[cfg(test)]
 use list::{preview_options, prims_of};
+pub(crate) use ownership::of_this_drawing;
 use pick::{array_at, edit_text_at, hatch_at, image_at, wheel_zoom_points};
 pub(crate) use scroll::note_scroll;
 #[cfg(test)]
@@ -175,6 +178,8 @@ pub struct CanvasState {
     /// Milliseconds spent converting the display list to vertex data (last rebuild).
     pub mesh_ms: f64,
     pub rect: Option<Rect>,
+    /// The drawing area's own widget; overlays such as the ViewCube are widgets above it.
+    widget: Option<egui::Id>,
     pub xf: Option<Xf>,
     pub hover: Option<Handle>,
     pub snap: Option<SnapHit>,
@@ -238,6 +243,15 @@ pub struct CanvasState {
     pub param: crate::parametric::Cache,
     /// The primary-button press being held, when it was acted on (see [`press`]).
     press: Option<press::Press>,
+    /// Where the UCS icon is, while it takes clicks. It senses them only under the pointer, so
+    /// [`touch_target`] asks here.
+    ucs_icon: Option<crate::viewcube::IconPlace>,
+    /// A touch holds a button at the crosshair that went down on the drawing area's widget. Egui lets go
+    /// of a button held still for long on a touch screen: it is no drag then, whatever it does next,
+    /// and hovers nothing.
+    touch_hold: bool,
+    /// Which drawing the buttons that are down went down on.
+    pub(crate) ownership: ownership::Ownership,
     /// A Shift+left-drag Zoom Window in progress: its two world corners (start, current). The
     /// gesture is transparent and never disturbs a running command.
     zoom_window: Option<(Vec2, Vec2)>,
@@ -434,7 +448,8 @@ struct Navigation<'a> {
 fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) -> Option<(bool, bool)> {
     let p = nav.pointer;
     app.canvas.zoom_drag_stopped = false;
-    let inside = p.hover_pos.is_some_and(|at| nav.rect.contains(at) && ui.ctx().layer_id_at(at) == Some(ui.layer_id()) && nav.response.hovered());
+    let hovered = nav.response.hovered() || app.canvas.touch_hold;
+    let inside = p.hover_pos.is_some_and(|at| nav.rect.contains(at) && ui.ctx().layer_id_at(at) == Some(ui.layer_id()) && hovered);
     let on_menu = p.hover_pos.is_some_and(|at| over_canvas_menu(app, at));
     if p.mods.shift != app.session.shift_down || p.mods.ctrl != app.session.ctrl_down {
         ui.ctx().request_repaint();
@@ -449,8 +464,12 @@ fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) ->
     // `handle_presses`), except the second click of a Shift+double-click; with no command running
     // it keeps its usual idle meaning (deselect, or a grip click).
     let shift_zoom = inside && p.mods.shift && !p.mods.ctrl && !p.mods.alt;
-    if !shift_zoom && nav.response.dragged_by(egui::PointerButton::Primary) && app.session.realtime_zoom_active() {
-        let _ = app.session.realtime_zoom(f64::from(nav.response.drag_delta().y));
+    let drag = (app.canvas.touch_hold || nav.response.dragged_by(egui::PointerButton::Primary)).then(|| ui.input(|i| i.pointer.delta()));
+    if !shift_zoom
+        && let Some(by) = drag
+        && app.session.realtime_zoom_active()
+    {
+        let _ = app.session.realtime_zoom(f64::from(by.y));
     }
     if shift_zoom && p.dbl_primary {
         let _ = app.run("zoom.previous", serde_json::json!({}));
@@ -484,8 +503,10 @@ fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) ->
     // current tile pans it: the canvas response covers every tile, and a drag from another one
     // would move this one's view.
     let pressed_here = ui.input(|i| i.pointer.press_origin()).is_some_and(|at| nav.rect.contains(at));
-    if pressed_here && nav.response.dragged_by(egui::PointerButton::Primary) && app.session.realtime_pan_active() {
-        let d = nav.response.drag_delta();
+    if pressed_here
+        && let Some(d) = drag
+        && app.session.realtime_pan_active()
+    {
         let _ = app.session.realtime_pan(f64::from(d.x), f64::from(d.y));
     }
     if p.pressed_primary
@@ -528,12 +549,36 @@ fn handle_scroll_zoom(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>,
     }
     // A pinch, or a ⌘ or Ctrl scroll: egui decides how long the key holds after it is let go.
     let pinch = ui.input(|i| crate::animation::zoom_delta(i, &opts, app.shows_animations()));
+    let fingers = ui.input(egui::InputState::multi_touch);
+    // Fingers the virtual mouse has are no pinch here: theirs is [`handle_touch_navigation`]'s, and
+    // those that landed off the canvas (on a panel, a menu) belong there, wherever they move.
     if inside
+        && (fingers.is_none() || !app.touch.touching())
         && (pinch - 1.0).abs() > 1e-4
-        && let Some(about) = under
+        && let Some(about) = fingers.map(|t| t.center_pos).filter(|at| nav.rect.contains(*at)).map(|at| nav.xf.to_world(at) - panned).or(under)
     {
         let _ = app.session.zoom_about(f64::from(pinch), about);
         app.canvas.zoomed_at = Some(ui.input(|i| i.time));
+    }
+    handle_touch_navigation(app, nav);
+}
+
+/// Two fingers on the canvas zoom about their midpoint and pan with it, wherever the crosshair is;
+/// one finger drives the crosshair ([`crate::touch`]). Only under the virtual mouse: elsewhere the
+/// first finger is already a left drag.
+fn handle_touch_navigation(app: &mut CadApp, nav: &Navigation<'_>) {
+    let motion = app.touch.take_motion().filter(|_| app.touch.is_on(app.on_screen().as_ref()));
+    // Not while they are off the drawing.
+    let Some(crate::touch::Motion { from, pan, zoom }) = motion.filter(|m| nav.rect.contains(m.from + m.pan)) else { return };
+    if (zoom - 1.0).abs() > 1e-4 {
+        let _ = app.session.zoom_about(f64::from(zoom), nav.xf.to_world(from));
+        app.canvas.zoomed_at = Some(nav.response.ctx.input(|i| i.time));
+    }
+    if pan != egui::Vec2::ZERO
+        && let Ok(st) = app.session.state_mut()
+    {
+        let view = st.view();
+        st.set_view_quiet(cadcraft_engine::View { center: view.center - nav.xf.screen_delta_to_world(pan / zoom), ..view });
     }
 }
 
@@ -822,12 +867,14 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, aids: AidSurface, sheet: O
     }
     draw_tiles(app, ui, tiles);
     // UCS icon, ViewCube and viewport label.
+    app.canvas.ucs_icon = None;
     if app.session.ucsicon_bits() & 1 != 0 {
         let place = crate::viewcube::IconPlace::of(app, rect, xf.twist, |p| xf.to_screen(p));
         draw_ucs_icon(painter, &place);
         // Clickable only at the Command prompt: while a command runs, a pick or a snap at the UCS
         // origin (where the icon may sit) reaches the drawing.
         if app.session.running.is_none() && app.session.pending_window.is_none() {
+            app.canvas.ucs_icon = Some(place);
             crate::viewcube::ucs_icon(app, ui, rect, &place);
         }
     }
@@ -1242,7 +1289,7 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
         match step {
             press::Step::Down(pos, m) => {
                 app.canvas.press = None;
-                if !inside || !rect.contains(pos) || middle_down || layout_mode {
+                if !inside || !rect.contains(pos) || middle_down || layout_mode || app.canvas.ownership.foreign() {
                     continue;
                 }
                 // A press on the Dynamic Input options menu is the menu's (picked on release);
@@ -1395,6 +1442,34 @@ pub(crate) fn focus_opened(app: &mut CadApp, ctx: &egui::Context) {
     }
 }
 
+/// What a touch at `p` lands on ([`crate::touch`]). The drawing gets only the touches a mouse
+/// click there would give it: not those on another layer (a menu, a floating panel), on an overlay
+/// widget above it (the ViewCube, the UCS icon, a dimensional constraint) or on a menu it paints
+/// itself ([`over_canvas_menu`]).
+pub(crate) fn touch_target(app: &CadApp, ctx: &egui::Context, p: Pos2) -> crate::touch::Target {
+    use crate::touch::Target;
+    let on_icon = app.canvas.ucs_icon.is_some_and(|icon| icon.hit(p));
+    let on_canvas = app.canvas.rect.is_some_and(|r| r.contains(p)) && !over_canvas_menu(app, p) && !on_icon;
+    let layer = ctx.layer_id_at(p);
+    if !on_canvas || layer.is_some_and(|l| l.order != egui::Order::Background) {
+        return Target::Foreground;
+    }
+    // The last widget of a layer is its topmost.
+    let top = layer.and_then(|layer| {
+        ctx.viewport(|v| {
+            let widgets = v.prev_pass.widgets.get_layer(layer);
+            widgets.filter(|w| w.enabled && w.sense.interactive() && w.interact_rect.contains(p)).last().map(|w| w.id)
+        })
+    });
+    if top.is_some() && top != app.canvas.widget {
+        Target::Foreground
+    } else if crate::framework::menu_open(ctx) || canvas_menu_open(app) {
+        Target::Dismiss
+    } else {
+        Target::Canvas
+    }
+}
+
 /// Make the fit a newly shown drawing asks for. egui can lay a window's first frame out twice,
 /// and the menu bar can be a fraction of a point taller the second time, which leaves the canvas
 /// that much shorter than it was fitted for. So a size that changed by the next paint fits once
@@ -1437,9 +1512,15 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     // draws the others.
     let tiles = tile_rects(app, full);
     let rect = tiles.iter().find(|(_, tile)| tile.active).map_or(full, |(r, _)| *r);
-    let resp = ui.interact(full, crate::framework::drawing_id(), Sense::click_and_drag());
-    focus_on_press(&resp);
+    // After the command line above and the answer a click waits for, which may have changed the drawing.
     settle_before_click(app, ui, full);
+    let shown = app.on_screen();
+    ownership::settle(app, shown, ui.ctx());
+    let foreign = app.canvas.ownership.foreign();
+    let resp = of_this_drawing(app, ui.interact(full, crate::framework::drawing_id(), Sense::click_and_drag()));
+    focus_on_press(&resp);
+    app.canvas.widget = Some(resp.id);
+    app.canvas.touch_hold = app.touch.pressing() && !foreign && (app.canvas.touch_hold || resp.is_pointer_button_down_on());
     let painter = ui.painter_at(rect);
     app.canvas.rect = Some(rect);
     let size = (f64::from(rect.width()).max(1.0), f64::from(rect.height()).max(1.0));
@@ -1458,10 +1539,10 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
         hover_pos: i.pointer.hover_pos(),
         mods: i.modifiers,
         middle_down: i.pointer.middle_down(),
-        pressed_primary: i.pointer.primary_clicked(),
-        pressed_secondary: i.pointer.secondary_clicked(),
+        pressed_primary: !foreign && i.pointer.primary_clicked(),
+        pressed_secondary: !foreign && i.pointer.secondary_clicked(),
         dbl_middle: i.pointer.button_double_clicked(egui::PointerButton::Middle),
-        dbl_primary: i.pointer.button_double_clicked(egui::PointerButton::Primary),
+        dbl_primary: !foreign && i.pointer.button_double_clicked(egui::PointerButton::Primary),
     });
     let navigation = Navigation { rect, tiles: &tiles, response: &resp, xf, pointer };
     let Some((inside, on_menu)) = navigate_canvas(app, ui, &navigation) else { return };
@@ -1538,7 +1619,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
 
     let (raw_world, dyn_frame) = update_canvas_cursor(app, ui, &xf, inside, hover_pos);
     // Layout mode takes the pointer: the drawing's own objects are not picked meanwhile.
-    let layout_mode = crate::layout_mode::interact(app, ui, &xf, inside);
+    let layout_mode = !foreign && crate::layout_mode::interact(app, ui, &xf, inside);
 
     // A click on the Dynamic Input options menu picks the keyword; elsewhere it closes the menu.
     let mut picked = false;

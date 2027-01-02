@@ -84,7 +84,7 @@ impl Part {
 /// Paint the ViewCube's ring, compass letters, Top face and Home button, and handle the pointer.
 /// The canvas paints the WCS pill itself; this returns the pointer's part for its highlight.
 pub fn show(app: &mut CadApp, ui: &mut egui::Ui, l: &Layout) {
-    let resp = ui.interact(l.bounds, ui.scope_id().with("viewcube"), Sense::click_and_drag());
+    let resp = crate::canvas::of_this_drawing(app, ui.interact(l.bounds, ui.scope_id().with("viewcube"), Sense::click_and_drag()));
     let part = resp.hover_pos().and_then(|p| l.part_at(p));
     let p = ui.painter_at(l.bounds.union(l.pill));
     let ring_col = if part == Some(Part::Ring) { Color32::from_rgb(0x5c, 0x67, 0x7c) } else { Color32::from_rgb(0x48, 0x50, 0x5c) };
@@ -135,8 +135,8 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, l: &Layout) {
     }
     // The UCS pill (painted by the canvas, wide enough for a cut-short UCS name) opens the
     // coordinate-system menu.
-    let pill = ui.interact(l.pill, ui.scope_id().with("viewcube_wcs"), Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
-    let pill = pill.on_hover_text(crate::tl!("Coordinate system"));
+    let pill = crate::canvas::of_this_drawing(app, ui.interact(l.pill, ui.scope_id().with("viewcube_wcs"), Sense::click_and_drag()));
+    let pill = pill.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(crate::tl!("Coordinate system"));
     ucs_menu(app, ui, Menu::new(crate::tl!("Coordinate system")).id_salt("ucs_pill").opened_by(&pill, Trigger::Click));
 }
 
@@ -289,7 +289,7 @@ pub fn ucs_icon(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect, place: &IconP
     let [x, y] = place.arms().map(|[a, b]| Rect::from_two_pos(a, b).expand(HIT));
     let rx = ui.interact(x, rx_id, sense);
     let ry = ui.interact(y, ry_id, sense);
-    let mut resp = rx | ry;
+    let mut resp = crate::canvas::of_this_drawing(app, rx | ry);
     if near {
         resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(format!("UCS icon: {}", ucs_label(app)));
     }

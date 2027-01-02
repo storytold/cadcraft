@@ -465,6 +465,23 @@ pub(crate) fn overlay_open(app: &CadApp, ctx: &egui::Context) -> bool {
         || !overlay::open_popups(ctx).is_empty()
 }
 
+/// The framework's open menus, lists and dropdowns. A palette opened from a column collapsed to icons is a
+/// popup too, but stays open while the user draws: it floats, so its own rect stands for its anchor.
+fn menus(ctx: &egui::Context) -> impl Iterator<Item = egui::Id> {
+    overlay::open_popups(ctx).into_iter().filter(|(_, anchor, rect)| anchor != rect).map(|(id, ..)| id)
+}
+
+/// Whether a menu, list or dropdown is open, egui's or the framework's.
+pub(crate) fn menu_open(ctx: &egui::Context) -> bool {
+    egui::Popup::is_any_open(ctx) || menus(ctx).next().is_some()
+}
+
+/// Close what [`menu_open`] finds, as a press outside it does.
+pub(crate) fn close_menus(ctx: &egui::Context) {
+    egui::Popup::close_all(ctx);
+    menus(ctx).for_each(|id| overlay::request_close(ctx, id, overlay::CloseReason::Outside));
+}
+
 /// Whether a [`context_menu`] already opened earlier in `frame`, so an outer region fallback menu
 /// gives child context menus priority.
 pub(crate) fn context_menu_opened_in_frame(ctx: &egui::Context, frame: u64) -> bool {
