@@ -399,6 +399,12 @@ impl DocState {
     pub fn edited_key(&self) -> Option<&str> {
         self.block_edit.as_ref().filter(|b| !b.current).map(|b| b.key_in(&self.doc))
     }
+    /// The edited block's key and live entities in block coordinates when the Block Editor is open
+    /// on a block.
+    pub(crate) fn edited_block_objects(&self) -> Option<(&str, EntityStore)> {
+        let be = self.block_edit.as_ref().filter(|b| !b.current)?;
+        Some((be.key_in(&self.doc), be.block_objects(&self.doc)))
+    }
     /// The Block Editor has changes not yet saved into the block.
     pub fn block_unsaved(&self) -> bool {
         self.block_edit.as_ref().is_some_and(|b| !Arc::ptr_eq(&b.saved, &self.doc))
