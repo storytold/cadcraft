@@ -152,7 +152,8 @@ impl Unknown {
         self.set_view_viewport(Handle(0));
     }
 
-    fn set_view_viewport(&mut self, to: Handle) {
+    /// Make a drawing view name the viewport `to` (handle 0: none).
+    pub fn set_view_viewport(&mut self, to: Handle) {
         let Some(at) = self.view_viewport_tag() else { return };
         if let Some(t) = self.tags.get_mut(at) {
             t.value = to.hex();

@@ -168,13 +168,23 @@ fn block_objects<'a>(d: &cadcraft_doc::Drawing, e: &Entity, blk: &'a cadcraft_do
 }
 
 /// Whether exploding reference `e` would move a drawing view of its block, which can't be moved:
-/// such a reference stays whole (#5428).
+/// such a reference stays whole (#5428). For an associative array that is also so when an item of
+/// it, which EXPLODE replaces by the objects of the source block, moves a view of that block.
 fn moves_a_view(d: &cadcraft_doc::Drawing, e: &Entity) -> bool {
     let EntityKind::Insert(ins) = &e.kind else { return false };
     let Some(blk) = d.block(&ins.block) else { return false };
-    let m = ins.transform(blk.base.xy());
-    let moved = [m.a - 1.0, m.b, m.c, m.d - 1.0, m.e, m.f].iter().any(|v| v.abs() > 1e-9);
-    moved && blk.entities.iter().any(|be| matches!(&be.kind, EntityKind::Unknown(u) if u.is_view_reference()))
+    let moved = |m: &Mat3| [m.a - 1.0, m.b, m.c, m.d - 1.0, m.e, m.f].iter().any(|v| v.abs() > 1e-9);
+    let holds_view = |b: &cadcraft_doc::Block| b.entities.iter().any(|be| matches!(&be.kind, EntityKind::Unknown(u) if u.is_view_reference()));
+    if moved(&ins.transform(blk.base.xy())) && holds_view(blk) {
+        return true;
+    }
+    let Some(p) = d.array_params(e) else { return false };
+    blk.entities.iter().any(|item| match &item.kind {
+        EntityKind::Insert(i) if i.block.eq_ignore_ascii_case(&p.source) => {
+            d.block(&i.block).is_some_and(|b| holds_view(b) && moved(&i.transform(b.base.xy())))
+        }
+        _ => false,
+    })
 }
 
 /// Whether reference `e` draws nothing but references that it skews.

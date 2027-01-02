@@ -458,6 +458,16 @@ fn a_reference_that_would_move_a_view_is_not_exploded() {
 }
 
 #[test]
+fn an_array_whose_items_would_move_a_view_is_not_exploded() {
+    let mut s = session(&file("VIEW_A", "1"));
+    let id = view(s.doc().unwrap()).0;
+    let r = s.execute("arrayrect", &json!({ "handles": [id.hex()], "base": [0, 0], "rows": 1, "cols": 2, "colSpacing": 100 })).unwrap();
+    let array = Handle(u64::from_str_radix(r["handle"].as_str().unwrap(), 16).unwrap());
+    s.execute("explode", &json!({ "handles": [array.hex()] })).unwrap();
+    assert!(s.doc().unwrap().entity(array).is_some(), "the array stays whole");
+}
+
+#[test]
 fn a_view_of_an_empty_block_is_drawn_once_the_block_is_filled() {
     let mut d = read(&file("VIEW_A", "1").replace("0\nINSERT\n8\n0\n2\nLINES\n10\n0\n20\n0\n", ""));
     let mut block = Block::new("VIEW_A");
@@ -510,6 +520,29 @@ fn an_xref_pasted_into_another_drawing_keeps_the_viewports_of_its_views() {
     let named: Vec<_> =
         site.entities.iter().filter_map(|e| if let EntityKind::Unknown(u) = &e.kind { Some(u.view_viewport()) } else { None }).collect();
     assert_eq!(named, [Some(Handle(0xA2))]);
+}
+
+#[test]
+fn an_xref_pasted_keeps_a_viewport_handle_that_the_host_gave_another_object() {
+    let (mut s, reference) = holding();
+    // The block stands for an xref's; an object of it has the handle a viewport of the other file could have.
+    let block = s.doc_mut().unwrap().blocks.get_mut("HOLDER").map(Arc::make_mut).expect("the block");
+    block.xref_path = Some("site.dxf".into());
+    let other = Handle(0x7001);
+    block.entities.push(Entity::new(other, EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) })));
+    let view = block.entities.iter().find(|e| matches!(e.kind, EntityKind::Unknown(_))).expect("the view").handle;
+    block.entities.modify(view, |e| {
+        if let EntityKind::Unknown(u) = &mut e.kind {
+            u.set_view_viewport(other);
+        }
+    });
+    s.execute("copyclip", &json!({ "handles": [reference] })).unwrap();
+    s.open_drawing(Drawing::new_imperial(), "Other", None);
+    s.execute("pasteclip", &json!({ "at": [0, 0] })).unwrap();
+    let held = s.doc().unwrap().block("HOLDER").expect("the block came along");
+    let named: Vec<_> =
+        held.entities.iter().filter_map(|e| if let EntityKind::Unknown(u) = &e.kind { Some(u.view_viewport()) } else { None }).collect();
+    assert_eq!(named, [Some(other)]);
 }
 
 #[cfg(not(target_arch = "wasm32"))]

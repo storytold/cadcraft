@@ -455,7 +455,17 @@ fn merge(d: &mut Drawing, defs: &Drawing, ents: &[Entity]) -> (Renames, BTreeMap
         nb.name = to.clone();
         crate::cmd::merge::remap_array_refs(&mut nb, &renames);
         nb.entities = Default::default();
-        let (ents, handles) = adopt_all(d, b.entities.iter().map(AsRef::as_ref), &renames);
+        let (mut ents, handles) = adopt_all(d, b.entities.iter().map(AsRef::as_ref), &renames);
+        // The views of an xref's block name viewports of that file, not the copies of host objects.
+        if b.from_xref() {
+            for (copy, own) in ents.iter_mut().zip(b.entities.iter()) {
+                if let (EntityKind::Unknown(c), EntityKind::Unknown(o)) = (&mut copy.kind, &own.kind)
+                    && let Some(link) = o.view_viewport()
+                {
+                    c.set_view_viewport(link);
+                }
+            }
+        }
         copies.extend(handles);
         for e in ents {
             d.ensure_layer(&e.common.layer);
