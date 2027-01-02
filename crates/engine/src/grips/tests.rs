@@ -250,6 +250,47 @@ fn grips_on_locked_layers_and_hostile_values() {
     }
 }
 
+/// A fit point given twice is a corner of a spline, with a grip on each of the two, and a closed
+/// spline's fit list can end with its first point again. Dragging any of these grips moves the
+/// place: no fit point stays behind, a corner is still a corner and a smooth closing still smooth.
+#[test]
+fn the_grip_of_a_fit_point_given_twice_moves_the_place() {
+    let (a, b, c, d) = (v(0.0, 0.0), v(10.0, 0.0), v(10.0, 10.0), v(0.0, 10.0));
+    // The curve turns where it passes `p` (at a knot, or where a closed one closes).
+    let turns_at = |x: &cadcraft_geom::Spline, p: Vec2| {
+        let (lo, hi) = x.domain();
+        let h = 1e-6 * (hi - lo);
+        x.knots.iter().filter(|k| x.eval(**k).near(p, 1e-9)).any(|&k| {
+            let before = if k - h < lo { x.eval(hi) - x.eval(hi - h) } else { x.eval(k) - x.eval(k - h) };
+            let after = if k + h > hi { x.eval(lo + h) - x.eval(lo) } else { x.eval(k + h) - x.eval(k) };
+            before.normalized().dot(after.normalized()) < 0.9
+        })
+    };
+    let fit = |pts: &[Vec2], closed: bool| cadcraft_geom::Spline::fit_with(pts, closed, cadcraft_geom::FitOptions::default());
+    // A closed spline whose fit list states its closing point, as a file can give it.
+    let mut stated = fit(&[a, b, c, d], true);
+    stated.fit.push(a);
+    // The spline, the place, its grips, and whether it is a corner.
+    let cases = [
+        ("a corner", fit(&[a, b, b, c, d], false), b, [1, 2], true),
+        ("a corner where it closes", fit(&[a, a, b, c, d], true), a, [0, 1], true),
+        ("a closing point", stated, a, [0, 4], false),
+    ];
+    for (name, sp, at, grips, corner) in cases {
+        assert_eq!(turns_at(&sp, at), corner, "{name}, as drawn");
+        for grip in grips {
+            let mut s = Session::new();
+            let h = s.add_entity(EntityKind::Spline(sp.clone())).unwrap();
+            let to = at + v(-3.0, -4.0);
+            s.grip_edit(h, grip, to, GripMode::Stretch).unwrap();
+            let EntityKind::Spline(x) = kind(&s, h) else { panic!() };
+            assert!(!x.fit.iter().any(|q| q.near(at, 1e-9)), "{name}, grip {grip}: a fit point stayed behind: {:?}", x.fit);
+            assert_eq!(turns_at(&x, to), corner, "{name}, grip {grip}: {:?}", x.fit);
+            assert_eq!(x.is_periodic(), sp.is_periodic(), "{name}, grip {grip}");
+        }
+    }
+}
+
 /// #3566: a closed spline keeps some control vertices twice: SPLINE CV's Close repeats the first
 /// at the end, and control vertices that wrap round repeat the first `degree`. Each control
 /// vertex has one grip, and dragging it moves its copies, so the spline stays closed.

@@ -74,6 +74,35 @@ fn poly_grip(p: &LwPolyline, index: usize) -> Option<PolyGrip> {
     None
 }
 
+/// The fit points of a spline that are one place with fit point `index`, which has a grip each: a
+/// fit point given twice in a row is a corner of the curve, and a closed spline's list can end
+/// with its first point again. They move as one (as SPLINEDIT's Fit data Move moves a corner), so
+/// the corner stays a corner and no fit point is left behind. `None` past the end of the list.
+fn same_fit_place(fit: &[Vec2], closed: bool, index: usize) -> Option<Vec<usize>> {
+    let (at, n) = (*fit.get(index)?, fit.len());
+    let same = |i: usize| fit.get(i).is_some_and(|q| q.near(at, 1e-12));
+    // A closed list runs on from its end to its start where its last point is its first again,
+    // as the fit takes it (`kinks` in the geometry crate: with more than three places).
+    let places = 1 + fit.windows(2).filter(|w| w.first().zip(w.get(1)).is_some_and(|(a, b)| !a.near(*b, 1e-12))).count();
+    let round = closed && places > 3 && fit.first().zip(fit.last()).is_some_and(|(a, b)| a.near(*b, 1e-12));
+    let step = |i: usize, back: bool| match (back, round) {
+        (true, _) if i > 0 => Some(i - 1),
+        (true, true) => Some(n - 1),
+        (false, _) if i + 1 < n => Some(i + 1),
+        (false, true) => Some(0),
+        _ => None,
+    };
+    let mut out = vec![index];
+    for back in [true, false] {
+        let mut i = index;
+        while let Some(next) = step(i, back).filter(|j| same(*j) && !out.contains(j)) {
+            out.push(next);
+            i = next;
+        }
+    }
+    Some(out)
+}
+
 /// The shape after dragging grip `index` to `to` (STRETCH mode). `None` when the grip does not
 /// exist or the result would be degenerate.
 pub fn stretch_grip(kind: &EntityKind, index: usize, to: Vec2) -> Option<EntityKind> {
@@ -150,7 +179,9 @@ pub fn stretch_grip(kind: &EntityKind, index: usize, to: Vec2) -> Option<EntityK
                 }
             } else {
                 let mut fit = sp.fit.clone();
-                *fit.get_mut(index)? = to;
+                for i in same_fit_place(&fit, sp.closed, index)? {
+                    *fit.get_mut(i)? = to;
+                }
                 *sp = sp.refit(&fit, sp.closed);
             }
         }
