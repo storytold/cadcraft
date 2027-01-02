@@ -453,10 +453,8 @@ impl DocState {
     /// Open the Block Editor on block `name` (BEDIT).
     /// With `create`, a name no block has yet starts a new, empty block, which BSAVE creates.
     pub fn open_block_editor(&mut self, name: &str, create: bool) -> Result<()> {
-        if let Some(open) = self.block_editor() {
-            return Err(EngineError::Other(format!("The Block Editor is already open on \"{open}\"; close it first (BCLOSE).")));
-        }
-        if name.trim().eq_ignore_ascii_case(CURRENT_DRAWING) {
+        let target = self.block_editor_target(name, create)?;
+        let Some((key, block)) = target else {
             let host = Box::new(self.clone());
             let editor = self.doc.clone();
             self.enter_block_editor(BlockEdit {
@@ -470,15 +468,6 @@ impl DocState {
                 saves: Vec::new(),
             });
             return Ok(());
-        }
-        let (key, block) = match crate::cmd::blocks::block_entry(&self.doc, name) {
-            None if create => (name.to_string(), Arc::new(Block::new(name))),
-            found => {
-                if let Some(why) = refusal(&self.doc, name) {
-                    return Err(EngineError::Other(why));
-                }
-                found.map(|(k, b)| (k.clone(), b.clone())).ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))?
-            }
         };
         let base = block.base.xy();
         let mut d = (*self.doc).clone();
@@ -503,6 +492,27 @@ impl DocState {
             saves: Vec::new(),
         });
         Ok(())
+    }
+
+    /// What [`DocState::open_block_editor`] would edit: the block's key and definition, `None`
+    /// for the drawing itself. An error when it can't open, and nothing is changed.
+    pub(crate) fn block_editor_target(&self, name: &str, create: bool) -> Result<Option<(String, Arc<Block>)>> {
+        if let Some(open) = self.block_editor() {
+            return Err(EngineError::Other(format!("The Block Editor is already open on \"{open}\"; close it first (BCLOSE).")));
+        }
+        if name.trim().eq_ignore_ascii_case(CURRENT_DRAWING) {
+            return Ok(None);
+        }
+        match crate::cmd::blocks::block_entry(&self.doc, name) {
+            None if create => Ok(Some((name.to_string(), Arc::new(Block::new(name))))),
+            found => {
+                if let Some(why) = refusal(&self.doc, name) {
+                    return Err(EngineError::Other(why));
+                }
+                let found = found.map(|(k, b)| (k.clone(), b.clone()));
+                found.map(Some).ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))
+            }
+        }
     }
 
     /// Start editing in the Block Editor `be` (the drawing is already the editor's): a fresh

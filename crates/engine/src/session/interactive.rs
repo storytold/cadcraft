@@ -1115,7 +1115,7 @@ impl Session {
             {
                 st.revision += 1;
                 if self.suspended.is_none() {
-                    self.lisp_record_step(Snapshot { label: label.to_string(), doc: run.before, selection: run.selection_before });
+                    self.lisp_record_command(run.drawing, Snapshot { label: label.to_string(), doc: run.before, selection: run.selection_before });
                 }
             }
             return;

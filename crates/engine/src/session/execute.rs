@@ -209,6 +209,9 @@ impl Session {
             }
             _ => {}
         }
+        if saved.is_ok() {
+            self.lisp_after_save();
+        }
         saved
     }
 

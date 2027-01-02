@@ -187,6 +187,7 @@ mod leader_text_scale;
 mod legacy_sysvars;
 mod lin_pat_files;
 mod lisp_answer_by_frames;
+mod lisp_block_editor;
 mod lisp_corpus;
 mod lisp_entmake_style;
 mod lisp_entmod_hatch;
