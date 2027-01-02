@@ -40,11 +40,15 @@ pub fn installed_fonts() -> Vec<FontEntry> {
     // Registered fonts (web builds, tests) have no file; installed files loaded so far are
     // listed from their paths. A font registered under an installed file's name overrides that
     // file, so the registered face is listed in its place.
-    let (registered, overrides): (Vec<(String, Arc<Vec<u8>>)>, std::collections::HashSet<String>) = {
+    let (registered, overrides): (Vec<(String, Arc<Vec<u8>>, u32)>, std::collections::HashSet<String>) = {
         let g = lock();
-        let live: Vec<(String, Arc<Vec<u8>>)> =
-            g.files.iter().filter(|(k, _)| g.registered.contains(*k) || !g.paths.contains_key(*k)).map(|(k, b)| (k.clone(), b.clone())).collect();
-        let overrides = live.iter().map(|(k, _)| k).filter(|k| g.paths.contains_key(*k)).cloned().collect();
+        let live: Vec<(String, Arc<Vec<u8>>, u32)> = g
+            .files
+            .iter()
+            .filter(|(k, _)| g.registered.contains_key(*k) || !g.paths.contains_key(*k))
+            .map(|(k, b)| (k.clone(), b.clone(), g.registered.get(k).copied().flatten().unwrap_or(0)))
+            .collect();
+        let overrides = live.iter().map(|(k, _, _)| k).filter(|k| g.paths.contains_key(*k)).cloned().collect();
         (live, overrides)
     };
     let generation = super::generation();
@@ -70,9 +74,16 @@ pub fn installed_fonts() -> Vec<FontEntry> {
         out
     });
     let mut all: Vec<FontEntry> = installed.iter().filter(|e| !overrides.contains(&super::key(&e.file))).cloned().collect();
-    for (stem, bytes) in registered {
-        if let Some((family, style)) = memory_names(&bytes) {
+    let mut covered_stems: std::collections::HashSet<String> = all.iter().map(|e| super::key(&e.file)).collect();
+    for (stem, bytes, index) in registered {
+        if let Some((family, style)) = memory_face_names(&bytes, index) {
+            covered_stems.insert(stem.clone());
             all.push(FontEntry { family, style, file: format!("{stem}.ttf") });
+        }
+    }
+    for (stem, entry) in crate::served::font_entries() {
+        if !covered_stems.contains(&stem) {
+            all.push(entry);
         }
     }
     sorted(all)
@@ -108,11 +119,16 @@ fn file_names(path: &std::path::Path) -> Option<(String, String)> {
     names_from(&mut read)
 }
 
-/// (family, style) of the first face of font bytes held in memory.
-fn memory_names(bytes: &[u8]) -> Option<(String, String)> {
-    let font = FontRef::from_index(bytes, 0).ok()?;
+/// (family, style) of face `index` of font bytes held in memory.
+pub(super) fn memory_face_names(bytes: &[u8], index: u32) -> Option<(String, String)> {
+    let font = FontRef::from_index(bytes, index).ok()?;
     let data = font.table_data(Tag::new(b"name"))?;
     family_and_style(data.as_bytes())
+}
+
+/// (family, style) of the first face of font bytes held in memory.
+fn memory_names(bytes: &[u8]) -> Option<(String, String)> {
+    memory_face_names(bytes, 0)
 }
 
 /// (family, style) of the first face of a font file read through `read(offset, len)`: the sfnt

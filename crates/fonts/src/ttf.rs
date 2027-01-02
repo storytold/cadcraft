@@ -294,9 +294,10 @@ struct Db {
     paths: HashMap<String, Source>,
     /// Loaded or registered font file bytes, by lower-case file stem.
     files: HashMap<String, Arc<Vec<u8>>>,
-    /// The keys of `files` given by [`register`]: kept over a file of the same stem, and by a
-    /// rescan.
-    registered: std::collections::HashSet<String>,
+    /// The keys of `files` given by [`register`] (`None`: default collection face 0) or
+    /// [`register_checked`] (`Some(index)`: the matched collection face): kept over a file of the
+    /// same stem, and by a rescan.
+    registered: HashMap<String, Option<u32>>,
     /// Name lookups already answered, found or not.
     resolved: HashMap<String, Option<Face>>,
     fallback: Fallback,
@@ -554,7 +555,7 @@ pub fn rescan() {
     // from found files go.
     let paths = std::mem::take(&mut g.paths);
     let Db { files, registered, .. } = &mut *g;
-    files.retain(|k, _| registered.contains(k) || !paths.contains_key(k));
+    files.retain(|k, _| registered.contains_key(k) || !paths.contains_key(k));
     g.scanned = false;
     g.resolved.clear();
     g.fallback = Fallback::default();
@@ -720,14 +721,40 @@ impl Db {
         Some(names)
     }
 
-    fn lookup(&mut self, k: &str) -> Option<Face> {
+    /// Primary face of the font file with this stem: its pinned collection face when registered
+    /// with one, else face 0.
+    fn stem_face(&mut self, stem: &str) -> Option<Face> {
+        let pinned = self.registered.get(stem).copied().flatten();
+        let bytes = self.file(stem)?;
+        if let Some(index) = pinned
+            && let Some(face) = Face::new(bytes.clone(), index)
+        {
+            return Some(face);
+        }
+        faces(&bytes).into_iter().next()
+    }
+
+    /// Faces exposed under `stem`: only its pinned collection face when registered for a single
+    /// face, else every face in the file.
+    fn stem_faces(&mut self, stem: &str) -> Vec<Face> {
+        let pinned = self.registered.get(stem).copied().flatten();
+        let Some(bytes) = self.file(stem) else { return Vec::new() };
+        if let Some(index) = pinned
+            && let Some(face) = Face::new(bytes.clone(), index)
+        {
+            return vec![face];
+        }
+        faces(&bytes)
+    }
+
+    fn lookup(&mut self, k: &str, served_stem: Option<&str>) -> Option<Face> {
         let candidates = [k.to_string(), k.replace(' ', ""), format!("{k} regular"), format!("{}-regular", k.replace(' ', ""))];
         for c in &candidates {
-            if let Some(face) = self.file(c).and_then(|b| faces(&b).into_iter().next()) {
+            if let Some(face) = self.stem_face(c) {
                 return Some(face);
             }
         }
-        self.by_family(k).or_else(|| self.user_family(k))
+        self.by_family(k, served_stem).or_else(|| self.user_family(k))
     }
 
     /// A face in the user's font folders whose family or full name is `k`, whatever its file is
@@ -753,15 +780,20 @@ impl Db {
 
     /// A face whose family or full name is `k`, among files with a similar stem, then among the
     /// files whose stem begins with the name's first word (`GOST.TTF` for "GOST type A").
-    fn by_family(&mut self, k: &str) -> Option<Face> {
+    fn by_family(&mut self, k: &str, served_stem: Option<&str>) -> Option<Face> {
         let want = norm(k);
         if want.len() < 5 {
             return None;
         }
-        let stems: Vec<String> = self.paths.keys().chain(self.files.keys()).cloned().collect();
+        let stems: Vec<String> = self
+            .paths
+            .keys()
+            .chain(self.files.keys())
+            .filter(|s| self.paths.contains_key(*s) || !crate::served::has_stem(s) || served_stem.is_some_and(|target| target == s.as_str()))
+            .cloned()
+            .collect();
         for stem in family_candidates(&stems, &want, &norm(k.split_whitespace().next().unwrap_or(""))) {
-            let Some(bytes) = self.file(&stem) else { continue };
-            if let Some(face) = faces(&bytes).into_iter().find(|f| f.names().iter().any(|n| *n == want || format!("{n}regular") == want)) {
+            if let Some(face) = self.stem_faces(&stem).into_iter().find(|f| f.names().iter().any(|n| *n == want || format!("{n}regular") == want)) {
                 return Some(face);
             }
         }
@@ -781,9 +813,10 @@ impl Db {
             let Some(stem) = self.fallback.order.as_ref().and_then(|o| o.get(self.fallback.next)).cloned() else { return false };
             self.fallback.next += 1;
             let Some(bytes) = self.file(&stem) else { continue };
+            let len = bytes.len();
+            let fs = self.stem_faces(&stem);
             self.fallback.files += 1;
-            self.fallback.bytes = self.fallback.bytes.saturating_add(bytes.len());
-            let fs = faces(&bytes);
+            self.fallback.bytes = self.fallback.bytes.saturating_add(len);
             if !fs.is_empty() {
                 self.fallback.faces.extend(fs);
                 return true;
@@ -800,8 +833,7 @@ impl Db {
         }
         let stems: Vec<String> = self.paths.keys().chain(self.files.keys()).cloned().collect();
         for stem in script_candidates(&stems, names).into_iter().take(MAX_SCRIPT_FILES) {
-            let Some(bytes) = self.file(&stem) else { continue };
-            let Some(face) = faces(&bytes).into_iter().find(|f| f.has_glyph(c)) else { continue };
+            let Some(face) = self.stem_faces(&stem).into_iter().find(|f| f.has_glyph(c)) else { continue };
             if let Some(i) = self.fallback.faces.iter().position(|f| f.same(&face)) {
                 return Some(i);
             }
@@ -898,9 +930,162 @@ pub fn register(name: &str, bytes: Vec<u8>) {
     let mut g = lock();
     let k = key(name);
     g.files.insert(k.clone(), Arc::new(bytes));
-    g.registered.insert(k);
+    g.registered.insert(k, None);
     g.resolved.clear();
     g.fallback = Fallback::default();
+    changed();
+}
+
+struct ParsedFaceNames {
+    index: u32,
+    /// Preferred `(family, style)` from the naming table (typographic IDs 16/17 first, else 1/2).
+    primary: Option<(String, String)>,
+    families: Vec<String>,
+    styles: Vec<String>,
+    fulls: Vec<String>,
+}
+
+fn collect_localized_norms(f: &FontRef<'_>, id: skrifa::string::StringId, out: &mut Vec<String>) {
+    for s in f.localized_strings(id).take(MAX_NAME_RECORDS) {
+        let n = norm(&s.chars().take(MAX_NAME_CHARS).collect::<String>());
+        if !n.is_empty() && !out.contains(&n) {
+            out.push(n);
+        }
+    }
+}
+
+fn parsed_face_names(bytes: &[u8], face: &Face) -> ParsedFaceNames {
+    let mut families = Vec::new();
+    let mut styles = Vec::new();
+    let mut fulls = Vec::new();
+    let primary = list::memory_face_names(bytes, face.index).map(|(fam, sty)| (norm(&fam), norm(&sty)));
+    if let Some((fam, sty)) = &primary {
+        families.push(fam.clone());
+        styles.push(sty.clone());
+    }
+    if let Some(f) = face.font() {
+        collect_localized_norms(&f, skrifa::string::StringId::TYPOGRAPHIC_FAMILY_NAME, &mut families);
+        collect_localized_norms(&f, skrifa::string::StringId::FAMILY_NAME, &mut families);
+        // Only fall back to legacy RIBBI `SUBFAMILY_NAME` (ID 2) when the face carries no
+        // `TYPOGRAPHIC_SUBFAMILY_NAME` (ID 17), so a `Thin` face with ID 17 = "Thin" and RIBBI
+        // ID 2 = "Regular" never collides with `Regular`.
+        let mut typo_styles = Vec::new();
+        collect_localized_norms(&f, skrifa::string::StringId::TYPOGRAPHIC_SUBFAMILY_NAME, &mut typo_styles);
+        if typo_styles.is_empty() {
+            collect_localized_norms(&f, skrifa::string::StringId::SUBFAMILY_NAME, &mut styles);
+        } else {
+            for s in typo_styles {
+                if !styles.contains(&s) {
+                    styles.push(s);
+                }
+            }
+        }
+        collect_localized_norms(&f, skrifa::string::StringId::FULL_NAME, &mut fulls);
+    }
+    if styles.is_empty() {
+        styles.push("regular".to_string());
+    }
+    for fam in &families {
+        for sty in &styles {
+            let combined = format!("{fam}{sty}");
+            if !fulls.contains(&combined) {
+                fulls.push(combined);
+            }
+        }
+    }
+    ParsedFaceNames { index: face.index, primary, families, styles, fulls }
+}
+
+/// Chooses which face of a font file or collection `k` registers: the face matching the manifest's
+/// `(family, style)` when `k` is a served stem (or matching `k` itself), falling back to face 0.
+fn select_collection_face(k: &str, bytes: &[u8], parsed: &[Face]) -> u32 {
+    if parsed.len() <= 1 {
+        return parsed.first().map_or(0, |f| f.index);
+    }
+    let table: Vec<ParsedFaceNames> = parsed.iter().map(|f| parsed_face_names(bytes, f)).collect();
+    if let Some((want_family, want_style)) = crate::served::family_and_style_for_stem(k) {
+        let wf = norm(&want_family);
+        let ws = norm(&want_style);
+        let wfs = format!("{wf}{ws}");
+        if let Some(m) = table.iter().find(|e| e.primary.as_ref().is_some_and(|(pf, ps)| *pf == wf && *ps == ws)) {
+            return m.index;
+        }
+        if let Some(m) = table.iter().find(|e| e.families.contains(&wf) && e.styles.contains(&ws)) {
+            return m.index;
+        }
+        if let Some(m) = table.iter().find(|e| e.fulls.contains(&wfs) || e.families.contains(&wfs)) {
+            return m.index;
+        }
+        if let Some(m) = table.iter().find(|e| e.primary.as_ref().is_some_and(|(pf, _)| *pf == wf)) {
+            return m.index;
+        }
+        if let Some(m) = table.iter().find(|e| e.families.contains(&wf)) {
+            return m.index;
+        }
+    } else {
+        let want = norm(k);
+        if let Some(m) = table.iter().find(|e| e.primary.as_ref().is_some_and(|(pf, ps)| format!("{pf}{ps}") == want)) {
+            return m.index;
+        }
+        if let Some(m) = table.iter().find(|e| e.fulls.contains(&want)) {
+            return m.index;
+        }
+        if let Some(m) = table.iter().find(|e| e.families.iter().any(|f| *f == want || format!("{f}regular") == want)) {
+            return m.index;
+        }
+    }
+    parsed.first().map_or(0, |f| f.index)
+}
+
+/// Validate and register downloaded font bytes under `name` (served web fonts). Rejects empty,
+/// oversized, or unparseable payloads (such as an HTML fallback page) without disturbing the font
+/// table, selects the matching collection face for `.ttc`/`.otc` files, and returns the selected
+/// face's family names on success.
+pub fn register_checked(name: &str, bytes: Vec<u8>) -> Option<Vec<String>> {
+    /// Same per-file bound as disk font reads.
+    const MAX_REGISTERED_BYTES: usize = 96 << 20;
+    if bytes.is_empty() || bytes.len() > MAX_REGISTERED_BYTES {
+        return None;
+    }
+    let bytes = Arc::new(bytes);
+    let parsed = faces(&bytes);
+    if parsed.is_empty() {
+        return None;
+    }
+    let k = key(name);
+    let selected = select_collection_face(&k, &bytes, &parsed);
+    let mut families: Vec<String> = Vec::new();
+    if let Some((fam, _)) = list::memory_face_names(&bytes, selected) {
+        families.push(fam);
+    }
+    if let Some(face) = parsed.iter().find(|f| f.index == selected)
+        && let Some(fam) = face.family_name()
+        && !families.iter().any(|have| have.eq_ignore_ascii_case(&fam))
+    {
+        families.push(fam);
+    }
+    let mut g = lock();
+    let current_bytes: usize = g.registered.keys().filter(|rk| *rk != &k).filter_map(|rk| g.files.get(rk)).map(|b| b.len()).sum();
+    if current_bytes.saturating_add(bytes.len()) > MAX_LOADED_BYTES {
+        return None;
+    }
+    g.files.insert(k.clone(), bytes);
+    g.registered.insert(k.clone(), Some(selected));
+    g.resolved.clear();
+    g.fallback = Fallback::default();
+    drop(g);
+    crate::served::clear_failed(&k);
+    changed();
+    Some(families)
+}
+
+/// Clear cached lookups and bump the font generation after the served manifest catalog changes,
+/// so font pickers refresh and open drawings request any newly-available served fonts.
+pub(crate) fn notify_served_changed() {
+    let mut g = lock();
+    g.resolved.clear();
+    g.fallback = Fallback::default();
+    drop(g);
     changed();
 }
 
@@ -930,7 +1115,7 @@ pub(crate) fn with_fallback_face<R>(name: &str, face: &Face, f: impl FnOnce() ->
     {
         let mut g = lock();
         g.files.insert(k.clone(), Arc::new(face.bytes.to_vec()));
-        g.registered.insert(k.clone());
+        g.registered.insert(k.clone(), None);
         g.resolved.clear();
     }
     // Dropped before `_prefs`, also when `f` panics, as a failing assertion does.
@@ -961,7 +1146,7 @@ impl Drop for RestoreFallback {
 }
 
 /// Normalise a style font name ("arial.ttf", "Arial", "ARIALBD.TTF") to a lookup key.
-fn key(name: &str) -> String {
+pub(crate) fn key(name: &str) -> String {
     let n = name.trim().to_ascii_lowercase();
     n.trim_end_matches(".ttf").trim_end_matches(".otf").trim_end_matches(".ttc").trim_end_matches(".otc").to_string()
 }
@@ -1084,15 +1269,22 @@ fn find_shared(name: &str) -> Option<Face> {
     if is_stroke_name(&k) {
         return None;
     }
-    let mut g = lock();
-    if let Some(r) = g.resolved.get(&k) {
-        return r.clone();
+    let served_stem = crate::served::stem_for_key(&k);
+    let r = {
+        let mut g = lock();
+        if let Some(r) = g.resolved.get(&k) {
+            return r.clone();
+        }
+        let r = g.lookup(&k, served_stem.as_deref()).or_else(|| served_stem.as_deref().and_then(|stem| g.stem_face(stem)));
+        if g.resolved.len() >= MAX_CACHED_NAMES {
+            g.resolved.clear();
+        }
+        g.resolved.insert(k.clone(), r.clone());
+        r
+    };
+    if r.is_none() {
+        crate::served::request_for_key(&k);
     }
-    let r = g.lookup(&k);
-    if g.resolved.len() >= MAX_CACHED_NAMES {
-        g.resolved.clear();
-    }
-    g.resolved.insert(k, r.clone());
     r
 }
 
@@ -1252,6 +1444,30 @@ fn fallback_shared(c: char) -> Option<Face> {
     };
     if let Some(f) = list.iter().filter_map(|n| find(n)).chain(std::iter::once_with(|| find_alt(&alt)).flatten()).find(|f| f.has_glyph(c)) {
         return Some(f);
+    }
+    if let Some(stems) = crate::served::fallback_for_char(c) {
+        let (face, next_unloaded) = {
+            let mut g = lock();
+            let mut matched = None;
+            let mut unloaded = None;
+            for stem in &stems {
+                if g.files.contains_key(stem) || g.paths.contains_key(stem) {
+                    if let Some(face) = g.stem_faces(stem).into_iter().find(|f| f.has_glyph(c)) {
+                        matched = Some(face);
+                        break;
+                    }
+                } else if unloaded.is_none() && !crate::served::is_failed(stem) {
+                    unloaded = Some(stem.clone());
+                }
+            }
+            (matched, unloaded)
+        };
+        if let Some(face) = face {
+            return Some(face);
+        }
+        if let Some(stem) = next_unloaded {
+            crate::served::request(&stem);
+        }
     }
     let mut g = lock();
     let i = g.search_fallback(c)?;

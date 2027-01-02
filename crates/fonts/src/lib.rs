@@ -19,6 +19,7 @@ pub mod bidi;
 mod complex;
 mod linebreak;
 mod mtext;
+pub mod served;
 pub mod shx;
 mod stroke;
 pub mod subset;
@@ -51,6 +52,9 @@ pub fn is_shx_name(name: &str) -> bool {
     let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
     if let Some((_, extension)) = file.rsplit_once('.') {
         return extension.eq_ignore_ascii_case("shx");
+    }
+    if served::has_name(name) {
+        return false;
     }
     ttf::find(name).is_none()
 }
