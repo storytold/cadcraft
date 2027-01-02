@@ -12,8 +12,6 @@
 //! with its layout name. Drawing layers become PDF layers (optional content groups) that a PDF
 //! viewer can switch on and off, and entity hyperlinks become link annotations.
 
-use std::fmt::Write as _;
-
 use cadcraft_color::Rgb;
 use cadcraft_doc::{Drawing, Handle, PageSetup, Space};
 use cadcraft_geom::{Bounds2, Vec2};
@@ -69,7 +67,7 @@ const MAX_LAYERS: usize = 4096;
 const MAX_LAYER_NAME: usize = 1000;
 /// Most link annotations in one file, and the longest link target (bytes).
 const MAX_LINKS: usize = 10_000;
-const MAX_URL: usize = 2048;
+const MAX_URL: usize = cadcraft_doc::MAX_WEB_ADDRESS;
 /// The most link annotations in one PDF, over all pages (a page holds at most [`MAX_LINKS`]).
 const MAX_FILE_ANNOTATIONS: usize = 100_000;
 /// Longest title and page label written (characters).
@@ -668,7 +666,7 @@ fn write_pdf(
                     .collect();
                 page.links = link_annotations(&page.list, &page.map, &page.clip_pt, page.clip_poly.as_deref(), &links, &shown);
                 // Only targets `write_page` accepts count against the budget.
-                page.links.retain(|(_, url)| uri(url).is_some());
+                page.links.retain(|(_, url)| cadcraft_doc::web_address(url).is_some());
                 page.links.truncate(annotations_left);
                 annotations_left -= page.links.len();
             }
@@ -1312,7 +1310,7 @@ fn write_page(
     let settings = PageSettings::from_wh(pw, ph).ok_or_else(|| IoError::Format("the sheet has no area".into()))?.with_page_label(label);
     let mut page = doc.start_page_with(settings);
     for (r, url) in p.links.iter().filter(|_| !turned) {
-        let Some(uri) = uri(url) else { continue };
+        let Some(uri) = cadcraft_doc::web_address(url) else { continue };
         // Annotation rectangles are given top-down, like the writer's page surface.
         let (left, top, right, bottom) = if p.half_turn {
             (w - r.max.x as f32, r.min.y as f32, w - r.min.x as f32, r.max.y as f32)
@@ -2133,32 +2131,6 @@ fn glyph(s: &mut Surface<'_>, font: kr::text::Font, t: &cadcraft_render::PlotTex
     s.set_fill(Some(Fill { paint: paint(rgb), opacity: opacity(transparency), rule: FillRule::NonZero }));
     s.draw_glyphs(Point::from_xy(0.0, 0.0), &glyphs, font, &text, 1.0, false);
     s.pop();
-}
-
-/// A link target as a URI: 7-bit printable ASCII, other bytes percent-encoded. `None` unless
-/// [`craft_pdf::safe_url`] accepts it (web links with a host, mail links with an address): a
-/// plot doesn't link to files, network shares, scripts or other apps. A web address written
-/// without a scheme (`www.example.com/plan`) links over `https://`; any other target without one
-/// (`example.com:8080/x`, `sheet2.pdf`) and other schemes (`ftp:`, `tel:`) are left out.
-fn uri(url: &str) -> Option<String> {
-    let url = url.trim();
-    let url = match url.get(..4) {
-        Some(start) if start.eq_ignore_ascii_case("www.") => format!("https://{url}"),
-        _ => url.to_owned(),
-    };
-    if url.is_empty() || url.len() > MAX_URL || !craft_pdf::safe_url(&url) {
-        return None;
-    }
-    let mut out = String::with_capacity(url.len());
-    for b in url.bytes() {
-        match b {
-            0x21..=0x7E => out.push(char::from(b)),
-            _ => {
-                let _ = write!(out, "%{b:02X}");
-            }
-        }
-    }
-    Some(out)
 }
 
 #[cfg(test)]

@@ -22,6 +22,7 @@ pub(crate) use plotstyle::keep_used_folder_copies;
 mod align_view;
 mod new_viewport;
 mod prompts;
+mod sync_views;
 mod viewports;
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -97,6 +98,13 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["View", "Viewports", "4 Viewports"])
             .params("{p1?, p2?, layout?}")
             .interactive(|s| Ok(super::view::model_vports(s, Some(4)).unwrap_or_else(|| Box::new(MviewM::new(4, false))))),
+        CommandSpec::new("vpsync", "Synchronize Viewports", sync_views::run)
+            .menu(&["Tools", "Additional Tools", "Synchronize Viewports"])
+            .params(
+                "{master: the viewport the others follow, handles?: [viewports] | \"all\" (default: the selection), layout?} \
+                 → {master, viewports: [those lined up, as viewport.set gives them], locked: [handles left as they are], changed: count}",
+            )
+            .interactive(|_| Ok(Box::new(sync_views::VpsyncM::default()))),
         CommandSpec::new("viewport.set", "Viewport Properties", run_viewport_set).params(
             "{handle? (default: selected viewports), scale?: paper units per model unit | \"1:50\", viewHeight?, center?: [x,y], locked?, freeze?: [layer], thaw?: [layer], colors?: {layer: color | null}}",
         ),

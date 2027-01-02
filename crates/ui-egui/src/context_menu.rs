@@ -144,6 +144,9 @@ pub fn entries(app: &CadApp) -> Vec<Vec<Entry>> {
         edit.extend(items(app, GROUP));
         push(&mut groups, edit);
         push(&mut groups, object_entries(app));
+        if crate::link_open::offered(app) {
+            push(&mut groups, items(app, &["hyperlink.open"]));
+        }
         push(&mut groups, items(app, SELECT));
     }
     push(&mut groups, items(app, VIEW));
