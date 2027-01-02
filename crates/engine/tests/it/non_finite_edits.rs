@@ -9,7 +9,7 @@ fn circle(s: &mut Session) -> String {
 }
 
 fn snapshot(s: &mut Session) -> (Value, usize) {
-    let i = s.execute("drawing.inspect", &json!({})).unwrap();
+    let i = s.execute("drawing.inspect", &json!({"entities": true})).unwrap();
     let undo = i["undo"].as_array().map_or(0, Vec::len);
     (i["entities"].clone(), undo)
 }

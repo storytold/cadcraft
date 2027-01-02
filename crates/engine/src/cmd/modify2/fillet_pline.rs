@@ -4,12 +4,13 @@
 //! polyline opens at its first vertex, as in AutoCAD; an arc segment joins at radius 0 where the
 //! other object crosses it.
 
-use cadcraft_doc::{EntityKind, Handle, LwPolyline};
+use std::collections::HashMap;
+
+use cadcraft_doc::{Entity, EntityKind, Handle, LwPolyline};
 use cadcraft_geom::{Circle, Line, PolyVertex, Polyline, Segment, Vec2, arc_to_bulge, bulge_to_arc, line_circle, line_line_infinite};
 
 use super::{curves, other, push_entity, set_kind};
 use crate::cmd::helpers::arc_at;
-use crate::cmd::inquiry::entity_z;
 use crate::{Result, Session};
 
 /// CHAMFER's distances back from a corner along the first and second picked objects, given the
@@ -66,14 +67,45 @@ fn picked_segment(segs: &[Segment], p: Vec2) -> Option<usize> {
     })
 }
 
-/// With TRIMMODE 0: the arc (or chamfer line) on its own, both objects left as they are.
-fn add_loose(s: &mut Session, near: Handle, c: &Corner) -> Result<Option<Handle>> {
+/// The Z of an object at `t`, a point on it or on a line's extension.
+fn z_at(e: &Entity, t: Vec2) -> f64 {
+    let EntityKind::Line(l) = &e.kind else { return curves::end_heights(e).0 };
+    // A very short projection can still span the entire rise. Use its larger
+    // component without clamping points on an extension.
+    let delta = l.b - l.a;
+    let (a, b, x) = if delta.x.abs() >= delta.y.abs() { (l.a.x, l.b.x, t.x) } else { (l.a.y, l.b.y, t.y) };
+    if x == a || a == b {
+        l.a.z
+    } else if x == b {
+        l.b.z
+    } else {
+        l.a.z + delta.z * ((x - a) / (b - a))
+    }
+}
+
+/// Whether the line or polyline `other` lies at the height of the polyline `pl`, so it can join
+/// it: within the 1e-6 that PEDIT's Join allows.
+fn at_height_of(pl: &Entity, other: &Entity) -> bool {
+    let z = z_at(pl, Vec2::ZERO);
+    let same = |h: f64| (h - z).abs() < 1e-6;
+    match &other.kind {
+        EntityKind::Line(l) => same(l.a.z) && same(l.b.z) && (l.b.z - l.a.z).abs() < 1e-6,
+        _ => same(z_at(other, Vec2::ZERO)),
+    }
+}
+
+/// With TRIMMODE 0: the arc (or chamfer line) on its own, both objects left as they are. The
+/// corner starts on `near` and ends on `far`; a chamfer line meets each at its height, an arc is
+/// at that of `near`.
+fn add_loose(s: &mut Session, near: Handle, far: Handle, c: &Corner) -> Result<Option<Handle>> {
     let e = curves::entity(s, near)?;
     let space = s.doc()?.space_of(near).unwrap_or_else(|| s.space());
-    let z = entity_z(&e, c.t1).unwrap_or(0.0);
+    let (z1, z2) = (z_at(&e, c.t1), z_at(&curves::entity(s, far)?, c.t2));
     let k = match bulge_to_arc(c.t1, c.t2, c.bulge) {
-        Some((a, _)) => arc_at(&a, z),
-        None if !c.t1.near(c.t2, 1e-12) => EntityKind::Line(cadcraft_doc::Line { a: c.t1.to3(z), b: c.t2.to3(z) }),
+        Some((a, _)) => arc_at(&a, z1),
+        None if !c.t1.near(c.t2, 1e-12) => {
+            EntityKind::Line(cadcraft_doc::Line { a: c.t1.to3(z1), b: c.t2.to3(if c.bulge == 0.0 { z2 } else { z1 }) })
+        }
         None => return Ok(None),
     };
     Ok(Some(push_entity(s, &space, e.common.clone(), k)?))
@@ -123,13 +155,12 @@ fn same_polyline(
         Corner { t1: c.t2, t2: c.t1, bulge: -c.bulge }
     };
     if !trim {
-        return add_loose(s, h, &c);
+        return add_loose(s, h, h, &c);
     }
     // Rotate a closed polyline so the first segment starts at vertex 0 (nothing wraps).
     let mut vs = pl.vertices.clone();
-    if pl.closed {
-        vs.rotate_left(i % n.max(1));
-    }
+    let start = if pl.closed { i % n.max(1) } else { 0 };
+    vs.rotate_left(start);
     let (i, j) = if pl.closed { (0, (j + ns - i) % ns) } else { (i, j) };
     let tmpl = vs.get(i + 1).copied().unwrap_or_default();
     let mut out: Vec<PolyVertex> = vs.get(..=i).map(<[PolyVertex]>::to_vec).unwrap_or_default();
@@ -138,7 +169,12 @@ fn same_polyline(
     for v in vs.iter().skip(j + 1) {
         push_point(&mut out, *v);
     }
+    if out.len() == n {
+        // As many vertices as before keep their numbers.
+        out.rotate_right(start);
+    }
     set_kind(s, h, EntityKind::LwPolyline(LwPolyline { vertices: out, ..pl.clone() }))?;
+    crate::assoc::follow_step(s, &HashMap::from([(h, pl.clone())]), false)?;
     Ok(Some(h))
 }
 
@@ -256,7 +292,7 @@ fn polyline_and_other(
         Corner { t1: c.t2, t2: c.t1, bulge: -c.bulge }
     };
     if !trim {
-        return add_loose(s, hp, &c);
+        return add_loose(s, hp, ho, &c);
     }
     let tmpl = pl.vertices.get(k + 1).copied().unwrap_or_default();
     let mut vs = mine.vs;
@@ -274,7 +310,12 @@ fn polyline_and_other(
         vs = curves::reverse_vertices(&vs, false);
     }
     set_kind(s, hp, EntityKind::LwPolyline(LwPolyline { vertices: vs, ..pl.clone() }))?;
-    s.doc_mut()?.remove_entity(ho);
+    // The dimensions on the arcs of both go along.
+    let theirs = other_pl.map(|(op, _)| (ho, op.clone()));
+    let d = s.doc_mut()?;
+    crate::assoc::follow_arcs(d, pl, &[hp]);
+    crate::assoc::follow_join(d, &theirs.into_iter().collect(), hp);
+    d.remove_entity(ho);
     Ok(Some(hp))
 }
 
@@ -340,7 +381,12 @@ fn arc_segment_and_other(
         out.extend(vs.get(k + 1..).unwrap_or_default().iter().copied());
     }
     set_kind(s, hp, EntityKind::LwPolyline(LwPolyline { vertices: out, ..pl.clone() }))?;
-    s.doc_mut()?.remove_entity(ho);
+    // The dimensions on the arcs of both go along.
+    let theirs = other_pl.map(|(op, _)| (ho, op.clone()));
+    let d = s.doc_mut()?;
+    crate::assoc::follow_arcs(d, pl, &[hp]);
+    crate::assoc::follow_join(d, &theirs.into_iter().collect(), hp);
+    d.remove_entity(ho);
     Ok(Some(hp))
 }
 
@@ -364,6 +410,15 @@ pub(crate) fn fillet_pline(
     }
     if curves::is_locked(s, h1) || curves::is_locked(s, h2) {
         return Err(other("The object is on a locked layer."));
+    }
+    // Trimmed, the two become one polyline, which has one height.
+    let joining = match (&e1.kind, &e2.kind) {
+        (EntityKind::LwPolyline(_), EntityKind::Line(_) | EntityKind::LwPolyline(_)) => Some((&e1, &e2)),
+        (EntityKind::Line(_), EntityKind::LwPolyline(_)) => Some((&e2, &e1)),
+        _ => None,
+    };
+    if trim && h1 != h2 && joining.is_some_and(|(pl, other)| !at_height_of(pl, other)) {
+        return Err(other("The objects are at different heights and cannot join in one polyline."));
     }
     let made = match (&e1.kind, &e2.kind) {
         (EntityKind::LwPolyline(pl), _) if h1 == h2 => same_polyline(s, h1, pl, (p1, p2), r, chamfer, trim)?,

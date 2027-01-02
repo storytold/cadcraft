@@ -69,9 +69,13 @@ pub enum Preference {
     Finnish,
     #[serde(rename = "bn")]
     Bangla,
+    #[serde(rename = "th")]
+    Thai,
+    #[serde(rename = "ja")]
+    Japanese,
 }
 impl Preference {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 31] = [
         Self::Auto,
         Self::English,
         Self::Greek,
@@ -101,20 +105,18 @@ impl Preference {
         Self::Portuguese,
         Self::Finnish,
         Self::Bangla,
+        Self::Thai,
+        Self::Japanese,
     ];
 
     /// Every preference in the order the Interface Language dialog lists them: Auto, then English
     /// (the source language), then the rest by the language's own name with accents folded, so
     /// Čeština sits under C and Magyar under M. Names in other scripts follow the Latin ones in
-    /// code point order: Greek, Cyrillic, Hebrew, Arabic, Bangla, Tamil, Georgian, then the CJK languages.
+    /// code point order: Greek, Cyrillic, Hebrew, Arabic, Bangla, Tamil, Thai, Georgian, then the CJK languages (Japanese among them).
     /// The order follows the registry's native name even where the dialog shows an English label
     /// instead (Korean without a Hangul face), so the list does not reorder when a font appears.
     pub fn for_picker() -> Vec<Self> {
-        let mut rest: Vec<Self> = Self::ALL
-            .into_iter()
-            // Hide Traditional Chinese until its catalog from craft-i18n is wired in.
-            .filter(|p| !matches!(p, Self::Auto | Self::English | Self::TraditionalChinese))
-            .collect();
+        let mut rest: Vec<Self> = Self::ALL.into_iter().filter(|p| !matches!(p, Self::Auto | Self::English)).collect();
         rest.sort_by_cached_key(|p| name_sort_key(p.native_name()));
         [Self::Auto, Self::English].into_iter().chain(rest).collect()
     }
@@ -164,6 +166,8 @@ impl Preference {
             Self::Portuguese => "pt-PT",
             Self::Finnish => "fi",
             Self::Bangla => "bn",
+            Self::Thai => "th",
+            Self::Japanese => "ja",
         }
     }
 
@@ -186,8 +190,10 @@ impl Preference {
             Self::Slovak => "Slovenčina",
             Self::Russian => "Русский",
             Self::French => "Français",
-            Self::Chinese => "简体中文",
-            Self::TraditionalChinese => "繁體中文",
+            Self::Chinese if crate::theme::can_show("zh") => "简体中文",
+            Self::Chinese => "Chinese",
+            Self::TraditionalChinese if crate::theme::can_show("zh-TW") => "繁體中文",
+            Self::TraditionalChinese => "Traditional Chinese",
             Self::Italian => "Italiano",
             Self::Korean => {
                 if crate::theme::shows_hangul(CURRENT.with(Cell::get)) {
@@ -197,7 +203,8 @@ impl Preference {
                 }
             }
             Self::Swedish => "Svenska",
-            Self::Arabic => "العربية",
+            Self::Arabic if crate::theme::can_show("ar") => "العربية",
+            Self::Arabic => "Arabic",
             Self::Hebrew => Self::hebrew_picker_name(crate::theme::can_show("he")),
             Self::Hungarian => "Magyar",
             Self::Turkish => "Türkçe",
@@ -239,6 +246,22 @@ impl Preference {
                     "Bangla"
                 }
             }
+            // Its letters need a Thai font, loaded only in the Thai interface, as for Tamil.
+            Self::Thai => {
+                if crate::theme::shows_thai(CURRENT.with(Cell::get)) {
+                    "ไทย"
+                } else {
+                    "Thai"
+                }
+            }
+            // Its letters need a Japanese font, loaded only in the Japanese interface, as for Tamil.
+            Self::Japanese => {
+                if crate::theme::shows_japanese(CURRENT.with(Cell::get)) {
+                    "日本語"
+                } else {
+                    "Japanese"
+                }
+            }
         }
     }
 
@@ -252,6 +275,11 @@ impl Preference {
     }
 
     pub fn resolve(self, locales: &[String]) -> &'static str {
+        self.resolve_with(locales, |_| true)
+    }
+
+    /// Resolve a preference with an additional eligibility rule for Auto's locale search.
+    pub(crate) fn resolve_with(self, locales: &[String], auto_eligible: impl Fn(&str) -> bool) -> &'static str {
         match self {
             Self::English => "en",
             Self::Greek => "el",
@@ -279,9 +307,11 @@ impl Preference {
             Self::Tamil => "ta",
             Self::Dutch => "nl",
             Self::Portuguese => "pt-PT",
-            Self::Auto => locales.iter().find_map(|s| resolve_locale(s, language_is_available)).unwrap_or("en"),
+            Self::Auto => locales.iter().find_map(|s| resolve_locale(s, language_is_available).filter(|code| auto_eligible(code))).unwrap_or("en"),
             Self::Finnish => "fi",
             Self::Bangla => "bn",
+            Self::Thai => "th",
+            Self::Japanese => "ja",
         }
     }
 }
@@ -297,7 +327,7 @@ pub struct Language {
     catalog: OnceLock<Catalog<'static>>,
 }
 
-pub static LANGUAGES: [Language; 28] = [
+pub static LANGUAGES: [Language; 30] = [
     Language { code: "en", name: "English", source: "", plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
     Language { code: "pl", name: "Polski", source: include_str!("i18n/pl.tsv"), plural: plural_pl, plural_forms: 3, catalog: OnceLock::new() },
     // Greek: one for exactly 1; other for zero and all other integer counts.
@@ -328,9 +358,19 @@ pub static LANGUAGES: [Language; 28] = [
     // French integer plurals (CLDR `fr`): one (0, 1), other, the Portuguese rule.
     Language { code: "fr", name: "Français", source: include_str!("i18n/fr.tsv"), plural: plural_pt, plural_forms: 2, catalog: OnceLock::new() },
     // Chinese has no grammatical plural: both `@plural` forms read the same. Its glyphs come from
-    // an installed CJK font (`theme::cjk_font`); without one the interface stays English.
+    // an installed CJK font (`theme::cjk_face_for`); without one the interface stays English.
     Language { code: "zh", name: "简体中文", source: include_str!("i18n/zh.tsv"), plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
-    Language { code: "zh-TW", name: "繁體中文", source: "", plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
+    // Traditional Chinese has no grammatical plural: both `@plural` forms read the same. Its
+    // glyphs come from an installed CJK font (`theme::cjk_face_for`, which prefers the
+    // Traditional faces); without one the interface stays English.
+    Language {
+        code: "zh-TW",
+        name: "繁體中文",
+        source: include_str!("i18n/zh_tw.tsv"),
+        plural: plural_en,
+        plural_forms: 2,
+        catalog: OnceLock::new(),
+    },
     // Italian integer plurals (CLDR `it`) follow the English rule: one (1), other.
     Language { code: "it", name: "Italiano", source: include_str!("i18n/it.tsv"), plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
     // Korean has one integer plural form and needs a Hangul-capable interface font.
@@ -374,6 +414,13 @@ pub static LANGUAGES: [Language; 28] = [
     Language {
         code: "bn", name: "বাংলা", source: include_str!("i18n/bn.tsv"), plural: plural_ko, plural_forms: 1, catalog: OnceLock::new()
     },
+    // ไทย (Thai) has no grammatical plural, so one form covers every count, as for Korean. Its
+    // letters come from an installed Thai font or the craft-fonts `Thai` face (`theme::can_show`).
+    Language { code: "th", name: "ไทย", source: include_str!("i18n/th.tsv"), plural: plural_ko, plural_forms: 1, catalog: OnceLock::new() },
+    // 日本語 (Japanese) has no grammatical plural, so one form covers every count, as for Korean.
+    // Its letters come from an installed Japanese font or the craft-fonts `Jpan` face
+    // (`theme::can_show`).
+    Language { code: "ja", name: "日本語", source: include_str!("i18n/ja.tsv"), plural: plural_ko, plural_forms: 1, catalog: OnceLock::new() },
     // Dutch integer plurals follow the English rule: one (1), other.
     // Catalog lives in storytold/craft-i18n (`locales/nl/cadcraft.tsv`); falls back to English until cutover.
     Language { code: "nl", name: "Nederlands", source: "", plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
@@ -398,6 +445,12 @@ pub fn locale_language(tag: &str) -> Option<&'static str> {
 /// `de`, `pt-PT` → `pt-BR`).
 fn language_is_available(language: &Language) -> bool {
     language.code == "en" || !language.source.is_empty()
+}
+
+/// Whether `code` is English or a language whose catalog is loaded in this build. A language
+/// registered ahead of `craft-i18n` cutover (`source: ""`) has none, so its text is English.
+pub(crate) fn has_catalog(code: &str) -> bool {
+    LANGUAGES.iter().any(|l| l.code == code && language_is_available(l))
 }
 
 fn resolve_locale(tag: &str, eligible: impl Fn(&Language) -> bool) -> Option<&'static str> {
@@ -475,6 +528,28 @@ fn bcp47_region<'a>(subtags: impl Iterator<Item = &'a str>) -> Option<&'a str> {
 thread_local! {
     // Scoped to a single app's render. Headless calls and parallel tests default to English.
     static CURRENT: Cell<&'static str> = const { Cell::new("en") };
+    #[cfg(test)]
+    static TEST_OVERRIDE: Cell<Option<(&'static str, &'static str, &'static str)>> = const { Cell::new(None) };
+}
+
+/// Scopes one test-only `(language, source) -> translated` entry on the current thread so a test
+/// can verify that a UI string goes through `tl!` / `i18n::t` without adding non-English rows to
+/// shipped catalogs.
+#[cfg(test)]
+pub(crate) fn with_test_translation<R>(language: &'static str, source: &'static str, translated: &'static str, run: impl FnOnce() -> R) -> R {
+    struct Restore(Option<(&'static str, &'static str, &'static str)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_OVERRIDE.set(self.0);
+        }
+    }
+    let _restore = Restore(TEST_OVERRIDE.replace(Some((language, source, translated))));
+    run()
+}
+
+/// The active UI language code for the current render pass (used to key translated list caches).
+pub(crate) fn current_language() -> &'static str {
+    CURRENT.with(Cell::get)
 }
 
 pub fn with_language<R>(language: &'static str, draw: impl FnOnce() -> R) -> R {
@@ -532,6 +607,13 @@ fn catalog(language: &str) -> Option<&'static Catalog<'static>> {
 }
 
 pub fn tr<'a>(language: &str, source: &'a str) -> &'a str {
+    #[cfg(test)]
+    if let Some((lang, key, value)) = TEST_OVERRIDE.get()
+        && lang == language
+        && key == source
+    {
+        return value;
+    }
     catalog(language).and_then(|c| c.get(&("", source))).copied().unwrap_or(source)
 }
 
@@ -547,6 +629,17 @@ pub fn tr_menu<'a>(language: &str, source: &'a str) -> &'a str {
 
 pub fn menu(source: &str) -> &str {
     CURRENT.with(|l| tr_menu(l.get(), source))
+}
+
+/// Justification names can differ from the same words elsewhere (German "Zentriert" for the
+/// Center justification, "Zentrum" for the Center object snap). Catalogs without a `justify`
+/// entry retain their ordinary translation.
+pub fn tr_justify<'a>(language: &str, source: &'a str) -> &'a str {
+    catalog(language).and_then(|c| c.get(&("justify", source))).copied().unwrap_or_else(|| tr(language, source))
+}
+
+pub fn justify(source: &str) -> &str {
+    CURRENT.with(|l| tr_justify(l.get(), source))
 }
 
 /// Named placeholders allow translations to reorder values. Inserted values are never looked up
@@ -695,7 +788,7 @@ mod picker_order_tests {
     fn picker_lists_auto_and_english_first_then_names_alphabetically() {
         let order = Preference::for_picker();
         assert_eq!(&order[..2], &[Preference::Auto, Preference::English]);
-        assert_eq!(order.len(), Preference::ALL.len() - 1);
+        assert_eq!(order.len(), Preference::ALL.len());
         let keys: Vec<String> = order[2..].iter().map(|p| name_sort_key(p.native_name())).collect();
         assert!(keys.windows(2).all(|w| w[0] <= w[1]), "{keys:?}");
         let pos = |p: Preference| order.iter().position(|q| *q == p).unwrap_or(usize::MAX);
@@ -707,6 +800,7 @@ mod picker_order_tests {
         assert!(pos(Preference::Vietnamese) < pos(Preference::Turkish), "Tiếng comes before Türkçe");
         assert!(pos(Preference::Arabic) < pos(Preference::Tamil) && pos(Preference::Tamil) < pos(Preference::Georgian), "தமிழ் sorts by code point");
         assert!(pos(Preference::Arabic) < pos(Preference::Bangla) && pos(Preference::Bangla) < pos(Preference::Tamil), "বাংলা sorts by code point");
+        assert!(pos(Preference::Tamil) < pos(Preference::Thai) && pos(Preference::Thai) < pos(Preference::Georgian), "ไทย sorts by code point");
         assert_eq!(name_sort_key("Türkçe"), "turkce");
     }
 }

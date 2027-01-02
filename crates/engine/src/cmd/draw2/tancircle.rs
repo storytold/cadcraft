@@ -1,7 +1,10 @@
 use super::{
-    Accept, Circle, Handle, Input, Interactive, Prompt, Result, Session, Step, TanObj, Value, Vec2, added, bad, circle, curves, f64_req, number,
-    other, point_param, point_req,
+    Accept, Circle, EntityKind, Handle, Input, Interactive, Prompt, Result, Session, Step, TanObj, Value, Vec2, added, bad, circle, curves, f64_req,
+    line, number, other, point_param, point_req, raised,
 };
+use crate::cmd::inquiry::fmt_d;
+use cadcraft_doc::Entity;
+use std::sync::Arc as Shared;
 
 pub(super) fn run_circle_variant(s: &mut Session, p: &Value) -> Result<Value> {
     let c = if let (Some(c), Some(d)) = (point_param(p, "center"), p.get("diameter").and_then(Value::as_f64)) {
@@ -24,12 +27,12 @@ pub(super) fn run_circle_variant(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ---------------- tangent circles ----------------
 
-fn tan_obj(s: &Session, h: Handle, pick: Vec2) -> Result<TanObj> {
+pub(super) fn tan_obj(s: &Session, h: Handle, pick: Vec2) -> Result<TanObj> {
     let e = curves::entity(s, h)?;
     TanObj::from_kind(&e.kind, pick).ok_or_else(|| other("Select a line, circle, arc or polyline segment."))
 }
 
-fn pick_pair(cmd: &str, p: &Value, hk: &str, pk: &str) -> Result<(Handle, Vec2)> {
+pub(super) fn pick_pair(cmd: &str, p: &Value, hk: &str, pk: &str) -> Result<(Handle, Vec2)> {
     let h = curves::handle_param(p, hk).ok_or_else(|| bad(cmd, format!("`{hk}` is required")))?;
     let q = point_req(cmd, p, pk)?;
     Ok((h, q))
@@ -54,15 +57,26 @@ pub(super) fn run_circle_ttt(s: &mut Session, p: &Value) -> Result<Value> {
     added(s.add_entity(circle(c.center, c.radius))?)
 }
 
+/// Whether every picked object is still in the drawing as it was picked: not erased, and not
+/// edited so that the object picked there now differs.
+pub(super) fn picks_are_current(s: &Session, picks: &[(Shared<Entity>, (TanObj, Vec2))]) -> bool {
+    let Some(space) = s.try_doc().and_then(|d| d.space(&s.space())) else { return false };
+    picks.iter().all(|(source, (target, point))| {
+        space.get(source.handle).is_some_and(|current| Shared::ptr_eq(source, current) || TanObj::from_kind(&current.kind, *point) == Some(*target))
+    })
+}
+
 /// TTR (two picks + radius) or TTT (three picks). Also used by CIRCLE's `Ttr` option.
 pub(crate) struct TanCircleM {
     radius_mode: bool,
-    picks: Vec<(TanObj, Vec2)>,
+    picks: Vec<(Shared<Entity>, (TanObj, Vec2))>,
+    /// The Z of the first pick, which the circle lies at.
+    z: f64,
 }
 
 impl TanCircleM {
     pub(crate) fn new(radius_mode: bool) -> Self {
-        TanCircleM { radius_mode, picks: Vec::new() }
+        TanCircleM { radius_mode, picks: Vec::new(), z: 0.0 }
     }
 }
 
@@ -78,8 +92,8 @@ impl Interactive for TanCircleM {
                 1 => Prompt::new("Specify point on object for second tangent of circle", Accept::POINT),
                 _ => {
                     let r = s.try_doc().map(|d| d.header.f64("CIRCLERAD", 0.0)).unwrap_or(0.0);
-                    let p = Prompt::new("Specify radius of circle", Accept::POINT_OR_NUMBER).base_opt(self.picks.last().map(|x| x.1)).distance();
-                    if r > 0.0 { p.default(format!("{r:.4}")) } else { p }
+                    let p = Prompt::new("Specify radius of circle", Accept::POINT_OR_NUMBER).base_opt(self.picks.last().map(|x| x.1.1)).distance();
+                    if r > 0.0 { p.default(fmt_d(s, r)) } else { p }
                 }
             }
         } else {
@@ -89,31 +103,41 @@ impl Interactive for TanCircleM {
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         let need = if self.radius_mode { 2 } else { 3 };
+        if self.picks.len() < need && matches!(i, Input::Enter) {
+            return Ok(Step::Cancel);
+        }
+        if !self.picks.is_empty() && !picks_are_current(s, &self.picks) {
+            self.picks.clear();
+            s.refuse("A tangent object changed. Select the objects again.");
+            return Ok(Step::Continue);
+        }
         if self.picks.len() < need {
             return match i {
                 Input::Point(p) => {
-                    let h = curves::pick_at(s, p).ok_or_else(|| other("*Invalid selection*"))?;
-                    let o = tan_obj(s, h, p)?;
-                    self.picks.push((o, p));
+                    let source = curves::pick_at(s, p).and_then(|h| s.try_doc()?.entity(h)).cloned().ok_or_else(|| other("*Invalid selection*"))?;
+                    let o = tan_obj(s, source.handle, p)?;
+                    if self.picks.is_empty() {
+                        self.z = s.point_z();
+                    }
+                    self.picks.push((source, (o, p)));
                     if !self.radius_mode && self.picks.len() == 3 {
                         let (Some(a), Some(b), Some(c)) = (self.picks.first(), self.picks.get(1), self.picks.get(2)) else {
                             return Ok(Step::Cancel);
                         };
-                        let c = curves::ttt([*a, *b, *c]).ok_or_else(|| {
+                        let c = curves::ttt([a.1, b.1, c.1]).ok_or_else(|| {
                             self.picks.clear();
                             other("Circle does not exist.")
                         })?;
-                        s.add_entity(circle(c.center, c.radius))?;
+                        s.add_entity(raised(circle(c.center, c.radius), self.z))?;
                         return Ok(Step::Done);
                     }
                     Ok(Step::Continue)
                 }
-                Input::Enter => Ok(Step::Cancel),
                 _ => Err(other("Select an object.")),
             };
         }
         let r = match i {
-            Input::Point(p) => self.picks.last().map(|x| x.1.dist(p)).unwrap_or(0.0),
+            Input::Point(p) => self.picks.last().map(|x| x.1.1.dist(p)).unwrap_or(0.0),
             Input::Text(t) => number(&t).ok_or_else(|| other("Requires numeric distance or second point."))?,
             Input::Enter => s.doc()?.header.f64("CIRCLERAD", 0.0),
             _ => return Ok(Step::Continue),
@@ -122,12 +146,12 @@ impl Interactive for TanCircleM {
             return Err(other("Value must be positive and nonzero."));
         }
         let ((o1, p1), (o2, p2)) = match (self.picks.first(), self.picks.get(1)) {
-            (Some(a), Some(b)) => (*a, *b),
+            (Some(a), Some(b)) => (a.1, b.1),
             _ => return Ok(Step::Cancel),
         };
         match curves::ttr(o1, p1, o2, p2, r) {
             Some(c) => {
-                s.add_entity(circle(c.center, c.radius))?;
+                s.add_entity(raised(circle(c.center, c.radius), self.z))?;
                 s.doc_mut()?.header.set_f64("CIRCLERAD", r);
                 Ok(Step::Done)
             }
@@ -136,5 +160,18 @@ impl Interactive for TanCircleM {
                 Ok(Step::Done)
             }
         }
+    }
+    /// While the radius is open: the circle a click at the cursor would draw, and the line from
+    /// the second pick whose length is its radius.
+    fn preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
+        if !self.radius_mode || !picks_are_current(s, &self.picks) {
+            return Vec::new();
+        }
+        let (Some(&(_, (o1, p1))), Some(&(_, (o2, p2)))) = (self.picks.first(), self.picks.get(1)) else {
+            return Vec::new();
+        };
+        let mut out = vec![line(p2, c)];
+        out.extend(curves::ttr(o1, p1, o2, p2, p2.dist(c)).map(|k| raised(circle(k.center, k.radius), self.z)));
+        out
     }
 }

@@ -33,10 +33,12 @@ fn not_replaceable(d: &Drawing, old: &str) -> Option<String> {
     cadcraft_doc::dynblock::dynamic_block(d, old).map(|_| format!("Block \"{old}\" is a dynamic block; its references cannot be replaced."))
 }
 
-/// Why block `new` cannot replace block `old`: references of `old` inside `new` would make `new`
-/// reference itself.
+/// Refuse a replacement that would hide a measured field behind constant text or reference itself.
 fn cannot_replace_with(d: &Drawing, old: &str, new: &str) -> Option<String> {
     let blk = d.block(new)?;
+    if let Some(why) = super::roomtag::invalid_redefinition(d, old, blk.entities.iter().map(AsRef::as_ref)) {
+        return Some(why);
+    }
     references_block(d, &blk.entities.iter().map(|e| (**e).clone()).collect::<Vec<_>>(), old)
         .then(|| format!("Block \"{new}\" references \"{old}\", so it cannot replace it."))
 }
@@ -64,14 +66,19 @@ fn replace(s: &mut Session, old: &str, new: &str, purge: bool) -> Result<(String
         return Err(bad(cmd, why));
     }
     let blk = d.block(&new).cloned().ok_or_else(|| bad(cmd, format!("Block \"{new}\" not found.")))?;
+    let blk = super::with_drawn_heights(d, &blk);
     let defs = attdefs(&blk);
     let scale = d.current_anno_scale();
     let d = s.doc_mut()?;
     let n = update_reference_entities(d, &old, |e| {
-        if let EntityKind::Insert(ins) = &mut e.kind {
+        super::roomtag::prepare_field_sync(e);
+        let Entity { common, kind, .. } = &mut *e;
+        if let EntityKind::Insert(ins) = kind {
             ins.block.clone_from(&new);
             ins.attribs = synced(&blk, &defs, ins);
+            super::raise_attributes(common, ins, blk.base.z);
         }
+        super::roomtag::complete_field_sync(e);
         // A reference of an annotative block is annotative, as INSERT makes it.
         if !blk.annotative {
             e.common.anno_scales.clear();
@@ -184,10 +191,11 @@ impl Interactive for BlockreplaceM {
     }
     fn prompt(&self, _s: &Session) -> Prompt {
         match self.stage {
-            Stage::Old => Prompt::new("Enter the name of the block to replace", Accept::TEXT).kw(&["?", "Select"]).takes_block(),
-            Stage::New => {
-                Prompt::new(format!("Enter the name of the replacement block for {}", self.old), Accept::TEXT).kw(&["?", "Select"]).takes_block()
-            }
+            Stage::Old => Prompt::new("Enter the name of the block to replace", Accept::TEXT).quoted_name().kw(&["?", "Select"]).takes_block(),
+            Stage::New => Prompt::new(format!("Enter the name of the replacement block for {}", self.old), Accept::TEXT)
+                .quoted_name()
+                .kw(&["?", "Select"])
+                .takes_block(),
             Stage::Select => Prompt::new("Select a block reference", Accept::SELECT),
             Stage::Purge => Prompt::new(format!("Purge the unreferenced block definition {}?", self.old), KW).kw(&["Yes", "No"]).default("Yes"),
         }

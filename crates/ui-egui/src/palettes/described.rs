@@ -8,6 +8,8 @@ use std::sync::Arc;
 use cadcraft_engine::doc::{Drawing, EntityKind, Handle};
 use cadcraft_engine::properties::{Description, Kind, Row, VARIES};
 use cadcraft_engine::units::AngleSettings;
+use craft::ui::contract::{Bind, Entry, Props as _, Show, Sizing};
+use craft::ui::menu::MenuItem;
 use egui::{Sense, pos2, vec2};
 use serde_json::{Value, json};
 
@@ -55,7 +57,15 @@ pub(super) struct Edit {
 
 /// The described groups after General (the palette draws General itself). Returns false when
 /// the description has none, so the palette draws its own rows for the object.
-pub(super) fn groups(ui: &mut egui::Ui, d: &Drawing, desc: &Description, ids: &[String], edit: &mut Option<Edit>, bad: &mut Option<String>) -> bool {
+pub(super) fn groups(
+    ui: &mut egui::Ui,
+    d: &Drawing,
+    lists: &super::DrawingChoiceLists,
+    desc: &Description,
+    ids: &[String],
+    edit: &mut Option<Edit>,
+    bad: &mut Option<String>,
+) -> bool {
     let typed: Vec<_> = desc.groups.iter().filter(|g| g.name != "General").collect();
     if typed.is_empty() {
         return false;
@@ -63,7 +73,7 @@ pub(super) fn groups(ui: &mut egui::Ui, d: &Drawing, desc: &Description, ids: &[
     let angles = AngleSettings::from_header(&d.header);
     // A fixed-height text style names itself in the dimension's Text style row.
     let text_style = typed.iter().flat_map(|g| &g.rows).find(|r| r.key == "textStyle" && !r.varies).map(|r| r.display.clone());
-    let rows = Rows { d, ids, angles: &angles, text_style: text_style.as_deref() };
+    let rows = Rows { lists, ids, angles: &angles, text_style: text_style.as_deref() };
     for g in typed {
         group(ui, g.name);
         for row in &g.rows {
@@ -81,6 +91,7 @@ fn shown(row: &Row) -> String {
         return crate::i18n::t(VARIES).to_string();
     }
     match row.kind {
+        Kind::Choice if row.key == "justify" => crate::i18n::justify(&row.display).to_string(),
         Kind::Bool | Kind::Choice | Kind::Color => crate::i18n::t(&row.display).to_string(),
         Kind::Linetype if row.display == "ByBlock" => crate::i18n::t("ByBlock").to_string(),
         _ => row.display.clone(),
@@ -101,22 +112,49 @@ fn note(row: &Row, text_style: Option<&str>) -> Option<String> {
     })
 }
 
-/// What every described row is drawn with: the drawing, the selected objects' handles, how the
-/// drawing measures angles, and the dimension text style when the objects share one.
+/// What every described row is drawn with: cached drawing choice lists, the selected objects'
+/// handles, how the drawing measures angles, and the dimension text style when the objects share one.
 #[derive(Clone, Copy)]
 struct Rows<'a> {
-    d: &'a Drawing,
+    lists: &'a super::DrawingChoiceLists,
     ids: &'a [String],
     angles: &'a AngleSettings,
     text_style: Option<&'a str>,
 }
 
+/// The drawing supplies the names of its styles and linetypes from the shared cache. Only
+/// per-row `Kind::Choice` lists are formatted on demand.
+fn property_choices<'a>(row: &Row, lists: &'a super::DrawingChoiceLists) -> std::borrow::Cow<'a, [Entry<Value>]> {
+    match row.kind {
+        Kind::Bool => std::borrow::Cow::Borrowed(&lists.described_bools),
+        Kind::Color => std::borrow::Cow::Borrowed(&lists.described_colors),
+        Kind::Linetype => std::borrow::Cow::Borrowed(&lists.described_linetypes),
+        Kind::TextStyle => std::borrow::Cow::Borrowed(&lists.described_text_styles),
+        Kind::DimStyle => std::borrow::Cow::Borrowed(&lists.described_dim_styles),
+        _ => std::borrow::Cow::Owned(
+            row.options
+                .iter()
+                .map(|o| {
+                    let text = if row.kind == Kind::Choice && row.key == "justify" {
+                        crate::i18n::justify(&o.label).to_owned()
+                    } else if row.kind == Kind::Choice {
+                        crate::i18n::t(&o.label).to_owned()
+                    } else {
+                        o.label.clone()
+                    };
+                    Entry::new(o.value.clone(), text)
+                })
+                .collect(),
+        ),
+    }
+}
+
 fn described_row(ui: &mut egui::Ui, rows: &Rows<'_>, row: &Row, edit: &mut Option<Edit>, bad: &mut Option<String>) {
-    let Rows { d, ids, angles, text_style } = *rows;
+    let Rows { lists, ids, angles, text_style } = *rows;
     let t = Tokens::get();
     let key = row.key;
     let mut picked: Option<Value> = None;
-    ui.horizontal(|ui| {
+    super::property_line(ui, |ui| {
         // The label: in the accent color where a dimension overrides its style, with a menu
         // that goes back to the style's value.
         let color = if row.overridden { t.accent } else { t.text_dim };
@@ -128,10 +166,10 @@ fn described_row(ui: &mut egui::Ui, rows: &Rows<'_>, row: &Row, edit: &mut Optio
         let (lr, resp) = ui.allocate_exact_size(vec2(118.0, galley.size().y.max(22.0)), sense);
         ui.painter().galley(pos2(lr.right() - 6.0, lr.center().y - galley.size().y / 2.0), galley, color);
         if row.overridden {
-            resp.on_hover_text(crate::tl!("Overrides the dimension style. Right-click to use the style's value.")).context_menu(|ui| {
-                if ui.button(crate::tl!("Use the style's value")).clicked() {
+            let opener = resp.on_hover_text(crate::tl!("Overrides the dimension style. Right-click to use the style's value."));
+            crate::framework::context_menu(ui, label.to_owned(), &opener, ("clear", key, ids), |ui| {
+                if MenuItem::new(crate::tl!("Use the style's value")).show(ui).ran {
                     *edit = Some(Edit { params: json!({ "handles": ids, "clear": [key] }), label: row.label });
-                    ui.close();
                 }
             });
         }
@@ -143,19 +181,19 @@ fn described_row(ui: &mut egui::Ui, rows: &Rows<'_>, row: &Row, edit: &mut Optio
         }
         let id = ui.scope_id().with(("described", key, ids));
         match row.kind {
-            Kind::Text | Kind::Contents => picked = edit_field(ui, id, shown).map(Value::String),
+            Kind::Text | Kind::Contents => picked = edit_field(ui, row.label, id, shown).map(Value::String),
             // A scale is typed as a ratio (`1:50`) or a number; text that is neither is reported.
             Kind::Scale => {
-                if let Some(typed) = edit_field(ui, id, shown) {
+                if let Some(typed) = edit_field(ui, row.label, id, shown) {
                     match cadcraft_engine::properties::parse_scale(&typed) {
                         Some(v) => picked = Some(json!(v)),
                         None => *bad = Some(typed),
                     }
                 }
             }
-            Kind::Number | Kind::Distance => picked = number(edit_field(ui, id, shown), bad).map(|v| json!(v)),
+            Kind::Number | Kind::Percent | Kind::Distance => picked = number(edit_field(ui, row.label, id, shown), bad).map(|v| json!(v)),
             Kind::Angle | Kind::Direction => {
-                if let Some(typed) = edit_field(ui, id, shown) {
+                if let Some(typed) = edit_field(ui, row.label, id, shown) {
                     // A direction is typed as the drawing measures directions (from ANGBASE in the
                     // ANGDIR sense; bearings and `<<` overrides absolute); properties.set takes it
                     // from +X counterclockwise.
@@ -170,69 +208,30 @@ fn described_row(ui: &mut egui::Ui, rows: &Rows<'_>, row: &Row, edit: &mut Optio
                     }
                 }
             }
-            Kind::Bool => {
-                let menu = ui.menu_button(shown.as_str(), |ui| {
-                    for (v, label) in [(true, "Yes"), (false, "No")] {
-                        if ui.button(crate::i18n::t(label)).clicked() {
-                            picked = Some(json!(v));
-                            ui.close();
-                        }
-                    }
+            Kind::Bool | Kind::Choice | Kind::TextStyle | Kind::DimStyle | Kind::Color | Kind::Linetype => {
+                // Use the engine value as the key. A mixed selection has no
+                // current entry and stays untouched when the list is dismissed.
+                let current = if row.varies { Value::Null } else { row.value.clone() };
+                let choices = property_choices(row, lists);
+                let picker = crate::framework::show_palette_select(ui, id, |ui, epoch| {
+                    crate::framework::select(label.to_owned(), Bind::given(current), &choices)
+                        .id(id.with(epoch))
+                        .size(craft::theme::ControlSize::Sm)
+                        .sizing(Sizing::FillWidth)
+                        .list_width(190.0)
+                        .unlisted_label(shown)
+                        .show(ui)
                 });
-                menu.response.accessible_name(format!("{label}: {shown}"));
-            }
-            Kind::Choice | Kind::TextStyle | Kind::DimStyle => {
-                // Choice labels are ours to translate; style names are the drawing's.
-                let translate = row.kind == Kind::Choice;
-                let menu = ui.menu_button(shown.as_str(), |ui| {
-                    for o in &row.options {
-                        let label = if translate { crate::i18n::t(&o.label).to_string() } else { o.label.clone() };
-                        if ui.button(label).clicked() {
-                            picked = Some(o.value.clone());
-                            ui.close();
-                        }
-                    }
-                });
-                menu.response.accessible_name(format!("{label}: {shown}"));
-            }
-            Kind::Color => {
-                let menu = ui.menu_button(format!("■ {shown}"), |ui| {
-                    for (n, c) in [
-                        ("ByBlock", 0),
-                        ("ByLayer", 256),
-                        ("Red", 1),
-                        ("Yellow", 2),
-                        ("Green", 3),
-                        ("Cyan", 4),
-                        ("Blue", 5),
-                        ("Magenta", 6),
-                        ("White", 7),
-                    ] {
-                        if ui.button(crate::i18n::t(n)).clicked() {
-                            // The row shows a color by name: picking the one it has is no edit.
-                            if row.varies || row.value != json!(n) {
-                                picked = Some(json!(c));
-                            }
-                            ui.close();
-                        }
-                    }
-                });
-                menu.response.accessible_name(format!("{label}: {shown}"));
-            }
-            Kind::Linetype => {
-                let names = std::iter::once("ByBlock".to_string()).chain(
-                    d.linetypes.iter().map(|l| l.name.clone()).filter(|n| !n.eq_ignore_ascii_case("ByLayer") && !n.eq_ignore_ascii_case("ByBlock")),
-                );
-                let menu = ui.menu_button(shown.as_str(), |ui| {
-                    for n in names {
-                        let label = if n == "ByBlock" { crate::i18n::t("ByBlock").to_string() } else { n.clone() };
-                        if ui.button(label).clicked() {
-                            picked = Some(json!(n));
-                            ui.close();
-                        }
-                    }
-                });
-                menu.response.accessible_name(format!("{label}: {shown}"));
+                if let Some(value) = picker.events.committed()
+                    && (row.varies || *value != row.value)
+                {
+                    // Colors are displayed by name, but properties.set takes the index.
+                    picked = if row.kind == Kind::Color {
+                        super::PALETTE_COLORS.iter().find(|(n, _)| Some(*n) == value.as_str()).map(|(_, index)| json!(index))
+                    } else {
+                        Some(value.clone())
+                    };
+                }
             }
             // General's own kinds (layer, lineweight, transparency) aren't in the typed groups.
             _ => {

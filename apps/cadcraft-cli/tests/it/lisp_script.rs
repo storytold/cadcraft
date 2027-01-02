@@ -41,6 +41,18 @@ fn a_long_routine_in_a_script_draws_before_the_save() {
     assert_eq!(v["counts"]["Circle"], 1, "{v}");
 }
 
+/// NEW ends the routine without failing the run: what follows it in the routine is not run, and
+/// the next line of the script is.
+#[test]
+fn a_routine_that_makes_a_drawing_ends_without_failing_the_run() {
+    let script = r#"(progn (command "_.NEW") (princ "not run"))\n(princ "next line")"#;
+    let out = cli(&["run", "--metric", "--script", script]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{:?}: {err}", out.status);
+    assert!(err.contains("Another drawing became current"), "{err}");
+    assert!(!err.lines().any(|l| l == "not run") && err.lines().any(|l| l == "next line"), "{err}");
+}
+
 /// Read the changed entity again instead of trusting the list returned by entmod.
 #[test]
 fn entmod_applies_appended_common_groups() {
@@ -53,7 +65,7 @@ fn entmod_applies_appended_common_groups() {
         (setq after (entget e))
         (princ (list (cdr (assoc 62 ed)) (cdr (assoc 6 after)) (cdr (assoc 370 after))
                      (cdr (assoc 420 after)) (cdr (assoc 440 after)) (cdr (assoc 11 after)))))"#;
-    let out = cli(&["run", "--metric", "--script", &script.replace('\n', " ")]);
+    let out = cli(&["run", "--metric", "--cmd", r#"linetype {"load":"*"}"#, "--script", &script.replace('\n', " ")]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{:?}: {err}", out.status);
     assert!(err.lines().any(|line| line == "(1 DASHED 35 1193046 16777216 (10.0 5.0 0.0))"), "{err}");
@@ -79,7 +91,7 @@ fn entmod_replaces_existing_common_groups_with_appended_groups() {
                      (cdr (assoc 420 after)) (cdr (assoc 440 after)) (cdr (assoc 11 after))
                      (cdr (assoc 62 reset)) (cdr (assoc 6 reset)) (cdr (assoc 370 reset))
                      (assoc 440 reset))))"#;
-    let out = cli(&["run", "--metric", "--script", &script.replace('\n', " ")]);
+    let out = cli(&["run", "--metric", "--cmd", r#"linetype {"load":"*"}"#, "--script", &script.replace('\n', " ")]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{:?}: {err}", out.status);
     assert!(err.lines().any(|line| line == "(3 CENTER 50 255 33554559 (10.0 5.0 0.0) nil nil nil nil)"), "{err}");

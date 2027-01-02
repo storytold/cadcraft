@@ -27,6 +27,7 @@
     <string>he</string>
     <string>hu</string>
     <string>it</string>
+    <string>ja</string>
     <string>ka</string>
     <string>ko</string>
     <string>pl</string>
@@ -35,10 +36,12 @@
     <string>sk</string>
     <string>sv</string>
     <string>ta</string>
+    <string>th</string>
     <string>tr</string>
     <string>uk</string>
     <string>vi</string>
     <string>zh-Hans</string>
+    <string>zh-Hant</string>
   </array>
   <key>CFBundleName</key>
   <string>CADCraft</string>

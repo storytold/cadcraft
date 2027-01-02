@@ -32,12 +32,12 @@ fn canonical_reference(kind: &str, name: &str) {
 
 #[test]
 fn legacy_block_metadata() {
-    // DWG BLOCK_HEADER gains insertion units and explodability in R2007 (ODA specification).
+    // DWG BLOCK_HEADER gains explodability in R2007 (ODA specification). Insertion units are kept
+    // before that too, in the block record's xdata (#5533).
     for case in blocks::metadata() {
         let mut expected = case.drawing.clone();
         let block = std::sync::Arc::make_mut(expected.blocks.get_mut("Z_Leaf").unwrap());
         block.explodable = true;
-        block.units = 0;
         for version in [Version::R2000, Version::R2004] {
             super::check_version(&case.name, &case.drawing, &expected, version);
         }
@@ -74,7 +74,6 @@ fn layer_appearance() {
     check(properties::layer_appearance());
 }
 #[test]
-#[ignore = "Confirmed DWG loss: named layer plot style Review becomes Normal"]
 fn layer_plot_styles() {
     check(properties::layer_plot_styles());
 }
@@ -244,7 +243,6 @@ fn mtext_long() {
     check(geometry::mtext_long());
 }
 #[test]
-#[ignore = "Confirmed DWG loss: MTEXT columns disappear"]
 fn mtext_columns() {
     since_2007(geometry::mtext_columns());
 }
@@ -279,17 +277,14 @@ fn wipeout_implicit_closure() {
     }
 }
 #[test]
-#[ignore = "Confirmed shared DXF loss: LEADER vertex Z coordinates become zero"]
 fn leaders_3d() {
-    check(geometry::leaders(true));
+    with_dimension_styles(geometry::leaders(true));
 }
 #[test]
-#[ignore = "Confirmed shared DXF loss: ATTRIB constant flag becomes false"]
 fn constant_attributes() {
     check(blocks::attributes("constant"));
 }
 #[test]
-#[ignore = "Confirmed DWG loss: a space following an MTEXT caret is consumed"]
 fn mtext_carets() {
     check(geometry::mtext_carets());
 }
@@ -374,7 +369,6 @@ fn header_variables() {
     collection(collections::headers(), collections::assert_headers);
 }
 #[test]
-#[ignore = "Confirmed DWG loss: current layer CLAYER becomes 0"]
 fn header_current_layer() {
     collection(collections::named_header_reference("CLAYER"), collections::assert_headers);
 }
@@ -439,17 +433,27 @@ fn layouts_and_paperspace() {
 }
 
 fn with_dimension_styles(cases: Vec<Case>) {
-    // Fixed-length extension lines (DIMFXL) were added in 2007. Older DWG records have no
-    // slot for the inactive default length, and the bridge supplies zero on read.
     for case in cases {
         for version in Version::ALL {
-            let mut expected = case.drawing.clone();
-            if version < Version::R2007 {
-                for style in &mut expected.dim_styles {
-                    style.fixed_ext_length = 0.0;
-                }
-            }
-            super::check_version(&case.name, &case.drawing, &expected, version);
+            super::check_version(&case.name, &case.drawing, &case.drawing, version);
         }
     }
+}
+
+/// A DWG before 2007 has no field for DIMFXL, so the DXF it is read through has 0 in group 49:
+/// the length is in CADCraft's xdata, which wins over that group.
+#[test]
+fn dwg_2004_keeps_the_fixed_extension_length_from_xdata() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let style = cadcraft_doc::DimStyle { name: "Detail".into(), fixed_ext: true, fixed_ext_length: 0.75, jog_angle: 30.0, ..Default::default() };
+    let mut drawing = cadcraft_doc::Drawing::new_imperial();
+    drawing.dim_styles.push(style.clone());
+    let options = cadcraft_io::SaveOptions { version: Some(Version::R2004), binary: false };
+    let dwg = cadcraft_io::write_with(&drawing, "memory.dwg", &options).unwrap();
+    let back = cadcraft_io::read(&dwg, "memory.dwg").unwrap();
+    let default = |d: &cadcraft_doc::Drawing| d.dim_style("Standard").unwrap().fixed_ext_length;
+    assert_eq!(default(&back), default(&drawing), "a style that was not touched");
+    let got = back.dim_style("Detail").unwrap();
+    assert!((got.fixed_ext_length - style.fixed_ext_length).abs() < 1e-9, "{}", got.fixed_ext_length);
+    assert!((got.jog_angle - style.jog_angle).abs() < 1e-6, "{}", got.jog_angle);
 }

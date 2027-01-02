@@ -12,6 +12,7 @@
 //! registers an application name.
 
 use std::collections::HashMap;
+use std::f64::consts::{PI, TAU};
 
 use std::sync::{Arc, Mutex};
 
@@ -62,8 +63,21 @@ fn new_pickset(ctx: &mut Ctx<'_>, items: Vec<Handle>) -> Value {
     Value::PickSet(PickSet { id, items: Arc::new(Mutex::new(items)) })
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static COPIED_HANDLES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Read in place. Copying the set for each ssname makes a walk quadratic.
+fn with_items<T: Default>(p: &PickSet, read: impl FnOnce(&[Handle]) -> T) -> T {
+    p.items.lock().map(|v| read(&v)).unwrap_or_default()
+}
+
 fn items(p: &PickSet) -> Vec<Handle> {
-    p.items.lock().map(|v| v.clone()).unwrap_or_default()
+    let copy = with_items(p, <[Handle]>::to_vec);
+    #[cfg(test)]
+    COPIED_HANDLES.set(COPIED_HANDLES.get() + copy.len());
+    copy
 }
 
 // ---------------- command ----------------
@@ -124,9 +138,11 @@ pub fn command(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
             Value::PickSet(p) => feed(ctx.s, Input::Pick(items(p))),
             Value::Cons(_) => {
                 if let Some(p) = arg.as_point() {
-                    // A routine's points are in the current UCS, as typed ones are.
-                    let w = ctx.s.input_ucs().to_wcs(Vec2::new(p[0], p[1]));
-                    feed(ctx.s, Input::Point(w));
+                    if ctx.s.running.is_some()
+                        && let Err(e) = ctx.s.input_lisp_point(p, arg.iter().nth(2).is_some())
+                    {
+                        ctx.s.echo(e.to_string());
+                    }
                 } else if let Value::Ename(h) = arg.car() {
                     // An `entsel` result: (ename point).
                     // The pick point is what `entsel` gave: a UCS point, like the ones above.
@@ -137,6 +153,12 @@ pub fn command(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
                 }
             }
             other => return Err(LispError::bad_arg("command argument", other)),
+        }
+        // The routine belongs to its drawing: once a command of its own (NEW, CLOSE) has
+        // made another one current and ended, nothing more of it may run there, the rest of
+        // this call included. A quit passes `vl-catch-all-apply`; the run ends it as a notice.
+        if ctx.s.running.is_none() && ctx.s.lisp_left_its_drawing() {
+            return Err(LispError::quit(super::LEFT_DRAWING));
         }
     }
     Ok(Flow::Value(Value::Nil))
@@ -227,7 +249,8 @@ fn to_json_bounded(v: &Value, depth: usize, budget: &mut u64) -> Option<serde_js
 /// Angle variables CADCraft reports and takes in degrees, as the SETVAR command shows them, which
 /// AutoLISP's `getvar` and `setvar` give and take in radians, as AutoCAD 2024's do: each of these
 /// set to 30 by the SETVAR command, or to `(/ pi 6)` by `setvar`, reads 0.5235987755982987.
-const RADIAN_VARS: [&str; 6] = ["ANGBASE", "CHAMFERD", "DIMJOGANG", "HPANG", "POLARANG", "SNAPANG"];
+/// VIEWTWIST is read-only, so only `getvar` applies to it.
+const RADIAN_VARS: [&str; 7] = ["ANGBASE", "CHAMFERD", "DIMJOGANG", "HPANG", "POLARANG", "SNAPANG", "VIEWTWIST"];
 
 fn in_radians(name: &str) -> bool {
     RADIAN_VARS.iter().any(|v| v.eq_ignore_ascii_case(name.trim()))
@@ -280,7 +303,7 @@ fn point_group(code: i32) -> bool {
 /// Groups 50–58 are angles: degrees in a DXF file, radians in entity lists (DXF Reference,
 /// group code value types). `f` converts each one; an MTEXT's 50 after its column type (75) is
 /// a column height.
-fn convert_angles(kind: &str, tags: &mut [Tag], f: fn(f64) -> f64) {
+pub(super) fn convert_angles(kind: &str, tags: &mut [Tag], f: fn(f64) -> f64) {
     let mtext = kind.eq_ignore_ascii_case("MTEXT");
     for t in tags {
         if mtext && t.code == 75 {
@@ -343,15 +366,27 @@ const MAX_GROUP_TEXT: usize = 32 << 20;
 
 /// An association list back to DXF groups (points split into x, y, z groups). The type
 /// (`0`), the entity name (`-1`), the owner of a record (`-2`) and of the entity (`330`), the
-/// handle (`5`) and the layout (`410`) are left out: they aren't the entity's to set.
+/// handle (`5`) and the layout (`410`) are left out: they aren't the entity's to set. So are the
+/// groups of an application-defined group (`102 "{..."` to `102 "}"`): their codes are the
+/// application's, and without the delimiters the reader would take them for the entity's own
+/// layer, colour, visibility and so on. A group never closed runs to the end of the list, as in
+/// a file. Each item must still be a group pair.
 fn list_to_groups(list: &Value) -> Result<(String, Vec<Tag>), LispError> {
     let mut kind = None;
     let mut tags = Vec::new();
     let mut text_left = MAX_GROUP_TEXT;
+    let mut in_app = false;
     for item in list.iter() {
         let Value::Cons(c) = &item else { return Err(LispError::bad_arg("listp", &item)) };
         let Value::Int(code) = c.car else { return Err(LispError::bad_arg("fixnump", &c.car)) };
         let v = c.cdr.clone();
+        if code == 102 {
+            in_app = matches!(&v, Value::Str(s) if s.starts_with('{'));
+            continue;
+        }
+        if in_app {
+            continue;
+        }
         match code {
             0 => {
                 kind = Some(match &v {
@@ -359,7 +394,7 @@ fn list_to_groups(list: &Value) -> Result<(String, Vec<Tag>), LispError> {
                     other => return Err(LispError::bad_arg("stringp", other)),
                 })
             }
-            -1 | -2 | -3 | 5 | 330 | 360 | 410 | 102 => {}
+            -1 | -2 | -3 | 5 | 330 | 360 | 410 => {}
             _ if point_group(code) && matches!(v, Value::Cons(_)) => {
                 let p = v.as_point().ok_or_else(|| LispError::bad_arg("2D/3D point", &v))?;
                 tags.push(Tag::f(code, p[0]));
@@ -951,11 +986,37 @@ fn xdata_app_names(d: &cadcraft_doc::Drawing) -> std::collections::BTreeSet<Stri
         .collect()
 }
 
+/// The plot style a list gives with its type (380): ByLayer (0) or ByBlock (1). Any other value,
+/// a fraction or a text included, gives none. A list cannot give a named style. As for colour, the
+/// first group after the entity's own subclass marker overrides earlier groups. Otherwise the
+/// first group wins.
+fn listed_plot_style(tags: &[Tag]) -> Option<&'static str> {
+    let mut groups = tags.iter().take_while(|t| t.code != 101);
+    let first = groups.clone().find(|t| t.code == 380)?;
+    let has_subclass =
+        groups.any(|t| t.code == 100 && t.str_ref() == Some("AcDbEntity")) && groups.any(|t| t.code == 100 && t.str_ref() != Some("AcDbEntity"));
+    let late = if has_subclass { groups.find(|t| t.code == 380) } else { None };
+    // Only a number exactly 0 or 1 counts: a fraction (1.5, 0.5) is ignored, not cut to an integer,
+    // and a text ("1") is not read as a number.
+    match late.unwrap_or(first).value {
+        craft_dxf::Value::Int(0) | craft_dxf::Value::Real(0.0) => Some("ByLayer"),
+        craft_dxf::Value::Int(1) | craft_dxf::Value::Real(1.0) => Some("ByBlock"),
+        _ => None,
+    }
+}
+
 /// The entity a list describes, as the reader makes it, with the applications of its `-3`
 /// group (their xdata is on the entity); a missing layer (8) is the current one.
 type ListedEntity = (String, cadcraft_doc::Common, cadcraft_doc::EntityKind, Option<Vec<(String, Vec<RawTag>)>>);
 fn entity_from_list(ctx: &Ctx<'_>, list: &Value) -> Result<ListedEntity, LispError> {
-    let (kind, mut tags) = list_to_groups(list)?;
+    let (kind, tags) = list_to_groups(list)?;
+    entity_from_groups_of(ctx, list, kind, tags)
+}
+
+/// [`entity_from_list`] for a list already read into its type and groups, so that a caller
+/// that looked at the groups does not read the list a second time (each item of a list costs an
+/// evaluator step).
+fn entity_from_groups_of(ctx: &Ctx<'_>, list: &Value, kind: String, mut tags: Vec<Tag>) -> Result<ListedEntity, LispError> {
     let xdata = xdata_from_list(list, &[])?;
     convert_angles(&kind, &mut tags, f64::to_degrees);
     if !tags.iter().any(|t| t.code == 8) {
@@ -966,6 +1027,9 @@ fn entity_from_list(ctx: &Ctx<'_>, list: &Value) -> Result<ListedEntity, LispErr
         // A type the reader only carries through (an unknown or invalid name) isn't made.
         Some((_, cadcraft_doc::EntityKind::Unknown(_))) | None => Err(LispError::new(format!("bad DXF group: {kind} can't be made from this list"))),
         Some((mut common, k)) => {
+            if let Some(style) = listed_plot_style(&tags) {
+                common.plot_style = style.into();
+            }
             if let Some(apps) = &xdata {
                 for (app, groups) in apps {
                     // `ACAD` on a dimension holds its overrides (DSTYLE), written from the model; on
@@ -986,6 +1050,28 @@ fn entity_from_list(ctx: &Ctx<'_>, list: &Value) -> Result<ListedEntity, LispErr
     }
 }
 
+/// Whether an entity can be given the linetype `name`: ByLayer, ByBlock or one with an LTYPE
+/// record.
+fn known_linetype(ctx: &Ctx<'_>, name: &str) -> bool {
+    ["ByLayer", "ByBlock"].iter().any(|n| name.eq_ignore_ascii_case(n)) || ctx.s.doc().is_ok_and(|d| d.linetype(name).is_some())
+}
+
+/// `entmod` refuses shadow mode (284), a material handle (347), a plot style handle (390) or a
+/// colour book name (430) anywhere in the list. This includes group 284 in a hand-written table
+/// list.
+fn asks_unsettable(tags: &[Tag]) -> bool {
+    tags.iter().any(|t| matches!(t.code, 284 | 347 | 390 | 430))
+}
+
+/// Whether a common group (linetype, layer, linetype scale, visibility, colour, plot style,
+/// lineweight, transparency) stands after an embedded object's marker (101), as in a multiline
+/// attribute's list with a layer appended (#5499). The reader stops at the marker, as the
+/// embedded object's groups follow it, so such a group is never applied: `entmod` refuses the
+/// list rather than answer success and leave the property as it was.
+fn common_group_after_embedded_object(tags: &[Tag]) -> bool {
+    tags.iter().skip_while(|t| t.code != 101).any(|t| matches!(t.code, 6 | 8 | 48 | 60 | 62 | 370 | 380 | 420 | 440))
+}
+
 pub fn entmake(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     arity(&a, 0, 1)?;
     let Some(list) = a.first().filter(|v| !v.is_nil()) else { return Ok(Flow::Value(Value::Nil)) };
@@ -996,10 +1082,25 @@ pub fn entmake(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         Ok((k, tags)) if k == "STYLE" => return Ok(Flow::Value(make_style(ctx, list, &tags))),
         _ => {}
     }
-    let (_, common, kind, _) = match entity_from_list(ctx, list) {
+    let (_, common, mut kind, _) = match entity_from_list(ctx, list) {
         Ok(x) => x,
         Err(_) => return Ok(Flow::Value(Value::Nil)),
     };
+    if ctx.s.doc().is_ok_and(|d| crate::cmd::unusable_xdata_layer(d, &mut Default::default(), &common.xdata, &[]).is_some()) {
+        return Ok(Flow::Value(Value::Nil));
+    }
+    // A hatch's list does not hold the objects its loops were made from (`entget` shows
+    // `(97 . 0)`), so a hatch made from one has no link to any. It is not associative then, even
+    // when group 71 says so: HATCHEDIT would take the flag for links still to be filled in and
+    // attach the hatch to whatever has its outline.
+    if let cadcraft_doc::EntityKind::Hatch(h) = &mut kind
+        && (!h.associative || h.loops.iter().any(|l| l.sources.is_empty()))
+    {
+        crate::cmd::hatch::detach(h);
+    }
+    if !known_linetype(ctx, &common.linetype) {
+        return Ok(Flow::Value(Value::Nil));
+    }
     if let Some((_, ents)) = ctx.env.pending_block.as_mut() {
         // Into the block being defined; it is added to the drawing, with handles and the layers
         // its entities name, at ENDBLK (a refused or dropped definition leaves nothing behind).
@@ -1013,8 +1114,10 @@ pub fn entmake(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
     // A layer entmake names that doesn't exist yet is created.
     d.ensure_layer(&common.layer);
+    let xdata = common.xdata.clone();
     match d.add(&space, common, kind) {
         Ok(_) => {
+            crate::cmd::ensure_xdata_layers(d, &xdata, &[]);
             ctx.s.touch();
             Ok(Flow::Value(list.clone()))
         }
@@ -1055,7 +1158,8 @@ fn style_annotative(groups: &[RawTag]) -> bool {
 /// - a name that is empty, invalid or already in use (any case);
 /// - a missing group 70, and a shape-file record (70 bit 1), which STYLE can't make;
 /// - a number that isn't one, or isn't usable: a height below 0, a width factor that isn't in
-///   (0, 100], an oblique angle beyond ±85°, a value that isn't finite;
+///   (0, 100], an oblique angle that, wrapped to the range -180° to 180° (345° is -15°, and any
+///   number of turns is taken), is beyond ±85°, a value that isn't finite;
 /// - text that isn't text (a number in group 2, 3 or 4);
 /// - a `-3` group that is malformed, or names an application other than `ACAD` and
 ///   `AcadAnnotative` (there is nowhere to keep its data);
@@ -1099,8 +1203,19 @@ fn make_style(ctx: &mut Ctx<'_>, list: &Value, tags: &[Tag]) -> Value {
     else {
         return Value::Nil;
     };
+    // A file may hold a slant to the left as 345° instead of -15°, and `entget` lists it so. The
+    // list's angle is wrapped to -180°..180° before the limit is checked, and the style keeps the
+    // wrapped angle; the list returned is the one given.
+    let limit = 85f64.to_radians();
+    let oblique = if oblique.abs() > PI {
+        let wrapped = (oblique + PI).rem_euclid(TAU) - PI;
+        // The turns taken off round the result: an angle within that rounding of ±85° is the limit.
+        if (wrapped.abs() - limit).abs() < 1e-9 { limit.copysign(wrapped) } else { wrapped }
+    } else {
+        oblique
+    };
     // A shape-file record (70 bit 1) can't be made this way; STYLE's oblique limit is ±85°.
-    if flags & 1 != 0 || oblique.abs() > 85f64.to_radians() {
+    if flags & 1 != 0 || oblique.abs() > limit {
         return Value::Nil;
     }
     let style = cadcraft_doc::TextStyle {
@@ -1176,8 +1291,9 @@ fn begin_block(ctx: &mut Ctx<'_>, list: &Value, tags: &[Tag]) -> Value {
 const MAX_PENDING_BLOCK_ENTITIES: usize = 1_000_000;
 
 /// `entmake` of an ENDBLK list: add the block begun to the drawing (redefining one of the same
-/// name) and return its name, generated for an anonymous block. nil without one begun, or when
-/// its entities reference the block itself.
+/// name) and return its name, generated for an anonymous block. nil without one begun, when its
+/// entities reference the block itself, or when the XDATA of one names a layer that has gone and
+/// can't be made.
 fn end_block(ctx: &mut Ctx<'_>) -> Value {
     let Some((mut b, ents)) = ctx.env.pending_block.take() else { return Value::Nil };
     let Ok(d) = ctx.s.doc_mut() else { return Value::Nil };
@@ -1191,7 +1307,7 @@ fn end_block(ctx: &mut Ctx<'_>) -> Value {
             b.name.clone_from(key);
         }
         // As BLOCK: a block being edited in place isn't redefined until REFCLOSE.
-        if d.refedit.as_ref().is_some_and(|r| r.block == b.name) {
+        if crate::cmd::blocks::refedit::holds_block(d, &b.name) {
             return Value::Nil;
         }
     }
@@ -1200,16 +1316,148 @@ fn end_block(ctx: &mut Ctx<'_>) -> Value {
     if crate::cmd::blocks::references_block(d, &ents, &b.name) {
         return Value::Nil;
     }
+    if let Some(why) = crate::cmd::blocks::roomtag::invalid_redefinition(d, &b.name, ents.iter()) {
+        ctx.s.echo(why);
+        return Value::Nil;
+    }
+    // A layer a member's XDATA names can have gone since it was listed (its xref detached).
+    if ents.iter().any(|e| crate::cmd::gone_xdata_layer(d, &e.common.xdata)) {
+        return Value::Nil;
+    }
     for mut e in ents {
         d.ensure_layer(&e.common.layer);
         e.handle = d.new_handle();
         b.entities.push(e);
     }
+    let xdata: Vec<cadcraft_doc::RawTag> = b.entities.iter().flat_map(|e| e.common.xdata.iter().cloned()).collect();
     let name = b.name.clone();
     d.blocks.insert(name.clone(), Arc::new(b));
+    // After the members' own layers, so XDATA that spells one in other letters makes no second one.
+    crate::cmd::ensure_xdata_layers(d, &xdata, &[]);
     ctx.env.block_next = None;
     ctx.s.touch();
     Value::str(&name)
+}
+
+/// A hatch loop's vertices without the last ones that repeat the first. A loop made from a
+/// polyline drawn back to its start has them, and a list read back has one fewer.
+fn without_closing_vertex(v: &[cadcraft_geom::PolyVertex]) -> &[cadcraft_geom::PolyVertex] {
+    let Some((first, rest)) = v.split_first() else { return v };
+    let repeats = rest.iter().rev().take_while(|w| w.p.near(first.p, 1e-9)).count();
+    &v[..v.len() - repeats]
+}
+
+/// Whether two hatch loops have the same outline: the same vertices and bulges, within the
+/// rounding of a list that was read back. A vertex may be off by a billionth of the loop's size,
+/// and by the rounding of a coordinate as far from the origin as the loop is; the distance from
+/// the origin alone does not widen that, so a small edit of a far loop is still a change.
+fn same_outline(a: &[cadcraft_geom::PolyVertex], b: &[cadcraft_geom::PolyVertex]) -> bool {
+    let (a, b) = (without_closing_vertex(a), without_closing_vertex(b));
+    let Some(first) = b.first() else { return a.is_empty() };
+    let size = b.iter().map(|v| v.p.dist(first.p)).fold(0.0, f64::max);
+    let far = b.iter().map(|v| v.p.len()).fold(0.0, f64::max);
+    let tol = 1e-9 * size + 4.0 * f64::EPSILON * far;
+    a.len() == b.len() && a.iter().zip(b).all(|(p, q)| p.p.near(q.p, tol) && (p.bulge - q.bulge).abs() <= 1e-9)
+}
+
+/// A hatch's pattern definition groups: the line count (78) and the groups of each line after
+/// it (angle 53, base point 43/44, offset 45/46, dash count 79 and dashes 49).
+fn pattern_line_groups(tags: &[Tag]) -> &[Tag] {
+    let Some(at) = tags.iter().position(|t| t.code == 78) else { return &[] };
+    let (_, from) = tags.split_at(at);
+    let lines = from.iter().skip(1).take_while(|t| matches!(t.code, 53 | 43 | 44 | 45 | 46 | 79 | 49)).count();
+    from.get(..=lines).unwrap_or(from)
+}
+
+/// Whether a hatch list (`listed`) holds the pattern lines the hatch itself is written with
+/// (`own`), and holds any: the same groups with the same values, within the rounding of an
+/// angle that a list has in radians.
+fn same_pattern_lines(listed: &[Tag], own: &[Tag]) -> bool {
+    let (listed, own) = (pattern_line_groups(listed), pattern_line_groups(own));
+    let same = |a: f64, b: f64| (a - b).abs() <= 8.0 * f64::EPSILON * a.abs().max(b.abs());
+    listed.len() > 1 && listed.len() == own.len() && listed.iter().zip(own).all(|(l, o)| l.code == o.code && same(l.f64(), o.f64()))
+}
+
+/// The groups of a MULTILEADER list with one of `wanted` (level, code), in order. A code means
+/// different things at each level of the record: 0 the entity, 1 `CONTEXT_DATA{`, 2 `LEADER{`,
+/// 3 `LEADER_LINE{`. None when a block is opened again while open, is closed without being open or
+/// while a block inside it is open, or is still open at the end, and when the context has a 302
+/// that opens no leader: the levels of the groups after it can't be told.
+fn mleader_groups(list: &Value, wanted: &[(u8, i32)]) -> Result<Option<Vec<(u8, i32, String)>>, LispError> {
+    let mut level = 0;
+    let mut found = Vec::new();
+    for t in list_to_groups(list)?.1 {
+        let value = t.str();
+        level = match (level, t.code) {
+            (0, 300) if value.trim_start().starts_with("CONTEXT_DATA") => 1,
+            (1, 302) if value.trim_start().starts_with("LEADER") => 2,
+            (2, 304) if value.trim_start().starts_with("LEADER_LINE") => 3,
+            (1.., 300) if value.trim_start().starts_with("CONTEXT_DATA") => return Ok(None),
+            (2.., 302) if value.trim_start().starts_with("LEADER") => return Ok(None),
+            (3, 304) if value.trim_start().starts_with("LEADER_LINE") => return Ok(None),
+            (0, 301 | 303 | 305) => return Ok(None),
+            (1, 302 | 303 | 305) | (2, 301 | 305) | (3, 301 | 303) => return Ok(None),
+            (3, 305) => 2,
+            (2, 303) => 1,
+            (1, 301) => 0,
+            _ => level,
+        };
+        if wanted.contains(&(level, t.code)) {
+            found.push((level, t.code, value));
+        }
+    }
+    Ok((level == 0).then_some(found))
+}
+
+/// A multileader's list names no multileader style, text style or block, and the reader puts a
+/// default where a value is not usable (an arrow size of 0), so reading `list` alone loses both.
+/// Where the value read equals what the object's own `entget` list reads as, and the groups it
+/// is read from are the same in both lists, the caller changed nothing and the object's value
+/// stays. False when the change can't be made and is refused rather than dropped: `list` gives a
+/// style or block handle (340, 341, 343, 344) or a block attribute's value (302) that `entget` did
+/// not, asks for block content without naming a block, or has a block of groups without its start
+/// or its end.
+fn keep_unlisted_mleader(
+    ctx: &Ctx<'_>,
+    list: &Value,
+    old: &Entity,
+    new: &mut cadcraft_doc::MLeader,
+    was: &cadcraft_doc::MLeader,
+) -> Result<bool, LispError> {
+    let Ok(d) = ctx.s.doc() else { return Ok(false) };
+    let (kind, mut tags) = (codec()?.groups)(d, old);
+    convert_angles(&kind, &mut tags, f64::to_radians);
+    let mut items = vec![Value::cons(Value::Int(0), Value::str(&kind))];
+    items.extend(groups_to_list(&tags));
+    let own = Value::list(items);
+    const NOT_TAKEN: [(u8, i32); 6] = [(0, 340), (1, 340), (1, 341), (0, 343), (0, 344), (0, 302)];
+    let (Some(given), Some(listed)) = (mleader_groups(&own, &NOT_TAKEN)?, mleader_groups(list, &NOT_TAKEN)?) else {
+        return Ok(false);
+    };
+    if listed.iter().any(|g| !given.contains(g)) {
+        return Ok(false);
+    }
+    let (_, _, cadcraft_doc::EntityKind::MLeader(base), _) = entity_from_list(ctx, &own)? else { return Ok(false) };
+    macro_rules! keep {
+        ($new:expr, $base:expr, $was:expr, $($field:ident $codes:tt),+) => {
+            $(if $new.$field == $base.$field && mleader_groups(list, &$codes)? == mleader_groups(&own, &$codes)? {
+                $new.$field.clone_from(&$was.$field);
+            })+
+        };
+    }
+    // Text and block are one content: a list that leaves it alone keeps all of it.
+    if new.text == base.text && new.block == base.block {
+        new.text.clone_from(&was.text);
+        new.block.clone_from(&was.block);
+    } else if let (Some(n), Some(b), Some(w)) = (&mut new.text, &base.text, &was.text) {
+        keep!(
+            n, b, w, insert [], height [(1, 41)], width [(1, 43)], attach [], rotation [], style [], contents [], line_spacing [(1, 45)],
+            line_spacing_exact [], columns [], background []
+        );
+    }
+    keep!(new, base, was, leaders [], landing [], dogleg [(2, 40), (0, 41), (0, 291)], style [], arrow_size [(0, 42), (1, 140)], spline [(0, 170)]);
+    // The reader names no block, so one that was not kept would draw nothing.
+    Ok(new.block.as_ref().is_none_or(|b| !b.block.is_empty()))
 }
 
 pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
@@ -1224,7 +1472,13 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         return Err(LispError::bad_arg("lentityp", &Value::Nil));
     };
     let Some(old) = ctx.s.doc().ok().and_then(|d| d.entity(h)).cloned() else { return Ok(Flow::Value(Value::Nil)) };
-    let (kind_name, mut common, mut kind, xdata) = match entity_from_list(ctx, list) {
+    // The list is read once: its groups are checked for what a list cannot set, then made into
+    // the entity.
+    let Ok((listed_kind, listed_tags)) = list_to_groups(list) else { return Ok(Flow::Value(Value::Nil)) };
+    if asks_unsettable(&listed_tags) || common_group_after_embedded_object(&listed_tags) {
+        return Ok(Flow::Value(Value::Nil));
+    }
+    let (kind_name, mut common, mut kind, xdata) = match entity_from_groups_of(ctx, list, listed_kind, listed_tags.clone()) {
         Ok(x) => x,
         Err(_) => return Ok(Flow::Value(Value::Nil)),
     };
@@ -1232,14 +1486,32 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     if !kind_name.eq_ignore_ascii_case(old.kind.dxf_name()) {
         return Ok(Flow::Value(Value::Nil));
     }
+    // A linetype without a record isn't given to an entity; one it already names is left as it is.
+    if !common.linetype.eq_ignore_ascii_case(&old.common.linetype) && !known_linetype(ctx, &common.linetype) {
+        return Ok(Flow::Value(Value::Nil));
+    }
+    // `entget` lists no named plot style: it stays unless the list gives another.
+    if listed_plot_style(&list_to_groups(list)?.1).is_none() {
+        common.plot_style.clone_from(&old.common.plot_style);
+    }
     // Xdata stays unless the list has a -3 group, which replaces the data of the applications it
     // names (one with no groups removes it) and leaves the others alone, as in AutoCAD.
     common.xdata = old.common.xdata.clone();
+    // What the list leaves in the applications it names: one given twice, or given and then
+    // removed, in other letters leaves only the last, and only that can name a layer to make.
+    let mut given: Vec<cadcraft_doc::RawTag> = Vec::new();
     if let Some(apps) = &xdata {
+        // The position lock is the picture's own data, and this list is raw xdata: a call that
+        // would add or remove it is refused whole, as the lock command is the only writer. A
+        // call that gives the same lock data back stays allowed.
+        if crate::image_lock::xdata_changes_lock(&old, apps.iter().map(|(app, groups)| (app.as_str(), Some(groups.as_slice())))) {
+            return Ok(Flow::Value(Value::Nil));
+        }
         for (app, groups) in apps {
             cadcraft_doc::set_xdata_app(&mut common.xdata, app, Some(groups));
+            cadcraft_doc::set_xdata_app(&mut given, app, Some(groups));
         }
-        if common.xdata.len() > cadcraft_doc::MAX_XDATA_GROUPS {
+        if common.xdata.len() > cadcraft_doc::MAX_XDATA_GROUPS || crate::cmd::hatch::changes_record(&old, &common.xdata) {
             return Ok(Flow::Value(Value::Nil));
         }
     }
@@ -1250,11 +1522,94 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     {
         new.attribs = was.attribs.clone();
     }
+    // An image's position lock is the entity's own metadata, and entmod rebuilds the entity from
+    // a list that need not carry it. A locked placement is not changed through entmod at all
+    // (the lock command is the only way to unlock); otherwise the metadata is kept, so an
+    // ordinary value edit does not silently unlock the image.
+    if let (cadcraft_doc::EntityKind::Image(was), cadcraft_doc::EntityKind::Image(now)) = (&old.kind, &kind)
+        && old.common.image_position_locked()
+    {
+        // The list is stored as given, so the comparison is exact: a requested value that
+        // differs at all is a different placement, however small the difference.
+        if !crate::image_lock::same_placement_exactly(was, now) {
+            return Ok(Flow::Value(Value::Nil));
+        }
+        common.set_image_position_locked(true);
+    }
+    if let (cadcraft_doc::EntityKind::MLeader(new), cadcraft_doc::EntityKind::MLeader(was)) = (&mut kind, &old.kind)
+        && !keep_unlisted_mleader(ctx, list, &old, new, was)?
+    {
+        return Ok(Flow::Value(Value::Nil));
+    }
     // A leader's style overrides are read from its `ACAD` DSTYLE xdata with the file's handle
     // tables, which a list has not: they are kept from the leader, and a list that gives a
     // DSTYLE list as raw xdata was refused above (`entity_from_list`).
     if let (cadcraft_doc::EntityKind::Leader(new), cadcraft_doc::EntityKind::Leader(was)) = (&mut kind, &old.kind) {
         new.overrides.clone_from(&was.overrides);
+    }
+    if ctx.s.doc().is_ok_and(|d| crate::cmd::unusable_xdata_layer(d, &mut Default::default(), &common.xdata, &old.common.xdata).is_some()) {
+        return Ok(Flow::Value(Value::Nil));
+    }
+    // A hatch's list holds its pattern lines as they are drawn: at the hatch's scale and angle.
+    // A list that still holds the hatch's own lines, as `entget` gave them, means the pattern
+    // the hatch has, so the hatch keeps its definition and a new scale (41) or angle (52) in
+    // the list changes how it is drawn; read from the list, the old lines would be taken for
+    // lines of the new scale and drawn as before. Under another pattern name (2) the hatch
+    // takes that pattern's lines, as HATCHEDIT's pattern edit does: the library's, else the
+    // ones another hatch of the drawing carries under that name, else a loaded pattern's. A
+    // name none of them knows is a new name for the lines the hatch draws. A list with other
+    // lines defines them itself.
+    if let (cadcraft_doc::EntityKind::Hatch(new), cadcraft_doc::EntityKind::Hatch(was)) = (&mut kind, &old.kind)
+        && !new.solid
+        && !was.solid
+    {
+        let groups = codec()?.groups;
+        let mut listed = listed_tags;
+        convert_angles(&kind_name, &mut listed, f64::to_degrees);
+        let Ok(d) = ctx.s.doc() else { return Ok(Flow::Value(Value::Nil)) };
+        if same_pattern_lines(&listed, &(groups)(d, &old).1) {
+            use crate::cmd::hatch::{drawing_lines, user_pattern};
+            new.pattern_lines = if new.pattern.eq_ignore_ascii_case(&was.pattern) {
+                was.pattern_lines.clone()
+            } else if cadcraft_doc::library::pattern(&new.pattern).is_some() {
+                Vec::new()
+            } else if let Some(lines) = drawing_lines(d, &new.pattern).or_else(|| user_pattern(&new.pattern).map(|p| p.lines)) {
+                lines
+            } else if was.pattern_lines.is_empty() {
+                cadcraft_doc::library::pattern_for(d, &was.pattern).map(|p| p.lines).unwrap_or_default()
+            } else {
+                was.pattern_lines.clone()
+            };
+        }
+    }
+    // The objects a hatch's loops were made from are not in its list (which objects still
+    // stand by the hatch is the drawing's to say, not one entity's): they are kept while the
+    // list leaves every loop with the outline it had, so an associative hatch stays linked. A
+    // list that gives a loop another outline, or other loops, is a hatch reshaped on its own:
+    // it is unlinked, as the pass after a command unlinks one, since a later change of its
+    // objects would put their outline back. That pass does not run for an expression typed at
+    // the command line, so it is done here. The same goes for a list that turns associativity
+    // off (71), gives a loop the other role (outer or island, group 92) or moves the hatch to
+    // another elevation: none of those leaves the links the hatch had to follow.
+    if let (cadcraft_doc::EntityKind::Hatch(new), cadcraft_doc::EntityKind::Hatch(was)) = (&mut kind, &old.kind)
+        && was.loops.iter().any(|l| !l.sources.is_empty())
+    {
+        // The elevation runs along the hatch's normal, and the list of a hatch facing down gives it
+        // along +Z, so the two are compared as heights in the world.
+        let height = |elevation: f64, normal_z: f64| if normal_z < 0.0 { -elevation } else { elevation };
+        let (now, before) = (height(new.elevation, common.extrusion.z), height(was.elevation, old.common.extrusion.z));
+        let same_elevation = (now - before).abs() <= 4.0 * f64::EPSILON * now.abs().max(before.abs());
+        let same = new.associative
+            && same_elevation
+            && new.loops.len() == was.loops.len()
+            && new.loops.iter().zip(&was.loops).all(|(l, kept)| l.outer == kept.outer && same_outline(&l.vertices, &kept.vertices));
+        if same {
+            for (l, kept) in new.loops.iter_mut().zip(&was.loops).filter(|(l, _)| l.sources.is_empty()) {
+                l.sources.clone_from(&kept.sources);
+            }
+        } else {
+            crate::cmd::hatch::detach(new);
+        }
     }
     let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
     d.ensure_layer(&common.layer);
@@ -1265,6 +1620,7 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         })
         .is_ok();
     if ok {
+        crate::cmd::ensure_xdata_layers(d, &given, &old.common.xdata);
         ctx.s.touch();
     }
     Ok(Flow::Value(if ok { list.clone() } else { Value::Nil }))
@@ -1286,33 +1642,51 @@ pub fn entupd(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
 
 /// `(entdel ename)`: delete an entity, or bring back one this routine's drawing deleted.
 pub fn entdel(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    use crate::cmd::blocks::roomtag;
     arity(&a, 1, 1)?;
     // An INSERT's ATTRIB or SEQEND is the reference's: it is not deleted on its own (#1660).
     if matches!(a[0], Value::Record(_)) {
         return Ok(Flow::Value(Value::Nil));
     }
     let h = ename(&a[0])?;
-    let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
+    // An object whose layout is gone can't come back, and nothing is made or changed for it. Its
+    // entry stays, so after UNDO of the layout's removal it can still be brought back.
+    let stranded = ctx.env.deleted.get(&h).is_some_and(|t| ctx.s.doc().is_ok_and(|d| d.space_of(h).is_none() && d.space(&t.space).is_none()));
+    if stranded {
+        return Ok(Flow::Value(Value::Nil));
+    }
+    let Ok(d) = ctx.s.doc() else { return Ok(Flow::Value(Value::Nil)) };
     if let Some(space) = d.space_of(h) {
+        let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
         if let Some(e) = d.remove_entity(h) {
+            let label_definition = roomtag::saved_definition(d, &e);
             // The names of its records went with it: `entdel` bringing it back brings none back.
             if let Some(names) = ctx.s.record_names() {
                 names.erased(&e);
             }
-            ctx.env.deleted.insert(h, (space, e));
+            ctx.env.deleted.insert(h, super::DeletedEntity { space, entity: e, label_definition });
             ctx.s.touch();
             return Ok(Flow::Value(Value::Ename(h)));
         }
         return Ok(Flow::Value(Value::Nil));
     }
-    match ctx.env.deleted.remove(&h) {
-        Some((space, e)) => {
-            let restored = d.space_mut(&space).map(|store| store.push(Entity::clone(&e))).is_some();
-            ctx.s.touch();
-            Ok(Flow::Value(if restored { Value::Ename(h) } else { Value::Nil }))
-        }
-        None => Ok(Flow::Value(Value::Nil)),
+    if let Some(t) = ctx.env.deleted.get(&h) {
+        roomtag::check_restoration(d, "entdel", &t.entity, t.label_definition.as_deref()).map_err(|e| LispError::new(e.to_string()))?;
     }
+    let Some(t) = ctx.env.deleted.remove(&h) else { return Ok(Flow::Value(Value::Nil)) };
+    let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
+    // A layer of an xref detached since can't be made again: the reference takes layer 0, as
+    // the detach gave it to the objects that stayed.
+    let mut entity = Entity::clone(&t.entity);
+    crate::cmd::free_detached_xdata_layers(d, &mut crate::cmd::LayerKeys::default(), &mut entity.common.xdata);
+    let restored = d.space_mut(&t.space).map(|store| store.push(entity)).is_some();
+    // A layer only its XDATA named may have been purged since.
+    if restored {
+        crate::cmd::ensure_xdata_layers(d, &t.entity.common.xdata, &[]);
+        crate::cmd::ensure_kept_xdata_layers(d, &std::iter::once(h).collect());
+    }
+    ctx.s.touch();
+    Ok(Flow::Value(if restored { Value::Ename(h) } else { Value::Nil }))
 }
 
 /// `b` holds the same handles as `a`, in the same chunks and order. A chunk `b` still shares
@@ -1376,7 +1750,7 @@ fn block_slots(ctx: &mut Ctx<'_>) -> Arc<BlockSlots> {
         return v.clone();
     }
     let mut m = HashMap::new();
-    for b in st.doc.blocks.values() {
+    for b in crate::blockedit::blocks(&st.doc) {
         let mut it = b.entities.iter().peekable();
         while let Some(e) = it.next() {
             m.insert(e.handle, (e.clone(), it.peek().map(|n| n.handle)));
@@ -1496,10 +1870,12 @@ pub fn ssget(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         Some("X") => all(s, true),
         Some("L") => {
             let order = handles_in_order(ctx);
-            // Inside an MSPACE viewport, the objects that viewport does not draw are passed over.
+            // Inside an MSPACE viewport, the objects that viewport does not draw are passed over. So is
+            // a layout's own viewport: it stands for the sheet, and a save can give it the newest handle.
             let st = ctx.s.state().ok();
-            let drawn = |h: &Handle| st.is_none_or(|st| st.doc.entity(*h).is_none_or(|e| !st.hidden_in_viewport(e)));
-            order.iter().rev().copied().find(drawn).into_iter().collect()
+            let sheet = |d: &cadcraft_doc::Drawing, e: &Entity| d.space_of(e.handle).is_some_and(|sp| crate::select::is_sheet_viewport(&sp, e));
+            let taken = |h: &Handle| st.is_none_or(|st| st.doc.entity(*h).is_none_or(|e| !st.hidden_in_viewport(e) && !sheet(&st.doc, e)));
+            order.iter().rev().copied().find(taken).into_iter().collect()
         }
         Some("P") => ctx.s.state().map(|st| st.drawn_in_viewport(&st.previous_selection)).unwrap_or_default(),
         Some("I") => ctx.s.selection(),
@@ -1508,18 +1884,18 @@ pub fn ssget(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
             // same corners typed at either pick the same objects.
             let (p1, p2) = (point(0)?, point(1)?);
             let s = &*ctx.s;
-            let Ok(d) = s.doc() else { return Ok(Flow::Value(Value::Nil)) };
+            let Ok(d) = s.pick_doc() else { return Ok(Flow::Value(Value::Nil)) };
             let bx = cadcraft_geom::Bounds2::from_points([p1, p2]);
-            crate::select::select_window_in(d, &space, s.viewport_frozen(), bx, mode.as_deref() == Some("C"))
+            crate::select::select_window_in(&d, &space, s.viewport_frozen(), bx, mode.as_deref() == Some("C"))
         }
         Some("F") | Some("WP") | Some("CP") => {
             let poly: Vec<Vec2> =
                 pts.first().map(|l| l.iter().filter_map(|p| p.as_point().map(|q| frame.to_wcs(Vec2::new(q[0], q[1])))).collect()).unwrap_or_default();
             let s = &*ctx.s;
-            let Ok(d) = s.doc() else { return Ok(Flow::Value(Value::Nil)) };
+            let Ok(d) = s.pick_doc() else { return Ok(Flow::Value(Value::Nil)) };
             match mode.as_deref() {
-                Some("F") => crate::select::select_fence_in(d, &space, s.viewport_frozen(), &poly),
-                m => crate::select::select_polygon_in(d, &space, s.viewport_frozen(), &poly, m == Some("CP")),
+                Some("F") => crate::select::select_fence_in(&d, &space, s.viewport_frozen(), &poly),
+                m => crate::select::select_polygon_in(&d, &space, s.viewport_frozen(), &poly, m == Some("CP")),
             }
         }
         Some(":S") | Some("A") | None => {
@@ -1534,8 +1910,8 @@ pub fn ssget(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
                 let p = point(0)?;
                 let s = &*ctx.s;
                 let ap = s.settings.pickbox.max(1.0) * s.pixel_size();
-                let Ok(d) = s.doc() else { return Ok(Flow::Value(Value::Nil)) };
-                crate::select::pick_in(d, &space, s.viewport_frozen(), p, ap).into_iter().collect()
+                let Ok(d) = s.pick_doc() else { return Ok(Flow::Value(Value::Nil)) };
+                crate::select::pick_in(&d, &space, s.viewport_frozen(), p, ap).into_iter().collect()
             }
         }
         Some(m) => return Err(LispError::new(format!("bad argument value: ssget mode {m}"))),
@@ -1574,6 +1950,7 @@ enum Filter {
         value: Value,
         op: String,
     },
+    Xdata(Vec<String>),
     And(Vec<Filter>),
     Or(Vec<Filter>),
     Xor(Vec<Filter>),
@@ -1598,6 +1975,23 @@ fn parse_filter_item(items: &[Value], i: &mut usize, depth: usize) -> Result<Fil
     *i += 1;
     let code = item.car().as_number().map(|c| c as i32).ok_or_else(|| LispError::bad_arg("ssget filter", item))?;
     let value = item.cdr();
+    // AutoLISP Developer's Guide, “About Filtering for Extended Data”: each
+    // application pattern in a -3 group must match on the same entity.
+    if code == -3 {
+        let mut patterns = Vec::new();
+        if value.is_nil() || !value.is_list() {
+            return Err(LispError::bad_arg("ssget filter", item));
+        }
+        for apps in value.iter() {
+            if apps.is_nil() || !apps.is_list() {
+                return Err(LispError::bad_arg("ssget filter", item));
+            }
+            for app in apps.iter() {
+                patterns.push(string(&app)?.to_ascii_uppercase());
+            }
+        }
+        return Ok(Filter::Xdata(patterns));
+    }
     if code != -4 {
         return Ok(Filter::Group { code, value, op: "=".into() });
     }
@@ -1655,15 +2049,19 @@ fn matches_filter(d: &cadcraft_doc::Drawing, e: &Entity, f: &Filter) -> bool {
     groups.retain(|g| g.car().as_number() != Some(67.0));
     groups.push(Value::cons(Value::Int(67), Value::Int(paper)));
     groups.push(Value::cons(Value::Int(410), Value::str(&tab)));
-    eval_filter(&groups, f)
+    eval_filter(&groups, &e.common.xdata, f)
 }
 
-fn eval_filter(groups: &[Value], f: &Filter) -> bool {
+fn eval_filter(groups: &[Value], xdata: &[RawTag], f: &Filter) -> bool {
     match f {
-        Filter::And(v) => v.iter().all(|x| eval_filter(groups, x)),
-        Filter::Or(v) => v.iter().any(|x| eval_filter(groups, x)),
-        Filter::Xor(v) => v.iter().filter(|x| eval_filter(groups, x)).count() == 1,
-        Filter::Not(x) => !eval_filter(groups, x),
+        Filter::Xdata(patterns) => {
+            let apps = cadcraft_doc::xdata_apps(xdata);
+            patterns.iter().all(|p| apps.iter().any(|(name, _)| super::builtins::wild_match(&name.to_ascii_uppercase(), p)))
+        }
+        Filter::And(v) => v.iter().all(|x| eval_filter(groups, xdata, x)),
+        Filter::Or(v) => v.iter().any(|x| eval_filter(groups, xdata, x)),
+        Filter::Xor(v) => v.iter().filter(|x| eval_filter(groups, xdata, x)).count() == 1,
+        Filter::Not(x) => !eval_filter(groups, xdata, x),
         Filter::Group { code, value, op } => {
             let found: Vec<Value> = groups.iter().filter(|g| g.car().as_number() == Some(f64::from(*code))).map(Value::cdr).collect();
             if found.is_empty() {
@@ -1764,7 +2162,8 @@ pub fn ssdel(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
 
 pub fn sslength(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     arity(&a, 1, 1)?;
-    Ok(Flow::Value(Value::Int(i32::try_from(items(&pickset(&a[0])?).len()).unwrap_or(i32::MAX))))
+    let len = with_items(&pickset(&a[0])?, <[Handle]>::len);
+    Ok(Flow::Value(Value::Int(i32::try_from(len).unwrap_or(i32::MAX))))
 }
 
 pub fn ssname(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
@@ -1774,7 +2173,8 @@ pub fn ssname(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     if i < 0.0 {
         return Ok(Flow::Value(Value::Nil));
     }
-    Ok(Flow::Value(items(&p).get(i as usize).map(|h| Value::Ename(*h)).unwrap_or_default()))
+    let h = with_items(&p, |v| v.get(i as usize).copied());
+    Ok(Flow::Value(h.map(Value::Ename).unwrap_or_default()))
 }
 
 pub fn ssmemb(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
@@ -1785,7 +2185,7 @@ pub fn ssmemb(_ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         return Ok(Flow::Value(Value::Nil));
     }
     let h = ename(&a[0])?;
-    Ok(Flow::Value(if items(&pickset(&a[1])?).contains(&h) { Value::Ename(h) } else { Value::Nil }))
+    Ok(Flow::Value(if with_items(&pickset(&a[1])?, |v| v.contains(&h)) { Value::Ename(h) } else { Value::Nil }))
 }
 
 pub fn sssetfirst(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
@@ -1883,9 +2283,7 @@ fn table_records(d: &cadcraft_doc::Drawing, table: &str) -> Vec<Value> {
                 ])
             })
             .collect(),
-        "BLOCK" => d
-            .blocks
-            .values()
+        "BLOCK" => crate::blockedit::blocks(d)
             .map(|b| {
                 // Group 70: 4 = external reference, 8 = overlay, 32 = resolved (loaded).
                 let flags = match b.xref_path {

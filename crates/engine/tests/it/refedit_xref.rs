@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use cadcraft_engine::cmd::file::{IoHooks, Version, set_io, set_write_as};
+use cadcraft_engine::cmd::file::{IoHooks, Version, set_dwg_notes, set_io, set_write_as};
 use cadcraft_engine::doc::geom::{Vec2, Vec3};
 use cadcraft_engine::doc::{Block, Circle, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line, XrefStatus};
 use cadcraft_engine::{Input, Session};
@@ -17,11 +17,25 @@ pub(crate) fn hooks() {
     set_io(IoHooks {
         read: |b, name| cadcraft_io::read(b, name).map_err(|e| e.to_string()),
         write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
-        plot: None,
+        // The test output exposes the exact area sent to the plotter before a LISP routine ends.
+        plot: Some(|d, _, _| {
+            let area = d
+                .model
+                .iter()
+                .filter_map(|e| match &e.kind {
+                    EntityKind::Insert(i) => Some(i),
+                    _ => None,
+                })
+                .flat_map(|i| &i.attribs)
+                .find(|a| a.tag == "AREA")
+                .ok_or("no plotted area")?;
+            Ok(area.text.value.as_bytes().to_vec())
+        }),
     });
     set_write_as(|d, name, o| {
         cadcraft_io::write_with(d, name, &cadcraft_io::SaveOptions { version: o.version, binary: o.binary }).map_err(|e| e.to_string())
     });
+    set_dwg_notes(cadcraft_io::dwg_notes);
 }
 
 /// A fresh folder for one test, removed when the test ends however it ends (a skip, a failed
@@ -558,6 +572,41 @@ EOF
     assert!(std::fs::read_to_string(dir.join("solid.dxf.bak")).unwrap().contains("3DSOLID"), "the backup still has it");
 }
 
+/// SAVE says what a DWG keeps only in part; the write-back of a DWG xref didn't. A linetype of this
+/// drawing with more dashes than a DWG counts comes along cut, and REFCLOSE says so. A DXF xref
+/// keeps all of it, and a DWG that keeps the edit whole gets no note.
+#[test]
+fn what_a_dwg_xref_keeps_in_part_is_reported() {
+    use cadcraft_engine::doc::Linetype;
+    // The file is our own: DWG is read and written in this process.
+    cadcraft_io::dwg_worker::allow_in_process();
+    hooks();
+    let dir = folder("dwg-notes");
+    let (d, _) = site();
+    for (file, dashes, cut) in [("long.dwg", 256, true), ("short.dwg", 4, false), ("long.dxf", 256, false)] {
+        save(&d, &dir.join(file));
+        let (mut s, insert) = host_with(&dir, file, "plan");
+        let pattern: Vec<f64> = (0..dashes).map(|i| if i % 2 == 0 { 1.0 } else { -1.0 }).collect();
+        s.doc_mut().unwrap().linetypes.push(Linetype::simple("Dashes", "", &pattern));
+        s.execute("refedit", &json!({ "handle": insert })).unwrap();
+        let l = Handle::parse_hex(&hx(s.execute("line", &json!({ "points": [[100, 20], [110, 20]] })).unwrap())).unwrap();
+        s.doc_mut().unwrap().modify_entity(l, |e| e.common.linetype = "Dashes".into()).unwrap();
+        let out = s.execute("refclose", &json!({ "option": "save" })).unwrap();
+        let kept = read(&dir.join(file)).linetype("Dashes").map(|l| l.pattern.len());
+        let said = s.log.iter().filter(|m| m.contains(file) && m.contains("1 linetype has more than")).count();
+        if cut {
+            assert_eq!(kept, Some(255), "{file}");
+            assert_eq!(said, 1, "{file}: {:?}", s.log);
+            let warnings = out["warnings"].as_array().expect("the note in the result");
+            assert!(matches!(warnings.as_slice(), [w] if w.as_str().is_some_and(|w| w.contains(file) && w.contains("1 linetype"))), "{out}");
+        } else {
+            assert_eq!(kept, Some(dashes), "{file}");
+            assert_eq!(said, 0, "{file}: {:?}", s.log);
+            assert!(out.get("warnings").is_none(), "{out}");
+        }
+    }
+}
+
 /// Review of #2355: a reference nested with different X and Y scales was offered as a level, and
 /// OK then refused it. It isn't offered (nor anything below it); a uniformly scaled one is.
 #[test]
@@ -1062,6 +1111,66 @@ fn undo_after_a_saved_xref_edit_does_not_bring_the_edit_back() {
     assert_eq!(read(&file).model.len(), 4);
 }
 
+/// UNDO End makes one step of a group, but not across a REFCLOSE Save: U takes back what the group
+/// did after the save and stops there. A discarded edit wrote nothing, so the group stays one step,
+/// also when the xref's file changed and is reloaded after the edit.
+#[test]
+fn a_closed_undo_group_does_not_reach_past_a_saved_xref_edit() {
+    for (save, reload) in [(true, false), (false, false), (false, true)] {
+        let (mut s, dir, _, insert) = attached("undo-group-refclose");
+        let file = dir.join("site.dxf");
+        let run = |s: &mut Session, id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id}: {e}"));
+        let host = s.doc().unwrap().model.len();
+        run(&mut s, "undo", json!({ "mode": "begin" }));
+        run(&mut s, "line", json!({ "points": [[0, 50], [10, 50]] }));
+        run(&mut s, "refedit", json!({ "handle": insert }));
+        run(&mut s, "line", json!({ "points": [[100, 20], [110, 20]] }));
+        run(&mut s, "refclose", json!({ "option": if save { "save" } else { "discard" } }));
+        if reload {
+            let mut other = read(&file);
+            line(&mut other, "0", (0.0, 90.0), (5.0, 90.0));
+            self::save(&other, &file);
+            run(&mut s, "-xref", json!({ "option": "reload", "names": "site" }));
+        }
+        run(&mut s, "line", json!({ "points": [[0, 60], [10, 60]] }));
+        run(&mut s, "line", json!({ "points": [[0, 70], [10, 70]] }));
+        run(&mut s, "undo", json!({ "mode": "end" }));
+        let whole = s.doc().unwrap().model.len();
+
+        s.undo().unwrap();
+        if !save {
+            assert_eq!(s.doc().unwrap().model.len(), host, "the whole group in one step (reload: {reload})");
+            continue;
+        }
+        assert_eq!(s.doc().unwrap().model.len(), whole - 2, "both lines drawn after the save, in one step");
+        let err = s.undo().unwrap_err().to_string();
+        assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+        let d = s.doc().unwrap();
+        assert!(d.refedit.is_none() && d.model.len() == whole - 2);
+        assert_eq!(d.block("site").unwrap().entities.len(), read(&file).model.len(), "the drawing shows the xref as saved");
+        s.redo().unwrap();
+        assert_eq!(s.doc().unwrap().model.len(), whole);
+    }
+}
+
+#[test]
+fn discarding_an_xref_edit_removes_new_objects_and_keeps_added_ones() {
+    let (mut s, dir, _, insert) = attached("discard-new");
+    let file = dir.join("site.dxf");
+    let original = std::fs::read(&file).unwrap();
+    let host = hx(s.execute("line", &json!({ "points": [[300, 0], [310, 0]] })).unwrap());
+    let before = s.doc().unwrap().model.len();
+    s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    s.execute("refset", &json!({ "add": [host] })).unwrap();
+    let drawn = hx(s.execute("line", &json!({ "points": [[100, 20], [110, 20]] })).unwrap());
+    s.execute("refclose", &json!({ "option": "discard" })).unwrap();
+    let d = s.doc().unwrap();
+    assert!(d.entity(Handle::parse_hex(&drawn).unwrap()).is_none());
+    assert!(d.entity(Handle::parse_hex(&host).unwrap()).is_some());
+    assert_eq!(d.model.len(), before);
+    assert_eq!(std::fs::read(&file).unwrap(), original, "nothing is written");
+}
+
 #[test]
 fn an_xref_is_not_renamed_while_it_is_edited_in_place() {
     let rename = |s: &mut Session, name: &str| s.execute("rename", &json!({ "table": "block", "from": name, "to": "Plan" }));
@@ -1074,5 +1183,764 @@ fn an_xref_is_not_renamed_while_it_is_edited_in_place() {
         }
         s.execute("refclose", &json!({ "save": true })).unwrap();
         rename(&mut s, "site").unwrap();
+    }
+}
+
+/// While an xref is edited in place, -XREF can't show another file in it, unload it, load it again,
+/// bind or detach it: Save wrote what the xref showed then over the file being edited. The edit goes
+/// on as it was, and Save writes it.
+#[test]
+fn an_xref_is_not_changed_while_it_is_edited_in_place() {
+    let (mut s, dir, wall, insert) = attached("xref-while-edited");
+    let (site_file, other_file) = (dir.join("site.dxf"), dir.join("other.dxf"));
+    let mut other = Drawing::new_metric();
+    line(&mut other, "0", (1.0, 1.0), (2.0, 2.0));
+    save(&other, &other_file);
+    s.execute("xattach", &json!({ "path": "other.dxf", "at": [0, 100] })).unwrap();
+    let before = [&site_file, &other_file].map(|f| std::fs::read(f).unwrap());
+
+    let r = s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    s.execute("move", &json!({ "handles": [find_line(&s, &working(&r))], "from": [0, 0], "to": [0, 7] })).unwrap();
+    for option in ["path", "unload", "reload", "bind", "detach"] {
+        let err = s.execute("-xref", &json!({ "option": option, "names": "*", "path": "other.dxf" })).unwrap_err().to_string();
+        assert!(err.contains("site") && err.contains("REFCLOSE"), "{option}: {err}");
+    }
+    assert_eq!([&site_file, &other_file].map(|f| std::fs::read(f).unwrap()), before);
+    // Another xref can still be reloaded.
+    s.execute("-xref", &json!({ "option": "reload", "names": "other" })).unwrap();
+
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    let saved = read(&site_file);
+    assert_eq!(saved.model.len(), 2);
+    assert!(matches!(&saved.entity(wall).unwrap().kind, EntityKind::Line(l) if l.a.y == 7.0), "the moved wall is saved");
+    assert_eq!(std::fs::read(&other_file).unwrap(), before[1]);
+}
+
+/// The Block Editor doesn't open a block of an xref that is being edited in place.
+#[test]
+fn a_block_of_an_xref_edited_in_place_does_not_open_in_the_block_editor() {
+    let (mut s, _dir, _, insert) = attached("bedit-while-edited");
+    s.execute("refedit", &json!({ "handle": insert, "nested": "site|Tree" })).unwrap();
+    let err = s.execute("bedit", &json!({ "name": "site|Tree" })).unwrap_err().to_string();
+    assert!(err.contains("REFCLOSE"), "{err}");
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    s.execute("bedit", &json!({ "name": "site|Tree" })).unwrap();
+}
+
+/// Only the block being edited is refused, not another block of the xref whose name differs by case.
+#[test]
+fn a_block_that_differs_by_case_from_the_one_edited_in_place_opens_in_the_block_editor() {
+    hooks();
+    let dir = folder("bedit-case");
+    let mut d = Drawing::new_metric();
+    for name in ["TAG", "tag"] {
+        let mut b = Block::new(name);
+        b.entities.push(Entity::new(d.new_handle(), EntityKind::Circle(Circle { center: Vec3::ZERO, radius: 1.0 })));
+        d.blocks.insert(name.into(), Arc::new(b));
+    }
+    let h = d.new_handle();
+    d.model.push(Entity::new(h, EntityKind::Insert(insert("tag", Vec3::ZERO))));
+    save(&d, &dir.join("site.dxf"));
+
+    let (mut s, host) = host_with(&dir, "site.dxf", "site");
+    s.execute("refedit", &json!({ "handle": host, "nested": "site|tag" })).unwrap();
+    let err = s.execute("bedit", &json!({ "name": "site|tag" })).unwrap_err().to_string();
+    assert!(err.contains("REFCLOSE"), "{err}");
+    s.execute("bedit", &json!({ "name": "site|TAG" })).unwrap();
+}
+
+/// A symbol of the xref keeps its name while the xref is edited in place: Save wrote the new name
+/// into the file, also on objects the edit left alone. The host's own symbols can be renamed.
+#[test]
+fn symbols_of_an_xref_are_not_renamed_while_it_is_edited_in_place() {
+    let (mut s, dir, wall, insert) = attached("rename-symbols");
+    let file = dir.join("site.dxf");
+    let mut d = read(&file);
+    let lt = cadcraft_doc::Linetype { name: "Fence".into(), ..d.linetype("Continuous").unwrap().clone() };
+    d.linetypes.push(lt);
+    let style = cadcraft_doc::TextStyle { name: "Notes".into(), ..d.text_style("Standard").unwrap().clone() };
+    d.text_styles.push(style);
+    let dim = cadcraft_doc::DimStyle { name: "Plan".into(), ..d.dim_style("Standard").unwrap().clone() };
+    d.dim_styles.push(dim);
+    save(&d, &file);
+    s.execute("-xref", &json!({ "option": "reload", "names": "site" })).unwrap();
+    s.execute("layer.new", &json!({ "name": "Host" })).unwrap();
+    s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    s.execute("line", &json!({ "points": [[100, 20], [110, 20]] })).unwrap();
+
+    let renames = [
+        ("rename", json!({ "table": "layer", "from": "site|Walls", "to": "New" })),
+        ("layer.set", json!({ "name": "site|Walls", "newName": "New" })),
+        ("rename", json!({ "table": "linetype", "from": "site|Fence", "to": "New" })),
+        ("rename", json!({ "table": "style", "from": "site|Notes", "to": "New" })),
+        ("style.rename", json!({ "from": "site|Notes", "to": "New" })),
+        ("rename", json!({ "table": "dimstyle", "from": "site|Plan", "to": "New" })),
+        ("dimstyle.rename", json!({ "from": "site|Plan", "to": "New" })),
+        ("rename", json!({ "table": "block", "from": "site|Tree", "to": "New" })),
+    ];
+    for (id, p) in &renames {
+        let err = s.execute(id, p).unwrap_err().to_string();
+        assert!(err.contains("REFCLOSE"), "{id} {p}: {err}");
+    }
+    s.execute("rename", &json!({ "table": "layer", "from": "Host", "to": "Host2" })).unwrap();
+
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    let saved = read(&file);
+    assert!(saved.layer("New").is_none() && saved.entity(wall).unwrap().common.layer == "Walls");
+}
+
+/// While a block of an xref is edited in place, the xref itself is not redefined as a block of the
+/// drawing, by BLOCK, by INSERT of a file or by LISP.
+#[test]
+fn an_xref_is_not_redefined_while_a_block_of_it_is_edited_in_place() {
+    let (mut s, dir, _, insert) = attached("redefine-xref");
+    let other = dir.join("other.dxf");
+    save(&read(&dir.join("site.dxf")), &other);
+    s.execute("refedit", &json!({ "handle": insert, "nested": "site|Tree" })).unwrap();
+    let circle = hx(s.execute("circle", &json!({ "center": [105, 0], "radius": 3 })).unwrap());
+    for (id, p) in [
+        ("block", json!({ "name": "site", "base": [0, 0], "handles": [circle] })),
+        ("insert", json!({ "name": "site", "file": other.to_str().unwrap(), "at": [0, 0] })),
+    ] {
+        let err = s.execute(id, &p).unwrap_err().to_string();
+        assert!(err.contains("REFCLOSE"), "{id}: {err}");
+    }
+    s.lisp_eval(
+        r#"(entmake '((0 . "BLOCK") (2 . "site") (70 . 0) (10 0.0 0.0 0.0))) (entmake '((0 . "LINE") (10 0.0 0.0 0.0) (11 1.0 1.0 0.0))) (entmake '((0 . "ENDBLK")))"#,
+        false,
+        false,
+        Vec::new(),
+    )
+    .unwrap();
+    assert!(s.doc().unwrap().block("site").unwrap().xref_path.is_some(), "still the xref");
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    assert_eq!(read(&dir.join("site.dxf")).block("Tree").unwrap().entities.len(), 2);
+}
+
+/// Whatever changed what the xref shows during the edit, Save doesn't write it over the file: it is
+/// refused and the edit stays open. A change to the edited block itself, such as another order of
+/// its objects (BATTMAN), is saved.
+#[test]
+fn an_xref_that_shows_something_else_is_not_written_over_its_file() {
+    for (case, nested) in
+        [("unloaded", None), ("unloaded", Some("site|Tree")), ("other", None), ("other", Some("site|Tree")), ("bound", None), ("reordered", None)]
+    {
+        let (mut s, dir, wall, insert) = attached("xref-shows-other");
+        let file = dir.join("site.dxf");
+        let before = std::fs::read(&file).unwrap();
+        let original: Vec<Handle> = read(&file).model.iter().map(|e| e.handle).collect();
+        s.execute("refedit", &json!({ "handle": insert, "nested": nested })).unwrap();
+        s.execute("line", &json!({ "points": [[100, 20], [110, 20]] })).unwrap();
+        let d = s.doc_mut().unwrap();
+        let new = d.new_handle();
+        let edited = |d: &mut Drawing, f: &dyn Fn(&mut Block)| f(Arc::make_mut(d.blocks.get_mut(nested.unwrap_or("site")).unwrap()));
+        match case {
+            "unloaded" => {
+                edited(d, &|b| b.entities = Default::default());
+                Arc::make_mut(d.blocks.get_mut("site").unwrap()).xref_status = cadcraft_doc::XrefStatus::Unloaded;
+            }
+            "bound" => edited(d, &|b| b.xref_path = None),
+            "other" => edited(d, &|b| {
+                b.entities = Default::default();
+                b.entities.push(Entity::new(new, EntityKind::Circle(Circle { center: Vec3::ZERO, radius: 9.0 })));
+            }),
+            _ => edited(d, &|b| {
+                let mut objects: Vec<Entity> = b.entities.iter().map(|e| (**e).clone()).collect();
+                objects.reverse();
+                b.entities = Default::default();
+                objects.into_iter().for_each(|e| b.entities.push(e));
+            }),
+        }
+        let saved = s.execute("refclose", &json!({ "option": "save" }));
+        if case == "reordered" {
+            saved.unwrap();
+            let d = read(&file);
+            assert!(d.model.len() == 3 && d.entity(wall).is_some());
+            // The reordered objects are saved in their new order, then the new line; none moved.
+            let handles: Vec<Handle> = d.model.iter().map(|e| e.handle).collect();
+            assert_eq!(handles[..2], [original[1], original[0]], "saved in the order of the edited block");
+            let ends = |h: Handle| match &d.entity(h).unwrap().kind {
+                EntityKind::Line(l) => (l.a, l.b),
+                other => panic!("not a line: {other:?}"),
+            };
+            assert_eq!(ends(wall), (Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0)));
+            assert_eq!(ends(handles[2]), (Vec3::new(0.0, 20.0, 0.0), Vec3::new(10.0, 20.0, 0.0)));
+            continue;
+        }
+        let err = saved.unwrap_err().to_string();
+        assert!(err.contains("site.dxf") && err.contains("not overwritten"), "{case} {nested:?}: {err}");
+        assert!(s.doc().unwrap().refedit.is_some(), "the edit stays open");
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+    }
+}
+
+/// Direct `Session::undo` while a LISP routine that started before REFEDIT, saved the xref via
+/// REFCLOSE Save, and paused inside a command must refuse at the barrier before aborting the
+/// routine and folding its history back to before REFEDIT.
+#[test]
+fn undo_while_lisp_routine_paused_after_refclose_save_refuses_without_aborting_routine() {
+    let (mut s, dir, _, insert) = attached("undo-lisp-refclose");
+    let file = dir.join("site.dxf");
+    s.execute("line", &json!({ "points": [[0, 50], [10, 50]] })).unwrap();
+    let ins_h = Handle::parse_hex(&insert).unwrap();
+    s.set_selection(vec![ins_h]);
+    s.lisp_eval(
+        r#"(command "REFEDIT" "OK") (command "LINE" "100,20" "110,20" "") (command "REFCLOSE" "Save") (command "COPY" "L" "" pause)"#,
+        false,
+        false,
+        Vec::new(),
+    )
+    .unwrap();
+    assert!(s.running.is_some(), "COPY waits inside the paused LISP routine: {}", s.prompt_text());
+    assert!(s.lisp_running(), "routine stays active while paused");
+    assert_eq!(read(&file).model.len(), 3, "REFCLOSE Save wrote the xref");
+
+    let err = s.undo().unwrap_err().to_string();
+    assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+    assert!(s.running.is_some(), "refused undo must leave COPY waiting");
+    assert!(s.lisp_running(), "refused undo must not abort the paused LISP routine");
+    assert_eq!(s.doc().unwrap().block("site").unwrap().entities.len(), 3, "saved xref edit stays intact");
+}
+
+/// CodeRabbit Major #1: cancelling a paused pre-REFEDIT LISP routine that already ran REFCLOSE
+/// Save via `Session::redo` must keep the REFCLOSE Save barrier on the drawing's undo stack so a
+/// later `Session::undo` cannot roll back past the saved xref.
+#[test]
+fn redo_then_undo_after_lisp_refclose_save_keeps_barrier() {
+    let (mut s, dir, _, insert) = attached("redo-undo-lisp-refclose");
+    let file = dir.join("site.dxf");
+    s.execute("line", &json!({ "points": [[0, 50], [10, 50]] })).unwrap();
+    let ins_h = Handle::parse_hex(&insert).unwrap();
+    s.set_selection(vec![ins_h]);
+    s.lisp_eval(
+        r#"(command "REFEDIT" "OK") (command "LINE" "100,20" "110,20" "") (command "REFCLOSE" "Save") (command "COPY" "L" "" pause)"#,
+        false,
+        false,
+        Vec::new(),
+    )
+    .unwrap();
+    assert!(s.running.is_some() && s.lisp_running(), "{}", s.prompt_text());
+    assert_eq!(read(&file).model.len(), 3, "REFCLOSE Save wrote the xref");
+
+    assert!(s.redo().unwrap().is_none(), "no redo entry exists after REFCLOSE Save");
+    assert!(s.running.is_none() && !s.lisp_running(), "redo cancelled the paused routine");
+
+    let err = s.undo().unwrap_err().to_string();
+    assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+    let d = s.doc().unwrap();
+    assert!(d.refedit.is_none(), "undo must not reopen the saved REFEDIT");
+    assert_eq!(d.block("site").unwrap().entities.len(), 3, "saved xref edit stays intact");
+}
+
+/// CodeRabbit Major #2: when `Session::undo` cancels a paused pre-REFEDIT LISP routine whose
+/// `*error*` handler runs `REFCLOSE Save`, `lisp_end` must preserve the barrier snapshot so the
+/// undo call hits the barrier instead of rolling back past the saved xref.
+#[test]
+fn undo_when_lisp_error_handler_runs_refclose_save_keeps_barrier() {
+    let (mut s, dir, _, insert) = attached("undo-lisp-error-refclose");
+    let file = dir.join("site.dxf");
+    s.execute("line", &json!({ "points": [[0, 50], [10, 50]] })).unwrap();
+    let ins_h = Handle::parse_hex(&insert).unwrap();
+    s.set_selection(vec![ins_h]);
+    s.lisp_eval(r#"(defun *error* (msg) (command "REFCLOSE" "Save"))"#, false, true, Vec::new()).unwrap();
+    s.lisp_eval(r#"(command "REFEDIT" "OK") (command "LINE" "100,20" "110,20" pause)"#, false, false, Vec::new()).unwrap();
+    assert!(s.running.is_some() && s.lisp_running(), "{}", s.prompt_text());
+    assert!(s.doc().unwrap().refedit.is_some(), "REFEDIT is active before undo");
+
+    let err = s.undo().unwrap_err().to_string();
+    assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+    assert_eq!(read(&file).model.len(), 3, "*error* saved the xref");
+    let d = s.doc().unwrap();
+    assert!(d.refedit.is_none(), "undo must not reopen the saved REFEDIT");
+    assert_eq!(d.block("site").unwrap().entities.len(), 3, "saved xref edit stays intact");
+}
+
+/// Under UNDO Control One, a later command inside the same LISP routine evicts the REFCLOSE Save
+/// snapshot from `steps.undo`. Both the cancel precheck (`lisp_cancel_undo_barrier`) and
+/// `lisp_end` must still keep that barrier so UNDO cannot roll back past the saved xref.
+#[test]
+fn undo_control_one_keeps_lisp_refclose_save_barrier_after_later_edit() {
+    let (mut s, dir, _, insert) = attached("undo-ctl-one-lisp-refclose");
+    let file = dir.join("site.dxf");
+    s.execute("line", &json!({ "points": [[0, 50], [10, 50]] })).unwrap();
+    s.execute("undo", &json!({ "mode": "control", "control": "one" })).unwrap();
+    let ins_h = Handle::parse_hex(&insert).unwrap();
+    s.set_selection(vec![ins_h]);
+    s.lisp_eval(
+        r#"(command "REFEDIT" "OK") (command "LINE" "100,20" "110,20" "") (command "REFCLOSE" "Save") (command "LINE" "0,60" "10,60" "") (command "COPY" "L" "" pause)"#,
+        false,
+        false,
+        Vec::new(),
+    )
+    .unwrap();
+    assert!(s.running.is_some() && s.lisp_running(), "{}", s.prompt_text());
+    assert_eq!(read(&file).model.len(), 3, "REFCLOSE Save wrote the xref");
+
+    // Precheck before cancelling the paused routine must refuse at the evicted barrier.
+    let err = s.undo().unwrap_err().to_string();
+    assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+    assert!(s.running.is_some() && s.lisp_running(), "refused undo must keep the paused routine alive");
+
+    // After cancelling the paused routine, `lisp_end` must keep the evicted barrier on `st.undo`.
+    assert!(s.redo().unwrap().is_none(), "no redo entry exists after REFCLOSE Save");
+    assert!(s.running.is_none() && !s.lisp_running());
+
+    let err = s.undo().unwrap_err().to_string();
+    assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+    let d = s.doc().unwrap();
+    assert!(d.refedit.is_none(), "undo must not reopen the saved REFEDIT");
+    assert_eq!(d.block("site").unwrap().entities.len(), 3, "saved xref edit stays intact");
+}
+
+/// Under UNDO Control One, an edit after REFCLOSE Save inside a LISP routine evicts the save
+/// snapshot into `steps.barrier`. U inside the routine must undo that edit and then refuse at the
+/// evicted barrier instead of rolling back past the saved xref.
+#[test]
+fn u_inside_lisp_routine_after_control_one_refclose_save_stops_at_evicted_barrier() {
+    let (mut s, dir, _, insert) = attached("u-ctl-one-lisp-refclose");
+    let file = dir.join("site.dxf");
+    let host_line = s.execute("line", &json!({ "points": [[0, 50], [10, 50]] })).unwrap();
+    let host = Handle::parse_hex(host_line["handles"][0].as_str().unwrap()).unwrap();
+    s.execute("undo", &json!({ "mode": "control", "control": "one" })).unwrap();
+    let ins_h = Handle::parse_hex(&insert).unwrap();
+    s.set_selection(vec![ins_h]);
+    let host_before = s.doc().unwrap().model.len();
+    s.lisp_eval(
+        r#"(command "REFEDIT" "OK") (command "LINE" "100,20" "110,20" "") (command "REFCLOSE" "Save") (command "LINE" "0,60" "10,60" "") (command "U") (command "U")"#,
+        false,
+        false,
+        Vec::new(),
+    )
+    .unwrap();
+    assert!(!s.lisp_running(), "the routine finished: {}", s.prompt_text());
+    assert_eq!(read(&file).model.len(), 3, "REFCLOSE Save wrote the xref");
+    let d = s.doc().unwrap();
+    assert!(d.refedit.is_none(), "U must not reopen the saved REFEDIT");
+    assert_eq!(d.block("site").unwrap().entities.len(), 3, "U must stop at the saved xref edit");
+    assert_eq!(d.model.len(), host_before, "the first U removed the post-save host LINE");
+    assert!(!d.model.iter().any(|e| matches!(&e.kind, EntityKind::Line(l) if (l.a.y - 60.0).abs() < 1e-9)), "the post-save host LINE is gone");
+    let EntityKind::Line(kept) = &d.entity(host).expect("the pre-REFEDIT host LINE remains").kind else { panic!("expected the host LINE") };
+    assert!((kept.a.y - 50.0).abs() < 1e-9, "the pre-REFEDIT host LINE remains");
+}
+
+/// A second REFCLOSE Save under UNDO Control One also keeps its barrier when the following edit
+/// evicts it: two U commands inside the routine undo the edit and then stop at the saved xref.
+#[test]
+fn u_inside_lisp_routine_after_two_control_one_refclose_saves_stops_at_evicted_barrier() {
+    let (mut s, dir, _, insert) = attached("u-ctl-one-two-lisp-refcloses");
+    let file = dir.join("site.dxf");
+    let host_line = s.execute("line", &json!({ "points": [[0, 50], [10, 50]] })).unwrap();
+    let host = Handle::parse_hex(host_line["handles"][0].as_str().unwrap()).unwrap();
+    s.execute("undo", &json!({ "mode": "control", "control": "one" })).unwrap();
+    let ins_h = Handle::parse_hex(&insert).unwrap();
+    s.set_selection(vec![ins_h]);
+    let host_before = s.doc().unwrap().model.len();
+    let code = format!(
+        r#"(command "REFEDIT" "OK") (command "LINE" "100,20" "110,20" "") (command "REFCLOSE" "Save") (sssetfirst nil (ssadd (handent "{insert}"))) (command "REFEDIT" "OK") (command "LINE" "120,30" "130,30" "") (command "REFCLOSE" "Save") (command "LINE" "0,60" "10,60" "") (command "U") (command "U")"#
+    );
+    s.lisp_eval(&code, false, false, Vec::new()).unwrap();
+    assert!(!s.lisp_running(), "the routine finished: {}", s.prompt_text());
+    assert_eq!(read(&file).model.len(), 4, "both REFCLOSE Saves wrote the xref");
+    let d = s.doc().unwrap();
+    assert!(d.refedit.is_none(), "U must not reopen the saved REFEDIT");
+    assert_eq!(d.block("site").unwrap().entities.len(), 4, "U must stop at the last saved xref edit");
+    assert_eq!(d.model.len(), host_before, "the first U removed the post-save host LINE");
+    assert!(!d.model.iter().any(|e| matches!(&e.kind, EntityKind::Line(l) if (l.a.y - 60.0).abs() < 1e-9)), "the post-save host LINE is gone");
+    let EntityKind::Line(kept) = &d.entity(host).expect("the pre-REFEDIT host LINE remains").kind else { panic!("expected the host LINE") };
+    assert!((kept.a.y - 50.0).abs() < 1e-9, "the pre-REFEDIT host LINE remains");
+}
+
+/// The linetypes the dimensions and multilines of `es` name inside themselves.
+fn linetypes_named_inside<'a>(es: impl Iterator<Item = &'a Entity>) -> Vec<String> {
+    es.flat_map(|e| match &e.kind {
+        EntityKind::Dimension(d) => d.overrides.values().filter_map(|v| v.as_str().map(String::from)).collect(),
+        EntityKind::MLine(m) => m.def.elements.iter().map(|e| e.linetype.clone()).collect(),
+        _ => Vec::new(),
+    })
+    .collect()
+}
+
+/// The linetypes an xref's objects and dimension styles name inside themselves are the xref's own:
+/// renaming the host's linetype of that name leaves them, so a save keeps what the file had, and
+/// a bind gives them the bound name.
+#[test]
+fn linetypes_named_inside_xref_objects_are_the_xrefs() {
+    hooks();
+    let dir = folder("inner-linetypes");
+    let mut x = Session::new();
+    x.execute("linetype", &json!({ "load": "DASHED" })).unwrap();
+    x.execute("mlstyle", &json!({ "name": "WALL", "elements": [{ "offset": 0, "linetype": "DASHED" }] })).unwrap();
+    x.execute("mline", &json!({ "points": [[0, 0], [50, 0]], "style": "WALL" })).unwrap();
+    let dim = x.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [50, 0], "at": [0, 10] })).unwrap()["handle"].clone();
+    x.execute("dimoverride", &json!({ "handles": [dim], "DIMLTYPE": "DASHED" })).unwrap();
+    x.doc_mut().unwrap().dim_styles[0].ext_linetype1 = "DASHED".into();
+    let file = dir.join("site.dxf");
+    save(x.doc().unwrap(), &file);
+    let host = dir.join("host.dxf");
+    save(&Drawing::new_metric(), &host);
+    let mut s = Session::new();
+    s.execute("open", &json!({ "path": host.to_string_lossy() })).unwrap();
+    s.execute("linetype", &json!({ "load": "DASHED" })).unwrap();
+    let insert = s.execute("xattach", &json!({ "path": "site.dxf", "at": [100, 0] })).unwrap()["handle"].clone();
+
+    s.execute("rename", &json!({ "table": "linetype", "from": "DASHED", "to": "TIRETS" })).unwrap();
+    s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    let back = read(&file);
+    assert_eq!(linetypes_named_inside(back.model.iter().map(|e| &**e)), ["DASHED"; 2], "the file keeps its own names");
+    assert!(back.linetype("TIRETS").is_none());
+
+    s.execute("-xref", &json!({ "option": "bind", "names": "site" })).unwrap();
+    let d = s.doc().unwrap();
+    let inside = linetypes_named_inside(d.block("site").unwrap().entities.iter().map(|e| &**e));
+    let styles = d.dim_styles.iter().map(|t| t.ext_linetype1.clone()).filter(|l| l.contains("DASHED"));
+    let names: Vec<String> = inside.into_iter().chain(styles).collect();
+    assert_eq!(names.len(), 3, "{names:?}");
+    for n in names {
+        assert!(n != "DASHED" && d.linetype(&n).is_some(), "\"{n}\" is a linetype the bind brought");
+    }
+}
+
+/// A multiline naming a linetype its file doesn't define (another program's DXF can) doesn't stop
+/// XBIND of the block it is in.
+#[test]
+fn xbind_takes_a_block_naming_a_linetype_its_file_lacks() {
+    hooks();
+    let dir = folder("xbind-undefined-linetype");
+    let mut x = Session::new();
+    x.execute("linetype", &json!({ "load": "DASHED" })).unwrap();
+    x.execute("mlstyle", &json!({ "name": "WALL", "elements": [{ "offset": 0, "linetype": "DASHED" }] })).unwrap();
+    x.execute("mline", &json!({ "points": [[0, 0], [50, 0]], "style": "WALL" })).unwrap();
+    let mline = x.doc().unwrap().model.iter().last().unwrap().handle.hex();
+    x.execute("-block", &json!({ "name": "WALL", "base": [0, 0], "handles": [mline] })).unwrap();
+    // The table record (group 2) goes by another name; the multiline style (group 6) keeps naming DASHED.
+    let file = dir.join("site.dxf");
+    let dxf = String::from_utf8(cadcraft_io::write(x.doc().unwrap(), &file).unwrap()).unwrap().replace("\r\n", "\n");
+    std::fs::write(&file, dxf.replace("  2\nDASHED\n", "  2\nOTHER\n")).unwrap();
+    let host = dir.join("host.dxf");
+    save(&Drawing::new_metric(), &host);
+    let mut s = Session::new();
+    s.execute("open", &json!({ "path": host.to_string_lossy() })).unwrap();
+    s.execute("xattach", &json!({ "path": "site.dxf", "at": [0, 0] })).unwrap();
+    let d = s.doc().unwrap();
+    let inside = linetypes_named_inside(d.block("site|WALL").unwrap().entities.iter().map(|e| &**e));
+    assert!(d.linetype("site|DASHED").is_none() && inside.iter().any(|n| n.contains("DASHED")), "{inside:?}");
+    s.execute("xbind", &json!({ "type": "block", "names": ["site|WALL"] })).unwrap();
+    let d = s.doc().unwrap();
+    let bound = d.blocks.values().find(|b| b.name.contains("WALL") && !b.name.contains('|')).expect("the bound block");
+    // Never the bare name, which could find a linetype of the host.
+    assert_eq!(linetypes_named_inside(bound.entities.iter().map(|e| &**e)), inside);
+}
+
+/// A dimension style saved from an xref's dimension during REFEDIT goes into the xref's file with
+/// its linetypes: the file's own under their own names, and the host's brought along.
+#[test]
+fn a_style_saved_during_refedit_keeps_its_linetypes_in_the_xref() {
+    hooks();
+    let dir = folder("saveas-linetypes");
+    let mut x = Session::new();
+    x.execute("linetype", &json!({ "load": "DASHED" })).unwrap();
+    x.doc_mut().unwrap().dim_styles.iter_mut().for_each(|t| t.dim_linetype = "DASHED".into());
+    x.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [50, 0], "at": [0, 10] })).unwrap();
+    let file = dir.join("site.dxf");
+    save(x.doc().unwrap(), &file);
+    let host = dir.join("host.dxf");
+    save(&Drawing::new_metric(), &host);
+    let mut s = Session::new();
+    s.execute("open", &json!({ "path": host.to_string_lossy() })).unwrap();
+    s.execute("linetype", &json!({ "load": "HIDDEN" })).unwrap();
+    let insert = s.execute("xattach", &json!({ "path": "site.dxf", "at": [0, 0] })).unwrap()["handle"].clone();
+    s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    let copy = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Dimension(_))).unwrap().handle;
+    s.execute("dimoverride", &json!({ "handles": [copy.hex()], "DIMLTEX1": "HIDDEN" })).unwrap();
+    s.execute("dimstyle.saveas", &json!({ "handles": [copy.hex()], "name": "NEW" })).unwrap();
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    let back = read(&file);
+    let new = back.dim_style("NEW").expect("the new style is in the file");
+    assert_eq!([&new.dim_linetype, &new.ext_linetype1], ["DASHED", "HIDDEN"]);
+    assert!(back.linetype("HIDDEN").is_some(), "the host's linetype came along");
+}
+
+/// A style saved during REFEDIT that names a linetype of this drawing which the xref's file defines
+/// with other dashes is written too, and the file keeps its own linetype of that name.
+#[test]
+fn a_style_naming_a_linetype_the_file_defines_differently_is_saved() {
+    hooks();
+    let dir = folder("saveas-linetype-clash");
+    let mut x = Session::new();
+    x.doc_mut().unwrap().linetypes.push(cadcraft_engine::doc::Linetype::simple("HIDDEN", "its own", &[0.3, -0.7]));
+    x.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [50, 0], "at": [0, 10] })).unwrap();
+    let file = dir.join("site.dxf");
+    save(x.doc().unwrap(), &file);
+    let host = dir.join("host.dxf");
+    save(&Drawing::new_metric(), &host);
+    let mut s = Session::new();
+    s.execute("open", &json!({ "path": host.to_string_lossy() })).unwrap();
+    s.execute("linetype", &json!({ "load": "HIDDEN" })).unwrap();
+    let insert = s.execute("xattach", &json!({ "path": "site.dxf", "at": [0, 0] })).unwrap()["handle"].clone();
+    s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    let copy = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Dimension(_))).unwrap().handle;
+    s.execute("dimoverride", &json!({ "handles": [copy.hex()], "DIMLTEX1": "HIDDEN" })).unwrap();
+    s.execute("dimstyle.saveas", &json!({ "handles": [copy.hex()], "name": "NEW" })).unwrap();
+    let kept = read(&file).linetype("HIDDEN").expect("the file's own linetype").pattern.clone();
+    assert_ne!(s.doc().unwrap().linetype("HIDDEN").expect("the host's linetype").pattern, kept, "the two differ");
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    let back = read(&file);
+    assert_eq!(back.linetype("HIDDEN").expect("still in the file").pattern, kept, "the file keeps its own dashes");
+    assert_eq!(back.dim_style("NEW").expect("the new style is in the file").ext_linetype1, "HIDDEN");
+    assert!(s.doc().unwrap().refedit.is_none(), "the edit is closed");
+}
+
+/// A drawing file `name` with a square outline, its associative hatch and a line apart from them.
+fn hatched_file(dir: &Path, name: &str) -> PathBuf {
+    let mut src = Session::new();
+    // So the handles in the file are not those the host gives the same objects.
+    for _ in 0..7 {
+        let h = hx(src.execute("circle", &json!({ "center": [0, 0], "radius": 1 })).unwrap());
+        src.execute("erase", &json!({ "handles": [h] })).unwrap();
+    }
+    let outline = hx(src.execute("rectang", &json!({ "p1": [0, 0], "p2": [10, 10] })).unwrap());
+    src.execute("hatch", &json!({ "handles": [outline], "pattern": "SOLID", "associative": true })).unwrap();
+    src.execute("line", &json!({ "points": [[20, 0], [30, 0]] })).unwrap();
+    let file = dir.join(name);
+    src.execute("saveas", &json!({ "path": file.to_string_lossy() })).unwrap();
+    file
+}
+
+/// Each hatch of `d`'s model: whether it is associative, its lowest Y, and that of its boundary objects.
+fn hatches(d: &Drawing) -> Vec<(bool, f64, Vec<f64>)> {
+    let low = |e: &Entity| cadcraft_engine::doc::extent_bounds(d, e).min.y;
+    let one = |e: &Arc<Entity>| match &e.kind {
+        EntityKind::Hatch(h) => {
+            let sources = h.loops.iter().flat_map(|l| &l.sources).map(|s| low(d.entity(*s).expect("a boundary object of the file"))).collect();
+            Some((h.associative, low(e), sources))
+        }
+        _ => None,
+    };
+    d.model.iter().filter_map(one).collect()
+}
+
+/// Review of #5117: a hatch of the xref keeps its link to its boundary in the file, whether the
+/// edit leaves both alone or moves the boundary.
+#[test]
+fn a_hatch_of_the_xref_stays_tied_to_its_boundary_in_the_file() {
+    hooks();
+    let dir = folder("hatch-kept");
+    let file = hatched_file(&dir, "fill.dxf");
+    assert_eq!(hatches(&read(&file)), [(true, 0.0, vec![0.0])]);
+    let (mut s, insert) = host_with(&dir, "fill.dxf", "fill");
+    let blk = s.doc().unwrap().block("fill").unwrap();
+    let apart = blk.entities.iter().find(|e| matches!(e.kind, EntityKind::Line(_))).unwrap().handle.hex();
+    let r = s.execute("refedit", &json!({ "handle": insert, "objects": [apart] })).unwrap();
+    s.execute("move", &json!({ "handles": working(&r), "delta": [0, 5] })).unwrap();
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    assert_eq!(hatches(&read(&file)), [(true, 0.0, vec![0.0])], "the edit left the hatch alone");
+
+    let r = s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    let d = s.doc().unwrap();
+    let outline =
+        working(&r).into_iter().find(|h| matches!(d.entity(Handle::parse_hex(h).unwrap()).unwrap().kind, EntityKind::LwPolyline(_))).unwrap();
+    s.execute("move", &json!({ "handles": [outline], "delta": [0, 5] })).unwrap();
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    assert_eq!(hatches(&read(&file)), [(true, 5.0, vec![5.0])], "the hatch follows its boundary");
+}
+
+/// Review of #5117: a hatch drawn during the edit names its boundary by the handle it has in the
+/// file, not by the one it has in the host.
+#[test]
+fn a_hatch_drawn_in_an_xref_edit_is_tied_to_its_boundary_in_the_file() {
+    hooks();
+    let dir = folder("hatch-drawn");
+    let file = hatched_file(&dir, "fill.dxf");
+    let (mut s, insert) = host_with(&dir, "fill.dxf", "fill");
+    s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    let outline = hx(s.execute("rectang", &json!({ "p1": [100, 40], "p2": [110, 50] })).unwrap());
+    s.execute("hatch", &json!({ "handles": [outline], "pattern": "SOLID", "associative": true })).unwrap();
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    assert_eq!(hatches(&read(&file)), [(true, 0.0, vec![0.0]), (true, 40.0, vec![40.0])]);
+}
+
+/// Review of #5117: a dimension drawn during the edit on an object of the host alone is written
+/// without its associations, and the save says so.
+#[test]
+fn a_dimension_on_the_host_drawn_in_an_xref_edit_is_reported() {
+    let (mut s, _dir, _, insert) = attached("assoc-host");
+    s.execute("line", &json!({ "points": [[200, 0], [210, 0]] })).unwrap();
+    s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    s.execute("dimlinear", &json!({ "p1": [200, 0], "p2": [210, 0], "at": [205, 5] })).unwrap();
+    let out = s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    assert_eq!(out["notSaved"]["dimension associations"], 1, "{out}");
+}
+
+/// A drawing file `x.dxf` whose hatch was made without the block parts on its layer "Hidden", and
+/// a line apart from it. `nested`: the hatch and its boundary are in the block SUB.
+fn file_with_a_hidden_layer(dir: &Path, nested: bool) -> PathBuf {
+    let mut x = Session::new();
+    let outer = hx(x.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap());
+    let inner = hx(x.execute("rectang", &json!({ "p1": [5, 5], "p2": [15, 15] })).unwrap());
+    x.execute("layer.new", &json!({ "name": "Hidden" })).unwrap();
+    x.execute("properties.set", &json!({ "handles": [inner], "layer": "Hidden" })).unwrap();
+    x.execute("block", &json!({ "name": "PART", "base": [0, 0], "handles": [outer, inner] })).unwrap();
+    let part = x.doc().unwrap().model.iter().next().unwrap().handle.hex();
+    x.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let r = x.execute("mview", &json!({ "p1": [20, 20], "p2": [220, 120] })).unwrap();
+    let view = r["viewports"].get(0).unwrap_or(&r["handle"]).clone();
+    x.execute("vplayer", &json!({ "handles": [view], "freeze": ["Hidden"] })).unwrap();
+    x.execute("mspace", &json!({ "handle": view })).unwrap();
+    let hatch = hx(x.execute("hatch", &json!({ "points": [[10, 10]], "pattern": "ANSI31" })).unwrap());
+    x.execute("layout.set", &json!({ "name": "Model" })).unwrap();
+    if nested {
+        x.execute("block", &json!({ "name": "SUB", "base": [0, 0], "handles": [part, hatch] })).unwrap();
+    }
+    x.execute("line", &json!({ "points": [[50, 0], [60, 0]] })).unwrap();
+    let file = dir.join("x.dxf");
+    save(x.doc().unwrap(), &file);
+    file
+}
+
+/// Whether the one hatch of `store` is associative, and the layers it was traced without.
+fn traced_without(store: &cadcraft_engine::doc::EntityStore) -> (bool, Vec<String>) {
+    let (h, e) = store.iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some((h, e)) } else { None }).expect("the hatch");
+    (h.associative, e.common.xdata.iter().filter(|t| t.code == 1000).map(|t| t.value.clone()).collect())
+}
+
+/// A hatch of an attached xref names layers of its own file. Merging or renaming the host's layer
+/// of the same name leaves it alone, so saving an edit in place doesn't write the host's name there.
+#[test]
+fn a_host_layer_change_leaves_the_hatches_of_the_xref_alone() {
+    hooks();
+    let kept = (true, vec!["Hidden".to_string()]);
+    let changes = [("laymrg", json!({ "from": "Hidden", "to": "Other" })), ("layer.set", json!({ "name": "Hidden", "newName": "New" }))];
+    for (command, change) in changes {
+        for nested in [false, true] {
+            let dir = folder(&format!("hidden-{}-{nested}", command.replace('.', "-")));
+            let file = file_with_a_hidden_layer(&dir, nested);
+            let (mut s, insert) = host_with(&dir, "x.dxf", "xr");
+            for l in ["Hidden", "Other"] {
+                s.execute("layer.new", &json!({ "name": l })).unwrap();
+            }
+            s.execute(command, &change).unwrap();
+            let d = s.doc().unwrap();
+            let shown = d.block(if nested { "xr|SUB" } else { "xr" }).unwrap();
+            assert_eq!(traced_without(&shown.entities), kept, "{command}, nested {nested}");
+            if nested {
+                continue;
+            }
+            let apart = shown.entities.iter().find(|e| matches!(e.kind, EntityKind::Line(_))).unwrap().handle.hex();
+            let r = s.execute("refedit", &json!({ "handle": insert, "objects": [apart] })).unwrap();
+            s.execute("move", &json!({ "handles": working(&r), "delta": [0, 5] })).unwrap();
+            s.execute("refclose", &json!({ "option": "save" })).unwrap();
+            assert_eq!(traced_without(&read(&file).model), kept, "{command}: the file");
+        }
+    }
+}
+
+/// A hatch drawn while editing an xref in place in a viewport that freezes one of its layers keeps
+/// the xref's qualified layer name. Binding the xref updates that record so moving the inner block
+/// inside the bound definition still traces the outer boundary, while another attached xref stays
+/// untouched.
+#[test]
+fn xref_bind_updates_a_hatch_drawn_while_the_xref_was_edited_in_place() {
+    hooks();
+    let dir = folder("bind-after-refedit-hatch");
+    let mut x = Session::new();
+    let outer = hx(x.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap());
+    let inner = hx(x.execute("rectang", &json!({ "p1": [5, 5], "p2": [15, 15] })).unwrap());
+    x.execute("layer.new", &json!({ "name": "Hidden" })).unwrap();
+    x.execute("properties.set", &json!({ "handles": [inner], "layer": "Hidden" })).unwrap();
+    x.execute("block", &json!({ "name": "PART", "base": [0, 0], "handles": [outer, inner] })).unwrap();
+    let file = dir.join("x.dxf");
+    save(x.doc().unwrap(), &file);
+
+    let (mut s, insert) = host_with(&dir, "x.dxf", "xr");
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let r = s.execute("mview", &json!({ "p1": [20, 20], "p2": [220, 120] })).unwrap();
+    let view = r["viewports"].get(0).unwrap_or(&r["handle"]).clone();
+    s.execute("vplayer", &json!({ "handles": [view], "freeze": ["xr|Hidden"] })).unwrap();
+    s.execute("mspace", &json!({ "handle": view })).unwrap();
+    s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    s.execute("hatch", &json!({ "points": [[110, 10]], "pattern": "ANSI31" })).unwrap();
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
+
+    // Another attached xref whose own file has a hatch naming "Hidden" stays untouched by Bind.
+    let other_dir = folder("bind-after-refedit-other");
+    let other_file = file_with_a_hidden_layer(&other_dir, false);
+    s.execute("xattach", &json!({ "path": other_file.to_string_lossy(), "name": "other", "at": [200, 0] })).unwrap();
+
+    s.execute("-xref", &json!({ "option": "bind", "names": "xr", "insert": false })).unwrap();
+    assert_eq!(traced_without(&s.doc().unwrap().block("xr").unwrap().entities), (true, vec!["xr$0$Hidden".to_string()]));
+    assert_eq!(traced_without(&s.doc().unwrap().block("other").unwrap().entities), (true, vec!["Hidden".to_string()]));
+
+    s.execute("bedit", &json!({ "name": "xr" })).unwrap();
+    let inner_ref = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Insert(_))).unwrap().handle.hex();
+    s.execute("move", &json!({ "handles": [inner_ref], "from": [0, 0], "to": [100, 0] })).unwrap();
+    let hatch = s
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h.clone()) } else { None })
+        .expect("hatch in bound block");
+    let bounds = cadcraft_engine::geom::Bounds2::from_points(hatch.loops.iter().flat_map(|l| l.vertices.iter().map(|v| v.p)));
+    assert!(hatch.associative && hatch.loops.iter().all(|l| !l.sources.is_empty()), "hatch should stay linked");
+    assert_eq!((bounds.min.x.round(), bounds.width().round()), (100.0, 20.0), "hatch should keep the 20x20 outer fill");
+}
+
+/// The arrowhead a dimension of an xref names is a block of the xref's file: renaming this
+/// drawing's block of that name while the xref is edited in place leaves it, so the file keeps the
+/// arrowhead.
+#[test]
+fn a_block_renamed_during_an_xref_edit_leaves_the_xrefs_arrowheads() {
+    hooks();
+    let dir = folder("rename-arrowhead");
+    let pin = |s: &mut Session| {
+        let c = s.execute("circle", &json!({ "center": [0, 0], "radius": 1 })).unwrap()["handle"].clone();
+        s.execute("-block", &json!({ "name": "PIN", "base": [0, 0], "handles": [c], "keep": "delete" })).unwrap();
+    };
+    let mut x = Session::new();
+    pin(&mut x);
+    let dim = x.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [50, 0], "at": [0, 10] })).unwrap()["handle"].clone();
+    x.execute("dimoverride", &json!({ "handles": [dim], "DIMBLK": "PIN" })).unwrap();
+    let file = dir.join("site.dxf");
+    save(x.doc().unwrap(), &file);
+    let host = dir.join("host.dxf");
+    save(&Drawing::new_metric(), &host);
+    let mut s = Session::new();
+    s.execute("open", &json!({ "path": host.to_string_lossy() })).unwrap();
+    pin(&mut s);
+    let insert = s.execute("xattach", &json!({ "path": "site.dxf", "at": [0, 0] })).unwrap()["handle"].clone();
+    s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    s.execute("rename", &json!({ "table": "block", "from": "PIN", "to": "MARK" })).unwrap();
+    assert!(s.doc().unwrap().block("MARK").is_some());
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    let back = read(&file);
+    let arrow = back.model.iter().find_map(|e| match &e.kind {
+        EntityKind::Dimension(d) => d.overrides.get("arrowBlock").cloned(),
+        _ => None,
+    });
+    assert_eq!(arrow, Some(json!("PIN")));
+}
+
+/// A dimension of this drawing added to an xref edit with REFSET names this drawing's block: it
+/// follows a rename of that block, and still names it when the dimension comes back.
+#[test]
+fn a_block_renamed_during_an_xref_edit_is_followed_by_the_dimension_refset_added() {
+    for back in ["discard", "remove"] {
+        let (mut s, _dir, _, insert) = attached(&format!("rename-added-{back}"));
+        let c = hx(s.execute("circle", &json!({ "center": [0, 0], "radius": 1 })).unwrap());
+        s.execute("-block", &json!({ "name": "PIN", "base": [0, 0], "handles": [c], "keep": "delete" })).unwrap();
+        let dim = hx(s.execute("dimlinear", &json!({ "p1": [200, 0], "p2": [250, 0], "at": [200, 10] })).unwrap());
+        s.execute("dimoverride", &json!({ "handles": [dim], "DIMBLK": "PIN" })).unwrap();
+        s.execute("refedit", &json!({ "handle": insert })).unwrap();
+        s.execute("refset", &json!({ "add": [dim] })).unwrap();
+        s.execute("rename", &json!({ "table": "block", "from": "PIN", "to": "MARK" })).unwrap();
+        if back == "remove" {
+            s.execute("refset", &json!({ "remove": [dim] })).unwrap();
+        }
+        s.execute("refclose", &json!({ "option": "discard" })).unwrap();
+        let d = s.doc().unwrap();
+        let EntityKind::Dimension(dm) = &d.entity(Handle::parse_hex(&dim).unwrap()).unwrap().kind else { panic!("a dimension") };
+        assert_eq!(dm.overrides.get("arrowBlock"), Some(&json!("MARK")), "{back}");
     }
 }

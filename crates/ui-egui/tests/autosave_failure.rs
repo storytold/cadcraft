@@ -2,14 +2,19 @@
 //! works. SAVEFILEPATH is process-wide, so everything runs in one test.
 
 use cadcraft_engine::Session;
+use cadcraft_engine::autosave::Autosaver;
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use cadcraft_engine::doc::Drawing;
 use cadcraft_ui_egui::{CadApp, Services};
 
+/// Ticks until `done` holds or no autosave write is left to wait for, and the caller's assert
+/// decides which. A slow write is waited for; the deadline only stops one that never ends.
 fn wait_for(app: &mut CadApp, ctx: &egui::Context, done: impl Fn(&CadApp) -> bool) {
-    for _ in 0..500 {
+    let started = std::time::Instant::now();
+    while started.elapsed() < std::time::Duration::from_secs(60) {
         app.autosave_tick(ctx);
-        if done(app) {
+        // Asked after the tick: with nothing pending, that tick has taken in the last result.
+        if done(app) || !app.autosave.as_ref().is_some_and(Autosaver::results_pending) {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));

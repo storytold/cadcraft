@@ -12,12 +12,11 @@ fn menu_items_open_their_dialogs() {
     cadcraft_ui_egui::framework::install_headless(&ctx);
     for (cmd, dialog) in [
         ("pagesetup", "pagesetup"),
-        ("linetype", "linetype"),
-        ("style", "textstyle"),
         ("dimstyle", "dimstyle"),
         ("dimstyle.dimension", "dimstyle"),
         ("tablestyle", "tablestyle"),
         ("mleaderstyle", "mleaderstyle"),
+        ("mlstyle", "mlstyle"),
         ("ddptype", "ptype"),
         ("constraintsettings", "csettings"),
         ("plot", "plot"),
@@ -30,16 +29,31 @@ fn menu_items_open_their_dialogs() {
         assert_eq!(app.ui.dialog.as_deref(), Some(dialog), "{cmd} draws and stays open");
     }
     app.ui.dialog = None;
-    app.cmdline("LT");
-    assert_eq!(app.ui.dialog.as_deref(), Some("linetype"), "typed aliases open it too");
+    for command in ["linetype", "LT", "LTYPE"] {
+        if app.ui.docking.layout().contains(&cadcraft_ui_egui::docking::Panel::Linetypes) {
+            app.run("ui.dock", json!({"operation":"close","panel":"linetypes"})).unwrap();
+        }
+        assert!(!app.ui.docking.layout().contains(&cadcraft_ui_egui::docking::Panel::Linetypes));
+        assert!(app.cmdline(command).is_none());
+        assert!(app.ui.docking.layout().contains(&cadcraft_ui_egui::docking::Panel::Linetypes));
+        assert!(app.ui.dialog.is_none());
+    }
     app.ui.dialog = None;
     assert!(app.cmdline("PTYPE").is_none(), "bare PTYPE is not an error");
     assert_eq!(app.ui.dialog.as_deref(), Some("ptype"), "PTYPE opens the Point Style dialog");
+    // On the start tab there is no dock workspace to show the text style manager.
+    app.ui.start_tab = true;
+    for typed in ["linetype", "LT", "LTYPE"] {
+        app.ui.dialog = None;
+        assert!(app.cmdline(typed).is_none());
+        assert_eq!(app.ui.dialog.as_deref(), Some("linetype"));
+    }
     for typed in ["style", "ST"] {
         app.ui.dialog = None;
         assert!(app.cmdline(typed).is_none(), "bare {typed} is not an error");
         assert_eq!(app.ui.dialog.as_deref(), Some("textstyle"), "{typed}");
     }
+    app.ui.start_tab = false;
     for typed in ["dimstyle", "D", "DST", "DDIM"] {
         app.ui.dialog = None;
         assert!(app.cmdline(typed).is_none(), "bare {typed} is not an error");
@@ -58,6 +72,7 @@ fn json_calls_never_open_the_dialogs() {
     assert!(app.session.doc().unwrap().text_styles.iter().any(|s| s.name == "SCHEM"));
     assert!(app.session.doc().unwrap().dim_styles.iter().any(|s| s.name == "Architectural" && s.scale == 2.5));
     assert!(app.ui.dialog.is_none());
+    assert!(!app.ui.docking.layout().contains(&cadcraft_ui_egui::docking::Panel::Linetypes));
     let d = app.session.doc().unwrap();
     assert_eq!((d.header.i64("PDMODE", 0), d.header.f64("PDSIZE", 0.0)), (34, -5.0));
     assert_eq!(d.header.str("CELTYPE", ""), "DASHED");

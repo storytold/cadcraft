@@ -6,19 +6,24 @@ use super::{
 use crate::cmd::props::LeftOut;
 
 pub(super) fn run_update(s: &mut Session, p: &Value) -> Result<Value> {
-    let (hs, left_out) = LeftOut::split_dimensions(s, targets(s, p)?)?;
+    let (hs, left_out) = LeftOut::split_dimensions_and_leaders(s, targets(s, p)?)?;
     let mut n = 0;
-    // With no dimension it may change the drawing is not touched, so no undo step is made.
+    // With no dimension or leader it may change the drawing is not touched, so no undo step is made.
     if !hs.is_empty() {
         let st = style(s);
         let d = s.doc_mut()?;
         for h in hs {
-            let _ = d.modify_entity(h, |e| {
-                if let EntityKind::Dimension(dm) = &mut e.kind {
+            let _ = d.modify_entity(h, |e| match &mut e.kind {
+                EntityKind::Dimension(dm) => {
                     dm.style = st.clone();
                     dm.block = None;
                     n += 1;
                 }
+                EntityKind::Leader(l) => {
+                    l.style = st.clone();
+                    n += 1;
+                }
+                _ => {}
             });
         }
     }
@@ -27,14 +32,15 @@ pub(super) fn run_update(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(r)
 }
 
-/// DIMOVERRIDE: per-dimension style overrides (`clear` removes them); `text` sets the text.
+/// DIMOVERRIDE: style overrides of dimensions and leaders (`clear` removes them); `text` sets the
+/// text of the dimensions.
 pub(super) fn run_override(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("text").is_none() {
-        return crate::cmd::props::dim_override(s, p);
+        return crate::cmd::props::dim_and_leader_override(s, p);
     }
     // The dimensions it may not change are left out here, for the text and the variables alike.
     let all = targets(s, p)?;
-    let (hs, left_out) = LeftOut::split_dimensions(s, all.clone())?;
+    let (hs, mut left_out) = LeftOut::split_dimensions(s, all.clone())?;
     let t = str_param(p, "text").unwrap_or("").to_string();
     // Dimension variables given next to `text` are applied first, so an unknown name still errors before anything changes.
     let vars: serde_json::Map<String, Value> = p
@@ -42,15 +48,20 @@ pub(super) fn run_override(s: &mut Session, p: &Value) -> Result<Value> {
         .map(|o| o.iter().filter(|(k, _)| !matches!(k.as_str(), "text" | "handles" | "handle")).map(|(k, v)| (k.clone(), v.clone())).collect())
         .unwrap_or_default();
     let mut ignored = Value::Null;
+    // How many objects took the variables: the dimensions the text goes to, and the leaders.
+    let mut overridden = 0;
     if !vars.is_empty() {
         let mut rest = vars;
-        // Every target goes to the variables, which leave the same dimensions out and refuse a
-        // handle that names no object, as they did.
+        // Every target goes to the variables, which leave the same dimensions out, take leaders
+        // too, and refuse a handle that names no object, as they did.
+        left_out = LeftOut::split_dimensions_and_leaders(s, all.clone())?.1;
         rest.insert("handles".into(), json!(all.iter().map(|h| h.hex()).collect::<Vec<_>>()));
-        ignored = crate::cmd::props::dim_override(s, &Value::Object(rest))?.get("ignored").cloned().unwrap_or(Value::Null);
+        let r = crate::cmd::props::dim_and_leader_override(s, &Value::Object(rest))?;
+        overridden = r["changed"].as_u64().and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
+        ignored = r.get("ignored").cloned().unwrap_or(Value::Null);
     }
     // The dimensions that took the text: an object among the targets that is no dimension is
-    // left as it is and not counted, as for the variables (`dim_override`). With none to change
+    // left as it is and not counted, as for the variables (`dim_and_leader_override`). With none to change
     // the drawing is not touched, so no undo step is made.
     let mut changed = 0;
     if !hs.is_empty() {
@@ -65,6 +76,7 @@ pub(super) fn run_override(s: &mut Session, p: &Value) -> Result<Value> {
             });
         }
     }
+    let changed = overridden.max(changed);
     let mut r = match ignored {
         Value::Null => json!({ "changed": changed }),
         ig => json!({ "changed": changed, "ignored": ig }),
@@ -284,8 +296,8 @@ fn spaced(n: usize, left_out: &LeftOut) -> Value {
 /// The distances from the base line that DIMSPACE gives the dimensions it may move: `free` holds
 /// their distances now, nearest first, and the answer is in that order. Each goes `spacing` beyond
 /// the line before it. A dimension it may not move (`held`) stays a line of the stack where it is:
-/// the ones beyond it, and the ones whose place would reach it, are spaced from it, so none is put
-/// on it.
+/// the ones beyond it, and the ones whose place would reach it or lie less than half a spacing in
+/// front of it, are spaced from it, so none is put on it or close in front of it.
 fn spaced_places(free: &[f64], held: &[f64], spacing: f64) -> Vec<f64> {
     // A spacing of 0 puts them all on the base line, whatever else is there.
     if spacing <= cadcraft_geom::EPS {
@@ -301,7 +313,10 @@ fn spaced_places(free: &[f64], held: &[f64], spacing: f64) -> Vec<f64> {
             // out of reach they all are.
             while let Some(&h) = held.get(next) {
                 if h > line {
-                    if h > now && h > line + spacing + cadcraft_geom::EPS {
+                    // Beyond the next place, and by half a spacing or more, it leaves that place free.
+                    let place = line + spacing;
+                    let (on_it, close) = (h <= place + cadcraft_geom::EPS, h < place + spacing / 2.0 - cadcraft_geom::EPS);
+                    if h > now && !on_it && !close {
                         break;
                     }
                     line = h;
@@ -535,10 +550,20 @@ impl OverrideM {
         if self.clear {
             p.insert("clear".into(), json!(true));
         }
-        let r = crate::cmd::props::dim_override(s, &Value::Object(p))?;
-        s.echo(format!("{} dimension(s) changed.", r.get("changed").and_then(Value::as_u64).unwrap_or(0)));
+        let r = crate::cmd::props::dim_and_leader_override(s, &Value::Object(p))?;
+        s.echo(format!("{} object(s) changed.", r.get("changed").and_then(Value::as_u64).unwrap_or(0)));
+        // A variable it refused (an unusable value) is named, not left to look as taken.
+        let ignored: Vec<&str> = r.get("ignored").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+        if !ignored.is_empty() {
+            s.echo(format!("Not taken: {}.", ignored.join(", ")));
+        }
         if let Some(m) = r.get("message").and_then(Value::as_str) {
             s.echo(m.to_string());
+        }
+        let ignored = r.get("ignored").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+        let ignored: Vec<String> = ignored.map(str::to_ascii_uppercase).collect();
+        if !ignored.is_empty() {
+            s.echo(format!("Ignored invalid value for: {}.", ignored.join(", ")));
         }
         Ok(Step::Done)
     }
@@ -589,6 +614,11 @@ impl Interactive for OverrideM {
             }
             (Some(v), Input::Text(t)) => {
                 let val = t.trim().parse::<f64>().map(|x| json!(x)).unwrap_or_else(|_| json!(t.trim()));
+                // The value entered last is the one taken: it replaces one given before under
+                // another spelling (`arrowsize`, `DIMASZ`), which the map would otherwise keep
+                // and might prefer, being ordered by name.
+                let field = cadcraft_doc::DimStyle::field_name(&v);
+                self.vars.retain(|k, _| cadcraft_doc::DimStyle::field_name(k) != field);
                 self.vars.insert(v, val);
             }
             (Some(v), _) => self.var = Some(v),

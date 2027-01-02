@@ -2,6 +2,16 @@
 
 use cadcraft_color::{Color, Rgb};
 use cadcraft_doc::EntityKind;
+use craft::behavior::overlay::MinWidth;
+use craft::ui::buttons::Button;
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::overlay::{Dismiss, OpenerEscape};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing, Trigger};
+use craft::ui::display::{Shade, Text};
+use craft::ui::form::{SliderField, SliderFieldLayout};
+use craft::ui::popover::Popover;
+use craft::ui::runtime::focus::Initial;
+use craft::ui::text::TextField;
 use egui::{Color32, Rect, Sense, Stroke, pos2, vec2};
 use serde_json::{Value, json};
 
@@ -15,6 +25,8 @@ mod described;
 mod layer_menu_tests;
 /// The hatch pattern picker.
 pub mod patterns;
+/// The rows of one 3D polyline.
+mod polyline3d;
 /// The QuickCalc palette.
 pub mod quickcalc;
 
@@ -142,6 +154,13 @@ fn command_known(id: &str) -> bool {
     cadcraft_engine::find_command(id).is_some() || crate::menus::is_ui_command(id)
 }
 
+#[derive(Clone, Copy, Default)]
+struct GearPopoverState {
+    was_open: bool,
+    by_pointer: bool,
+    last_frame: u64,
+}
+
 /// Tool Sets strip with Drafting/Modeling tabs, their command buttons and the collapse control.
 pub fn toolsets(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
@@ -209,24 +228,60 @@ pub fn toolsets(app: &mut CadApp, ui: &mut egui::Ui) {
                     let gresp = ui.interact(gear, ui.scope_id().with(("ts_gear", name)), Sense::click());
                     icons::paint(pp, Rect::from_center_size(gear.center(), vec2(11.0, 11.0)), Icon::Gear, false);
                     icons::describe_control(ui, &hresp, name, Some(!collapsed), false);
-                    icons::describe_control(ui, &gresp, &format!("{name} options"), None, false);
+                    let gear_label = crate::tf!("{name} options", name = crate::i18n::t(name));
+                    icons::describe_control(ui, &gresp, &gear_label, None, false);
                     let gresp = gresp.on_hover_text(crate::tl!("Show and hide the tools of this category"));
                     if hresp.clicked() {
                         toggle_group = Some(name.to_string());
                     }
                     let hidden = |cmd: &str| app.ui.hidden_tools.iter().any(|h| h == cmd);
-                    egui::Popup::from_toggle_button_response(&gresp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-                        ui.label(crate::tl!("Show in Tool Sets"));
-                        for (_, cmd, tip) in large.iter().chain(small.iter()) {
-                            let mut shown = !hidden(cmd);
-                            if ui.checkbox(&mut shown, *tip).changed() {
-                                tool_visible = Some((cmd.to_string(), shown));
+                    let gear_state_id = ui.scope_id().with(("ts_gear_state", name));
+                    let frame = ui.ctx().cumulative_frame_nr();
+                    let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
+                    let mut gear_state = ui.data(|d| d.get_temp::<GearPopoverState>(gear_state_id)).unwrap_or_default();
+                    if gear_state.was_open && gear_state.last_frame.saturating_add(1) < frame {
+                        gear_state.was_open = false;
+                    }
+                    let popover = Popover::new(gear_label, Bind::kept())
+                        .id_salt(("ts_gear_popup", name))
+                        .overlay(|o| o.opened_by(&gresp, Trigger::Click))
+                        .show(ui, |ui, cx| {
+                            Text::new(crate::tl!("Show in Tool Sets")).show(ui);
+                            for (_, cmd, tip) in large.iter().chain(small.iter()) {
+                                let mut shown = !hidden(cmd);
+                                if Checkbox::new(Bind::bound(&mut shown)).label((*tip).to_string()).show(ui).response.changed() {
+                                    tool_visible = Some((cmd.to_string(), shown));
+                                }
                             }
+                            if Button::new(crate::tl!("Show All")).show(ui).clicked() {
+                                restore = large.iter().chain(small.iter()).map(|(_, cmd, _)| cmd.to_string()).collect();
+                                cx.request_close();
+                            }
+                        });
+                    if real {
+                        let open = craft::ui::contract::overlay::opened_from(ui.ctx(), gresp.id);
+                        let closed = popover.output.closed;
+                        if !gear_state.was_open && open {
+                            gear_state.by_pointer = !gresp.flags.contains(egui::response::Flags::FAKE_PRIMARY_CLICKED)
+                                && (ui.input(|i| i.pointer.primary_pressed())
+                                    || gresp.is_pointer_button_down_on()
+                                    || gresp.interact_pointer_pos().is_some());
+                            crate::framework::note_popup_opened_in_frame(ui.ctx(), frame);
                         }
-                        if ui.selectable_label(false, crate::tl!("Show All")).clicked() {
-                            restore = large.iter().chain(small.iter()).map(|(_, cmd, _)| cmd.to_string()).collect();
+                        if (gear_state.was_open && !open) || closed.is_some() {
+                            if gear_state.by_pointer
+                                && !matches!(closed, Some(craft::ui::runtime::overlay::CloseReason::FocusLeft(_)))
+                                && !craft::ui::runtime::overlay::any_open(ui.ctx(), craft::ui::runtime::overlay::OpenFilter::Modal)
+                                && !crate::framework::popup_opened_in_frame(ui.ctx(), frame)
+                            {
+                                crate::framework::return_focus_to_drawing(ui.ctx());
+                            }
+                            gear_state.by_pointer = false;
                         }
-                    });
+                        gear_state.was_open = open;
+                        gear_state.last_frame = frame;
+                        ui.data_mut(|d| d.insert_temp(gear_state_id, gear_state));
+                    }
                     if !collapsed {
                         ui.add_space(4.0);
                         // Large icons.
@@ -385,21 +440,31 @@ fn layer_row_icon(ui: &mut egui::Ui, icon: Icon, tip: &str, layer: &str) -> egui
     r
 }
 
+/// This popup mixes a CAD swatch with Craft controls. The framework routes
+/// the keys to a focused row before the host reads its own input.
+fn layer_key(ctx: &egui::Context) -> Option<egui::Key> {
+    craft::ui::runtime::keys::pass_events(ctx).into_iter().find_map(|(_, event)| match event {
+        egui::Event::Key { key, pressed: true, repeat, modifiers, .. } if !modifiers.any() && (!repeat || key != egui::Key::Enter) => Some(key),
+        _ => None,
+    })
+}
+
 /// Up and Down in the current layer list move the focus from layer name to layer name, scrolling
 /// it into view, instead of down a column of row buttons (#3400). From the combo, Down goes to the
 /// current layer. `rows` holds each row's name and whether anything in the row has the focus.
-fn arrow_through_layer_names(ui: &mut egui::Ui, rows: &[(egui::Response, bool)], combo_focused: bool, current: Option<usize>) {
-    let step = ui.input(|i| {
-        let plain = |k| i.key_pressed(k) && !i.modifiers.any();
-        if plain(egui::Key::ArrowDown) {
-            1
-        } else if plain(egui::Key::ArrowUp) {
-            -1
-        } else {
-            0
-        }
-    });
-    if step == 0 || rows.is_empty() {
+fn arrow_through_layer_names(
+    ui: &mut egui::Ui,
+    rows: &[(egui::Response, bool)],
+    combo_focused: bool,
+    current: Option<usize>,
+    key: Option<egui::Key>,
+) {
+    let step = match key {
+        Some(egui::Key::ArrowDown) => 1,
+        Some(egui::Key::ArrowUp) => -1,
+        _ => return,
+    };
+    if rows.is_empty() {
         return;
     }
     let target = match rows.iter().position(|(_, focused)| *focused) {
@@ -408,16 +473,53 @@ fn arrow_through_layer_names(ui: &mut egui::Ui, rows: &[(egui::Response, bool)],
         None => return,
     };
     let label = &rows[target].0;
-    ui.memory_mut(|m| {
-        // Instead of egui's own move to the nearest control below or above.
-        m.move_focus(egui::FocusDirection::None);
-        m.request_focus(label.id);
-    });
+    ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+    use craft::ui::runtime::focus::{self, FocusTarget};
+    focus::request(ui.ctx(), FocusTarget::Id(label.id));
     label.scroll_to_me(None);
+}
+
+/// Close a layer-combo popover on the first Escape when the drawing or the raw egui combo opener
+/// kept focus (`Initial::Keep`): both leave Escape in egui's input so Craft's popup dismissal never
+/// sees it (and egui clears focus in `begin_pass` without a focus-lock filter), while leaving
+/// Escape unconsumed lets the drawing cancel its command or selection too.
+fn close_layer_popover_on_egui_escape(ui: &egui::Ui, opener_id: egui::Id, popover_id: egui::Id) {
+    let ctx = ui.ctx();
+    let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ctx);
+    let drawing = crate::framework::drawing_id();
+    let held_focus = |id| ctx.memory(|m| m.has_focus(id) || (m.focused().is_none() && m.had_focus_last_frame(id)));
+    if real
+        && (held_focus(drawing) || held_focus(opener_id))
+        && craft::ui::runtime::overlay::top(ctx) == Some(popover_id)
+        && crate::framework::escape_pressed(ctx)
+    {
+        craft::ui::runtime::overlay::request_close(ctx, popover_id, craft::ui::runtime::overlay::CloseReason::Escape);
+    }
 }
 
 /// Tallest a drop-down list of layers (or linetypes) grows before it scrolls.
 const LAYER_MENU_HEIGHT: f32 = 300.0;
+
+/// The saved layer state the state box names: the one last restored in this drawing (`picked`, by
+/// the palette, the Layer Properties Manager or the command line) while the layers still match it;
+/// else, of the states the layers match, the one whose mask covers the most
+/// properties (the first of equals), as a narrow state matches wherever a fuller one does; `None`
+/// when no saved state matches. Returns its index in `d.layer_states`.
+fn shown_layer_state(d: &cadcraft_doc::Drawing, picked: Option<&str>) -> Option<usize> {
+    let applied = |s: &cadcraft_doc::LayerState| cadcraft_engine::cmd::layer_state_is_applied(d, s);
+    if let Some(i) = picked.and_then(|p| d.layer_states.iter().position(|s| s.name == p)).filter(|&i| applied(&d.layer_states[i])) {
+        return Some(i);
+    }
+    let covered = |s: &cadcraft_doc::LayerState| (s.mask & cadcraft_doc::LayerState::ALL & !512).count_ones();
+    let mut best: Option<(usize, u32)> = None;
+    for (i, s) in d.layer_states.iter().enumerate() {
+        let n = covered(s);
+        if best.is_none_or(|(_, b)| n > b) && applied(s) {
+            best = Some((i, n));
+        }
+    }
+    best.map(|(i, _)| i)
+}
 
 pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
@@ -458,6 +560,8 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
     let mut layers: Vec<(String, bool, bool, bool, Color)> = d.layers.iter().map(|l| (l.name.clone(), l.on, l.frozen, l.locked, l.color)).collect();
     layers.sort_by_key(|l| crate::layers::natural_lower(&l.0));
     let cur_info = layers.iter().find(|l| l.0.eq_ignore_ascii_case(&cur)).cloned();
+    let mut restore_state: Option<String> = None;
+    let picked_state = app.session.try_state().and_then(|st| st.restored_layer_state.clone());
     let mut set_current = None;
     let mut toggle: Option<(String, &str, bool)> = None;
     ui.horizontal(|ui| {
@@ -485,52 +589,93 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, name));
         }
         let combo_focused = resp.has_focus();
-        egui::Popup::from_toggle_button_response(&resp).width(w).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-            // Scrolls, so layers past the bottom of the screen can still be reached (#3400).
-            egui::ScrollArea::vertical().id_salt("layers_current_menu").max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
-                let mut rows = Vec::with_capacity(layers.len());
-                for (name, on, frozen, locked, color) in &layers {
-                    ui.horizontal(|ui| {
-                        let on_off = layer_row_icon(ui, if *on { Icon::Bulb } else { Icon::BulbOff }, "On/Off", name);
-                        if on_off.clicked() {
-                            toggle = Some((name.clone(), "on", !*on));
-                        }
-                        let freeze = layer_row_icon(ui, if *frozen { Icon::Snowflake } else { Icon::Sun }, "Freeze/Thaw", name);
-                        if freeze.clicked() {
-                            toggle = Some((name.clone(), "frozen", !*frozen));
-                        }
-                        let lock = layer_row_icon(ui, if *locked { Icon::Lock } else { Icon::Unlock }, "Lock/Unlock", name);
-                        if lock.clicked() {
-                            toggle = Some((name.clone(), "locked", !*locked));
-                        }
-                        let (sr, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                        swatch(ui.painter(), sr, *color);
-                        let label = ui.selectable_label(name.eq_ignore_ascii_case(&cur), name);
-                        if label.clicked() {
-                            set_current = Some(name.clone());
-                        }
-                        let focused = [&on_off, &freeze, &lock, &label].iter().any(|r| r.has_focus());
-                        rows.push((label, focused));
-                    });
-                }
-                arrow_through_layer_names(ui, &rows, combo_focused, layers.iter().position(|l| l.0.eq_ignore_ascii_case(&cur)));
+        let popover_id = ui.scope_id().with("layers_current_popover");
+        close_layer_popover_on_egui_escape(ui, resp.id, popover_id);
+        Popover::new(crate::tl!("Current layer"), Bind::kept())
+            .id(popover_id)
+            .initial_focus(Initial::Keep)
+            .overlay(|o| o.opened_by(&resp, Trigger::Click).min_width(MinWidth::Points(w)).dismiss(Dismiss::new().opener_escape(OpenerEscape::Close)))
+            .show(ui, |ui, _| {
+                // Scrolls, so layers past the bottom of the screen can still be reached (#3400).
+                egui::ScrollArea::vertical().id_salt("layers_current_menu").max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
+                    let mut rows = Vec::with_capacity(layers.len());
+                    let key = layer_key(ui.ctx());
+                    for (name, on, frozen, locked, color) in &layers {
+                        ui.horizontal(|ui| {
+                            let on_off = layer_row_icon(ui, if *on { Icon::Bulb } else { Icon::BulbOff }, "On/Off", name);
+                            if on_off.clicked() {
+                                toggle = Some((name.clone(), "on", !*on));
+                            }
+                            let freeze = layer_row_icon(ui, if *frozen { Icon::Snowflake } else { Icon::Sun }, "Freeze/Thaw", name);
+                            if freeze.clicked() {
+                                toggle = Some((name.clone(), "frozen", !*frozen));
+                            }
+                            let lock = layer_row_icon(ui, if *locked { Icon::Lock } else { Icon::Unlock }, "Lock/Unlock", name);
+                            if lock.clicked() {
+                                toggle = Some((name.clone(), "locked", !*locked));
+                            }
+                            let (sr, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                            swatch(ui.painter(), sr, *color);
+                            let row = crate::dialogs::choice(ui, name, name.eq_ignore_ascii_case(&cur), false);
+                            let label = row.edit.response;
+                            let focused = |r: &egui::Response| craft::ui::runtime::focus::is_focused(ui.ctx(), r.id) || r.has_focus();
+                            if row.clicks > 0 || label.clicked() || (key == Some(egui::Key::Enter) && focused(&label)) {
+                                set_current = Some(name.clone());
+                            }
+                            let focused = [&on_off, &freeze, &lock, &label].into_iter().any(focused);
+                            rows.push((label, focused));
+                        });
+                    }
+                    arrow_through_layer_names(ui, &rows, combo_focused, layers.iter().position(|l| l.0.eq_ignore_ascii_case(&cur)), key);
+                });
             });
-        });
     });
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.add_space(8.0);
         let w = ui.available_width() - 10.0;
-        let (rect, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
+        let (rect, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
         ui.painter().rect_filled(rect, 3.0, t.control);
-        ui.painter().text(
-            pos2(rect.left() + 8.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            crate::tl!("Unsaved Layer State"),
-            crate::theme::body(),
-            t.text,
-        );
+        // A saved state the drawing's layers already match (every layer it names has the properties
+        // its mask covers, as a restore would leave them) is the one shown, and the only row marked
+        // in the list; with none, the layers are an unsaved state.
+        let shown = shown_layer_state(d, picked_state.as_deref());
+        let label: String = shown.map_or_else(|| crate::tl!("Unsaved Layer State").into(), |i| d.layer_states[i].name.clone());
+        let combo_focused = resp.has_focus();
+        // A long name is cut short before the chevron, and shown whole on hover.
+        let mut job = egui::text::LayoutJob::simple_singleline(label.clone(), crate::theme::body(), t.text);
+        job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 30.0).max(0.0));
+        let galley = ui.painter().layout_job(job);
+        let resp = if galley.elided { resp.on_hover_text(&label) } else { resp };
+        ui.painter().galley(pos2(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0), galley, t.text);
         icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.right() - 12.0, rect.center().y), vec2(12.0, 12.0)), Icon::ChevronDown, false);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &label));
+        let popover_id = ui.scope_id().with("layer_states_popover");
+        close_layer_popover_on_egui_escape(ui, resp.id, popover_id);
+        Popover::new(crate::tl!("Layer States"), Bind::kept())
+            .id(popover_id)
+            .initial_focus(Initial::Keep)
+            .overlay(|o| o.opened_by(&resp, Trigger::Click).min_width(MinWidth::Points(w)).dismiss(Dismiss::new().opener_escape(OpenerEscape::Close)))
+            .show(ui, |ui, cx| {
+                egui::ScrollArea::vertical().id_salt("layer_states_menu").max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
+                    let mut rows = Vec::with_capacity(d.layer_states.len());
+                    let key = layer_key(ui.ctx());
+                    for (i, s) in d.layer_states.iter().enumerate() {
+                        let choice = crate::dialogs::choice(ui, s.name.clone(), shown == Some(i), false);
+                        let row = choice.edit.response;
+                        let focused = craft::ui::runtime::focus::is_focused(ui.ctx(), row.id) || row.has_focus();
+                        if choice.clicks > 0 || row.clicked() || (key == Some(egui::Key::Enter) && focused) {
+                            restore_state = Some(s.name.clone());
+                            cx.request_close();
+                        }
+                        rows.push((row, focused));
+                    }
+                    arrow_through_layer_names(ui, &rows, combo_focused, shown, key);
+                    if d.layer_states.is_empty() {
+                        Text::new(crate::tl!("No saved layer states")).shade(Shade::Muted).show(ui);
+                    }
+                });
+            });
     });
     ui.add_space(4.0);
     let label = if app.ui.show_layer_list { "Hide Layer List" } else { "Show Layer List" };
@@ -564,21 +709,34 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
                 }
                 let (sr, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
                 swatch(ui.painter(), sr, *color);
-                let r = ui.selectable_label(name.eq_ignore_ascii_case(&cur), name);
-                if r.clicked() {
+                let row = crate::dialogs::choice(ui, name, name.eq_ignore_ascii_case(&cur), false);
+                let r = row.edit.response;
+                if row.clicks > 0 {
                     set_current = Some(name.clone());
                 }
-                crate::shortcut_menus::attach(app, &r, |app| crate::shortcut_menus::layer_entries(app, name));
+                crate::shortcut_menus::attach_region(app, ui, &r, |app| crate::shortcut_menus::layer_entries(app, name));
             });
         }
     }
     if let Some(n) = set_current {
         let _ = app.run("layer.current", json!({ "name": n }));
     }
+    if let Some(n) = restore_state {
+        let _ = app.run("layerstate.restore", json!({ "name": n }));
+    }
     if let Some((n, k, v)) = toggle {
         let (command, params) = crate::layers::state_action(ui.input(|i| i.modifiers.shift), &n, k, v);
         let _ = app.run(command, params);
     }
+}
+
+/// All Properties rows share the layer selector's trailing gutter, including
+/// read-only values and fields supplied by the engine description.
+fn property_line(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.set_max_width((ui.available_width() - 10.0).max(0.0));
+        add(ui);
+    });
 }
 
 /// Properties row: a right-aligned translated label in a 106-point layout box that exposes a Label node to accessibility and names the control added by `add`.
@@ -590,7 +748,7 @@ fn prop_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
 /// name that happens to match an interface string must not be translated.
 fn data_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
     let t = Tokens::get();
-    ui.horizontal(|ui| {
+    property_line(ui, |ui| {
         let mut job = egui::text::LayoutJob::simple(label.to_string(), crate::theme::body(), t.text_dim, 106.0);
         job.halign = egui::Align::RIGHT;
         let galley = ui.painter().layout_job(job);
@@ -603,7 +761,7 @@ fn data_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
 
 fn value_box(ui: &mut egui::Ui, text: &str, combo: bool, enabled: bool) -> egui::Response {
     let t = Tokens::get();
-    let w = ui.available_width() - 10.0;
+    let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 20.0), Sense::click());
     ui.painter().rect_filled(rect, 2.0, if enabled { t.control } else { t.panel });
     if !enabled {
@@ -629,24 +787,93 @@ fn read_only_value_box(ui: &mut egui::Ui, text: &str, name: &str) -> egui::Respo
     response
 }
 
+/// The Properties field being typed into, and the objects its rows were drawn for.
+#[derive(Clone)]
+struct Typing {
+    field: egui::Id,
+    objects: Vec<cadcraft_engine::doc::Handle>,
+    /// The drawing's revision then.
+    revision: u64,
+}
+
+/// Where a field says, each frame it has the keyboard, that it has it.
+fn typing_field() -> egui::Id {
+    egui::Id::unique("properties-typing-field")
+}
+
+/// Every Properties field calls this while it has the keyboard, so that the palette keeps its row
+/// until the typed text is applied ([`objects_shown`]).
+fn note_typing(ui: &egui::Ui) {
+    // The Craft control and the text part that owns keyboard focus have distinct ids.
+    // A selection change has to release the text part to finish the edit.
+    if let Some(field) = ui.memory(|m| m.focused()) {
+        ui.data_mut(|d| d.insert_temp(typing_field(), field));
+    }
+}
+
+/// The objects whose rows the palette draws this frame: the selected ones. A field applies its text in
+/// the frame it loses the keyboard, but the click that takes the keyboard away can also pick another
+/// object before the palette is drawn. The rows then stay on the objects the text was typed for one
+/// more frame, or their field would be gone, and the text with it (#4994). Not after Esc, which
+/// drops the text, nor when the drawing changed as well: after an undo the text would edit the
+/// drawing again and empty Redo.
+fn objects_shown(ui: &egui::Ui, id: egui::Id, selected: Vec<cadcraft_engine::doc::Handle>, revision: u64) -> Vec<cadcraft_engine::doc::Handle> {
+    let typing = ui.data_mut(|d| {
+        d.remove::<egui::Id>(typing_field());
+        let typing = d.get_temp::<Typing>(id);
+        d.remove::<Typing>(id);
+        typing
+    });
+    let Some(typing) = typing else { return selected };
+    if typing.objects == selected {
+        // In a window without the focus a field doesn't say it has the keyboard, but keeps its text.
+        if ui.memory(|m| m.has_focus(typing.field)) {
+            note_typing(ui);
+        }
+        return selected;
+    }
+    if typing.revision != revision || crate::framework::edit_escape_pressed(ui.ctx()) {
+        return selected;
+    }
+    ui.memory_mut(|m| m.surrender_focus(typing.field));
+    ui.ctx().request_repaint();
+    typing.objects
+}
+
 /// An editable numeric/text field that commits on Enter or focus loss.
-fn edit_field(ui: &mut egui::Ui, id: egui::Id, value: String) -> Option<String> {
-    let mut buf = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.clone());
-    let w = ui.available_width() - 10.0;
+fn edit_field(ui: &mut egui::Ui, label: &str, id: egui::Id, value: String) -> Option<String> {
+    edit_field_varying(ui, label, id, value, false)
+}
+
+/// [`edit_field`] for a value that may differ between the selected objects: `value` is then only the
+/// marker shown in the field, not a value of any object, so text typed into the field is committed
+/// even when it equals the marker (it may be a real value), while a field left untouched is not.
+fn edit_field_varying(ui: &mut egui::Ui, label: &str, id: egui::Id, value: String, varies: bool) -> Option<String> {
+    // A command can set the drawing to the very value being typed and then undo it.
+    // Keep the draft through that round trip, only while this field stays on screen.
+    let draft = id.with("pending");
+    let pass = ui.ctx().cumulative_pass_nr();
+    let typed = ui.data(|d| d.get_temp::<(u64, String)>(draft)).filter(|(at, _)| *at + 1 >= pass);
+    let pending = typed.is_some();
+    let mut text = typed.map_or_else(|| value.clone(), |(_, text)| text);
     let te = id.with("te");
-    let resp = ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut buf).id(te).font(crate::theme::body()));
-    let mut out = None;
-    // Keyboard focus from memory: `Response::has_focus` is false while the window itself is
-    // unfocused, which dropped the typed text every frame.
-    if ui.memory(|m| m.has_focus(te)) {
-        ui.data_mut(|d| d.insert_temp(id, buf.clone()));
-    } else {
-        ui.data_mut(|d| d.remove::<String>(id));
+    let resp =
+        TextField::new(crate::i18n::t(label).to_owned(), Bind::bound(&mut text)).id(te).sizing(Sizing::FillWidth).limit(None).submits().show(ui);
+    if !resp.escaped && !resp.submitted && crate::framework::text_field_active(ui.ctx(), te) {
+        if craft::ui::runtime::focus::is_focused(ui.ctx(), te) {
+            note_typing(ui);
+        }
+        if pending || resp.events.value().is_some() {
+            ui.data_mut(|d| d.insert_temp(draft, (pass, text)));
+        }
+        return None;
     }
-    if resp.lost_focus() && buf != value {
-        out = Some(buf);
+    if resp.submitted {
+        crate::framework::return_focus_to_drawing(ui.ctx());
     }
-    out
+    ui.data_mut(|d| d.remove::<(u64, String)>(draft));
+    let touched = pending || resp.events.value().is_some();
+    (!resp.escaped && (pending || resp.events.committed().is_some()) && (text != value || (varies && touched))).then_some(text)
 }
 
 /// Text waiting in an attribute's Properties field, kept with the attribute it was typed into: a
@@ -666,28 +893,36 @@ struct PendingAttr {
 /// holds another one — any stored property differs, not only the tag, value and insertion point —
 /// the text is dropped (and `stale` set) rather than written to it.
 fn attr_field(ui: &mut egui::Ui, id: egui::Id, a: &cadcraft_engine::AttributeRow, stale: &mut bool) -> Option<String> {
-    if take_stale_pending(ui, id, Some(a), stale) {
-        let te = id.with("te");
-        // The field had another attribute when this frame's input was queued, so take none of it:
-        // neither a commit nor a new pending buffer may reach the one here now. The field shows
-        // the drawing's value, inert for this frame, and editing resumes on the next one.
-        let mut buf = a.value.clone();
-        let w = ui.available_width() - 10.0;
-        ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut buf).id(te).font(crate::theme::body()).interactive(false));
-        return None;
-    }
+    // A stale row may already have a commit queued. Retire its draft and leave the
+    // replacement inert until the next pass.
+    let replaced = take_stale_pending(ui, id, Some(a), stale);
     let pending = ui.data(|d| d.get_temp::<PendingAttr>(id));
     let mut buf = pending.map_or_else(|| a.value.clone(), |p| p.text);
-    let w = ui.available_width() - 10.0;
     let te = id.with("te");
-    let resp = ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut buf).id(te).font(crate::theme::body()));
-    // Keyboard focus from memory, as in `edit_field`.
-    if ui.memory(|m| m.has_focus(te)) {
-        ui.data_mut(|d| d.insert_temp(id, PendingAttr { row: a.clone(), text: buf.clone() }));
+    let resp = TextField::new(a.tag.clone(), Bind::bound(&mut buf))
+        .id(te)
+        .edit_target(replaced)
+        .enabled(!replaced)
+        .sizing(Sizing::FillWidth)
+        .limit(None)
+        .submits()
+        .show(ui);
+    if replaced {
+        return None;
+    }
+    let committed = resp.events.committed();
+    if resp.submitted {
+        crate::framework::return_focus_to_drawing(ui.ctx());
+    }
+    if !resp.submitted && committed.is_none() && crate::framework::text_field_active(ui.ctx(), te) {
+        if craft::ui::runtime::focus::is_focused(ui.ctx(), te) {
+            note_typing(ui);
+        }
+        ui.data_mut(|d| d.insert_temp(id, PendingAttr { row: a.clone(), text: buf }));
     } else {
         ui.data_mut(|d| d.remove::<PendingAttr>(id));
     }
-    (resp.lost_focus() && buf != a.value).then_some(buf)
+    committed.filter(|text| **text != a.value).cloned()
 }
 
 /// Text waiting in a Properties field of several block references, kept with the values the references
@@ -703,26 +938,39 @@ struct PendingMulti {
 /// references had when it was typed: when any of them changed since (an ATTEDIT, an undo) the text
 /// is dropped and `stale` set, as [`attr_field`] does for one reference, rather than written over the
 /// new values.
-fn several_attr_field(ui: &mut egui::Ui, id: egui::Id, shown: &str, seen: u64, stale: &mut bool) -> Option<String> {
+fn several_attr_field(ui: &mut egui::Ui, id: egui::Id, tag: &str, shown: &str, seen: u64, stale: &mut bool) -> Option<String> {
     let te = id.with("te");
-    let w = ui.available_width() - 10.0;
     let pending = ui.data(|d| d.get_temp::<PendingMulti>(id));
-    if let Some(p) = pending.as_ref().filter(|p| p.seen != seen) {
-        *stale |= p.text != p.shown;
-        ui.data_mut(|d| d.remove::<PendingMulti>(id));
-        ui.memory_mut(|m| m.surrender_focus(te));
-        let mut buf = shown.to_string();
-        ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut buf).id(te).font(crate::theme::body()).interactive(false));
-        return None;
+    let replaced = pending.as_ref().is_some_and(|p| p.seen != seen);
+    let mut buf = match pending {
+        Some(p) if replaced => {
+            *stale |= p.text != p.shown;
+            shown.to_owned()
+        }
+        Some(p) => p.text,
+        None => shown.to_owned(),
+    };
+    let resp = TextField::new(tag.to_owned(), Bind::bound(&mut buf))
+        .id(te)
+        .edit_target(seen)
+        .enabled(!replaced)
+        .sizing(Sizing::FillWidth)
+        .limit(None)
+        .submits()
+        .show(ui);
+    let committed = resp.events.committed();
+    if !replaced && resp.submitted {
+        crate::framework::return_focus_to_drawing(ui.ctx());
     }
-    let mut buf = pending.map_or_else(|| shown.to_string(), |p| p.text);
-    let resp = ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut buf).id(te).font(crate::theme::body()));
-    if ui.memory(|m| m.has_focus(te)) {
-        ui.data_mut(|d| d.insert_temp(id, PendingMulti { seen, shown: shown.to_string(), text: buf.clone() }));
+    if !replaced && !resp.submitted && committed.is_none() && crate::framework::text_field_active(ui.ctx(), te) {
+        if craft::ui::runtime::focus::is_focused(ui.ctx(), te) {
+            note_typing(ui);
+        }
+        ui.data_mut(|d| d.insert_temp(id, PendingMulti { seen, shown: shown.to_string(), text: buf }));
     } else {
         ui.data_mut(|d| d.remove::<PendingMulti>(id));
     }
-    (resp.lost_focus() && buf != shown).then_some(buf)
+    committed.filter(|text| !replaced && text.as_str() != shown).cloned()
 }
 
 /// Drop pending text when the row changed or disappeared. Return true if the field must ignore this frame's input.
@@ -739,7 +987,16 @@ fn take_stale_pending(ui: &mut egui::Ui, id: egui::Id, current: Option<&cadcraft
         *stale |= p.text != p.row.value;
         ui.data_mut(|d| d.remove::<PendingAttr>(id));
     }
-    ui.memory_mut(|m| m.surrender_focus(id.with("te")));
+    let te = id.with("te");
+    if crate::framework::text_field_active(ui.ctx(), te) {
+        if let Some(widget) = ui.memory(|m| m.focused()) {
+            ui.memory_mut(|m| m.surrender_focus(widget));
+        }
+        let menu = craft::ui::runtime::memory::sub(te, ("popup", craft::ui::contract::EDIT_MENU));
+        if craft::ui::runtime::overlay::is_open(ui.ctx(), menu) {
+            craft::ui::runtime::overlay::request_close(ui.ctx(), menu, craft::ui::runtime::overlay::CloseReason::Requested);
+        }
+    }
     true
 }
 
@@ -795,41 +1052,222 @@ fn report_bad(app: &mut CadApp, bad: Option<String>) {
     }
 }
 
-/// A drop-down of `items` showing `current`; returns the item clicked.
-fn pick_menu(ui: &mut egui::Ui, current: &str, items: impl IntoIterator<Item = String>) -> Option<String> {
-    // Names are the drawing's own; only the ByLayer/ByBlock keywords are translated.
-    let shown = |s: &str| if ["ByLayer", "ByBlock"].contains(&s) { crate::i18n::t(s).to_string() } else { s.to_string() };
-    let mut out = None;
-    ui.menu_button(shown(current), |ui| {
-        // A drawing can have more layers or linetypes than fit on the screen (#3400).
-        egui::ScrollArea::vertical().max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
-            for it in items {
-                if ui.button(shown(&it)).clicked() {
-                    out = Some(it);
-                    ui.close();
-                }
-            }
-        });
+/// Cached `Select` entry lists for a drawing revision and UI language, shared by Properties,
+/// Quick Properties, and described property rows so closed pickers are not rebuilt every pass.
+#[derive(Clone)]
+pub(crate) struct DrawingChoiceLists {
+    pub(crate) layers: Vec<Entry<String>>,
+    pub(crate) linetypes: Vec<Entry<String>>,
+    pub(crate) text_styles: Vec<Entry<String>>,
+    pub(crate) dim_styles: Vec<Entry<String>>,
+    pub(crate) mleader_styles: Vec<Entry<String>>,
+    pub(crate) table_styles: Vec<Entry<String>>,
+    pub(crate) described_linetypes: Vec<Entry<Value>>,
+    pub(crate) described_text_styles: Vec<Entry<Value>>,
+    pub(crate) described_dim_styles: Vec<Entry<Value>>,
+    pub(crate) described_bools: Vec<Entry<Value>>,
+    pub(crate) described_colors: Vec<Entry<Value>>,
+    pub(crate) lineweights: Vec<Entry<Option<cadcraft_doc::Lineweight>>>,
+}
+
+/// Returns the cached choice lists for `(doc_uid, doc_revision, current_language)`, rebuilding only
+/// when the drawing, its revision, or the UI language changes.
+pub(crate) fn drawing_choice_lists(ctx: &egui::Context, uid: u64, revision: u64, d: &cadcraft_doc::Drawing) -> std::sync::Arc<DrawingChoiceLists> {
+    use cadcraft_doc::Lineweight;
+    let lang = crate::i18n::current_language();
+    let key = (uid, revision, lang);
+    let id = egui::Id::unique("properties-drawing-choice-lists");
+    if let Some((cached_key, lists)) = ctx.data(|m| m.get_temp::<((u64, u64, &'static str), std::sync::Arc<DrawingChoiceLists>)>(id))
+        && cached_key == key
+    {
+        return lists;
+    }
+    let mut layer_names: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
+    layer_names.sort_by_key(|name| crate::layers::natural_lower(name));
+    let layers = layer_names.into_iter().map(|n| Entry::new(n.clone(), n)).collect();
+
+    let linetypes = [
+        Entry::new("ByLayer".to_string(), crate::i18n::t("ByLayer").to_owned()),
+        Entry::new("ByBlock".to_string(), crate::i18n::t("ByBlock").to_owned()),
+    ]
+    .into_iter()
+    .chain(d.linetypes.iter().filter(|l| !["ByLayer", "ByBlock"].contains(&l.name.as_str())).map(|l| Entry::new(l.name.clone(), l.name.clone())))
+    .collect();
+
+    let text_styles = d.text_styles.iter().map(|s| Entry::new(s.name.clone(), s.name.clone())).collect();
+    let dim_styles = d.dim_styles.iter().map(|s| Entry::new(s.name.clone(), s.name.clone())).collect();
+    let mleader_styles = d.mleader_styles.iter().map(|s| Entry::new(s.name.clone(), s.name.clone())).collect();
+    let table_styles = d.table_styles.iter().map(|s| Entry::new(s.name.clone(), s.name.clone())).collect();
+
+    let described_linetypes = std::iter::once(Entry::new(json!("ByBlock"), crate::tl!("ByBlock").to_owned()))
+        .chain(
+            d.linetypes
+                .iter()
+                .filter(|l| !l.name.eq_ignore_ascii_case("ByLayer") && !l.name.eq_ignore_ascii_case("ByBlock"))
+                .map(|l| Entry::new(json!(l.name), l.name.clone())),
+        )
+        .collect();
+    let described_text_styles = d.text_styles.iter().map(|s| Entry::new(json!(s.name), s.name.clone())).collect();
+    let described_dim_styles = d.dim_styles.iter().map(|s| Entry::new(json!(s.name), s.name.clone())).collect();
+    let described_bools = vec![Entry::new(json!(true), crate::tl!("Yes").to_owned()), Entry::new(json!(false), crate::tl!("No").to_owned())];
+    let described_colors = PALETTE_COLORS.iter().map(|(name, _)| Entry::new(json!(name), crate::i18n::t(name).to_owned())).collect();
+    let lineweights = [Lineweight::ByLayer, Lineweight::ByBlock, Lineweight::Default]
+        .into_iter()
+        .chain(Lineweight::STANDARD.map(Lineweight::Mm100))
+        .map(|weight| {
+            let name = weight.name();
+            Entry::new(Some(weight), crate::i18n::t(&name).to_owned())
+        })
+        .collect();
+
+    let lists = std::sync::Arc::new(DrawingChoiceLists {
+        layers,
+        linetypes,
+        text_styles,
+        dim_styles,
+        mleader_styles,
+        table_styles,
+        described_linetypes,
+        described_text_styles,
+        described_dim_styles,
+        described_bools,
+        described_colors,
+        lineweights,
     });
-    out
+    ctx.data_mut(|m| m.insert_temp(id, (key, lists.clone())));
+    lists
+}
+
+/// Cached plot style table entries for Properties, invalidated when the drawing, its revision, or
+/// the user's plot style folder generation changes (`cadcraft_doc::set_plot_style_folder`).
+fn plot_style_table_entries(ctx: &egui::Context, uid: u64, revision: u64, d: &cadcraft_doc::Drawing) -> std::sync::Arc<Vec<Entry<String>>> {
+    let key = (uid, revision, cadcraft_doc::plot_style_folder_generation());
+    let id = egui::Id::unique("properties-plot-style-tables");
+    if let Some((cached_key, entries)) = ctx.data(|m| m.get_temp::<((u64, u64, u64), std::sync::Arc<Vec<Entry<String>>>)>(id))
+        && cached_key == key
+    {
+        return entries;
+    }
+    let entries: std::sync::Arc<Vec<Entry<String>>> = std::sync::Arc::new(
+        std::iter::once("None".to_string()).chain(cadcraft_doc::plot_style_table_names(d)).map(|name| Entry::new(name.clone(), name)).collect(),
+    );
+    ctx.data_mut(|m| m.insert_temp(id, (key, entries.clone())));
+    entries
+}
+
+fn shown_builtin(s: &str) -> String {
+    if ["ByLayer", "ByBlock", "*VARIES*"].contains(&s) { crate::i18n::t(s).to_string() } else { s.to_string() }
+}
+
+/// The label names the field. Uses a prebuilt slice of entries; only a committed choice runs a command.
+fn pick_menu_entries(ui: &mut egui::Ui, label: &str, current: &str, entries: &[Entry<String>]) -> Option<String> {
+    pick_menu_entries_keyed(ui, label, label, current, entries)
+}
+
+/// Like [`pick_menu_entries`], with a separate `key` for popup state and widget id so a dynamic
+/// block property whose name matches a General row (such as `Layer` or `Linetype`) does not collide
+/// with it.
+fn pick_menu_entries_keyed(
+    ui: &mut egui::Ui,
+    key: impl std::hash::Hash + std::fmt::Debug + Copy,
+    label: &str,
+    current: &str,
+    entries: &[Entry<String>],
+) -> Option<String> {
+    let pick = crate::framework::show_palette_select(ui, ("pick_menu", key), |ui, epoch| {
+        crate::framework::select(crate::i18n::t(label).to_owned(), Bind::given(current.to_owned()), entries)
+            .id_salt(("pick_menu", key, epoch))
+            .size(craft::theme::ControlSize::Sm)
+            .sizing(Sizing::FillWidth)
+            .list_width(190.0)
+            .unlisted_label(shown_builtin(current))
+            .show(ui)
+    });
+    pick.events.committed().cloned()
+}
+
+/// The label names the field. Drawing names are displayed as stored, while
+/// the built-in values are localized. Only a committed choice runs a command.
+fn pick_menu(ui: &mut egui::Ui, label: &str, current: &str, items: impl IntoIterator<Item = String>) -> Option<String> {
+    pick_menu_keyed(ui, label, label, current, items)
+}
+
+/// Like [`pick_menu`], with a separate `key` for popup state and widget id.
+fn pick_menu_keyed(
+    ui: &mut egui::Ui,
+    key: impl std::hash::Hash + std::fmt::Debug + Copy,
+    label: &str,
+    current: &str,
+    items: impl IntoIterator<Item = String>,
+) -> Option<String> {
+    let entries = items
+        .into_iter()
+        .map(|it| {
+            let text = shown_builtin(&it);
+            Entry::new(it, text)
+        })
+        .collect::<Vec<_>>();
+    pick_menu_entries_keyed(ui, key, label, current, &entries)
+}
+
+const PALETTE_COLORS: [(&str, i16); 9] =
+    [("ByLayer", 256), ("ByBlock", 0), ("Red", 1), ("Yellow", 2), ("Green", 3), ("Cyan", 4), ("Blue", 5), ("Magenta", 6), ("White", 7)];
+
+/// Lineweight commands take keywords or millimetres, while the document
+/// keeps a lineweight in hundredths of a millimetre.
+fn lineweight_menu(ui: &mut egui::Ui, current: &str, choices: &[Entry<Option<cadcraft_doc::Lineweight>>]) -> Option<Value> {
+    use cadcraft_doc::Lineweight;
+    let selected = [Lineweight::ByLayer, Lineweight::ByBlock, Lineweight::Default]
+        .into_iter()
+        .chain(Lineweight::STANDARD.map(Lineweight::Mm100))
+        .find(|weight| weight.name() == current);
+    let pick = crate::framework::show_palette_select(ui, "lineweight", |ui, epoch| {
+        crate::framework::select(crate::tl!("Lineweight"), Bind::given(selected), choices)
+            .id_salt(("lineweight", epoch))
+            .size(craft::theme::ControlSize::Sm)
+            .sizing(Sizing::FillWidth)
+            .unlisted_label(crate::i18n::t(current).to_owned())
+            .show(ui)
+    });
+    pick.events.committed().copied().flatten().map(|weight| match weight {
+        Lineweight::Mm100(v) => json!(f64::from(v) / 100.0),
+        _ => json!(weight.name()),
+    })
+}
+
+/// The Closed row of several polylines: `closed` is "Yes", "No" or `*VARIES*`, untranslated so that a
+/// change of language does not show stale text.
+fn closed_menu(ui: &mut egui::Ui, closed: &str, ids: &[String], set: &mut Option<Value>) {
+    prop_row(ui, "Closed", |ui| {
+        let shown = if closed == VARIES { closed.to_string() } else { crate::i18n::t(closed).to_string() };
+        if let Some(n) = pick_menu(ui, "Closed", &shown, ["Yes", "No"].map(|s| crate::i18n::t(s).to_string())) {
+            *set = Some(json!({ "handles": ids, "closed": n == crate::i18n::t("Yes") }));
+        }
+    });
 }
 
 /// Like [`pick_menu`], but returns the picked item's position. Two items can carry the same
 /// label — the Deg/Min/Sec precision samples do — so the label alone does not say which of
-/// them was picked (#3691).
-fn pick_menu_index(ui: &mut egui::Ui, current: &str, items: impl IntoIterator<Item = String>) -> Option<usize> {
-    let mut out = None;
-    ui.menu_button(current.to_string(), |ui| {
-        egui::ScrollArea::vertical().max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
-            for (n, it) in items.into_iter().enumerate() {
-                if ui.button(it).clicked() {
-                    out = Some(n);
-                    ui.close();
-                }
-            }
-        });
+/// them was picked (#3691). `current_index` is the bound position for uniform selections, or `None`
+/// for mixed selections (`*VARIES*`).
+fn pick_menu_index(
+    ui: &mut egui::Ui,
+    label: &str,
+    current_index: Option<usize>,
+    current: &str,
+    items: impl IntoIterator<Item = String>,
+) -> Option<usize> {
+    let entries = items.into_iter().enumerate().map(|(index, label)| Entry::new(index, label)).collect::<Vec<_>>();
+    let selected = current_index.filter(|&index| index < entries.len()).unwrap_or(usize::MAX);
+    let pick = crate::framework::show_palette_select(ui, ("pick_menu_index", label), |ui, epoch| {
+        crate::framework::select(label.to_owned(), Bind::given(selected), &entries)
+            .id_salt(("pick_menu_index", label, epoch))
+            .size(craft::theme::ControlSize::Sm)
+            .sizing(Sizing::FillWidth)
+            .unlisted_label(current.to_owned())
+            .show(ui)
     });
-    out
+    pick.events.committed().copied()
 }
 
 /// A greyed value with no command behind it yet: visibly inert, never a silent dead button.
@@ -866,17 +1304,18 @@ fn segment_halves(right: f32, top: f32, all_width: f32, my_width: f32) -> (Rect,
     (all, my)
 }
 
-/// The selected handles by object type.
-type SelectedTypes = std::sync::Arc<Vec<(&'static str, Vec<cadcraft_engine::doc::Handle>)>>;
+/// The selected handles by object type, together with their localized picker entries.
+type SelectedTypes = std::sync::Arc<(Vec<(&'static str, Vec<cadcraft_engine::doc::Handle>)>, Vec<Entry<Option<usize>>>)>;
 
-/// The objects in `sel` by type, in first-seen order, worked out again only when the drawing, its
-/// revision or the selection changes: with thousands of objects selected, looking each of them up
-/// every frame is slow.
+/// The objects in `sel` by type, in first-seen order, and their `Select` entries, worked out again
+/// only when the drawing, its revision, the UI language or the selection changes: with thousands
+/// of objects selected, looking each of them up every frame is slow.
 fn selected_types(ui: &egui::Ui, app: &CadApp, sel: &[cadcraft_engine::doc::Handle]) -> Option<SelectedTypes> {
     use std::hash::{Hash, Hasher};
     let st = app.session.state().ok()?;
+    let lang = crate::i18n::current_language();
     let mut hasher = std::hash::DefaultHasher::new();
-    (st.uid, st.revision, sel).hash(&mut hasher);
+    (st.uid, st.revision, lang, sel).hash(&mut hasher);
     let key = hasher.finish();
     let id = egui::Id::unique("properties-selected-types");
     if let Some((k, types)) = ui.data(|m| m.get_temp::<(u64, SelectedTypes)>(id))
@@ -894,7 +1333,16 @@ fn selected_types(ui: &egui::Ui, app: &CadApp, sel: &[cadcraft_engine::doc::Hand
             }
         }
     }
-    let types = SelectedTypes::new(types);
+    let count: usize = types.iter().map(|(_, hs)| hs.len()).sum();
+    let entries = types
+        .iter()
+        .enumerate()
+        .map(|(i, (ty, hs))| {
+            let name = if count == 1 { crate::i18n::t(ty).to_string() } else { format!("{} ({})", crate::i18n::t(ty), hs.len()) };
+            Entry::new(Some(i), name)
+        })
+        .collect();
+    let types = SelectedTypes::new((types, entries));
     ui.data_mut(|m| m.insert_temp(id, (key, types.clone())));
     Some(types)
 }
@@ -915,7 +1363,8 @@ fn properties_header(app: &mut CadApp, ui: &mut egui::Ui) {
     ui.interact(my, ui.scope_id().with("prop_my"), Sense::hover()).on_hover_text(crate::tl!("My properties: not available yet"));
     let sel = app.session.selection();
     let pickadd = app.session.settings.pickadd;
-    let Some(types) = selected_types(ui, app, &sel) else { return };
+    let Some(cached) = selected_types(ui, app, &sel) else { return };
+    let (types, entries) = &*cached;
     let count: usize = types.iter().map(|(_, hs)| hs.len()).sum();
     let header = match (count, types.as_slice()) {
         (0, _) => crate::tl!("No selection").to_string(),
@@ -928,19 +1377,23 @@ fn properties_header(app: &mut CadApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.add_space(8.0);
         ui.spacing_mut().item_spacing = vec2(3.0, 0.0);
-        let w = (ui.available_width() - 80.0).max(60.0);
-        let resp = ui.allocate_ui(vec2(w, 20.0), |ui| value_box(ui, &header, true, count > 0)).inner;
-        if count > 0 {
-            // Narrow the selection to one object type.
-            egui::Popup::from_toggle_button_response(&resp).width(w - 10.0).close_behavior(egui::PopupCloseBehavior::CloseOnClick).show(|ui| {
-                for (ty, hs) in types.iter() {
-                    if ui.button(format!("{} ({})", crate::i18n::t(ty), hs.len())).clicked() {
-                        let handles: Vec<String> = hs.iter().map(|h| h.hex()).collect();
-                        run = Some(("select", json!({ "handles": handles })));
-                    }
-                }
+        let w = (ui.available_width() - 88.0).max(60.0);
+        let current = (entries.len() == 1).then_some(0);
+        ui.allocate_ui(vec2(w, 20.0), |ui| {
+            let kind = crate::framework::show_palette_select(ui, "properties_object_type", |ui, epoch| {
+                crate::framework::select(crate::tl!("Object type"), Bind::given(current), entries)
+                    .id_salt(("properties_object_type", epoch))
+                    .size(craft::theme::ControlSize::Sm)
+                    .sizing(Sizing::FillWidth)
+                    .enabled(count > 0)
+                    .unlisted_label(header)
+                    .show(ui)
             });
-        }
+            if let Some(Some(i)) = kind.events.committed() {
+                let handles: Vec<_> = types[*i].1.iter().map(|h| h.hex()).collect();
+                run = Some(("select", json!({ "handles": handles })));
+            }
+        });
         let tip = if pickadd {
             crate::tl!("Toggle PICKADD (on: picks add to the selection)")
         } else {
@@ -1048,6 +1501,8 @@ fn shown_part(s: &str) -> String {
 /// sheet a new table is for.
 fn plot_style_table_row(
     ui: &mut egui::Ui,
+    uid: u64,
+    revision: u64,
     d: &cadcraft_doc::Drawing,
     sheet: &str,
     current: &str,
@@ -1057,15 +1512,34 @@ fn plot_style_table_row(
     let mut manager = None;
     prop_row(ui, "Plot style table", |ui| {
         let shown = if current.is_empty() { "None".to_string() } else { current.to_string() };
-        let new_item = crate::tl!("New...").to_string();
-        let items = std::iter::once("None".to_string()).chain(cadcraft_doc::plot_style_table_names(d)).chain(std::iter::once(new_item.clone()));
-        match pick_menu(ui, &shown, items) {
-            Some(n) if n == new_item => manager = Some((None, Some(crate::plotstyles::Assign::Page(sheet.to_string())))),
-            Some(n) => act("pagesetup", json!({ "layout": sheet, "plotStyleTable": n })),
-            None => {}
-        }
-        let edit = ui
-            .add_enabled(!current.is_empty() && !cadcraft_doc::no_plot_style_table(current), egui::Button::new(crate::tl!("Edit...")).small())
+        let entries = plot_style_table_entries(ui.ctx(), uid, revision, d);
+        let width = (ui.available_width() - 65.0).max(40.0);
+        ui.allocate_ui(vec2(width, 20.0), |ui| {
+            let table = crate::framework::show_palette_select(ui, ("properties_plot_table", sheet), |ui, epoch| {
+                crate::framework::select(crate::tl!("Plot style table"), Bind::given(shown.clone()), &entries)
+                    .id_salt(("properties_plot_table", sheet, epoch))
+                    .unlisted_label(shown)
+                    .size(craft::theme::ControlSize::Sm)
+                    .sizing(Sizing::FillWidth)
+                    .list_width(190.0)
+                    .list_actions(|ui, _| {
+                        let create = Button::new(crate::tl!("New...")).sizing(Sizing::FillWidth).show(ui).clicked();
+                        if create {
+                            manager = Some((None, Some(crate::plotstyles::Assign::Page(sheet.to_string()))));
+                        }
+                        create
+                    })
+                    .show(ui)
+            });
+            if let Some(name) = table.events.committed() {
+                act("pagesetup", json!({"layout":sheet,"plotStyleTable":name}));
+            }
+        });
+        let edit = Button::new(crate::tl!("Edit..."))
+            .enabled(!current.is_empty() && !cadcraft_doc::no_plot_style_table(current))
+            .size(craft::theme::ControlSize::Sm)
+            .show(ui)
+            .response
             .on_hover_text(crate::tl!("Edit this plot style table in the Plot Style Manager"));
         if edit.clicked() {
             manager = Some((Some(current.to_string()), None));
@@ -1075,13 +1549,21 @@ fn plot_style_table_row(
 }
 
 /// Compare the precision values before formatting: different DMS precisions can have the same sample.
-fn shared_precision_sample(d: &cadcraft_doc::Drawing, dims: &[&cadcraft_doc::Dimension], angular: bool, labels: &[String]) -> String {
+fn shared_precision(d: &cadcraft_doc::Drawing, dims: &[&cadcraft_doc::Dimension], angular: bool, labels: &[String]) -> (Option<usize>, String) {
     let mut precisions = dims.iter().map(|dm| {
         let st = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
         usize::from(if angular { st.angular_decimals } else { st.decimals })
     });
-    let Some(n) = precisions.next().filter(|n| precisions.all(|value| value == *n)) else { return VARIES.into() };
-    labels.get(n).cloned().unwrap_or_else(|| n.to_string())
+    let Some(n) = precisions.next().filter(|n| precisions.all(|value| value == *n)) else {
+        return (None, VARIES.into());
+    };
+    let shown = labels.get(n).cloned().unwrap_or_else(|| n.to_string());
+    (Some(n), shown)
+}
+
+#[cfg(test)]
+fn shared_precision_sample(d: &cadcraft_doc::Drawing, dims: &[&cadcraft_doc::Dimension], angular: bool, labels: &[String]) -> String {
+    shared_precision(d, dims, angular, labels).1
 }
 
 /// The precision labels of several selected dimensions when every one of them shows its
@@ -1102,8 +1584,30 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
     // A field keeps unconfirmed text under its id, and handles repeat across drawings: with the
     // drawing (and the block the Block Editor has open in it) in every id, text typed into one
     // drawing's field never reaches another's.
-    let drawing = app.session.state().ok().map(|st| (st.uid, st.block_edit.as_ref().map(|be| be.name.clone())));
-    ui.push_id(drawing, |ui| drawing_properties(app, ui));
+    ui.push_id(drawing_id(app), |ui| {
+        properties_header(app, ui);
+        let typing = ui.scope_id().with("typing");
+        let revision = |app: &CadApp| app.session.state().map_or(0, |st| st.revision);
+        // A Craft text field takes Escape before the command line sees it.
+        if !craft::ui::runtime::keys::escape_places(ui.ctx()).is_empty()
+            && ui.data(|d| d.get_temp::<Typing>(typing).is_some())
+            && !crate::framework::overlay_open(app, ui.ctx())
+        {
+            app.session.cancel();
+            ui.data_mut(|d| d.remove::<Typing>(typing));
+        }
+        let objects = objects_shown(ui, typing, app.session.selection(), revision(app));
+        drawing_properties(app, ui, &objects);
+        if let Some(field) = ui.data(|d| d.get_temp::<egui::Id>(typing_field())) {
+            ui.data_mut(|d| d.insert_temp(typing, Typing { field, objects, revision: revision(app) }));
+        }
+    });
+}
+
+/// Stands for the drawing in front, or the block the Block Editor has open in it: part of the id a window or
+/// palette keeps unconfirmed input under.
+pub(crate) fn drawing_id(app: &CadApp) -> egui::Id {
+    egui::Id::unique(app.session.state().ok().map(|st| (st.uid, st.block_edit.as_ref().map(|be| &be.name))))
 }
 
 /// The attributes the block references `sel` have, one row per tag (in any case): the tag, the value they
@@ -1200,19 +1704,21 @@ fn several_attribute_rows(
                     ui.memory_mut(|m| m.surrender_focus(id.with("te")));
                 }
                 value_box(ui, &value.replace('\n', " "), false, false);
-            } else if let Some(v) = several_attr_field(ui, id, value, *seen, stale) {
+            } else if let Some(v) = several_attr_field(ui, id, tag, value, *seen, stale) {
                 *att_set = Some(json!({ "handles": ids, "values": { tag.clone(): v } }));
             }
         });
     }
 }
 
-fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
+/// The rows under the palette's header, for the objects `sel`.
+fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui, sel: &[cadcraft_engine::doc::Handle]) {
     let t = Tokens::get();
-    properties_header(app, ui);
-    let sel = app.session.selection();
-    let uid = app.session.state().ok().map(|st| st.uid);
-    let Ok(d) = app.session.doc() else { return };
+    let Ok(doc_state) = app.session.state() else { return };
+    let (doc_uid, doc_rev) = (doc_state.uid, doc_state.revision);
+    let uid = Some(doc_uid);
+    let d = &doc_state.doc;
+    let lists = drawing_choice_lists(ui.ctx(), doc_uid, doc_rev, d);
     ui.add_space(4.0);
     let h = &d.header;
     // Lengths are shown as the drawing's units say (UNITS), and read back in any format.
@@ -1222,13 +1728,6 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
     let mut bad: Option<String> = None;
     if sel.is_empty() {
         // Current properties for new objects; each row runs the command that sets it.
-        let mut layers: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
-        layers.sort_by_key(|name| crate::layers::natural_lower(name));
-        let linetypes: Vec<String> = d.linetypes.iter().map(|l| l.name.clone()).collect();
-        let text_styles: Vec<String> = d.text_styles.iter().map(|l| l.name.clone()).collect();
-        let dim_styles: Vec<String> = d.dim_styles.iter().map(|l| l.name.clone()).collect();
-        let ml_styles: Vec<String> = d.mleader_styles.iter().map(|l| l.name.clone()).collect();
-        let tb_styles: Vec<String> = d.table_styles.iter().map(|l| l.name.clone()).collect();
         let mut action: Option<(&str, Value)> = None;
         let mut act = |c: &'static str, p: Value| action = Some((c, p));
         // In the Block Editor, the edited block's name and description come first.
@@ -1242,95 +1741,78 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                 value_box(ui, &name, false, false).on_hover_text(crate::tl!("Read-only"));
             });
             prop_row(ui, "Description", |ui| {
-                if let Some(text) = edit_field(ui, ui.scope_id().with("block_description"), description) {
+                if let Some(text) = edit_field(ui, "Description", ui.scope_id().with("block_description"), description) {
                     act("blocks.description", json!({ "description": text }));
                 }
             });
         }
         prop_row(ui, "Color", |ui| {
-            ui.menu_button(format!("■ {}", crate::i18n::t(&Color::from_aci(h.i64("CECOLOR", 256) as i16).name())), |ui| {
-                for (n, c) in [
-                    ("ByLayer", 256),
-                    ("ByBlock", 0),
-                    ("Red", 1),
-                    ("Yellow", 2),
-                    ("Green", 3),
-                    ("Cyan", 4),
-                    ("Blue", 5),
-                    ("Magenta", 6),
-                    ("White", 7),
-                ] {
-                    if ui.button(crate::i18n::t(n)).clicked() {
-                        act("color", json!({ "color": c }));
-                        ui.close();
-                    }
-                }
+            let color = h.i64("CECOLOR", 256) as i16;
+            let entries = PALETTE_COLORS.map(|(name, index)| Entry::new(index, crate::i18n::t(name).to_owned()));
+            let pick = crate::framework::show_palette_select(ui, "properties_color", |ui, epoch| {
+                crate::framework::select(crate::tl!("Color"), Bind::given(color), &entries)
+                    .id_salt(("properties_color", epoch))
+                    .unlisted_label(Color::from_aci(color).name())
+                    .size(craft::theme::ControlSize::Sm)
+                    .sizing(Sizing::FillWidth)
+                    .show(ui)
             });
+            if let Some(value) = pick.events.committed() {
+                act("color", json!({ "color": value }));
+            }
         });
         prop_row(ui, "Layer", |ui| {
-            if let Some(l) = pick_menu(ui, &h.str("CLAYER", "0"), layers) {
+            if let Some(l) = pick_menu_entries(ui, "Layer", &h.str("CLAYER", "0"), &lists.layers) {
                 act("layer.current", json!({ "name": l }));
             }
         });
         prop_row(ui, "Linetype", |ui| {
-            let items = ["ByLayer", "ByBlock"]
-                .map(String::from)
-                .into_iter()
-                .chain(linetypes.into_iter().filter(|l| !["ByLayer", "ByBlock"].contains(&l.as_str())));
-            if let Some(l) = pick_menu(ui, &h.str("CELTYPE", "ByLayer"), items) {
+            if let Some(l) = pick_menu_entries(ui, "Linetype", &h.str("CELTYPE", "ByLayer"), &lists.linetypes) {
                 act("linetype", json!({ "current": l }));
             }
         });
         prop_row(ui, "Linetype scale", |ui| {
-            if let Some(f) = number(edit_field(ui, ui.scope_id().with("cur_celtscale"), format!("{:.4}", h.f64("CELTSCALE", 1.0))), &mut bad) {
+            if let Some(f) =
+                number(edit_field(ui, "Linetype scale", ui.scope_id().with("cur_celtscale"), format!("{:.4}", h.f64("CELTSCALE", 1.0))), &mut bad)
+            {
                 act("setvar", json!({ "name": "CELTSCALE", "value": f }));
             }
         });
         prop_row(ui, "Lineweight", |ui| {
-            ui.menu_button(crate::i18n::t(&cadcraft_doc::Lineweight::from_dxf(h.i64("CELWEIGHT", -1) as i16).name()), |ui| {
-                for n in ["ByLayer", "ByBlock", "Default"] {
-                    if ui.button(crate::i18n::t(n)).clicked() {
-                        act("lweight", json!({ "lineweight": n }));
-                        ui.close();
-                    }
-                }
-                for v in cadcraft_doc::Lineweight::STANDARD {
-                    if ui.button(format!("{:.2} mm", f64::from(v) / 100.0)).clicked() {
-                        act("lweight", json!({ "lineweight": f64::from(v) / 100.0 }));
-                        ui.close();
-                    }
-                }
-            });
+            let weight = cadcraft_doc::Lineweight::from_dxf(h.i64("CELWEIGHT", -1) as i16);
+            if let Some(value) = lineweight_menu(ui, &weight.name(), &lists.lineweights) {
+                act("lweight", json!({"lineweight":value}));
+            }
         });
         prop_row(ui, "Transparency", |ui| unavailable(ui, "ByLayer"));
         prop_row(ui, "Thickness", |ui| {
-            if let Some(f) = number(edit_field(ui, ui.scope_id().with("cur_thickness"), len(h.f64("THICKNESS", 0.0))), &mut bad) {
+            if let Some(f) = number(edit_field(ui, "Thickness", ui.scope_id().with("cur_thickness"), len(h.f64("THICKNESS", 0.0))), &mut bad) {
                 act("setvar", json!({ "name": "THICKNESS", "value": f }));
             }
         });
         prop_row(ui, "Text style", |ui| {
-            if let Some(n) = pick_menu(ui, &h.str("TEXTSTYLE", "Standard"), text_styles) {
+            if let Some(n) = pick_menu_entries(ui, "Text style", &h.str("TEXTSTYLE", "Standard"), &lists.text_styles) {
                 act("style.current", json!({ "name": n }));
             }
         });
         prop_row(ui, "Dimension style", |ui| {
-            if let Some(n) = pick_menu(ui, &h.str("DIMSTYLE", "Standard"), dim_styles) {
+            if let Some(n) = pick_menu_entries(ui, "Dimension style", &h.str("DIMSTYLE", "Standard"), &lists.dim_styles) {
                 act("dimstyle.current", json!({ "name": n }));
             }
         });
         prop_row(ui, "Multileader style", |ui| {
-            if let Some(n) = pick_menu(ui, &h.str("CMLEADERSTYLE", "Standard"), ml_styles) {
+            if let Some(n) = pick_menu_entries(ui, "Multileader style", &h.str("CMLEADERSTYLE", "Standard"), &lists.mleader_styles) {
                 act("mleaderstyle", json!({ "name": n, "current": true }));
             }
         });
         prop_row(ui, "Table style", |ui| {
-            if let Some(n) = pick_menu(ui, &h.str("CTABLESTYLE", "Standard"), tb_styles) {
+            if let Some(n) = pick_menu_entries(ui, "Table style", &h.str("CTABLESTYLE", "Standard"), &lists.table_styles) {
                 act("tablestyle", json!({ "name": n, "current": true }));
             }
         });
         prop_row(ui, "Annotation scale", |ui| unavailable(ui, "1:1"));
         prop_row(ui, "Text height", |ui| {
-            if let Some(f) = number(edit_field(ui, ui.scope_id().with("cur_textsize"), len(h.f64("TEXTSIZE", 0.2))), &mut bad) {
+            if let Some(f) = number(edit_field(ui, "Text height", ui.scope_id().with("cur_textsize"), len(h.f64("TEXTSIZE", 0.2))), &mut bad) {
                 act("setvar", json!({ "name": "TEXTSIZE", "value": f }));
             }
         });
@@ -1344,14 +1826,14 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
         match table.as_ref().filter(|t| !t.is_color_dependent()) {
             Some(t) => prop_row(ui, "Plot style", |ui| {
                 let items = ["ByLayer", "ByBlock"].map(String::from).into_iter().chain(t.styles.iter().map(|s| s.name.clone()));
-                if let Some(n) = pick_menu(ui, &h.str("CPLOTSTYLE", "ByLayer"), items) {
+                if let Some(n) = pick_menu(ui, "Plot style", &h.str("CPLOTSTYLE", "ByLayer"), items) {
                     act("plotstyle", json!({ "name": n }));
                 }
             }),
             None => prop_row(ui, "Plot style", |ui| read_only(ui, "ByColor")),
         }
         // New... and Edit... open the Plot Style Manager (after this palette's own command).
-        let manager = plot_style_table_row(ui, d, &sheet, &current, &mut act);
+        let manager = plot_style_table_row(ui, doc_uid, doc_rev, d, &sheet, &current, &mut act);
         prop_row(ui, "Plot style attached to", |ui| read_only(ui, &sheet));
         let kind = match &table {
             Some(t) if t.is_color_dependent() => "Color-dependent",
@@ -1375,7 +1857,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
     // What the palette works out from the selection is kept while the drawing and the selection
     // stay as they are: with thousands of objects selected, redoing it every frame is slow.
     let memo =
-        selection_memo(ui, app, &sel, (lu, lp, app.session.angle_settings().shown(0.0).to_bits(), app.session.angle_settings().shown(1.0).to_bits()));
+        selection_memo(ui, app, sel, (lu, lp, app.session.angle_settings().shown(0.0).to_bits(), app.session.angle_settings().shown(1.0).to_bits()));
     let same = |key: &'static str, f: &dyn Fn(&cadcraft_doc::Entity) -> String| -> String {
         memo.get(key, || {
             let vals: Vec<String> = sel.iter().filter_map(|h| d.entity(*h)).map(|e| f(e)).collect();
@@ -1403,9 +1885,13 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
     let lts = same("ltscale", &|e| format!("{:.4}", e.common.ltscale));
     let lw = same("lineweight", &|e| e.common.lineweight.name());
     let tr = same("transparency", &|e| e.common.transparency.name());
-    let mut layers: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
-    layers.sort_by_key(|name| crate::layers::natural_lower(name));
-    let linetypes: Vec<String> = d.linetypes.iter().map(|l| l.name.clone()).collect();
+    let link = same("hyperlink", &|e| e.common.hyperlink().map(|l| l.address()).unwrap_or_default());
+    // An address can be the marker's own text, so whether the selection differs is kept apart from
+    // the text shown.
+    let link_varies = memo.get("hyperlink varies", || {
+        let mut addresses = sel.iter().filter_map(|h| d.entity(*h)).map(|e| e.common.hyperlink().map(|l| l.address()).unwrap_or_default());
+        addresses.next().is_some_and(|first| !addresses.all(|a| a == first))
+    });
     let ids = &*memo.ids();
     let mut set: Option<Value> = None;
     let mut custom_set: Option<Value> = None;
@@ -1433,82 +1919,68 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
         }
     });
     prop_row(ui, "Layer", |ui| {
-        ui.menu_button(layer.clone(), |ui| {
-            egui::ScrollArea::vertical().id_salt("properties_layer_menu").max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
-                for l in &layers {
-                    if ui.button(l).clicked() {
-                        set = Some(json!({ "handles": ids, "layer": l }));
-                        ui.close();
-                    }
-                }
-            });
-        });
+        if let Some(value) = pick_menu_entries(ui, "Layer", &layer, &lists.layers) {
+            set = Some(json!({"handles":ids,"layer":value}));
+        }
     });
     prop_row(ui, "Linetype", |ui| {
-        ui.menu_button(if ["ByLayer", "ByBlock", "*VARIES*"].contains(&linetype.as_str()) { crate::i18n::t(&linetype) } else { &linetype }, |ui| {
-            for l in std::iter::once("ByLayer".to_string())
-                .chain(std::iter::once("ByBlock".to_string()))
-                .chain(linetypes.iter().filter(|l| !["ByLayer", "ByBlock"].contains(&l.as_str())).cloned())
-            {
-                if ui.button(if ["ByLayer", "ByBlock"].contains(&l.as_str()) { crate::i18n::t(&l) } else { &l }).clicked() {
-                    set = Some(json!({ "handles": ids, "linetype": l }));
-                    ui.close();
-                }
-            }
-        });
+        if let Some(value) = pick_menu_entries(ui, "Linetype", &linetype, &lists.linetypes) {
+            set = Some(json!({"handles":ids, "linetype":value}));
+        }
     });
     prop_row(ui, "Linetype scale", |ui| {
-        if let Some(f) = number(edit_field(ui, ui.scope_id().with(("lts", ids)), lts.clone()), &mut bad) {
+        if let Some(f) = number(edit_field(ui, "Linetype scale", ui.scope_id().with(("lts", ids)), lts.clone()), &mut bad) {
             set = Some(json!({ "handles": ids, "ltscale": f }));
         }
     });
     prop_row(ui, "Lineweight", |ui| {
-        ui.menu_button(crate::i18n::t(&lw), |ui| {
-            for n in ["ByLayer", "ByBlock", "Default"] {
-                if ui.button(crate::i18n::t(n)).clicked() {
-                    set = Some(json!({ "handles": ids, "lineweight": n }));
-                    ui.close();
-                }
-            }
-            for v in cadcraft_doc::Lineweight::STANDARD {
-                if ui.button(format!("{:.2} mm", f64::from(v) / 100.0)).clicked() {
-                    set = Some(json!({ "handles": ids, "lineweight": f64::from(v) / 100.0 }));
-                    ui.close();
-                }
-            }
-        });
+        if let Some(value) = lineweight_menu(ui, &lw, &lists.lineweights) {
+            set = Some(json!({"handles":ids,"lineweight":value}));
+        }
     });
     prop_row(ui, "Transparency", |ui| {
-        let tid = ui.scope_id().with(("prop_tr", ids));
-        // A click inside leaves the menu open, so a click on the percentage box starts typing in
-        // it instead of closing the menu (#3573); ByLayer and ByBlock close it themselves.
-        let keep_open = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-        egui::containers::menu::MenuButton::new(crate::i18n::t(&tr)).config(keep_open).ui(ui, |ui| {
-            for v in ["ByLayer", "ByBlock"] {
-                if ui.button(crate::i18n::t(v)).clicked() {
-                    set = Some(json!({ "handles": ids, "transparency": v }));
-                    ui.close();
-                }
-            }
-            ui.separator();
-            // A fixed percentage, committed when the drag or edit ends.
-            let cur = tr.parse::<u8>().ok();
-            let mut pct = ui.data_mut(|d| d.get_temp::<u8>(tid)).or(cur).unwrap_or(0);
-            ui.horizontal(|ui| {
-                let label = ui.label(crate::tl!("Percent"));
-                // A slider shows the 0 to 90 range; its box takes a typed value.
-                let r = ui.add(egui::Slider::new(&mut pct, 0..=90)).labelled_by(label.id);
-                if r.dragged() || r.has_focus() {
-                    ui.data_mut(|d| d.insert_temp(tid, pct));
-                }
-                if r.drag_stopped() || r.lost_focus() {
-                    if cur != Some(pct) {
-                        set = Some(json!({ "handles": ids, "transparency": pct }));
+        // A click in the percentage field must keep the popover open for typing.
+        let opener = Button::new(crate::i18n::t(&tr).to_owned()).size(craft::theme::ControlSize::Sm).show(ui).response;
+        let popover = Popover::new(crate::tl!("Transparency"), Bind::kept())
+            .id_salt(("transparency", ids))
+            .overlay(|overlay| overlay.opened_by(&opener, craft::ui::contract::Trigger::Click))
+            .show(ui, |ui, cx| {
+                for v in ["ByLayer", "ByBlock"] {
+                    if Button::new(crate::i18n::t(v).to_string()).show(ui).clicked() {
+                        set = Some(json!({ "handles": ids, "transparency": v }));
+                        cx.request_close();
                     }
-                    ui.data_mut(|d| d.remove::<u8>(tid));
+                }
+                crate::dialogs::rule(ui);
+                // A fixed percentage, committed when the drag or edit ends.
+                let cur = tr.parse::<u8>().ok();
+                let pct = SliderField::new(
+                    crate::tl!("Percent"),
+                    Bind::given(f64::from(cur.unwrap_or(0))).policy(craft::behavior::EditPolicy::OnCommit),
+                    0.0..=90.0,
+                )
+                .id_salt(("prop_tr", ids))
+                .step(1.0)
+                .unit("%")
+                .field_sizing(Sizing::Content)
+                .short(true)
+                .layout(SliderFieldLayout::Stacked)
+                .show(ui);
+                if ui.ctx().text_edit_focused() || pct.edit.response.dragged() {
+                    note_typing(ui);
+                }
+                if let Some(&value) = pct.edit.events.committed()
+                    && cur != Some(value as u8)
+                {
+                    set = Some(json!({ "handles": ids, "transparency": value as u8 }));
                 }
             });
-        });
+        crate::framework::return_drawing_focus_after_pointer_popover(ui, &opener, popover.output.closed);
+    });
+    prop_row(ui, "Hyperlink", |ui| {
+        if let Some(address) = edit_field_varying(ui, "Hyperlink", ui.scope_id().with(("hyperlink", ids)), link.clone(), link_varies) {
+            set = Some(json!({ "handles": ids, "hyperlink": address }));
+        }
     });
     let real = |v: f64| format!("{v:.4}");
     let realx = |v: f64| exact(real(v), v);
@@ -1516,36 +1988,36 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
     let angles = app.session.angle_settings();
     let num = |ui: &mut egui::Ui, label: &str, key: &str, shown: String, set: &mut Option<Value>, bad: &mut Option<String>, ids: &Vec<String>| {
         prop_row(ui, label, |ui| {
-            if let Some(f) = number(edit_field(ui, ui.scope_id().with((key, ids)), shown), bad) {
+            if let Some(f) = number(edit_field(ui, label, ui.scope_id().with((key, ids)), shown), bad) {
                 *set = Some(json!({ "handles": ids, key: f }));
             }
         });
     };
     // Text, mtext, dimensions and layout viewports: the rows the engine describes, for one or many of them.
-    let desc = described::described(ui, app, &sel);
+    let desc = described::described(ui, app, sel);
     let mut edit: Option<described::Edit> = None;
-    let drawn = desc.as_ref().is_some_and(|desc| described::groups(ui, d, desc, ids, &mut edit, &mut bad));
+    let drawn = desc.as_ref().is_some_and(|desc| described::groups(ui, d, &lists, desc, ids, &mut edit, &mut bad));
     if !drawn && sel.len() == 1 {
         group(ui, "Geometry");
         match &e.kind {
             EntityKind::Line(l) => {
                 prop_row(ui, "Start X", |ui| {
-                    if let Some(f) = number(edit_field(ui, ui.scope_id().with(("sx", ids)), len(l.a.x)), &mut bad) {
+                    if let Some(f) = number(edit_field(ui, "Start X", ui.scope_id().with(("sx", ids)), len(l.a.x)), &mut bad) {
                         set = Some(json!({ "handles": ids, "start": [f, l.a.y] }));
                     }
                 });
                 prop_row(ui, "Start Y", |ui| {
-                    if let Some(f) = number(edit_field(ui, ui.scope_id().with(("sy", ids)), len(l.a.y)), &mut bad) {
+                    if let Some(f) = number(edit_field(ui, "Start Y", ui.scope_id().with(("sy", ids)), len(l.a.y)), &mut bad) {
                         set = Some(json!({ "handles": ids, "start": [l.a.x, f] }));
                     }
                 });
                 prop_row(ui, "End X", |ui| {
-                    if let Some(f) = number(edit_field(ui, ui.scope_id().with(("ex", ids)), len(l.b.x)), &mut bad) {
+                    if let Some(f) = number(edit_field(ui, "End X", ui.scope_id().with(("ex", ids)), len(l.b.x)), &mut bad) {
                         set = Some(json!({ "handles": ids, "end": [f, l.b.y] }));
                     }
                 });
                 prop_row(ui, "End Y", |ui| {
-                    if let Some(f) = number(edit_field(ui, ui.scope_id().with(("ey", ids)), len(l.b.y)), &mut bad) {
+                    if let Some(f) = number(edit_field(ui, "End Y", ui.scope_id().with(("ey", ids)), len(l.b.y)), &mut bad) {
                         set = Some(json!({ "handles": ids, "end": [l.b.x, f] }));
                     }
                 });
@@ -1583,8 +2055,13 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
             EntityKind::MLeader(ml) => {
                 if let Some(tx) = &ml.text {
                     prop_row(ui, "Contents", |ui| {
-                        if let Some(s) = edit_field(ui, ui.scope_id().with(("mltxt", &ids)), tx.contents.clone()) {
+                        if let Some(s) = edit_field(ui, "Contents", ui.scope_id().with(("mltxt", &ids)), tx.contents.clone()) {
                             set = Some(json!({ "handles": ids, "text": s }));
+                        }
+                    });
+                    prop_row(ui, "Text style", |ui| {
+                        if let Some(n) = pick_menu_entries(ui, "Text style", &tx.style, &lists.text_styles) {
+                            set = Some(json!({ "handles": ids, "style": n }));
                         }
                     });
                     num(ui, "Text height", "height", len(tx.height), &mut set, &mut bad, ids);
@@ -1600,19 +2077,20 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                 prop_row(ui, "Closed", |ui| {
                     let mut c = pl.closed;
                     let label = if c { "Yes" } else { "No" };
-                    if ui.checkbox(&mut c, crate::i18n::t(label)).changed() {
+                    if Checkbox::new(Bind::bound(&mut c)).label(crate::i18n::t(label).to_string()).show(ui).response.changed() {
                         set = Some(json!({ "handles": ids, "closed": c }));
                     }
                 });
             }
+            EntityKind::Polyline3d(pl) => {
+                let key = ui.scope_id().with(("poly3d", uid, e.handle));
+                polyline3d::rows(ui, pl, key, ids, &len, &mut set, &mut bad);
+            }
             EntityKind::Hatch(hh) => {
                 prop_row(ui, "Pattern", |ui| {
-                    ui.menu_button(hh.pattern.clone(), |ui| {
-                        if let Some(name) = patterns::menu(ui, &hh.pattern, d) {
-                            set = Some(json!({ "handles": ids, "pattern": name }));
-                            ui.close();
-                        }
-                    });
+                    if let Some(name) = patterns::picker(ui, &hh.pattern, d) {
+                        set = Some(json!({ "handles": ids, "pattern": name }));
+                    }
                 });
                 num(ui, "Scale", "scale", real(hh.scale), &mut set, &mut bad, ids);
                 num(ui, "Angle", "angle", real(hh.angle.to_degrees()), &mut set, &mut bad, ids);
@@ -1633,8 +2111,10 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                     for p in &props {
                         prop_row(ui, &p.name, |ui| {
                             let picked = match (p.editable, p.choices.is_empty()) {
-                                (true, false) => pick_menu(ui, &p.value, p.choices.iter().cloned()),
-                                (true, true) => edit_field(ui, ui.scope_id().with(("dynprop", e.handle, &p.name)), p.value.clone()),
+                                (true, false) => {
+                                    pick_menu_keyed(ui, ("dynprop", e.handle, p.name.as_str()), &p.name, &p.value, p.choices.iter().cloned())
+                                }
+                                (true, true) => edit_field(ui, &p.name, ui.scope_id().with(("dynprop", e.handle, &p.name)), p.value.clone()),
                                 (false, _) => {
                                     read_only(ui, &p.value);
                                     None
@@ -1707,13 +2187,13 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
         };
         let text = shared("dim.text", &|dm, _| dm.text.clone());
         prop_row(ui, "Text override", |ui| {
-            if let Some(s) = edit_field(ui, ui.scope_id().with(("dimtxt", ids)), text.clone()) {
+            if let Some(s) = edit_field(ui, "Text override", ui.scope_id().with(("dimtxt", ids)), text.clone()) {
                 set = Some(json!({ "handles": ids, "textOverride": s }));
             }
         });
         let style = shared("dim.style", &|dm, _| dm.style.clone());
         prop_row(ui, "Dim style", |ui| {
-            if let Some(n) = pick_menu(ui, &style, d.dim_styles.iter().map(|st| st.name.clone())) {
+            if let Some(n) = pick_menu_entries(ui, "Dim style", &style, &lists.dim_styles) {
                 set = Some(json!({ "handles": ids, "dimStyle": n }));
             }
         });
@@ -1724,7 +2204,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
         ];
         for (label, key, shown) in numbers {
             prop_row(ui, label, |ui| {
-                if let Some(f) = number(edit_field(ui, ui.scope_id().with((key, ids)), shown), &mut bad) {
+                if let Some(f) = number(edit_field(ui, label, ui.scope_id().with((key, ids)), shown), &mut bad) {
                     set = Some(json!({ "handles": ids, key: f }));
                 }
             });
@@ -1734,15 +2214,19 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
         // a selection that mixes angular and linear dimensions keeps the plain decimal labels.
         let angular = dims.iter().all(|dm| matches!(dm.kind, cadcraft_doc::DimKind::Angular | cadcraft_doc::DimKind::Angular3P));
         let labels = selected_precision_labels(d, &dims).unwrap_or_else(|| (0..=8u8).map(|n| n.to_string()).collect());
-        let precision = memo.get("dim.precision", || shared_precision_sample(d, &dims, angular, &labels));
+        let (precision_index, precision) = memo.get("dim.precision", || shared_precision(d, &dims, angular, &labels));
         prop_row(ui, "Precision", |ui| {
             // The picked position, not the first label that matches it: samples repeat.
-            if let Some(n) = pick_menu_index(ui, &precision, labels.iter().cloned()) {
+            let label = if angular { crate::tl!("Angle precision") } else { crate::tl!("Precision") };
+            if let Some(n) = pick_menu_index(ui, label, precision_index, &precision, labels.iter().cloned()) {
                 let key = if angular { "angularDecimals" } else { "precision" };
                 set = Some(json!({ "handles": ids, key: n }));
             }
         });
-    } else if !drawn && sel.iter().filter_map(|h| d.entity(*h)).all(|x| std::mem::discriminant(&x.kind) == std::mem::discriminant(&e.kind)) {
+    } else if !drawn
+        && memo
+            .get("one type", || sel.iter().filter_map(|h| d.entity(*h)).all(|x| std::mem::discriminant(&x.kind) == std::mem::discriminant(&e.kind)))
+    {
         // Several objects of one type: the properties of one object, `*VARIES*` where they differ.
         // Edits apply to all of them; positions are shown but stay read-only, since typing one
         // would move every object to the same place.
@@ -1816,7 +2300,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
             EntityKind::Text(_) => {
                 let contents = shared("text.value", &|k| if let EntityKind::Text(t) = k { Some(t.value.clone()) } else { None });
                 prop_row(ui, "Contents", |ui| {
-                    if let Some(s) = edit_field(ui, ui.scope_id().with(("txt", ids)), contents.clone()) {
+                    if let Some(s) = edit_field(ui, "Contents", ui.scope_id().with(("txt", ids)), contents.clone()) {
                         set = Some(json!({ "handles": ids, "text": s }));
                     }
                 });
@@ -1830,7 +2314,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
             EntityKind::MText(_) => {
                 let contents = shared("mtext.contents", &|k| if let EntityKind::MText(t) = k { Some(t.contents.clone()) } else { None });
                 prop_row(ui, "Contents", |ui| {
-                    if let Some(s) = edit_field(ui, ui.scope_id().with(("mtxt", ids)), contents.clone()) {
+                    if let Some(s) = edit_field(ui, "Contents", ui.scope_id().with(("mtxt", ids)), contents.clone()) {
                         set = Some(json!({ "handles": ids, "text": s }));
                     }
                 });
@@ -1853,23 +2337,15 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                 let closed = shared("poly.closed", &|k| {
                     if let EntityKind::LwPolyline(p) = k { Some(if p.closed { "Yes" } else { "No" }.to_string()) } else { None }
                 });
-                // Kept untranslated, so a change of language does not show stale text.
-                let closed = if closed == VARIES { closed } else { crate::i18n::t(&closed).to_string() };
-                prop_row(ui, "Closed", |ui| {
-                    if let Some(n) = pick_menu(ui, &closed, ["Yes", "No"].map(|s| crate::i18n::t(s).to_string())) {
-                        set = Some(json!({ "handles": ids, "closed": n == crate::i18n::t("Yes") }));
-                    }
-                });
+                closed_menu(ui, &closed, ids, &mut set);
             }
+            EntityKind::Polyline3d(_) => polyline3d::shared_rows(ui, &shared, &lenx, ids, &mut set),
             EntityKind::Hatch(_) => {
                 let pattern = shared("hatch.pattern", &|k| if let EntityKind::Hatch(h) = k { Some(h.pattern.clone()) } else { None });
                 prop_row(ui, "Pattern", |ui| {
-                    ui.menu_button(pattern.clone(), |ui| {
-                        if let Some(name) = patterns::menu(ui, &pattern, d) {
-                            set = Some(json!({ "handles": ids, "pattern": name }));
-                            ui.close();
-                        }
-                    });
+                    if let Some(name) = patterns::picker(ui, &pattern, d) {
+                        set = Some(json!({ "handles": ids, "pattern": name }));
+                    }
                 });
                 let scale = shared("hatch.scale", &|k| if let EntityKind::Hatch(h) = k { Some(realx(h.scale)) } else { None });
                 num(ui, "Scale", "scale", scale, &mut set, &mut bad, ids);
@@ -1907,7 +2383,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                 num(ui, "Rotation", "rotation", rotation, &mut set, &mut bad, ids);
                 let scale = shared("insert.scale", &|k| if let EntityKind::Insert(i) = k { Some(realx(i.scale.x)) } else { None });
                 num(ui, "Scale", "scale", scale, &mut set, &mut bad, ids);
-                several_attribute_rows(ui, d, &sel, &memo, ids, (&mut att_set, &mut att_stale), &group);
+                several_attribute_rows(ui, d, sel, &memo, ids, (&mut att_set, &mut att_stale), &group);
             }
             _ => {}
         }
@@ -2016,6 +2492,104 @@ mod tests {
             output.textures_delta.clear();
         }
         texts
+    }
+
+    /// The Door fixture's `code value` lines as DXF pairs.
+    fn dxf(src: &str) -> String {
+        src.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(|l| {
+                let (code, value) = l.split_once(' ').unwrap_or((l, ""));
+                format!("{code}\n{value}\n")
+            })
+            .collect()
+    }
+
+    /// An app whose drawing holds two references to the dynamic Door block, each changed so it
+    /// points at its own anonymous `*U…` block, as a real dynamic reference does.
+    fn app_with_two_door_references() -> CadApp {
+        let src = include_str!("../../io/tests/data/dynblock_door.txt").replace("\r\n", "\n");
+        let d = cadcraft_io::read_dxf(dxf(&src).as_bytes()).expect("the Door fixture reads");
+        let mut s = Session::empty();
+        s.open_drawing(d, "door", None);
+        let handles: Vec<Value> = [[100.0, 0.0], [100.0, 0.0]]
+            .map(|at| s.execute("insert", &json!({ "name": "Door", "at": at })).expect("Door inserts")["handle"].clone())
+            .to_vec();
+        for h in &handles {
+            s.execute("blocks.reference.set", &json!({ "handle": h, "name": "Visibility1", "value": "Closed" })).expect("Visibility1 sets");
+        }
+        {
+            let block = |h: &Value| match &s.doc().unwrap().entity(cadcraft_doc::Handle::parse_hex(h.as_str().unwrap()).unwrap()).unwrap().kind {
+                EntityKind::Insert(i) => i.block.clone(),
+                _ => panic!("the handle is not an insert"),
+            };
+            assert!(handles.iter().all(|h| block(h).starts_with("*U")), "the changed references point at anonymous blocks");
+        }
+        s.execute("select", &json!({ "handles": handles })).expect("the references select");
+        CadApp::new(s, Services::default())
+    }
+
+    /// Several references to one dynamic block show its name, not the anonymous `*U…` blocks
+    /// they point at; that fix had no regression test.
+    #[test]
+    fn several_dynamic_block_references_show_the_block_name() {
+        let mut app = app_with_two_door_references();
+        let texts = painted_texts(&mut app, properties_section);
+        assert!(texts.iter().any(|t| t == "Door"), "the dynamic block name shows; painted: {texts:?}");
+        assert!(!texts.iter().any(|t| t == VARIES), "both references show the same name; painted: {texts:?}");
+        assert!(!texts.iter().any(|t| t.starts_with("*U")), "no anonymous block name shows; painted: {texts:?}");
+    }
+
+    /// A dynamic block custom list property named `Layer` must not share an id with General's
+    /// `Layer` list: both remain in the accessibility tree and can be changed independently.
+    #[test]
+    fn dynamic_block_property_named_layer_keeps_general_layer_list() {
+        use egui::accesskit::Role;
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::{NodeT, Queryable, by};
+
+        let src = include_str!("../../io/tests/data/dynblock_door.txt").replace("\r\n", "\n").replace("301 Visibility1", "301 Layer");
+        let d = cadcraft_io::read_dxf(dxf(&src).as_bytes()).expect("the Door fixture reads");
+        let mut s = Session::empty();
+        s.open_drawing(d, "door", None);
+        let inserted = s.execute("insert", &json!({ "name": "Door", "at": [0.0, 0.0] })).expect("Door inserts");
+        let handle_hex = inserted["handle"].as_str().unwrap().to_string();
+        let handle = cadcraft_doc::Handle::parse_hex(&handle_hex).unwrap();
+        s.execute("select", &json!({ "handles": [handle_hex] })).expect("Door selects");
+        let app = CadApp::new(s, Services::default());
+
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::theme::install_fonts(ctx, "en");
+            })
+            .with_size(vec2(400.0, 800.0))
+            .build_ui_state(
+                |ui, app: &mut CadApp| {
+                    app.logic(&ui.ctx().clone());
+                    properties_section(app, ui);
+                },
+                app,
+            );
+        h.run_steps(4);
+
+        let layer_combos: Vec<Option<String>> = h.query_all_by_role_and_label(Role::ComboBox, "Layer").map(|n| n.accesskit_node().value()).collect();
+        assert_eq!(layer_combos.len(), 2, "both General Layer and block property Layer stay in the accessibility tree: {layer_combos:?}");
+        assert!(layer_combos.iter().any(|v| v.as_deref() == Some("0")), "General Layer combo present: {layer_combos:?}");
+        assert!(layer_combos.iter().any(|v| v.as_deref() == Some("Open")), "block property Layer combo present: {layer_combos:?}");
+
+        // Changing the dynamic block property named Layer updates the block property without touching the entity's layer.
+        h.get(by().role(Role::ComboBox).label("Layer").value("Open")).click();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::ListBoxOption, "Closed").click();
+        h.run_steps(4);
+
+        let doc = h.state().session.doc().unwrap();
+        assert_eq!(doc.entity(handle).unwrap().common.layer, "0", "entity layer stays 0");
+        let (_, props) = cadcraft_engine::doc::dynblock::custom_properties(doc, handle).expect("custom properties");
+        let prop = props.iter().find(|p| p.name == "Layer").expect("Layer custom property");
+        assert_eq!(prop.value, "Closed", "dynamic block property Layer updated to Closed");
     }
 
     /// An attribute tag is the drawing's text: in Spanish `To` is still `To`, not `A`, while the
@@ -2249,20 +2823,28 @@ mod tests {
 
     /// A palette showing `app`'s selection, a few frames in.
     fn palette(app: CadApp) -> egui_kittest::Harness<'static, CadApp> {
-        let mut h =
-            egui_kittest::Harness::builder().with_size(vec2(400.0, 1200.0)).build_ui_state(|ui, app: &mut CadApp| properties_section(app, ui), app);
+        let mut h = egui_kittest::Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(vec2(400.0, 1200.0))
+            .build_ui_state(|ui, app: &mut CadApp| properties_section(app, ui), app);
         h.run_steps(3);
         h
     }
 
     /// Types `text` into the first `*VARIES*` field (the Radius, whose row comes first) and commits it.
     fn type_into_first_varies(h: &mut egui_kittest::Harness<'static, CadApp>, text: &str) {
-        let field = h.get_all_by_value(VARIES).next().unwrap();
-        field.focus();
+        type_into_varies(h, "Radius", text);
+    }
+
+    /// Types `text` into the `*VARIES*` field labelled `label` and commits it.
+    fn type_into_varies(h: &mut egui_kittest::Harness<'static, CadApp>, label: &'static str, text: &str) {
+        let radius =
+            || egui_kittest::kittest::by().role(egui::accesskit::Role::TextInput).label(label).value(VARIES).predicate(|node| !node.is_hidden());
+        h.get(radius()).focus();
         h.run_steps(2);
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         h.run_steps(2);
-        h.get_all_by_value(VARIES).next().unwrap().type_text(text);
+        h.get(radius()).type_text(text);
         h.run_steps(2);
         h.key_press(egui::Key::Enter);
         h.run_steps(3);
@@ -2319,6 +2901,36 @@ mod tests {
         assert_eq!(selected_radii(h.state()), vec![7.0, 7.0, 7.0], "all three circles take the typed radius");
     }
 
+    /// Objects with different addresses show the marker in the Hyperlink row; typing the marker's own
+    /// text there is an address like any other and reaches every object, while a field left
+    /// untouched changes nothing.
+    #[test]
+    fn the_marker_text_can_be_typed_as_an_address_over_differing_links() {
+        let mut app = CadApp::new(Session::default(), Services::default());
+        let handles = circles(&mut app, &[4, 4], json!({}));
+        for (handle, address) in handles.iter().zip(["a.html", "b.html"]) {
+            app.run("properties.set", json!({ "handles": [handle], "hyperlink": address })).unwrap();
+        }
+        app.run("select", json!({ "handles": handles.clone() })).unwrap();
+        let address = |h: &egui_kittest::Harness<'static, CadApp>, handle: &str| {
+            let h0 = cadcraft_engine::doc::Handle::parse_hex(handle).unwrap();
+            h.state().session.doc().unwrap().entity(h0).and_then(|e| e.common.hyperlink().map(|l| l.address()))
+        };
+        let mut h = palette(app);
+        h.get(
+            egui_kittest::kittest::by().role(egui::accesskit::Role::TextInput).label("Hyperlink").value(VARIES).predicate(|node| !node.is_hidden()),
+        )
+        .focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(address(&h, &handles[0]).as_deref(), Some("a.html"), "an untouched field keeps each object's own address");
+        assert_eq!(address(&h, &handles[1]).as_deref(), Some("b.html"));
+        type_into_varies(&mut h, "Hyperlink", VARIES);
+        assert_eq!(address(&h, &handles[0]).as_deref(), Some(VARIES), "the marker text typed in is the address");
+        assert_eq!(address(&h, &handles[1]).as_deref(), Some(VARIES));
+    }
+
     /// The edit to several objects is one undo step.
     #[test]
     fn editing_several_objects_is_one_undo_step() {
@@ -2362,8 +2974,10 @@ mod tests {
         let handles: Vec<String> =
             [2, 5].map(|r| app.run("circle", json!({ "center": [0, 0], "radius": r })).unwrap()["handle"].as_str().unwrap().to_string()).to_vec();
         app.run("select", json!({ "handles": handles.clone() })).unwrap();
-        let mut h =
-            egui_kittest::Harness::builder().with_size(vec2(400.0, 1200.0)).build_ui_state(|ui, app: &mut CadApp| properties_section(app, ui), app);
+        let mut h = egui_kittest::Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(vec2(400.0, 1200.0))
+            .build_ui_state(|ui, app: &mut CadApp| properties_section(app, ui), app);
         h.run_steps(3);
         assert!(h.query_all_by_value(VARIES).count() > 0, "two different radii show {VARIES}");
         h.state_mut().run("properties.set", json!({ "handles": handles, "radius": 4.0 })).unwrap();
@@ -2393,7 +3007,7 @@ mod tests {
             types.expect("a drawing is open")
         };
         let of = |types: &SelectedTypes, ty: &str| -> Vec<String> {
-            types.iter().filter(|(t, _)| *t == ty).flat_map(|(_, hs)| hs.iter().map(|h| h.hex())).collect()
+            types.0.iter().filter(|(t, _)| *t == ty).flat_map(|(_, hs)| hs.iter().map(|h| h.hex())).collect()
         };
         let first = frame(&app, &sel);
         assert_eq!((of(&first, "Circle"), of(&first, "Line")), (circles.to_vec(), vec![line.clone()]));
@@ -2441,5 +3055,39 @@ mod tests {
         assert_eq!(rows.remove(0).0, "0", "the combo above the list shows the current layer");
         let order: Vec<&str> = rows.iter().map(|(t, _)| t.as_str()).collect();
         assert_eq!(order, names, "the list runs from top to bottom by name");
+    }
+
+    #[test]
+    fn toolsets_gear_exposes_translated_options_name() {
+        use egui::accesskit::Role;
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+
+        const TEMPLATE: &str = "{name} options";
+        const GERMAN_TEMPLATE: &str = "{name}-Optionen";
+        crate::i18n::with_test_translation("de", TEMPLATE, GERMAN_TEMPLATE, || {
+            let mut app = CadApp::new(Session::default(), Services::default());
+            app.ui.in_window_menu = false;
+            app.integrated_titlebar = true;
+            app.ui.interface_language = crate::i18n::Preference::German;
+            let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1280.0, 760.0)).build_ui_state(
+                |ui, app: &mut CadApp| {
+                    app.logic(&ui.ctx().clone());
+                    app.ui(ui);
+                },
+                app,
+            );
+            h.run_steps(5);
+
+            let draw_de = crate::i18n::tr("de", "Draw");
+            assert_ne!(draw_de, "Draw");
+            let expected = format!("{draw_de}-Optionen");
+            assert!(h.query_by_role_and_label(Role::Button, &expected).is_some(), "gear button is named {expected:?}");
+            assert!(h.query_by_role_and_label(Role::Button, "Draw options").is_none(), "gear button must not stay untranslated English");
+            h.get_by_role_and_label(Role::Button, &expected).click();
+            h.run_steps(5);
+            assert!(h.query_by_role_and_label(Role::Dialog, &expected).is_some(), "gear popover is named {expected:?}");
+            assert!(h.query_by_role_and_label(Role::Dialog, "Draw options").is_none(), "gear popover must not stay untranslated English");
+        });
     }
 }

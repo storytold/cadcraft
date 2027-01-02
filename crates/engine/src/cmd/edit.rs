@@ -1,6 +1,6 @@
 //! Edit menu: undo/redo, clipboard, selection.
 
-use cadcraft_doc::{Entity, Handle, entity_bounds};
+use cadcraft_doc::{BlockBoundsCache, Entity, Handle, entity_bounds_cached};
 use cadcraft_geom::{Bounds2, Mat3, Vec2};
 use serde_json::{Value, json};
 
@@ -46,20 +46,20 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("pasteclip", "Paste", run_paste)
             .menu(&["Edit", "Paste"])
             .key("Cmd+V")
-            .params("{at?: [x,y]} (where the base point lands; default: the original coordinates)")
+            .params("{at?: [x,y]} (where the base point lands; default: the original coordinates; `not_moved` in the answer names the pasted objects that stay at the original coordinates because they cannot be moved)")
             .enabled(clipboard::has_clip)
-            .interactive(|_| Ok(Box::new(PasteM { mode: PasteMode::Clip }))),
+            .interactive(|_| Ok(Box::new(PasteM::new(PasteMode::Clip)))),
         CommandSpec::new("pasteblock", "Paste as Block", run_pasteblock)
             .menu(&["Edit", "Paste as Block"])
             .key("Cmd+Shift+V")
             .params("{at?: [x,y]} (insertion point; default: the original coordinates)")
             .enabled(clipboard::has_clip)
-            .interactive(|_| Ok(Box::new(PasteM { mode: PasteMode::Block }))),
+            .interactive(|_| Ok(Box::new(PasteM::new(PasteMode::Block)))),
         CommandSpec::new("pasteorig", "Paste to Original Coordinates", run_pasteorig)
             .menu(&["Edit", "Paste to Original Coordinates"])
             .params("{} (only into a drawing other than the one copied from)")
             .enabled(clipboard::can_paste_orig)
-            .interactive(|_| Ok(Box::new(PasteM { mode: PasteMode::Orig }))),
+            .interactive(|_| Ok(Box::new(PasteM::new(PasteMode::Orig)))),
         CommandSpec::new("erase.selection", "Clear", run_clear).menu(&["Edit", "Clear"]).key("Delete").enabled(has_selection).params("{}"),
         CommandSpec::new("selectall", "Select All", run_selectall).menu(&["Edit", "Select All"]).key("Cmd+A").alias(&["ai_selall"]).noundo(),
         CommandSpec::new("ai_deselect", "Deselect All", run_deselect).params("{}").noundo(),
@@ -68,18 +68,6 @@ pub fn specs() -> Vec<CommandSpec> {
             .noundo()
             .interactive(|_| Ok(Box::new(SelectM::default()))),
     ]
-}
-
-/// A programmatic undo/redo (`engine.execute`, MCP, control channel, scripts) first ends a running
-/// command the way Esc does, exactly as `Session::start` does for Cmd+Z, the menu or the command
-/// line. Otherwise it would swap the drawing under the command and pop the previous command's step.
-/// As there, the value of an expression the frames are working out answers its prompt first: the
-/// command it ends is the step to take back.
-fn end_running_command(s: &mut Session) {
-    s.lisp_settle_answer();
-    if s.running.is_some() {
-        s.cancel();
-    }
 }
 
 /// The UNDO options of the JSON form (`mode`) and the command line (keywords).
@@ -126,21 +114,60 @@ fn undo_off() -> EngineError {
     EngineError::Other("Undo is turned off (UNDO Control None); UNDO Control All turns it on.".into())
 }
 
+fn check_undo_control(control: Control, mode: UndoMode) -> Result<()> {
+    if control != Control::All && !matches!(mode, UndoMode::Count | UndoMode::Control | UndoMode::Auto) {
+        return Err(EngineError::Other(format!("UNDO {mode:?} needs UNDO Control All.")));
+    }
+    if mode == UndoMode::Count && control == Control::None {
+        return Err(undo_off());
+    }
+    Ok(())
+}
+
 fn run_undo(s: &mut Session, p: &Value) -> Result<Value> {
-    end_running_command(s);
+    let target = s.state()?.uid;
+    s.lisp_settle_answer();
+    s.require_history_target(target, "undo")?;
     let mode = match p.get("mode") {
         None | Some(Value::Null) => UndoMode::Count,
         Some(v) => v.as_str().and_then(undo_mode).ok_or_else(|| bad("undo", "mode: count, mark, back, begin, end, auto or control"))?,
     };
-    let control = s.state()?.undo_ctl.control;
-    if control != Control::All && !matches!(mode, UndoMode::Count | UndoMode::Control | UndoMode::Auto) {
-        return Err(EngineError::Other(format!("UNDO {mode:?} needs UNDO Control All.")));
+    check_undo_control(s.state()?.undo_ctl.control, mode)?;
+    if mode == UndoMode::Count {
+        if let Some(why) = s.undo_barrier_before_cancel()? {
+            return Err(EngineError::Other(why));
+        }
+    } else if mode == UndoMode::Back {
+        let st = s.state()?;
+        let confirm = on_param(p, "confirm").unwrap_or(true);
+        let depth = st.undo.len();
+        let mark = st.undo_ctl.marks.iter().copied().rfind(|m| *m <= depth);
+        // Cancelling a command that changed the drawing first records one more step to take back.
+        let depth = depth + usize::from(s.cancel_step_baseline()?.is_some());
+        let will_undo = mark != Some(depth) && (mark.is_some() || confirm);
+        // Cancelling a paused LISP routine can have `*error*` side effects, so guard that even
+        // when there is nothing to undo. A routine waiting with no command is not cancelled.
+        let aborts_routine = s.running.is_some() && s.lisp_waiting();
+        if (aborts_routine || will_undo)
+            && let Some(why) = s.undo_barrier_before_cancel()?
+        {
+            return Err(EngineError::Other(why));
+        }
+        // A step further down stops Back too: refuse before anything is taken back. The steps of a
+        // LISP routine are known only once it has ended (see `undo_back`).
+        if !s.lisp_waiting()
+            && !s.lisp_groups_undo()
+            && let Some(why) = s.state()?.back_barrier(confirm, s.cancel_step_baseline()?.map(|d| &**d), &[])
+        {
+            return Err(EngineError::Other(why));
+        }
     }
+    s.end_running_command()?;
+    s.require_history_target(target, "undo")?;
+    // Re-read UNDO Control after cancellation because a LISP `*error*` handler may have changed it.
+    check_undo_control(s.state()?.undo_ctl.control, mode)?;
     match mode {
         UndoMode::Count => {
-            if control == Control::None {
-                return Err(undo_off());
-            }
             let n = p.get("count").and_then(Value::as_u64).unwrap_or(1).clamp(1, 1000);
             // Undoing inside a BEgin group ends it: the whole group is undone as one step.
             s.state_mut()?.end_undo_group();
@@ -206,13 +233,23 @@ fn run_undo(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// UNDO Back: undo to the last mark (which goes with it), or with no mark everything when
-/// `confirm` is true.
+/// `confirm` is true. A mark set inside the open BEgin group leaves the group open: ending it first
+/// would drop that mark and undo past it.
 fn undo_back(s: &mut Session, confirm: bool) -> Result<Value> {
+    if let Some(why) = s.state()?.back_barrier(confirm, None, &s.lisp_steps_back()) {
+        return Err(EngineError::Other(why));
+    }
     let st = s.state_mut()?;
-    st.end_undo_group();
-    let depth = st.undo.len();
-    st.undo_ctl.marks.retain(|m| *m <= depth);
-    let target = match st.undo_ctl.marks.pop() {
+    // Declined: return before anything changes, so REDO can still bring back an undone mark.
+    if st.undo_marks() == 0 && !confirm {
+        return undo_state(s, "Nothing undone");
+    }
+    st.drop_undone_marks();
+    if !st.mark_in_group() {
+        st.end_undo_group();
+    }
+    let mark = st.undo_ctl.marks.last().copied();
+    let target = match mark {
         Some(m) => m,
         None if confirm => 0,
         None => return undo_state(s, "Nothing undone"),
@@ -224,6 +261,10 @@ fn undo_back(s: &mut Session, confirm: bool) -> Result<Value> {
             Some(l) => labels.push(l),
             None => break,
         }
+    }
+    // Reached: the mark goes with it.
+    if mark.is_some() {
+        s.state_mut()?.undo_ctl.marks.pop();
     }
     let msg = match (labels.is_empty(), target) {
         (true, 0) => "Everything has been undone".to_string(),
@@ -385,7 +426,9 @@ impl Interactive for UndoM {
 
 /// Redo up to `n` undone steps.
 fn redo_steps(s: &mut Session, n: u64) -> Result<Value> {
-    end_running_command(s);
+    let target = s.state()?.uid;
+    s.end_running_command()?;
+    s.require_history_target(target, "redo")?;
     let mut labels = Vec::new();
     for _ in 0..n {
         match s.redo()? {
@@ -447,7 +490,8 @@ fn copy_to_clip(s: &mut Session, hs: &[Handle], base: Option<Vec2>) -> Result<us
     let d = s.doc()?;
     let mut seen = std::collections::HashSet::new();
     let ents: Vec<Entity> = hs.iter().filter(|h| seen.insert(**h)).filter_map(|h| d.entity(*h).map(|e| (**e).clone())).collect();
-    let b = ents.iter().fold(Bounds2::EMPTY, |acc, e| acc.union(&entity_bounds(d, e, 0)));
+    let mut cache = BlockBoundsCache::default();
+    let b = ents.iter().fold(Bounds2::EMPTY, |acc, e| acc.union(&entity_bounds_cached(d, e, 0, &mut cache)));
     let base = base.unwrap_or(if b.min.is_finite() { b.min } else { Vec2::ZERO });
     let n = ents.len();
     clipboard::copy(s, ents, base)?;
@@ -486,6 +530,14 @@ fn cut_to_clip(s: &mut Session, hs: &[Handle], base: Option<Vec2>) -> Result<(us
         let msg = note.map_or_else(|| "Nothing was cut.".to_string(), |m| format!("{m} Nothing was cut."));
         return Ok((0, Some(msg)));
     }
+    // REFCLOSE gives pasted objects new source handles, so a cut label would lose its outline.
+    let d = s.doc()?;
+    if let Some(edit) = d.refedit.as_ref().filter(|r| r.xref.is_some())
+        && hs.iter().any(|&h| d.entity(h).is_some_and(|e| super::blocks::roomtag::is_label(e)) && edit.is_working(h))
+    {
+        let cmd = if base.is_some() { "cutbase" } else { "cutclip" };
+        return Err(bad(cmd, "cutting a room label during an xref edit would break its link. Use MOVE or cut in the source drawing."));
+    }
     let n = copy_to_clip(s, &hs, base)?;
     let d = s.doc_mut()?;
     for h in &hs {
@@ -517,9 +569,21 @@ fn run_cutbase(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Paste the clipboard moved by `offset` (the clipboard brings the layers, styles and blocks its
-/// objects need).
+/// objects need). The command line says how many objects could not be moved ([`not_moved`]).
 fn paste(s: &mut Session, offset: Vec2) -> Result<Vec<Handle>> {
-    clipboard::paste(s, &Mat3::translate(offset))
+    let pasted = clipboard::paste(s, &Mat3::translate(offset))?;
+    match not_moved(s, &pasted, offset).len() {
+        0 => {}
+        1 => s.echo("1 pasted object cannot be moved: it is at its original coordinates."),
+        n => s.echo(format!("{n} pasted objects cannot be moved: they are at their original coordinates.")),
+    }
+    Ok(pasted)
+}
+
+/// The objects of `pasted` that a paste moved by `offset` left at their original coordinates, as
+/// no transform can move them.
+fn not_moved(s: &Session, pasted: &[Handle], offset: Vec2) -> Vec<Handle> {
+    if offset == Vec2::ZERO { Vec::new() } else { super::modify::skipped(s, pasted) }
 }
 
 fn run_paste(s: &mut Session, p: &Value) -> Result<Value> {
@@ -531,7 +595,8 @@ fn run_paste(s: &mut Session, p: &Value) -> Result<Value> {
         None => Vec2::ZERO,
     };
     let r = paste(s, off)?;
-    Ok(json!({ "handles": r.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
+    let hex = |hs: &[Handle]| hs.iter().map(|h| h.hex()).collect::<Vec<_>>();
+    Ok(json!({ "handles": hex(&r), "not_moved": hex(&not_moved(s, &r, off)) }))
 }
 
 fn run_pasteblock(s: &mut Session, p: &Value) -> Result<Value> {
@@ -560,15 +625,10 @@ fn run_clear(s: &mut Session, _p: &Value) -> Result<Value> {
 fn run_selectall(s: &mut Session, _p: &Value) -> Result<Value> {
     let space = s.space();
     let d = s.doc()?;
-    let frozen = s.viewport_frozen();
+    let shown = crate::select::Shown::new(d, s.viewport_frozen());
     let hs: Vec<Handle> = d
         .space(&space)
-        .map(|st| {
-            st.iter()
-                .filter(|e| crate::select::selectable(d, &space, e, frozen) && d.layer(&e.common.layer).is_none_or(|l| !l.locked))
-                .map(|e| e.handle)
-                .collect()
-        })
+        .map(|st| st.iter().filter(|e| shown.selectable(&space, e) && d.layer(&e.common.layer).is_none_or(|l| !l.locked)).map(|e| e.handle).collect())
         .unwrap_or_default();
     let n = hs.len();
     s.set_selection(hs);
@@ -589,12 +649,12 @@ fn run_select(s: &mut Session, p: &Value) -> Result<Value> {
     let add = bool_or(p, "add", false);
     let picked: Vec<Handle> = if let Some(w) = points_param(p, "window") {
         let (Some(a), Some(b)) = (w.first(), w.get(1)) else { return Err(bad("select", "window needs 2 corners")) };
-        crate::select::select_window_in(s.doc()?, &space, s.viewport_frozen(), Bounds2::new(*a, *b), bool_or(p, "crossing", false))
+        crate::select::select_window_in(&*s.pick_doc()?, &space, s.viewport_frozen(), Bounds2::new(*a, *b), bool_or(p, "crossing", false))
     } else if let Some(at) = point_param(p, "at") {
         let ap = f64_or(p, "aperture", s.pixel_size() * s.settings.pickbox * 1.5);
-        crate::select::pick_in(s.doc()?, &space, s.viewport_frozen(), at, ap).into_iter().collect()
+        crate::select::pick_in(&*s.pick_doc()?, &space, s.viewport_frozen(), at, ap).into_iter().collect()
     } else if let Some(f) = points_param(p, "fence") {
-        crate::select::select_fence_in(s.doc()?, &space, s.viewport_frozen(), &f)
+        crate::select::select_fence_in(&*s.pick_doc()?, &space, s.viewport_frozen(), &f)
     } else if ["handles", "handle"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null())) {
         // Handles named outright, less the proxies and a layout's own viewport (by the space that holds it,
         // not the one being edited): no selection takes one in.
@@ -619,17 +679,31 @@ fn run_select(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum PasteMode {
+pub(super) enum PasteMode {
     /// PASTECLIP: at an insertion point.
     Clip,
     /// PASTEBLOCK: as a block, at an insertion point.
     Block,
     /// PASTEORIG: at the original coordinates, without asking.
     Orig,
+    /// PASTESPEC without its window: which of these, asked first.
+    Ask,
 }
 
-struct PasteM {
+pub(super) struct PasteM {
     mode: PasteMode,
+    /// The clipboard that was active when the insertion prompt started.
+    serial: Option<u64>,
+}
+
+impl PasteM {
+    pub(super) fn new(mode: PasteMode) -> Self {
+        Self { mode, serial: None }
+    }
+
+    fn same_clipboard(&self, s: &Session) -> bool {
+        !s.clipboard.is_empty() && self.serial == s.clipboard_source.as_ref().map(|src| src.serial)
+    }
 }
 
 impl Interactive for PasteM {
@@ -638,11 +712,17 @@ impl Interactive for PasteM {
             PasteMode::Clip => "PASTECLIP",
             PasteMode::Block => "PASTEBLOCK",
             PasteMode::Orig => "PASTEORIG",
+            PasteMode::Ask => "PASTESPEC",
         }
     }
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
         if s.clipboard.is_empty() {
             s.echo("Clipboard is empty.");
+            return Ok(Step::Done);
+        }
+        self.serial = s.clipboard_source.as_ref().map(|src| src.serial);
+        if s.paste_expects.take().is_some_and(|expected| Some(expected) != self.serial) {
+            s.echo("Clipboard changed. Paste cancelled.");
             return Ok(Step::Done);
         }
         if self.mode == PasteMode::Orig {
@@ -651,10 +731,42 @@ impl Interactive for PasteM {
         }
         Ok(Step::Continue)
     }
-    fn prompt(&self, _s: &Session) -> Prompt {
+    fn adopt_clipboard(&mut self, s: &Session) -> bool {
+        let open = self.mode != PasteMode::Orig && !s.clipboard.is_empty();
+        if open {
+            self.serial = s.clipboard_source.as_ref().map(|src| src.serial);
+        }
+        open
+    }
+    fn prompt(&self, s: &Session) -> Prompt {
+        if self.mode == PasteMode::Ask {
+            let kinds: &[&str] = if clipboard::can_paste_orig(s).is_ok() { &["Objects", "Block", "oRiginal"] } else { &["Objects", "Block"] };
+            return Prompt::new("Paste the copied objects as", Accept::TEXT).kw(kinds).default("Objects");
+        }
         Prompt::new("Specify insertion point", Accept::POINT)
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        if self.mode == PasteMode::Ask {
+            self.mode = match i {
+                Input::Enter => PasteMode::Clip,
+                Input::Keyword(k) if k == "Objects" => PasteMode::Clip,
+                Input::Keyword(k) if k == "Block" => PasteMode::Block,
+                Input::Keyword(k) if k == "oRiginal" => {
+                    if !self.same_clipboard(s) {
+                        s.echo("Clipboard changed. Paste cancelled.");
+                    } else {
+                        paste(s, Vec2::ZERO)?;
+                    }
+                    return Ok(Step::Done);
+                }
+                _ => return Err(EngineError::Other("Invalid option keyword.".into())),
+            };
+            return Ok(Step::Continue);
+        }
+        if matches!(i, Input::Point(_)) && !self.same_clipboard(s) {
+            s.echo("Clipboard changed. Paste cancelled.");
+            return Ok(Step::Done);
+        }
         match i {
             Input::Point(p) if self.mode == PasteMode::Block => {
                 clipboard::paste_block(s, p)?;
@@ -670,12 +782,15 @@ impl Interactive for PasteM {
         }
     }
     fn drag(&self, s: &Session, c: Vec2) -> Option<crate::prompt::Drag> {
-        if self.mode == PasteMode::Orig || s.clipboard.is_empty() {
+        if matches!(self.mode, PasteMode::Orig | PasteMode::Ask) || !self.same_clipboard(s) {
             return None;
         }
         Some(crate::prompt::Drag { handles: Vec::new(), matrix: Mat3::translate(c - s.clipboard_base), extra: Vec::new(), clipboard: true })
     }
     fn preview(&self, s: &Session, c: Vec2) -> Vec<cadcraft_doc::EntityKind> {
+        if self.mode == PasteMode::Ask || !self.same_clipboard(s) {
+            return Vec::new();
+        }
         let m = Mat3::translate(c - s.clipboard_base);
         s.clipboard
             .iter()

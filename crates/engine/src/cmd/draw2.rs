@@ -7,7 +7,7 @@ use cadcraft_geom::{Arc, Circle, Ellipse, Line, PolyVertex, Polyline, Spline, TA
 use serde_json::{Value, json};
 
 use super::curves::{self, Chain, MAX_GEN, TanObj};
-use super::helpers::{arc, circle, line, lwpoly, rect_corners_fit, rect_vertices, rect_with_corners, v3};
+use super::helpers::{arc, circle, line, lwpoly, raised, rect_corners_fit, rect_vertices, rect_with_corners, v3};
 
 use super::machines::number;
 use super::{CommandSpec, bad, bool_or, f64_or, f64_req, point_param, point_req, point_value, points_param, size_param, str_param, targets};
@@ -15,6 +15,7 @@ use super::{CommandSpec, bad, bool_or, f64_or, f64_req, point_param, point_req, 
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 mod arc;
+mod arcttr;
 mod centermark;
 mod curves3d;
 mod divide;
@@ -27,6 +28,7 @@ mod xline;
 
 pub(crate) use arc::arc_machine;
 use arc::{ArcContinueM, ArcV, run_arc_continue, run_arc_variant, seq};
+use arcttr::{ArcTtrM, run_arc_ttr};
 use centermark::{CenterM, run_centerline, run_centermark};
 pub(super) use curves3d::SplineCvM;
 use curves3d::{HelixM, Poly3dM, run_3dpoly, run_helix, run_spline_cv};
@@ -84,6 +86,10 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["Draw", "Arc", "Continue"])
             .params("{end} (tangent from the last line/arc) | {start, direction, end}")
             .interactive(|_| Ok(Box::new(ArcContinueM::default()))),
+        CommandSpec::new("arc.ttr", "Tan, Tan, Radius", run_arc_ttr)
+            .menu(&["Draw", "Arc", "Tan, Tan, Radius"])
+            .params("{h1, p1, h2, p2, radius, side?} | {h1, p1, h2, p2, through} (lines, circles, arcs, polyline segments; side: a point the arc should pass near; through: a point on the arc)")
+            .interactive(|_| Ok(Box::new(ArcTtrM::default()))),
         CommandSpec::new("circle.cd", "Center, Diameter", run_circle_variant)
             .menu(&["Draw", "Circle", "Center, Diameter"])
             .params("{center, diameter}")
