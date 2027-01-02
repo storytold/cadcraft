@@ -40,9 +40,18 @@ pub struct FlatFill {
 
 /// Flatten `loops`, as finely as [`MAX_FILL_EDGES`] allows, and measure what [`triangulate_evenodd`] fills. `None` when they
 /// have more edges than that, or the fill leaves part of the region out. Past [`MAX_CROSSING_CUTS`] crossings the area is that
-/// of what is drawn, which is only near the exact one.
-pub fn flat_fill(loops: &[Polyline]) -> Option<FlatFill> {
-    flat_fill_with(loops, triangulate_evenodd_whole)
+/// of what is drawn, which is only near the exact one. `visits` is how many edges the passes of all its fills may visit: it is
+/// left at 0 when that is too few.
+pub fn flat_fill(loops: &[Polyline], visits: &mut usize) -> Option<FlatFill> {
+    flat_fill_with(loops, |flat| {
+        if *visits == 0 {
+            return (Vec::new(), false);
+        }
+        let most = MAX_FILL_VISITS.min(*visits);
+        let (triangles, whole, visited) = fill_slabs(flat, Rule::EvenOdd, MAX_FILL_POINTS, MAX_CROSSING_CUTS, most, CARRY);
+        *visits = visits.saturating_sub(visited);
+        (triangles, whole)
+    })
 }
 
 /// [`flat_fill`] with the fill its tries run.

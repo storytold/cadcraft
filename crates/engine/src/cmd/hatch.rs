@@ -2573,13 +2573,49 @@ mod tests {
         for style in [1, 2] {
             h.style = style;
             assert_eq!(crate::cmd::hatch_area(&h, usize::MAX), Some(expected));
+            assert_eq!(crate::cmd::hatch_area(&h, HOVER_WORK), Some(expected), "copies take no work");
         }
     }
+
+    /// About what the hover card allows.
+    const HOVER_WORK: usize = 100_000_000;
 
     #[test]
     fn area_checks_work_before_filtering_islands() {
         let h = ignored_round_islands(2500);
-        assert!(crate::cmd::hatch_area(&h, 100_000_000).is_none());
+        assert!(crate::cmd::hatch_area(&h, HOVER_WORK).is_none());
+    }
+
+    /// One loop of 1,500 half circles has few vertices but over a million points once sampled (#5577).
+    #[test]
+    fn area_work_limit_counts_the_points_of_arcs() {
+        let (count, r, depth) = (1500, 1000.0, 10_000.0);
+        let mut vertices: Vec<_> = (0..count).map(|i| PolyVertex::with_bulge(Vec2::new(2.0 * r * f64::from(i), 0.0), -1.0)).collect();
+        let width = 2.0 * r * f64::from(count);
+        vertices.extend([(width, 0.0), (width, -depth), (0.0, -depth)].map(|(x, y)| PolyVertex::new(Vec2::new(x, y))));
+        let h = hatch_of_loops(vec![vertices]);
+        assert!(crate::cmd::hatch_area(&h, HOVER_WORK).is_none());
+        let (area, _) = crate::cmd::hatch_area(&h, usize::MAX).unwrap();
+        let expected = width * depth + f64::from(count) * std::f64::consts::PI * r * r / 2.0;
+        assert!((area - expected).abs() < 1e-6 * expected, "{area}, expected {expected}");
+    }
+
+    /// A star whose edges nearly all cross takes few points to sample and many passes to fill (#5577). The
+    /// outline beside it has too many vertices for the exact measure, which would leave nothing to fill.
+    #[test]
+    fn area_work_limit_counts_the_fill_of_loops_that_cross() {
+        let (points, r) = (351, 1000.0);
+        let star = (0..points).map(|i| {
+            let turn = f64::from(i * (points / 2) % points) / f64::from(points);
+            PolyVertex::new(Vec2::polar(Vec2::ZERO, r, std::f64::consts::TAU * turn + 0.1234567))
+        });
+        let mut beside: Vec<_> = (0..=20_000).map(|i| PolyVertex::new(Vec2::new(2.0 * r + f64::from(i), 0.0))).collect();
+        beside.push(PolyVertex::new(Vec2::new(2.0 * r, 10.0)));
+        let h = hatch_of_loops(vec![star.collect(), beside]);
+        assert!(crate::cmd::hatch_area(&h, HOVER_WORK).is_none());
+        let (area, _) = crate::cmd::hatch_area(&h, usize::MAX).unwrap();
+        let triangle = 20_000.0 * 10.0 / 2.0;
+        assert!(triangle < area && area < triangle + std::f64::consts::PI * r * r, "{area}");
     }
 
     #[test]

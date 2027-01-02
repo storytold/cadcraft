@@ -537,14 +537,25 @@ fn too_large(a: f64, per: f64) -> Option<&'static str> {
 
 const HATCH_AREA_LIMIT: &str = "Too many hatch islands to measure the filled area.";
 
+/// How many vertices of comparing loops one edge visited by [`cadcraft_render::flat_fill`] takes as long as:
+/// its passes build and sort the edges they visit.
+const FILL_VISIT_WORK: usize = 16;
+
 /// Area of what a hatch fills according to its island style, and the length of its loops.
-/// Returns `None` when comparing the loops would exceed `max_work` (loops × vertices) or
-/// when the arcs needed to apply the island style cannot be resolved within the point budget.
+/// Returns `None` when sampling and comparing the loops, or filling them where they cross, would
+/// exceed `max_work` (vertices visited; `usize::MAX` for no limit), or when the arcs needed to
+/// apply the island style cannot be resolved within the point budget.
 pub fn hatch_area(h: &cadcraft_doc::Hatch, max_work: usize) -> Option<(f64, f64)> {
+    let tol = 1e-3;
+    let limited = max_work < usize::MAX;
+    // Before the arcs are sampled, which alone can take longer than the limit allows.
+    if limited && !cadcraft_render::hatch_nesting_work_within(h, tol, max_work) {
+        return None;
+    }
     // Odd parity, as drawn: a loop nested inside an odd number of other loops is an unfilled
     // island. The loops the fill keeps (a repeated loop once; an outer loop and an island
     // that are the same boundary cancel), each measured exactly with its arcs.
-    let (kept, styled) = super::hatch::area_loops(h, 1e-3)?;
+    let (kept, styled) = super::hatch::area_loops(h, tol)?;
     let vertices: usize = kept.iter().map(|(_, l)| l.len()).sum();
     if kept.len().saturating_mul(vertices) > max_work {
         return None;
@@ -563,11 +574,16 @@ pub fn hatch_area(h: &cadcraft_doc::Hatch, max_work: usize) -> Option<(f64, f64)
     // That is the area unless loops cross each other or themselves. Then what they cut each other
     // into is measured, or how much crossing changes the area of the flattened loops when they are
     // too many or too fine for that.
+    let mut visits = if limited { max_work / FILL_VISIT_WORK } else { usize::MAX };
     let filled = cadcraft_geom::bool2d::even_odd_area(&geoms).ok().or_else(|| {
-        let flat = cadcraft_render::flat_fill(&geoms)?;
+        let flat = cadcraft_render::flat_fill(&geoms, &mut visits)?;
         let change = flat.filled - nested(&flat.loops);
         (change.abs() > flat.slack).then_some(by_nesting + change)
     });
+    // Out of work, the area by nesting may not be what AREA reports.
+    if visits == 0 {
+        return None;
+    }
     // A difference this small is rounding.
     let area = filled.filter(|a| (a - by_nesting).abs() > a.abs() * 1e-9).unwrap_or(by_nesting);
     Some((area, perimeter))
