@@ -136,6 +136,7 @@ impl Foreign {
             placements: of(&self.placements, copies),
             tables: of(&self.tables, copies),
             targets: self.targets.clone(),
+            target_spellings: self.target_spellings.clone(),
             data_store: self.data_store.clone(),
             classes: self.classes.clone(),
             complete_class_table: self.complete_class_table,

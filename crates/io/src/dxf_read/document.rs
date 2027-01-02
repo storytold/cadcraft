@@ -152,11 +152,6 @@ pub(super) fn parse_entities(
             rx.paper_views_dropped.push((rx.block_owner.clone(), owner.clone(), paper, rx.block.clone()));
         }
         let mut kindent = entity_with_table_budget(kind, tags, table_cells_left, &mut rx.curves, rx.from_dwg);
-        if let Some((c, _)) = kindent.as_mut()
-            && let Some(n) = entity_plot_style(tags, rx)
-        {
-            c.plot_style = n;
-        }
         // More entities from this record (the faces of a polygon mesh).
         let mut extra: Vec<EntityKind> = Vec::new();
         i += 1;
@@ -183,6 +178,12 @@ pub(super) fn parse_entities(
             }
             "SEQEND" => continue,
             _ => {}
+        }
+        // After the arms above: the POLYLINE one replaces the common properties.
+        if let Some((c, _)) = kindent.as_mut()
+            && let Some(n) = entity_plot_style(tags, rx)
+        {
+            c.plot_style = n;
         }
         if let Some((c, mut k)) = kindent {
             // Room for the entity and a mesh's faces, in the list and among the handles seen,

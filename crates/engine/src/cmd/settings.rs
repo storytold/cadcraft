@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::{CommandSpec, always, bad, point_param, str_param};
+use super::{CommandSpec, always, bad, has_doc, point_param, str_param};
 
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -14,6 +14,14 @@ fn toggle(s: &mut Session, p: &Value, get: fn(&mut crate::Settings) -> &mut bool
     let on = *v;
     s.touch();
     Ok(json!({ "on": on, "message": format!("<{name} {}>", if on { "on" } else { "off" }) }))
+}
+
+/// LWDISPLAY is saved in the drawing, so turning it is an edit of the drawing.
+fn run_lwdisplay(s: &mut Session, p: &Value) -> Result<Value> {
+    let on = p.get("on").and_then(Value::as_bool).unwrap_or(!s.lwdisplay());
+    crate::sysvars::set(s, "LWDISPLAY", &json!(on))?;
+    s.touch();
+    Ok(json!({ "on": on, "message": format!("<Lineweight {}>", if on { "on" } else { "off" }) }))
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -54,11 +62,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .enabled(always)
             .noundo()
             .transparent(),
-        CommandSpec::new("lwdisplay", "Show/Hide Lineweight", |s, p| toggle(s, p, |st| &mut st.lwdisplay, "Lineweight"))
-            .params("{on?: bool}")
-            .enabled(always)
-            .noundo()
-            .transparent(),
+        CommandSpec::new("lwdisplay", "Show/Hide Lineweight", run_lwdisplay).params("{on?: bool}").enabled(has_doc).transparent(),
         CommandSpec::new("isodraft", "Isometric Drafting", iso::run_isodraft)
             .params("{on?: bool, plane?: \"left\"|\"top\"|\"right\"|\"orthographic\"} (neither: toggle)")
             .enabled(always)
@@ -176,13 +180,25 @@ fn run_dsettings(s: &mut Session, p: &Value) -> Result<Value> {
 fn run_setvar(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("setvar", "`name` is required"))?;
     let v = p.get("value").ok_or_else(|| bad("setvar", "`value` is required"))?;
-    crate::sysvars::set(s, name, v)?;
-    s.touch();
+    set_and_redraw(s, name, v)?;
     let mut result = json!({ "name": name.to_ascii_uppercase(), "value": crate::sysvars::get(s, name) });
     if let Some(warning) = crate::sysvars::warning(name) {
         result["warnings"] = json!([warning]);
     }
     Ok(result)
+}
+
+/// SETVAR's change, from JSON or the command line: set the variable and redraw the drawing.
+/// FONTALT and FONTFALLBACK are process-wide font settings: set to the value they have, they
+/// change nothing, so the drawing is not redrawn for them.
+fn set_and_redraw(s: &mut Session, name: &str, v: &Value) -> Result<()> {
+    let font = matches!(name.trim().to_ascii_uppercase().as_str(), "FONTALT" | "FONTFALLBACK");
+    let was = font.then(|| crate::sysvars::get(s, name));
+    crate::sysvars::set(s, name, v)?;
+    if was.is_none_or(|was| was != crate::sysvars::get(s, name)) {
+        s.touch();
+    }
+    Ok(())
 }
 
 /// A system variable value as the command line shows it.
@@ -254,9 +270,8 @@ impl Interactive for SetvarM {
                 s.echo("A layer name cannot contain a quotation mark.");
                 Ok(Step::Continue)
             }
-            (Some(n), Input::Text(t)) => match crate::sysvars::set(s, &n, &crate::sysvars::typed_value(&n, t)) {
+            (Some(n), Input::Text(t)) => match set_and_redraw(s, &n, &crate::sysvars::typed_value(&n, t)) {
                 Ok(()) => {
-                    s.touch();
                     if let Some(warning) = crate::sysvars::warning(&n) {
                         s.echo(warning);
                     }

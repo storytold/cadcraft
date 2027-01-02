@@ -1,4 +1,4 @@
-use crate::DisplayOnly;
+use crate::{DisplayOnly, EnteredZ, PointHeight};
 
 use super::{
     Arc, Drag, Drawing, EngineError, Entity, Handle, Input, Origin, PendingInput, PendingWindow, Prompt, Result, Running, Session, Snapshot, Space,
@@ -68,8 +68,12 @@ impl Session {
         self.last_polar = None;
         self.pick_hint = None;
         if self.running.is_some() {
+            // As in `start`: a paste its cancellation starts is not the one the expectation is for.
+            let expects = self.paste_expects.take();
             self.cancel();
+            self.paste_expects = expects;
         }
+        self.lisp_autoload_before("command")?;
         self.commands_started = self.commands_started.wrapping_add(1);
         self.command_origin = if self.in_script || self.program_input { Origin::Program } else { Origin::Person };
         enabled(self).map_err(|m| EngineError::Disabled(id.into(), m))?;
@@ -84,6 +88,7 @@ impl Session {
         }
         self.echo(format!("Command: {}", id.to_ascii_uppercase()));
         let guarded = guard::Guarded::wrap(machine);
+        self.lisp_command = self.program_input;
         let st = self.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
         let started = before.clone();
@@ -99,7 +104,7 @@ impl Session {
             mods_in: None,
         });
         self.pending_window = None;
-        self.point_mods.clear();
+        self.clear_point_modifiers();
         self.feed(None)?;
         Ok(())
     }
@@ -386,6 +391,9 @@ impl Session {
             if let Some(target) = history_target {
                 self.require_history_target(target, spec.id)?;
             }
+            // The drawing's startup LISP runs before the first command waits in it, not at an
+            // expression typed at that command's prompt.
+            self.lisp_autoload_before("command")?;
             self.commands_started = self.commands_started.wrapping_add(1);
             self.command_origin = origin;
         }
@@ -420,6 +428,8 @@ impl Session {
                 if nested {
                     self.suspended = self.running.take();
                     self.suspended_input = self.take_pending_input(spec.id);
+                } else {
+                    self.lisp_command = self.program_input;
                 }
                 self.running = Some(Running {
                     id: spec.id.to_string(),
@@ -467,20 +477,26 @@ impl Session {
         self.lisp_settle_answer();
         let source = hit.viewport.filter(|_| self.point_mods.iter().all(|f| matches!(f, pointmod::Frame::Snap { mode } if *mode != 0)));
         let previous = std::mem::replace(&mut self.picked_viewport, source);
-        // An object snap gives the Z of what it snapped to, as in AutoCAD: a survey point's
-        // level, a contour's elevation (OSNAPZ 1 uses the current elevation instead). A point
-        // picked through a layout viewport stays at z = 0.
-        self.point_z = if hit.viewport.is_none() && hit.mode != 0 { self.snap_z(&hit) } else { 0.0 };
+        self.point_z = self.hit_z(&hit);
         let result = self.input(hit.input());
-        self.point_z = 0.0;
+        self.point_z = None;
         self.picked_viewport = previous;
         result
     }
 
+    /// The Z that comes with a pick. An object snap gives the Z of what it snapped to, as in
+    /// AutoCAD: a survey point's level, a contour's elevation (OSNAPZ 1 uses the current elevation
+    /// instead). A point picked through a layout viewport is on the sheet, at z = 0, also in a
+    /// raised UCS. `None` for a plain pick, which names no Z ([`Self::point_z`]).
+    pub(crate) fn hit_z(&self, hit: &snap::SnapHit) -> Option<PointHeight> {
+        if hit.viewport.is_some() { Some(PointHeight::default()) } else { (hit.mode != 0).then(|| self.snap_z(hit)) }
+    }
+
     /// The Z an object snap gives a point: the Z of the object it snapped to at that point (of
     /// the object found there, [`cmd::inquiry::z_at`], when the snap doesn't say), or ELEVATION
-    /// with OSNAPZ on.
-    pub(crate) fn snap_z(&self, hit: &snap::SnapHit) -> f64 {
+    /// above [`Self::plane_z`] with OSNAPZ on. When the object holds no readable Z, the numeric
+    /// fallback is kept for other commands, and a relative point cannot use it to establish a height.
+    pub(crate) fn snap_z(&self, hit: &snap::SnapHit) -> PointHeight {
         let elevation = self.doc().map(|d| d.header.f64("ELEVATION", 0.0)).unwrap_or(0.0);
         let on_source = || {
             let d = self.doc().ok()?;
@@ -495,34 +511,99 @@ impl Session {
             };
             z.filter(|z| z.is_finite())
         };
-        let z = if self.settings.osnapz { elevation } else { on_source().unwrap_or_else(|| cmd::inquiry::z_at(self, hit.point)) };
-        if z.is_finite() { z } else { 0.0 }
+        let own = if self.settings.osnapz { Some(self.plane_z() + elevation) } else { on_source() };
+        // The object found at the point can be another one, or the reference that holds the source.
+        let found = own.or_else(|| cmd::inquiry::found_z(self, hit.point));
+        let z = found.unwrap_or(elevation);
+        // A mirrored or tilted reference does not say where its objects are: its own Z is that of
+        // its insertion point only.
+        let of_reference = |src: snap::SnapSource| {
+            src.leaf.is_none()
+                && hit.mode & snap::mode::INS == 0
+                && self.doc().ok().and_then(|d| d.entity(src.handle)).is_some_and(|e| matches!(e.kind, cadcraft_doc::EntityKind::Insert(_)))
+        };
+        let given = match hit.source {
+            _ if self.settings.osnapz => true,
+            Some(src) => own.is_some() && !of_reference(src),
+            None => found.is_some(),
+        };
+        let given = given && z.is_finite();
+        PointHeight { entered: EnteredZ { z: if z.is_finite() { z } else { 0.0 }, given }, snap_fallback: !given }
     }
 
-    /// Make `p` LASTPOINT with Z 0, as a typed `x,y` at a prompt does: for a command that accepts
-    /// a point without it being fed in (a default taken with Enter).
+    /// Make `p` LASTPOINT with the Z a typed `x,y` at a prompt has ([`Session::point_z`]): for a
+    /// command that accepts a point without it being fed in (a default taken with Enter).
     pub fn set_last_point(&mut self, p: Vec2) {
-        self.last_point = p;
-        self.last_point_z = (p, 0.0);
+        self.set_last_point_with_height(p, self.entered_height());
     }
 
-    /// LASTPOINT with its Z (z = 0 unless the last point was typed with one, or relative to one).
+    /// Run `f`, whose points a person did not give, and put LASTPOINT back as it was, its Z
+    /// included.
+    pub fn keeping_last_point<R>(&mut self, f: impl FnOnce(&mut Session) -> R) -> R {
+        let (point, z, vec, segment) = (self.last_point, self.last_point_z, self.last_point_vec, self.last_segment);
+        let r = f(self);
+        (self.last_point, self.last_point_z, self.last_point_vec, self.last_segment) = (point, z, vec, segment);
+        r
+    }
+
+    pub(crate) fn set_last_point_with_height(&mut self, p: Vec2, z: PointHeight) {
+        self.last_point = p;
+        self.last_point_z = (p, z);
+    }
+
+    /// LASTPOINT including the numeric Z of the last point, when available.
     pub fn last_point3(&self) -> Vec3 {
+        self.last_point.to3(self.last_height().entered.z)
+    }
+
+    /// LASTPOINT's Z, and whether that point named one.
+    pub(crate) fn last_height(&self) -> PointHeight {
         let (p, z) = self.last_point_z;
-        self.last_point.to3(if p == self.last_point { z } else { 0.0 })
+        if p == self.last_point { z } else { PointHeight::default() }
     }
 
     /// The Z of the point a command is being given ([`Input::Point`] carries only X and Y): the
     /// third number of a typed `x,y,z` or `@dx,dy,dz` (relative forms add to LASTPOINT's Z), 0
     /// for a picked point. Commands that build 3D geometry (3DPOLY) read it with the point.
+    /// A point given without a Z is at [`Self::plane_z`].
     pub fn point_z(&self) -> f64 {
-        self.point_z
+        self.entered_height().entered.z
+    }
+
+    /// The height of the point being given, for LASTPOINT and the point modifiers: one given
+    /// without a Z is at [`Self::plane_z`] and names no height.
+    pub(crate) fn entered_height(&self) -> PointHeight {
+        self.point_z.unwrap_or_else(|| PointHeight { entered: EnteredZ { z: self.plane_z(), given: false }, snap_fallback: false })
+    }
+
+    /// [`Session::point_z`], or `None` for a point given without a height: picked in empty space,
+    /// typed as `x,y`, or snapped to an object that holds none. A typed or snapped height of 0 is
+    /// `Some(0.0)`.
+    pub(crate) fn point_height(&self) -> Option<f64> {
+        self.point_z.filter(|h| h.entered.given).map(|h| h.entered.z)
+    }
+
+    /// The Z of a point given without one: 0. While a LISP routine runs, and then until the
+    /// command it left running ends, it is that of the current UCS's XY plane, where the routine's
+    /// point lists are, so that the points of one command agree.
+    pub(crate) fn plane_z(&self) -> f64 {
+        if self.lisp_groups_undo() || self.lisp_command { self.input_ucs().origin.z } else { 0.0 }
+    }
+
+    /// The Z of the point being given as LISP sees it, measured from the current UCS's XY plane:
+    /// a point given without a Z lies on that plane.
+    pub(crate) fn lisp_point_z(&self, p: Vec2) -> f64 {
+        self.point_z.map_or(0.0, |h| self.input_ucs().to_ucs3(p.to3(h.entered.z)).z)
     }
 
     /// Give an input to the running command. With no command running, `Enter` repeats the last
     /// command (as in AutoCAD) and points do nothing. A LISP routine waiting in a `get…`
     /// function takes the input instead; one paused in `command` carries on after it.
     pub fn input(&mut self, input: Input) -> Result<()> {
+        self.input_with_quoted_name(input, None)
+    }
+
+    pub(super) fn input_with_quoted_name(&mut self, input: Input, quoted_prefix_len: Option<usize>) -> Result<()> {
         let typed = self.point_typed.take();
         self.lisp_settle_answer();
         self.inputs = self.inputs.wrapping_add(1);
@@ -544,7 +625,7 @@ impl Session {
             self.modifier_input(input)
         } else {
             let point = matches!(input, Input::Point(_) | Input::Deferred(_));
-            let (r, fed) = self.input_to_command(input);
+            let (r, fed) = self.input_to_command(input, quoted_prefix_len);
             to.corner = point && !fed && r.is_ok();
             (r, fed.then_some(0))
         };
@@ -571,7 +652,7 @@ impl Session {
 
     /// Gives an input to the running command, and says whether the command got it (not when the selection handling
     /// kept it, or failed before it).
-    fn input_to_command(&mut self, input: Input) -> (Result<()>, bool) {
+    fn input_to_command(&mut self, input: Input, quoted_prefix_len: Option<usize>) -> (Result<()>, bool) {
         if self.running.is_none() {
             if input == Input::Enter
                 && let Some(routine) = self.repeat_routine().map(str::to_string)
@@ -604,7 +685,7 @@ impl Session {
             other => other,
         };
         // Generic selection handling during "Select objects:" prompts.
-        let input = match self.preprocess_selection(input) {
+        let input = match self.preprocess_selection(input, quoted_prefix_len.is_some()) {
             Ok(i) => i,
             Err(e) => return (Err(e), false),
         };
@@ -612,7 +693,9 @@ impl Session {
             Some(i) => {
                 // SIngle: the first selection that finds objects also ends the prompt.
                 let single = self.select_single && matches!(&i, Input::Pick(hs) if !hs.is_empty());
-                if let Err(e) = self.feed(Some(i)) {
+                // Selection modes may turn a quoted group name into a pick.
+                let quoted_prefix_len = quoted_prefix_len.filter(|_| matches!(i, Input::Text(_)));
+                if let Err(e) = self.feed_with_quoted_name(Some(i), quoted_prefix_len) {
                     return (Err(e), true);
                 }
                 if single {
@@ -630,7 +713,7 @@ impl Session {
         }
     }
 
-    fn preprocess_selection(&mut self, input: Input) -> Result<Option<Input>> {
+    fn preprocess_selection(&mut self, input: Input, quoted_name: bool) -> Result<Option<Input>> {
         // The command's own prompt: a typed selection mode only applies at its "Select objects".
         let Some(prompt) = self.running.as_ref().map(|r| r.machine.prompt(self)) else { return Ok(Some(input)) };
         if !prompt.accept.select {
@@ -642,9 +725,9 @@ impl Session {
         if self.select_mode.is_some() {
             return self.select_mode_input(input);
         }
-        // `_L`, `_ALL`, `_W`: the English name of a selection keyword, as scripts write it.
+        // `_L`, `_ALL`, `_W`: the English name of an unquoted selection keyword, as scripts write it.
         let input = match input {
-            Input::Text(t) => Input::Text(t.trim().strip_prefix('_').map(str::to_string).unwrap_or(t)),
+            Input::Text(t) if !quoted_name => Input::Text(t.trim().strip_prefix('_').map(str::to_string).unwrap_or(t)),
             other => other,
         };
         // A selection word typed with the Greek keyboard layout active (ΑΛΛ for ALL) is looked up as its
@@ -659,6 +742,9 @@ impl Session {
         };
         let is_block = block.is_some();
         let input = block.map_or(input, Input::Text);
+        if quoted_name {
+            return Ok(Some(input));
+        }
         let word = match &input {
             Input::Text(t) => Some(crate::keyboard::latin_keys(t.trim()).filter(|_| !is_block).unwrap_or_else(|| t.clone())),
             Input::Keyword(k) => Some(k.clone()),
@@ -803,7 +889,7 @@ impl Session {
 
     /// End the running command, whose points lie in another space ([`Self::points_left_behind`]).
     pub(crate) fn end_left_behind(&mut self) -> Result<()> {
-        self.point_mods.clear();
+        self.clear_point_modifiers();
         self.echo("The space changed since the last point was given; the command ended.");
         let nested = self.suspended.is_some();
         let r = self.feed(Some(Input::Cancel));
@@ -812,6 +898,10 @@ impl Session {
     }
 
     pub(crate) fn feed(&mut self, input: Option<Input>) -> Result<()> {
+        self.feed_with_quoted_name(input, None)
+    }
+
+    fn feed_with_quoted_name(&mut self, input: Option<Input>, quoted_prefix_len: Option<usize>) -> Result<()> {
         // A text being typed in place is kept: ending the command would lose it.
         if input.as_ref().is_some_and(|i| *i != Input::Cancel)
             && self.points_left_behind()
@@ -822,8 +912,8 @@ impl Session {
         }
         let point = matches!(input, Some(Input::Point(_) | Input::Deferred(_)));
         // An object selected before the command, or at its prompt (picked, or by a keyword such as
-        // All), lies in a space too.
-        let select = matches!(input, None | Some(Input::Pick(_) | Input::Text(_) | Input::Keyword(_)));
+        // All), lies in a space too. So do those that Enter ends the selection of.
+        let select = matches!(input, None | Some(Input::Pick(_) | Input::Text(_) | Input::Keyword(_) | Input::Enter));
         let base = if matches!(input, Some(Input::Point(_))) { self.current_prompt().and_then(|p| p.base) } else { None };
         let Some(mut run) = self.running.take() else { return Ok(()) };
         let step = match input {
@@ -840,11 +930,10 @@ impl Session {
                     // A non-finite point must not become the last point: `@` alone answers with it, so one would
                     // poison relative input for the session.
                     if p.is_finite() {
-                        self.last_point = *p;
+                        self.set_last_point_with_height(*p, self.entered_height());
                         if self.suspended.is_none() {
                             self.last_point_vec = typed.map(|(v, place)| (place, v));
                         }
-                        self.last_point_z = (*p, self.point_z);
                     }
                     if self.suspended.is_none()
                         && let Some(b) = base.filter(|b| b.is_finite() && p.is_finite() && b.dist(*p) > 1e-12)
@@ -854,7 +943,9 @@ impl Session {
                     // A temporary tracking point (TT) serves one point.
                     self.tracking.release_temporary();
                 }
+                let previous = std::mem::replace(&mut self.quoted_name_prefix_len, quoted_prefix_len);
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.machine.input(self, i)));
+                self.quoted_name_prefix_len = previous;
                 match r {
                     Ok(r) => r,
                     Err(_) => Err(EngineError::Internal(run.id.clone(), "panic".into())),
@@ -862,13 +953,20 @@ impl Session {
             }
             // A command starts with no modifiers pending.
             None => {
-                self.point_mods.clear();
+                self.clear_point_modifiers();
                 if self.suspended.is_none() {
                     self.tracking.release_temporary();
                 }
                 run.machine.begin(self)
             }
         };
+        // An internal error puts the drawing back, so no copies are left to report on.
+        let left_out = std::mem::take(&mut self.groups_left_out);
+        if !matches!(step, Err(EngineError::Internal(..)))
+            && let Some(note) = cmd::groups::left_out_note(left_out)
+        {
+            self.echo(note);
+        }
         // Redraw what the command has added so far (LINE adds a segment per point), not only when it ends.
         if let Ok(st) = self.state_mut()
             && !Arc::ptr_eq(&run.before, &st.doc)
@@ -998,7 +1096,7 @@ impl Session {
         if let Some(m) = cmd::blocks::refedit::after_command(self, &run.started, &run.id) {
             self.echo(m);
         }
-        self.after_command(Some(&run.started), None, true);
+        self.after_command(Some(&run.started), Some(run.doc_uid), true, &run.id);
         // The passes above can leave what the command did not: a dimension's cached measurement
         // with DIMLFAC applied can overflow. As in `execute`, the check runs on the drawing the
         // command leaves behind (a no-op when the first check already put the drawing back). Both
@@ -1049,15 +1147,21 @@ impl Session {
     ///
     /// `before` is the drawing the command started from; `uid` (when known) is the document it
     /// started in, so associativity is not applied across a document switch; `ok` is false for a
-    /// failed or non-undoable programmatic command, which skips the constraint pass.
-    pub(super) fn after_command(&mut self, before: Option<&Arc<Drawing>>, uid: Option<u64>, ok: bool) {
+    /// failed or non-undoable programmatic command, which skips the constraint pass; `id` is the
+    /// command.
+    pub(super) fn after_command(&mut self, before: Option<&Arc<Drawing>>, uid: Option<u64>, ok: bool, id: &str) {
         let scale_xy = self.hatch_scale_xy.take();
         #[cfg(test)]
         crate::guard::tests::panic_if_armed();
+        if before.is_some_and(|b| self.state().is_ok_and(|st| only_lineweight_display_changed(b, &st.doc))) {
+            return;
+        }
         cmd::groups::after_command(self, before);
         cmd::constraints::after_command(self, before, ok);
         assoc::after_command_with_scale(self, before, uid, scale_xy.as_ref());
         cmd::blocks::roomtag::after_command(self, before, uid);
+        // Last, so that what the passes above removed counts too.
+        cmd::blocks::purge::after_command(self, before, uid, id);
     }
 
     fn resume_suspended(&mut self) {
@@ -1074,6 +1178,7 @@ impl Session {
                     self.cal_answer = None;
                 }
                 pending.point_mods.clear();
+                pending.point_mod_fallbacks.clear();
                 pending.window = None;
                 if let Some(mode) = &mut pending.select_mode {
                     mode.pts.clear();
@@ -1081,9 +1186,13 @@ impl Session {
             }
             self.restore_last_point(&pending);
             self.point_mods = pending.point_mods;
+            self.point_mod_fallbacks = pending.point_mod_fallbacks;
             self.pending_window = pending.window;
             self.select_mode = pending.select_mode;
             self.select_single = pending.select_single;
+        } else if self.running.is_none() {
+            // Every way out of a command comes here; the one that ended may have started another.
+            self.lisp_command = false;
         }
     }
 
@@ -1120,6 +1229,7 @@ impl Session {
             space: self.pick_space(),
             last_point: (has_points || !sets_last_point).then_some((self.last_point, self.last_point_z)),
             point_mods: std::mem::take(&mut self.point_mods),
+            point_mod_fallbacks: std::mem::take(&mut self.point_mod_fallbacks),
             window: self.pending_window.take(),
             select_mode: self.select_mode.take(),
             select_single: std::mem::take(&mut self.select_single),
@@ -1129,7 +1239,7 @@ impl Session {
     /// Cancel the running command (Esc). With no command, clears the selection. Inside a
     /// transparent command, cancels it and the command it interrupted.
     pub fn cancel(&mut self) {
-        self.point_mods.clear();
+        self.clear_point_modifiers();
         // Esc stops a LISP routine waiting for input, and the command it paused in.
         if self.lisp_waiting() {
             if self.running.is_some() {
@@ -1477,4 +1587,19 @@ impl Session {
         self.feed(Some(Input::Keyword("eXit".into())))?;
         Ok(self.running.is_none())
     }
+}
+
+/// Whether LWDISPLAY is all that differs. It only changes what is shown, so no pass after a command
+/// may answer it by changing the drawing, such as by solving constraints that were loaded unmet.
+fn only_lineweight_display_changed(before: &Drawing, after: &Drawing) -> bool {
+    let was = before.header.vars.get("LWDISPLAY");
+    if was == after.header.vars.get("LWDISPLAY") {
+        return false;
+    }
+    let mut same = after.clone();
+    match was {
+        Some(v) => same.header.vars.insert("LWDISPLAY".into(), v.clone()),
+        None => same.header.vars.remove("LWDISPLAY"),
+    };
+    same == *before
 }

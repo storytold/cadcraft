@@ -1,3 +1,4 @@
+use super::arcttr::ArcTtrM;
 use super::{
     Accept, Arc, Circle, EntityKind, Input, Interactive, Prompt, Result, Session, Step, Value, Vec2, added, arc, bad, circle, curves, line,
     norm_angle, number, other, point_param, point_req, point_value, raised,
@@ -145,7 +146,7 @@ impl ArcV {
 }
 
 pub(super) fn seq(v: ArcV) -> Box<dyn Interactive> {
-    Box::new(SeqM { v, vals: Vec::new(), z: 0.0, cont: None })
+    Box::new(SeqM { v, vals: Vec::new(), z: 0.0, cont: None, delegate: None })
 }
 
 /// The full ARC prompt sequence (all options; Enter at the first prompt continues the last
@@ -162,6 +163,8 @@ struct SeqM {
     z: f64,
     /// ARC continuation: start point and tangent.
     cont: Option<(Vec2, Vec2)>,
+    /// The `Ttr` option hands over to the tangent-arc machine.
+    delegate: Option<ArcTtrM>,
 }
 
 impl SeqM {
@@ -193,19 +196,34 @@ impl Interactive for SeqM {
     fn name(&self) -> &'static str {
         self.v.name()
     }
-    fn prompt(&self, _s: &Session) -> Prompt {
+    fn prompt(&self, s: &Session) -> Prompt {
+        if let Some(d) = &self.delegate {
+            return d.prompt(s);
+        }
         if let Some((st, _)) = self.cont {
             return Prompt::new("Specify end point of arc (hold Ctrl to switch direction)", Accept::POINT).base(st);
         }
-        let kws: Vec<&str> = self.v.alts(self.vals.len()).iter().map(|a| a.0).collect();
+        let mut kws: Vec<&str> = self.v.alts(self.vals.len()).iter().map(|a| a.0).collect();
+        let first = self.v == ArcV::ThreeP && self.vals.is_empty();
+        if first {
+            kws.push("Ttr (tan tan radius)");
+        }
         let p = match self.ask() {
             Some((m, Ask::Point)) => Prompt::new(m, Accept::POINT).base_opt(self.base()),
             Some((m, _)) => Prompt::new(m, Accept::POINT_OR_NUMBER).base_opt(self.base()),
             None => Prompt::new("", Accept::default()),
         };
-        p.kw(&kws)
+        // Bare `tt` keeps starting temporary tracking here, as before the Ttr option was added.
+        if first { p.kw(&kws).tt_tracks() } else { p.kw(&kws) }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        if let Some(d) = &mut self.delegate {
+            return d.input(s, i);
+        }
+        if matches!(&i, Input::Keyword(k) if k.starts_with("Ttr")) && self.v == ArcV::ThreeP && self.vals.is_empty() && self.cont.is_none() {
+            self.delegate = Some(ArcTtrM::default());
+            return Ok(Step::Continue);
+        }
         if let Some((st, dir)) = self.cont {
             // Ctrl flips the arc: negating the start tangent makes `arc_sed` pick the mirror
             // arc (same two points and center, opposite sweep). `ctrl_down` comes from the
@@ -275,7 +293,13 @@ impl Interactive for SeqM {
             }
         }
     }
+    fn holds_point(&self) -> bool {
+        self.delegate.as_ref().is_none_or(Interactive::holds_point)
+    }
     fn preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
+        if let Some(d) = &self.delegate {
+            return d.preview(s, c);
+        }
         if let Some((st, d)) = self.cont {
             let d = if s.ctrl_down { -d } else { d };
             return curves::arc_sed(st, c, d).map(|a| vec![arc(&a)]).unwrap_or_default();
@@ -341,7 +365,7 @@ pub(super) fn run_arc_continue(s: &mut Session, p: &Value) -> Result<Value> {
     let a = curves::arc_sed(st, e, dir).ok_or_else(|| bad("arc.continue", "end point is on the tangent line"))?;
     let h = s.add_entity(raised(arc(&a), z))?;
     // The next continuation starts where this arc was drawn to, not at its stored CCW end.
-    s.last_point = e;
+    s.set_last_point_with_height(e, crate::PointHeight::supplied(z));
     added(h)
 }
 

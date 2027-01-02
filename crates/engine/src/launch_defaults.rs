@@ -3,7 +3,8 @@
 //!
 //! The file holds one `NAME=value` per line. Blank lines and lines that start with `#` or `;` are
 //! skipped; a value may be wrapped in double quotes. Any profile variable can be named (the ones
-//! OPTIONS lists), except the two the drawing keeps in its own header: [`accepts`]. A name in the
+//! OPTIONS lists), except the ones the drawing keeps in its own header: [`accepts`]. An `LWDISPLAY`
+//! line, which older templates wrote, is skipped with a warning; the others are refused. A name in the
 //! file is set on every start from that shortcut, over what the profile holds, so changing the
 //! file changes every user's start; a name left out of the file is not touched. The file is
 //! checked whole before anything is set: one bad line sets nothing and says which line. Only
@@ -53,7 +54,13 @@ pub fn accepts() -> impl Iterator<Item = &'static str> {
 
 /// The settings in `text`, in file order, or the first problem with its line number.
 pub fn parse(text: &str) -> Result<Vec<Entry>, String> {
+    read(text).map(|(entries, _)| entries)
+}
+
+/// [`parse`], with the numbers of the `LWDISPLAY` lines it skipped.
+fn read(text: &str) -> Result<(Vec<Entry>, Vec<usize>), String> {
     let mut entries: Vec<Entry> = Vec::new();
+    let mut skipped = Vec::new();
     // Notepad saves UTF-8 with a byte order mark unless told otherwise.
     for (index, raw) in text.trim_start_matches('\u{feff}').lines().enumerate() {
         let line = index + 1;
@@ -68,6 +75,11 @@ pub fn parse(text: &str) -> Result<Vec<Entry>, String> {
         let Some(name) = PROFILE_VARS.iter().copied().find(|n| n.eq_ignore_ascii_case(key)) else {
             return Err(format!("line {line}: {} is not a profile setting (OPTIONS lists them)", shown(key)));
         };
+        // Older templates wrote LWDISPLAY, which is now the drawing's own.
+        if name == "LWDISPLAY" {
+            skipped.push(line);
+            continue;
+        }
         if DRAWING_VARS.contains(&name) {
             return Err(format!("line {line}: {name} belongs to the drawing, so a defaults file cannot set it"));
         }
@@ -92,7 +104,7 @@ pub fn parse(text: &str) -> Result<Vec<Entry>, String> {
         }
         entries.push(Entry { name, value: value.to_string(), line });
     }
-    Ok(entries)
+    Ok((entries, skipped))
 }
 
 /// A file's value as the variable takes it: text for a variable that holds text (a template named
@@ -112,9 +124,10 @@ fn json_value(session: &Session, name: &str, text: &str) -> Value {
 }
 
 /// Sets what `text` holds in `session`, over the profile's values. Nothing is set when any line is
-/// wrong: not a name, not a value the variable takes. Returns the names set.
+/// wrong: not a name, not a value the variable takes. Returns the names set. A skipped line is
+/// reported in the command history.
 pub fn apply(session: &mut Session, text: &str) -> Result<Vec<&'static str>, String> {
-    let entries = parse(text)?;
+    let (entries, skipped) = read(text)?;
     let before = session.settings.clone();
     for entry in &entries {
         let value = json_value(session, entry.name, &entry.value);
@@ -122,6 +135,9 @@ pub fn apply(session: &mut Session, text: &str) -> Result<Vec<&'static str>, Str
             session.settings = before;
             return Err(format!("line {}: {}: {e}", entry.line, entry.name));
         }
+    }
+    for line in skipped {
+        session.echo(format!("Defaults file line {line}: LWDISPLAY is saved in each drawing, so it was skipped"));
     }
     Ok(entries.iter().map(|e| e.name).collect())
 }
