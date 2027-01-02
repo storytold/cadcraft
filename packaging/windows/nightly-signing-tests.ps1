@@ -87,6 +87,13 @@ try {
   Assert-AuthenticodeSignature ([pscustomobject]@{Status='Valid';SignerCertificate='generated-public-certificate-placeholder'})
   Write-Output 'PASS: required-signature-policy-rejects-invalid-or-missing-signer'
 
+  $hashFixture = Join-Path $root 'owned-hash-fixture.bin'
+  [IO.File]::WriteAllText($hashFixture, 'generated hash fixture, not a downloaded package')
+  $hashFixtureSha256 = (Get-FileHash -LiteralPath $hashFixture -Algorithm SHA256).Hash
+  Assert-Sha256 $hashFixture $hashFixtureSha256 'fixture'
+  Invoke-Refusal { Assert-Sha256 $hashFixture ('0' * 64) 'fixture' } 'SHA-256 mismatch'
+  Write-Output 'PASS: sha256-mismatch-is-refused'
+
   $file = Join-Path $root 'owned-sentinel.exe'
   [IO.File]::WriteAllText($file, 'generated sentinel, not a real executable')
   $before = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
