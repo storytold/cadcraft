@@ -12,16 +12,16 @@ pub fn format_linear_value(v: f64, st: &DimStyle) -> String {
 pub(super) fn linear_text(meas: f64, d: &Dimension, st: &DimStyle, prefix: &str) -> String {
     let v = meas * st.linear_factor;
     let nf = NumFormat::from_style(st);
+    // An authored DIMPOST prefix replaces the default radius or diameter symbol.
+    let prefix = match d.kind {
+        DimKind::Radius | DimKind::Diameter if st.post.find("<>").is_some_and(|marker| marker > 0) => "",
+        _ => prefix,
+    };
     let main = if st.limits {
         let up = format_linear(v + st.tol_plus, &nf).1;
         let lo = format_linear(v - st.tol_minus, &nf).1;
-        format!("{{\\H{};\\S{up}^{lo};}}", tol_height_code(st))
+        format!("{prefix}{{\\H{};\\S{up}^{lo};}}", tol_height_code(st))
     } else {
-        // An authored DIMPOST prefix replaces the default radius or diameter symbol.
-        let prefix = match d.kind {
-            DimKind::Radius | DimKind::Diameter if st.post.find("<>").is_some_and(|marker| marker > 0) => "",
-            _ => prefix,
-        };
         format!("{prefix}{}", format_linear(v, &nf).1)
     };
     let mut s = post(&st.post, &main);
