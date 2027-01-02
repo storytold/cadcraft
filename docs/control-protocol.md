@@ -245,7 +245,8 @@ Tool Sets, Layers, and Properties can be regrouped, split, floated within the ap
 Panel IDs: `toolSets`, `quickCalc`, `layers`, `properties`, `externalReferences`, `blocks`, `plotStyles`, `textStyles`, `linetypes`, `layerManager`. The protected center is `canvas`.
 
 The Layer Properties Manager (`layerManager`) is an on-demand palette. Typed `LAYER`/`LA` and
-`ui.dialog.layers` open and activate it.
+`ui.dialog.layers` open and activate it. Panels are not drawn over the Start tab, so with a drawing
+open they show the manager there in a window instead.
 
 `ui.dock` accepts `operation`; basic per-panel operations also require `panel`. The advanced `resizeSplit` operation below uses a split `path` instead of a panel. Basic operations are `open`, `close`, `activate`, `float` (with finite positive `rect: [x, y, width, height]`), or `move` (with `target` and `zone: center|tab|left|right|top|bottom|above|below`, default `center`). Center and tab group with the target; side zones split beside it; above and below add a group in a floating window. `open` and `activate` show a hidden panel at its last place and select it. `ui.dock.reset` restores the default arrangement. Invalid moves return an error without changing the layout.
 
