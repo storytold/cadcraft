@@ -1420,6 +1420,12 @@ fn start_page(d: &cadcraft_doc::Drawing, target: &str, export: bool) -> cadcraft
     page
 }
 
+/// Whether "Window <" can pick for `target` while `space` is the edit space: Model's window in
+/// model space (its tab, or a viewport of a layout), a layout's on its own sheet.
+fn can_pick_window(space: &cadcraft_doc::Space, target: &str) -> bool {
+    if target == "Model" { *space == cadcraft_doc::Space::Model } else { space.layout() == Some(target) }
+}
+
 /// Tick or untick `name` among the sheets to plot. `targets` lists every sheet in tab order, which
 /// is the order of the result. At least one sheet always stays.
 fn toggle_sheet(sheets: &mut Vec<String>, targets: &[String], name: &str, on: bool) {
@@ -1814,8 +1820,8 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
     let offset_supported =
         choices.devices.iter().find(|dev| dev.name.eq_ignore_ascii_case(&st.page.device)).is_none_or(|dev| dev.output.as_str() != "svg");
     let left_out = (!export && !model).then(|| svg_note(&st.page, &choices.devices)).flatten();
-    // Corners are picked on the sheet they are for, not in another tab or through a viewport.
-    let on_sheet = model || app.session.space().layout() == Some(st.target.as_str());
+    // Corners are picked in the space they are for, not in another tab or through a viewport.
+    let on_sheet = can_pick_window(&app.session.space(), &st.target);
     // A system printer prints the plot; other devices write a file.
     let printer = choices.devices.iter().any(|dv| dv.system && dv.name.eq_ignore_ascii_case(&st.page.device));
     // While the system printers are still being listed, a device the page names may turn out a
@@ -1975,7 +1981,11 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool, export: bool) ->
                         let window = if model { &mut st.window } else { &mut st.page.plot_window };
                         window_corners(ui, window);
                         Text::new("").show(ui);
-                        let elsewhere = crate::tl!("Show this layout's sheet, outside its viewports, to pick the window there");
+                        let elsewhere = if model {
+                            crate::tl!("Show the Model tab, or work inside a viewport, to pick the window there")
+                        } else {
+                            crate::tl!("Show this layout's sheet, outside its viewports, to pick the window there")
+                        };
                         pick = Button::new(crate::tl!("Window <"))
                             .enabled(on_sheet)
                             .tooltip(TooltipSpec::new(crate::tl!("Pick the window's corners in the drawing")).disabled_text(elsewhere))
@@ -2704,6 +2714,18 @@ mod plot_dialog_tests {
             assert_eq!(app.ui.dialog.as_deref(), Some("plot"));
             assert!(temp::<PlotState>(&ctx, "plot_state").unwrap() == state(target), "{target}, picked in {other}");
         }
+    }
+
+    /// "Window <" is on only where the pick can be kept: Model's in model space, a layout's on its sheet.
+    #[test]
+    fn window_pick_is_offered_only_where_its_corners_are_kept() {
+        use cadcraft_doc::Space;
+        let sheet = |n: &str| Space::Paper(n.into());
+        assert!(can_pick_window(&Space::Model, "Model"));
+        assert!(!can_pick_window(&sheet("Layout1"), "Model"));
+        assert!(can_pick_window(&sheet("Layout1"), "Layout1"));
+        assert!(!can_pick_window(&sheet("Layout2"), "Layout1"));
+        assert!(!can_pick_window(&Space::Model, "Layout1"));
     }
 
     /// Corners picked on another sheet are not the target's even when the target is shown again by
