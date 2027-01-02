@@ -110,6 +110,34 @@ pub(crate) fn hit_polylines_in<'a>(d: &'a Drawing, e: &Entity, view: &mut Viewpo
     }
 }
 
+/// The edges of the triangles a wide polyline's band is drawn with (its sides, ends, joints and
+/// diagonals), which picking and selection hit besides its centre line (#1176); with FILLMODE 0,
+/// where the band is drawn as its outline, that outline. Empty for any other object. Not part of
+/// [`hit_polylines`]: the commands that trace or cut along a polyline follow its centre line. The
+/// dashes of a linetype are not laid out: every pick would pay for them.
+fn band_edges(d: &Drawing, e: &Entity, tol: f64) -> Vec<Vec<Vec2>> {
+    let EntityKind::LwPolyline(p) = &e.kind else { return Vec::new() };
+    if p.const_width <= 0.0 && !p.vertices.iter().any(|v| v.start_width > 0.0 || v.end_width > 0.0) {
+        return Vec::new();
+    }
+    let list = cadcraft_render::build_entities(
+        d,
+        std::iter::once(e),
+        &cadcraft_render::Options { tolerance: tol, text: false, linetypes: false, ..Default::default() },
+    );
+    // With FILLMODE 0 the renderer draws the band as polylines around it, not as triangles.
+    let outlined = d.header.i64("FILLMODE", 1) == 0;
+    let mut edges = Vec::new();
+    for p in &list.prims {
+        match p.kind {
+            cadcraft_render::Kind::Tris => edges.extend(list.points(p).as_chunks::<3>().0.iter().map(|&[a, b, c]| vec![a, b, c, a])),
+            cadcraft_render::Kind::Polyline if outlined => edges.push(list.points(p).to_vec()),
+            _ => {}
+        }
+    }
+    edges
+}
+
 /// Whether the hit geometry of `e` is kept ([`drawn_geometry`]): a dimension, a multileader or
 /// a dimension kept as read that draws its block.
 fn drawn_from_cache(e: &Entity) -> bool {
@@ -1540,9 +1568,10 @@ fn closed(c: [Vec2; 4]) -> Vec<Vec2> {
     vec![c[0], c[1], c[2], c[3], c[0]]
 }
 
-/// What window, crossing and fence selection test: the object's hit geometry and, for a
-/// dimension, multileader or block reference, the boxes around its text (so a fence across a
-/// block's text selects it although the block also draws lines elsewhere).
+/// What window, crossing and fence selection test: the object's hit geometry, the edges of a wide
+/// polyline's band ([`band_edges`]) and, for a dimension, multileader or block reference, the boxes
+/// around its text (so a fence across a block's text selects it although the block also draws lines
+/// elsewhere).
 /// Of a block reference (`near`) only what can lie where the test looks.
 fn selection_polylines<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>, tol: f64, near: Option<&InsertNear<'_>>) -> Vec<Vec<Vec2>> {
     near.map_or_else(|| selection_polylines_of(d, e, view, tol, false), InsertNear::polylines)
@@ -1564,6 +1593,7 @@ fn selection_polylines_of<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBou
     } else {
         hit_polylines_in(d, e, view, tol)
     };
+    polys.extend(band_edges(d, e, tol));
     if let Some(hit) = text_outlines(d, e, view, tol) {
         polys.extend(hit.text.near(None));
     }
@@ -2191,6 +2221,13 @@ pub(crate) fn candidates<'a>(
     }
 }
 
+/// Whether a pick at `p` takes `e`: its hit geometry ([`entity_distance`]) or an edge of a wide
+/// polyline's band ([`band_edges`]) is within `aperture`.
+fn pick_hits<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>, p: Vec2, aperture: f64) -> bool {
+    let tol = pick_tolerance(aperture);
+    entity_distance_in(d, e, view, p, tol, aperture) <= aperture || band_edges(d, e, tol).iter().any(|pl| dist_to_polyline(pl, p) <= aperture)
+}
+
 /// The topmost entity within `aperture` of `p`: the one drawn last (on top in the draw order), not
 /// the nearest, as AutoCAD 2024 picks (two objects under the pickbox: the one drawn later is
 /// picked, and DRAWORDER changes which).
@@ -2256,7 +2293,7 @@ pub(crate) fn pick_scanning(
         let view = &mut *view.borrow_mut();
         shown.selectable(space, e)
             && (is_infinite(e) || touch_box_in(d, e, known, view).expand(aperture).intersects(&probe))
-            && entity_distance_in(d, e, view, p, pick_tolerance(aperture), aperture) <= aperture
+            && pick_hits(d, e, view, p, aperture)
     };
     // Candidates come topmost first: the first within the aperture is the one.
     let topmost = |ix: &SpatialIndex, cands: Vec<u32>, below: u32| {
@@ -2310,7 +2347,7 @@ pub fn pick_all_in(d: &Drawing, space: &Space, frozen: &[String], p: Vec2, apert
         .filter(|(e, known)| {
             shown.selectable(space, e)
                 && (is_infinite(e) || touch_box_in(d, e, *known, &mut view).expand(aperture).intersects(&probe))
-                && entity_distance_in(d, e, &mut view, p, pick_tolerance(aperture), aperture) <= aperture
+                && pick_hits(d, e, &mut view, p, aperture)
         })
         .map(|(e, _)| e.handle)
         .collect()
@@ -2536,7 +2573,8 @@ fn segments_share_length(a: &Line, b: &Line) -> bool {
 /// out, so every polyline it returns is a run of drawn straight pieces, a closed block polyline's
 /// sides included. A pattern hatch's drawn strokes count too, its boundary sides staying with
 /// prims. A ray counts only ahead of its base, and an xline counts on both sides. A SOLID or TRACE
-/// draws the sides of its outline.
+/// draws the sides of its outline. A wide polyline's band counts along its straight sides and the
+/// ends of an open polyline ([`straight_band_overlap`]).
 fn has_straight_overlap(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], fence: &[Line]) -> bool {
     let overlaps = |edge: Line| fence.iter().any(|f| segments_share_length(f, &edge));
     let renderer = matches!(
@@ -2575,12 +2613,71 @@ fn has_straight_overlap(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], fe
         }
         // A pattern hatch's boundary sides stay with prims.
     }
+    if let EntityKind::LwPolyline(p) = &e.kind
+        && straight_band_overlap(d, e, p, tol, &overlaps)
+    {
+        return true;
+    }
     e.kind.prims().into_iter().any(|p| match p {
         Prim::Seg(cadcraft_geom::Segment::Line(l)) => overlaps(l),
         Prim::Infinite { base, dir, ray } => infinite_straight_overlap(base, dir, ray, fence),
         // Each side of the outline, the one back to the first corner included; no diagonal.
         Prim::Fill(outline) => outline.iter().zip(outline.iter().cycle().skip(1)).any(|(a, b)| overlaps(Line::new(*a, *b))),
         _ => false,
+    })
+}
+
+/// The lines the straight sides of the band of wide polyline `p` lie on, and the lines across the
+/// two ends of an open one: the band's edges that a fence can run along. Its curved segments have
+/// none (their band edges are chords), and nor have the joints between segments, which are inside
+/// the band, or a segment without width.
+fn straight_band_lines(p: &cadcraft_doc::LwPolyline) -> Vec<Line> {
+    let pl = cadcraft_geom::Polyline { vertices: p.vertices.clone(), closed: p.closed };
+    let drawn = |w: f64| if w.is_finite() { w.max(0.0) } else { 0.0 };
+    let segments = pl.segments();
+    let mut lines = Vec::new();
+    for (i, (seg, (start, end))) in segments.iter().zip(pl.segment_widths()).enumerate() {
+        let cadcraft_geom::Segment::Line(l) = seg else { continue };
+        // The constant width wins, as when drawing.
+        let (h0, h1) = if p.const_width > 0.0 { (p.const_width / 2.0, p.const_width / 2.0) } else { (drawn(start) / 2.0, drawn(end) / 2.0) };
+        let dir = (l.b - l.a).normalized();
+        if (h0 <= 0.0 && h1 <= 0.0) || !dir.is_finite() {
+            continue;
+        }
+        let n = dir.perp();
+        lines.push(Line::new(l.a + n * h0, l.b + n * h1));
+        lines.push(Line::new(l.a - n * h0, l.b - n * h1));
+        if !p.closed && i == 0 {
+            lines.push(Line::new(l.a + n * h0, l.a - n * h0));
+        }
+        if !p.closed && i + 1 == segments.len() {
+            lines.push(Line::new(l.b + n * h1, l.b - n * h1));
+        }
+    }
+    lines
+}
+
+/// Whether a fence runs along a straight edge of the band of wide polyline `p` (`overlaps` says
+/// whether it shares length with an edge): the edges of [`band_edges`] that lie on a line of
+/// [`straight_band_lines`]. The chords of a curved segment's band and the diagonals inside the
+/// band are not along a line of one, so they do not count; the piece of a side that runs on into
+/// the band of the next segment, inside a corner, does.
+fn straight_band_overlap(d: &Drawing, e: &Entity, p: &cadcraft_doc::LwPolyline, tol: f64, overlaps: &impl Fn(Line) -> bool) -> bool {
+    let lines = straight_band_lines(p);
+    if lines.is_empty() {
+        return false;
+    }
+    // A point is on a line when it is within a rounding of the coordinates it was made from.
+    let on = |q: Vec2, l: &Line| {
+        let run = l.b - l.a;
+        let reach = [l.a.x, l.a.y, l.b.x, l.b.y].into_iter().fold(run.len(), |m, v| m.max(v.abs())).max(1.0);
+        run.len() > 0.0 && run.cross(q - l.a).abs() / run.len() <= reach * 1e-9
+    };
+    band_edges(d, e, tol).iter().any(|pl| {
+        pl.windows(2).any(|w| match w {
+            [a, b] => lines.iter().any(|l| on(*a, l) && on(*b, l)) && overlaps(Line::new(*a, *b)),
+            _ => false,
+        })
     })
 }
 
@@ -5542,5 +5639,106 @@ mod hit_geom_cache_tests {
         let flat: hit_geom_cache::Polylines = lines.clone().into_iter().collect();
         assert_eq!(flat.to_vecs(), lines);
         assert_eq!(flat.iter().count(), 3);
+    }
+}
+
+#[cfg(test)]
+mod wide_polyline_pick_tests {
+    use super::*;
+    use cadcraft_doc::{Common, LwPolyline};
+    use cadcraft_geom::PolyVertex;
+
+    fn pline(verts: &[(f64, f64, f64, f64)], const_width: f64) -> Drawing {
+        let vertices =
+            verts.iter().map(|&(x, y, start_width, end_width)| PolyVertex { start_width, end_width, ..PolyVertex::new(Vec2::new(x, y)) }).collect();
+        let mut d = Drawing::new_metric();
+        let p = LwPolyline { vertices, closed: false, const_width, elevation: 0.0, plinegen: false };
+        d.add(&Space::Model, Common::default(), EntityKind::LwPolyline(p)).unwrap();
+        d
+    }
+
+    #[test]
+    fn wide_polyline_is_picked_on_the_edges_of_its_band() {
+        // #1176: PLINE 0,0 W 10 10 50,0 50,50.
+        let d = pline(&[(0.0, 0.0, 0.0, 0.0), (50.0, 0.0, 0.0, 0.0), (50.0, 50.0, 0.0, 0.0)], 10.0);
+        let at = |x: f64, y: f64| pick(&d, &Space::Model, Vec2::new(x, y), 0.25);
+        for (x, y) in [(25.0, 5.0), (25.0, -5.0), (45.0, 25.0), (55.0, 25.0), (0.0, 3.0), (52.0, 50.0)] {
+            assert!(at(x, y).is_some(), "edge of the band at {x},{y}");
+        }
+        // Just outside the band, farther than the aperture from its edge.
+        for (x, y) in [(25.0, 5.5), (25.0, -5.5), (44.5, 25.0), (55.5, 25.0)] {
+            assert!(at(x, y).is_none(), "outside the band at {x},{y}");
+        }
+        // A crossing box touching only the edge of the band selects it; one just above does not.
+        let touch = Bounds2::new(Vec2::new(20.0, 4.9), Vec2::new(30.0, 6.0));
+        assert_eq!(select_window(&d, &Space::Model, touch, true).len(), 1);
+        let above = Bounds2::new(Vec2::new(20.0, 5.5), Vec2::new(30.0, 6.0));
+        assert!(select_window(&d, &Space::Model, above, true).is_empty());
+    }
+
+    #[test]
+    fn wide_polyline_is_picked_on_the_outline_of_its_band_with_fill_off() {
+        // FILLMODE 0 draws the band as its outline.
+        let mut d = pline(&[(0.0, 0.0, 0.0, 0.0), (50.0, 0.0, 0.0, 0.0), (50.0, 50.0, 0.0, 0.0)], 10.0);
+        d.header.set_i64("FILLMODE", 0);
+        let at = |x: f64, y: f64| pick(&d, &Space::Model, Vec2::new(x, y), 0.25);
+        for (x, y) in [(25.0, 5.0), (25.0, -5.0), (45.0, 25.0), (55.0, 25.0)] {
+            assert!(at(x, y).is_some(), "outline of the band at {x},{y}");
+        }
+        for (x, y) in [(25.0, 5.5), (25.0, -5.5), (44.5, 25.0), (55.5, 25.0)] {
+            assert!(at(x, y).is_none(), "outside the band at {x},{y}");
+        }
+        let touch = Bounds2::new(Vec2::new(20.0, 4.9), Vec2::new(30.0, 6.0));
+        assert_eq!(select_window(&d, &Space::Model, touch, true).len(), 1);
+        let above = Bounds2::new(Vec2::new(20.0, 5.5), Vec2::new(30.0, 6.0));
+        assert!(select_window(&d, &Space::Model, above, true).is_empty());
+    }
+
+    #[test]
+    fn fence_along_a_straight_edge_of_the_band_selects_the_polyline() {
+        for fill in [1, 0] {
+            let mut d = pline(&[(0.0, 0.0, 0.0, 0.0), (50.0, 0.0, 0.0, 0.0)], 10.0);
+            d.header.set_i64("FILLMODE", fill);
+            let fence = |pts: [(f64, f64); 2]| select_fence(&d, &Space::Model, &pts.map(|(x, y)| Vec2::new(x, y)));
+            // Along the upper and lower side, and along the end of the band.
+            assert_eq!(fence([(20.0, 5.0), (30.0, 5.0)]).len(), 1, "FILLMODE {fill}: side");
+            assert_eq!(fence([(20.0, -5.0), (30.0, -5.0)]).len(), 1, "FILLMODE {fill}: other side");
+            assert_eq!(fence([(0.0, 1.0), (0.0, 3.0)]).len(), 1, "FILLMODE {fill}: end");
+            // Beside the edge, and past its end, there is no shared length.
+            assert!(fence([(20.0, 5.5), (30.0, 5.5)]).is_empty(), "FILLMODE {fill}: beside the side");
+            assert!(fence([(51.0, 5.0), (60.0, 5.0)]).is_empty(), "FILLMODE {fill}: past the side");
+            // The fence that TRIM and EXTRIM make takes crossings only.
+            let along = [Vec2::new(20.0, 5.0), Vec2::new(30.0, 5.0)];
+            assert!(select_fence_crossings_in(&d, &Space::Model, &[], &along).is_empty(), "FILLMODE {fill}: crossings only");
+        }
+    }
+
+    #[test]
+    fn fence_along_a_diagonal_inside_the_band_selects_nothing() {
+        // The band is drawn as triangles, (0,5) to (50,-5) being the diagonal of the two: not an edge.
+        let d = pline(&[(0.0, 0.0, 0.0, 0.0), (50.0, 0.0, 0.0, 0.0)], 10.0);
+        let diagonal = [Vec2::new(5.0, 4.0), Vec2::new(20.0, 1.0)];
+        assert!(select_fence(&d, &Space::Model, &diagonal).is_empty());
+    }
+
+    #[test]
+    fn a_curved_segment_has_no_straight_band_edge() {
+        let vertex = |x: f64, bulge: f64| PolyVertex { bulge, ..PolyVertex::new(Vec2::new(x, 0.0)) };
+        let curved =
+            LwPolyline { vertices: vec![vertex(0.0, 1.0), vertex(20.0, 0.0)], closed: false, const_width: 2.0, elevation: 0.0, plinegen: false };
+        assert!(straight_band_lines(&curved).is_empty());
+        // A straight segment after it has its two sides and its end, not the end at the curve.
+        let mixed = LwPolyline { vertices: vec![vertex(0.0, 1.0), vertex(20.0, 0.0), vertex(40.0, 0.0)], ..curved };
+        assert_eq!(straight_band_lines(&mixed).len(), 3);
+    }
+
+    #[test]
+    fn tapered_polyline_is_picked_on_the_edges_of_its_band() {
+        // 0 wide at 0,0 to 10 wide at 50,0: 5 wide (2.5 each side) halfway.
+        let d = pline(&[(0.0, 0.0, 0.0, 10.0), (50.0, 0.0, 0.0, 0.0)], 0.0);
+        let at = |x: f64, y: f64| pick(&d, &Space::Model, Vec2::new(x, y), 0.25);
+        assert!(at(25.0, 2.5).is_some());
+        assert!(at(25.0, -2.5).is_some());
+        assert!(at(25.0, 3.0).is_none());
     }
 }

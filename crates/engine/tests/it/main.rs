@@ -400,6 +400,7 @@ mod wblock_block_elevation;
 mod wblock_block_units;
 mod wblock_links;
 mod wblock_pick;
+mod wide_polyline_commands;
 mod window_rotated_text;
 mod window_select_frames;
 mod wipeout_grips;
