@@ -138,11 +138,27 @@ pub struct Prompt {
     /// followed by text other than a comma is not read so: it is taken as typed.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub quoted_names: bool,
+    /// The prompt asks for a free text and has keywords too: a line of a script is one answer to it,
+    /// spaces included, as it is at a prompt for free text without keywords.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub whole_line: bool,
+    /// Asks for one name or file name, which a script or a typed line may give in double quotes so
+    /// that it can hold spaces: the quote opens the input, or follows `*` or `name=`, and the next
+    /// quote closes it at the end or before a space. Further answers can follow a closed quote on
+    /// the same line, including when the prompt is already open. Quotes elsewhere are part of the
+    /// name. A LISP routine's strings are taken as they are.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub quoted_name: bool,
     /// The point asked for is a displacement: a vector along the current UCS's axes, not a place
     /// (the Displacement option of MOVE, COPY and STRETCH). A typed point is read as that vector
     /// ([`crate::Session::parse_typed_displacement`]); a picked one is the world point it is.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub displacement: bool,
+    /// The bare word `tt` is temporary tracking although it also abbreviates one of the keywords
+    /// (ARC's `Ttr`, which `t` and `ttr` still reach): scripts written before the keyword
+    /// existed keep working.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub tt_tracks: bool,
 }
 
 /// Parse `@distance<angle` (relative polar), returning `(distance, angle in radians)`. The
@@ -217,6 +233,16 @@ impl Prompt {
         self.quoted_names = true;
         self
     }
+    /// Takes a line of a script as one answer in spite of its keywords (the `whole_line` field).
+    pub fn whole_line(mut self) -> Self {
+        self.whole_line = true;
+        self
+    }
+    /// Asks for one name or file name that may be typed in double quotes (the `quoted_name` field).
+    pub fn quoted_name(mut self) -> Self {
+        self.quoted_name = true;
+        self
+    }
     /// Takes a block's name besides its keywords (the `takes_block` field).
     pub fn takes_block(mut self) -> Self {
         self.takes_block = true;
@@ -225,6 +251,11 @@ impl Prompt {
     /// The point is a displacement vector (the `displacement` field).
     pub fn displacement(mut self) -> Self {
         self.displacement = true;
+        self
+    }
+    /// Bare `tt` stays temporary tracking (the `tt_tracks` field).
+    pub fn tt_tracks(mut self) -> Self {
+        self.tt_tracks = true;
         self
     }
     pub fn kw(mut self, k: &[&str]) -> Self {

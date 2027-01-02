@@ -813,6 +813,13 @@ fn a_record_shared_with_the_table_style_is_left_as_it_was() {
     let vars: Vec<&str> = recs.iter().filter(|(k, _)| k == "DICTIONARYVAR").filter_map(|(_, t)| get(t, 1)).collect();
     assert_eq!(vars.len(), 2, "{vars:?}");
     assert!(vars.contains(&"1:2") && vars.contains(&"Callout"), "{vars:?}");
+
+    // Another current table style gets a record of its own; the shared one stays.
+    d.table_styles.push(cadcraft_doc::TableStyle { name: "Doors".into(), ..Default::default() });
+    d.header.set_str("CTABLESTYLE", "Doors");
+    let saved = save(&d);
+    assert_eq!(cadcraft_io::read_dxf(saved.as_bytes()).unwrap().header.str("CTABLESTYLE", ""), "Doors");
+    assert!(records(&saved).iter().any(|(k, t)| k == "DICTIONARYVAR" && get(t, 1) == Some("Callout")));
 }
 
 #[test]

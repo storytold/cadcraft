@@ -140,6 +140,11 @@ fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usi
         crate::blockedit::copies::for_export(&mut d, name);
     }
     super::roomtag::refresh(&mut d);
+    // The written file is another drawing: its records get new handles.
+    if d.foreign.keep_handles {
+        let doc = std::sync::Arc::make_mut(&mut d);
+        std::sync::Arc::make_mut(&mut doc.foreign).keep_handles = false;
+    }
     let hooks = super::super::file::io().ok_or_else(|| bad(cmd, "file formats are not available in this build"))?;
     let bytes = (hooks.write)(&d, path).map_err(|e| bad(cmd, e))?;
     // Through a temporary file, as SAVE writes, so a failed write keeps the file it replaces.
@@ -372,10 +377,12 @@ impl Interactive for DashWblockM {
     }
     fn prompt(&self, _s: &Session) -> Prompt {
         match self.ask {
-            Ask::File => Prompt::new("Enter name of output file", Accept::TEXT),
+            Ask::File => Prompt::new("Enter name of output file", Accept::TEXT).quoted_name(),
             Ask::Replace => Prompt::new(format!("{} already exists, do you want to replace it?", self.path), KW).kw(&["Yes", "No"]).default("N"),
             Ask::Precision => Prompt::new("Enter decimal places of accuracy (0 to 16)", Accept::NUMBER).kw(&["Binary", "Preview"]).default("16"),
-            Ask::Block => Prompt::new("Enter name of existing block", Accept::TEXT).kw(&[SAME_NAME, WHOLE]).default("define new drawing"),
+            Ask::Block => {
+                Prompt::new("Enter name of existing block", Accept::TEXT).quoted_name().kw(&[SAME_NAME, WHOLE]).default("define new drawing")
+            }
             Ask::Base => Prompt::new("Specify insertion base point", Accept::POINT).kw(&["mOde"]),
             Ask::Mode => {
                 Prompt::new("Choose mode for selected object conversion", KW).kw(&["Convert to block", "Retain", "Delete"]).default("Delete")

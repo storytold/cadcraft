@@ -466,6 +466,8 @@ pub struct CadApp {
     pub quit_requested: bool,
     /// Close the open dialog as its title bar's × does ([`dialogs::show`]).
     pub(crate) close_dialog: dialogs::Close,
+    /// The drawing UID and refusal shown by the Layer Properties Manager's delete alert.
+    layer_delete_refusal: Option<(u64, String)>,
     /// The app may close although drawings have unsaved changes (they were dealt with, or the
     /// quit came from the control channel, which never asks).
     pub quit_confirmed: bool,
@@ -622,6 +624,7 @@ impl CadApp {
             frame_ms: 0.0,
             quit_requested: false,
             close_dialog: dialogs::Close::No,
+            layer_delete_refusal: None,
             quit_confirmed: false,
             closing: None,
             save_loss: None,
@@ -799,11 +802,25 @@ impl CadApp {
         Ok(())
     }
 
-    /// The interface language shown: the chosen one, or English when this computer has no font
-    /// for it (Chinese or Korean without a suitable font would be boxes).
+    /// The interface language shown. Auto skips Japanese if its font is unavailable. A chosen
+    /// language that needs a missing font, or whose catalog this build does not have yet (Dutch,
+    /// European Portuguese), displays English.
     pub fn language(&self) -> &'static str {
-        let l = self.ui.interface_language.resolve(&self.system_languages);
-        if theme::can_show(l) { l } else { "en" }
+        let l = self.ui.interface_language.resolve_with(&self.system_languages, |code| code != "ja" || theme::can_show(code));
+        if i18n::has_catalog(l) && theme::can_show(l) { l } else { "en" }
+    }
+
+    /// Explain an English interface when Japanese was requested and could not be displayed.
+    fn japanese_font_warning(&self) -> Option<&'static str> {
+        (self.ui.interface_language.resolve(&self.system_languages) == "ja" && self.language() == "en").then_some(menus::NO_JAPANESE_FONT)
+    }
+
+    /// Report the language shown alongside the saved choice in interface state replies.
+    fn report_interface_language(&self, report: &mut Value) {
+        report["shownLanguage"] = json!(self.language());
+        if let Some(warning) = self.japanese_font_warning() {
+            report["languageWarning"] = json!(warning);
+        }
     }
 
     /// Draw the canvas on the GPU with the app's wgpu render state (eframe's
@@ -847,6 +864,7 @@ impl CadApp {
             _ => error.to_string(),
         });
         self.sync_bars();
+        layers::clear_inactive_delete_alert(self);
         if self.ui.start_tab && r.is_ok() && cadcraft_engine::cmd::find_command(id).is_some_and(|c| matches!(c.id, "open" | "recover")) {
             // Control opens do not go through the file picker or its completion handler.
             self.ui.start_tab = false;
@@ -879,6 +897,11 @@ impl CadApp {
         docking::validate(&u.docking).map_err(|e| e.to_string())?;
         u.shortcuts = keys::load(self, &serde_json::json!(u.shortcuts));
         self.ui = u;
+        if patch.contains_key("interfaceLanguage") {
+            menus::warn_if_language_font_missing(self);
+        }
+        // A patch can close the manager, or close and reopen it before a frame is drawn.
+        layers::clear_inactive_delete_alert(self);
         Ok(())
     }
 
@@ -1790,6 +1813,16 @@ impl CadApp {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
         let language = self.language();
+        if self.fonts_language.is_none()
+            && let Some(warning) = self.japanese_font_warning()
+        {
+            // Keep any startup error in the status bar and explain the language in the history.
+            if self.status.as_ref().is_some_and(|(message, _)| message != warning) {
+                self.session.echo(warning.to_owned());
+            } else {
+                self.set_status(warning);
+            }
+        }
         let generation = cadcraft_fonts::ttf::generation();
         if self.fonts_language != Some(language) || self.fonts_generation != Some(generation) {
             if self.fonts_language != Some(language) {

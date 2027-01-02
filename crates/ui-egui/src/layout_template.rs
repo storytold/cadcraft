@@ -1,6 +1,10 @@
 //! Layout from Template (Insert ▸ Layout, and a layout tab's From Template...): pick a template or
 //! drawing file, tick the layouts wanted when it has several, and `layout.template` adds them.
 
+use craft::behavior::Mixed;
+use craft::ui::buttons::Button;
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, Props as _, Show as _};
 use egui::{RichText, vec2};
 use serde_json::{Value, json};
 
@@ -140,7 +144,7 @@ pub fn prompt(app: &mut CadApp, ctx: &egui::Context) {
         ui.add_space(4.0);
         egui::ScrollArea::vertical().max_height(260.0).auto_shrink([false, true]).show(ui, |ui| {
             for row in &mut state.rows {
-                let check = ui.checkbox(&mut row.on, &row.name);
+                let check = Checkbox::new(Bind::bound(&mut row.on)).label(row.name.clone()).show(ui).response;
                 if !state.focused {
                     state.focused = true;
                     check.request_focus();
@@ -155,9 +159,9 @@ pub fn prompt(app: &mut CadApp, ctx: &egui::Context) {
         });
         ui.add_space(4.0);
         let all = state.rows.iter().all(|r| r.on);
-        let mut every = all;
         let some = !all && state.rows.iter().any(|r| r.on);
-        if ui.add(egui::Checkbox::new(&mut every, crate::tl!("Select all")).indeterminate(some)).changed() {
+        let mut every = if some { Mixed::Mixed } else { Mixed::Same(all) };
+        if Checkbox::new(Bind::bound_mixed(&mut every)).label(crate::tl!("Select all")).show(ui).response.changed() {
             state.rows.iter_mut().for_each(|r| r.on = !all);
         }
         if let Some(e) = &state.error {
@@ -166,11 +170,16 @@ pub fn prompt(app: &mut CadApp, ctx: &egui::Context) {
         }
         ui.add_space(10.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let size = vec2(84.0, 22.0);
-            if ui.add_enabled(all || some, egui::Button::new(crate::tl!("OK")).min_size(size)).clicked() {
+            // Both buttons keep one size, whatever their labels.
+            let button = |ui: &mut egui::Ui, mut button: Button<'_>| {
+                let width = button.measure_in(ui, craft::behavior::Proposal::Ideal).x.max(84.0);
+                let (rect, _) = ui.allocate_exact_size(vec2(width, 22.0), egui::Sense::hover());
+                button.show_at(ui, rect).clicked()
+            };
+            if button(ui, Button::new(crate::tl!("OK")).enabled(all || some)) {
                 action = Some(Action::Add);
             }
-            if ui.add(egui::Button::new(crate::tl!("Cancel")).min_size(size)).clicked() {
+            if button(ui, Button::new(crate::tl!("Cancel"))) {
                 action = Some(Action::Cancel);
             }
         });
