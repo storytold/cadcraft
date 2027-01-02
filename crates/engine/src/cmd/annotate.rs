@@ -94,14 +94,17 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["Dimension", "Multileader"])
             .alias(&["mld"])
             .params("{points: [[arrow], ..., [landing]] ([location] with leaderType none), text?, leaderType?: straight|spline|none, block?: name, blockAttach?: center|insertion}")
+            .takes(&["points", "text", "leaderType", "block", "blockAttach"])
             .interactive(|s| Ok(Box::new(MLeaderM::new(s)))),
         CommandSpec::new("leader", "Leader", run_leader)
             .alias(&["lead"])
             .params("{points: [[x,y]...], text?}")
+            .takes(&["points", "text"])
             .interactive(|_| Ok(Box::new(leader::LeaderM::default()))),
         CommandSpec::new("qleader", "Quick Leader", run_qleader)
             .alias(&["le"])
             .params("{points: [[x,y]...] (2 up to Number of Points in qleader.settings, 3 by default), width?: text width (default 0), text?: lines split at \\n} (multiline text or none, whatever the annotation type and reuse settings)")
+            .takes(&["points", "width", "text"])
             .interactive(|s| Ok(Box::new(QLeaderM::new(s)))),
         CommandSpec::new("qleader.settings", "Leader Settings", run_qleader_settings).params(
             "{annotation?: mtext|copy|tolerance|block|none, promptWidth?, leftJustify?, reuse?: none|next|current, leader?: straight|spline, arrowhead?: name|null, maxPoints?: 2..64|noLimit, firstAngle?, secondAngle?: degrees (0 = any), attachLeft?, attachRight?: topOfTopLine|middleOfTopLine|middleOfText|middleOfBottomLine|bottomOfBottomLine, underline?, reused?: false forgets the annotation kept for reuse}",
