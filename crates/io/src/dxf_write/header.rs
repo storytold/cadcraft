@@ -39,6 +39,8 @@ const HEADER_VARS: &[(&str, i32)] = &[
     ("FILLETRAD", 40),
     ("CHAMFERA", 40),
     ("CHAMFERB", 40),
+    ("CHAMFERC", 40),
+    ("CHAMFERD", 40),
     ("ANGBASE", 50),
     ("ANGDIR", 70),
     // Model space's current UCS (each layout's is in its LAYOUT object).
@@ -49,6 +51,7 @@ const HEADER_VARS: &[(&str, i32)] = &[
     ("PDMODE", 70),
     ("PDSIZE", 40),
     ("PLINEWID", 40),
+    ("SPLINESEGS", 70),
     ("CELWEIGHT", 370),
     ("LWDISPLAY", 290),
     ("PSTYLEMODE", 290),
@@ -191,7 +194,8 @@ pub(super) fn header_vars(w: &mut W, d: &Drawing, version: Version, bridge: bool
             (-2 | -3, _) => {}
             (c @ (40 | 50), v) => {
                 if let Some(f) = v.as_f64() {
-                    // ANGBASE is held in radians; `$ANGBASE` is in degrees.
+                    // ANGBASE is held in radians; `$ANGBASE` (group 50) is in degrees, while
+                    // `$CHAMFERD` (group 40) is in radians.
                     let f = if *name == "ANGBASE" { f.to_degrees() } else { f };
                     w.s(9, format!("${name}"));
                     w.f(c, f);
@@ -199,6 +203,9 @@ pub(super) fn header_vars(w: &mut W, d: &Drawing, version: Version, bridge: bool
             }
             (c @ (62 | 70 | 280 | 290 | 370), v) => {
                 if let Some(i) = v.as_i64() {
+                    if *name == "SPLINESEGS" && i16::try_from(i).is_err() {
+                        continue;
+                    }
                     w.s(9, format!("${name}"));
                     w.i(c, i);
                 }

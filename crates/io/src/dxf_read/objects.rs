@@ -479,6 +479,13 @@ impl<'a> Objects<'a> {
         if let Some(style) = self.xrecord_text(crate::dxf_ext::MLEADER_STYLE_KEY).filter(|s| !s.trim().is_empty()) {
             d.header.set_str("CMLEADERSTYLE", &style);
         }
+        // DWG omits CHAMFERC/CHAMFERD, so never restore CHAMMODE=1 from a DWG.
+        if !rx.from_dwg
+            && let Some(mode) =
+                self.xrecord_text(crate::dxf_ext::CHAMMODE_KEY).and_then(|s| s.trim().parse::<i64>().ok()).filter(|m| matches!(m, 0 | 1))
+        {
+            d.header.set_i64("CHAMMODE", mode);
+        }
         self.apply_ucs_name(d);
         self.apply_table_styles(d, rx.from_dwg, ours);
         let from_content = self.apply_table_style_fixes(d, rx);

@@ -157,6 +157,43 @@ fn last_saved_by_round_trips() {
     assert_eq!(as_dwg.header.str("LASTSAVEDBY", ""), "Drafter", "DWG");
 }
 
+/// `SPLINESEGS` survives both DXF and DWG round trips. DXF keeps all six chamfer settings
+/// (`CHAMFERA`–`CHAMFERD`, `CHAMMODE` and `SPLINESEGS`), while DWG leaves `CHAMMODE` at the
+/// default (as `main` does) so it never restores method 1 without `CHAMFERC`/`CHAMFERD`.
+#[test]
+fn chamfer_and_splinesegs_round_trip_in_dxf_and_dwg() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut d = Drawing::new_metric();
+    d.header.set_f64("CHAMFERA", 2.0);
+    d.header.set_f64("CHAMFERB", 3.0);
+    d.header.set_f64("CHAMFERC", 5.0);
+    d.header.set_f64("CHAMFERD", std::f64::consts::FRAC_PI_6);
+    d.header.set_i64("CHAMMODE", 1);
+    d.header.set_i64("SPLINESEGS", 16);
+
+    let as_dxf = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
+    assert!((as_dxf.header.f64("CHAMFERA", -1.0) - 2.0).abs() < 1e-9, "DXF CHAMFERA");
+    assert!((as_dxf.header.f64("CHAMFERB", -1.0) - 3.0).abs() < 1e-9, "DXF CHAMFERB");
+    assert!((as_dxf.header.f64("CHAMFERC", -1.0) - 5.0).abs() < 1e-9, "DXF CHAMFERC");
+    assert!((as_dxf.header.f64("CHAMFERD", -1.0) - std::f64::consts::FRAC_PI_6).abs() < 1e-9, "DXF CHAMFERD");
+    assert_eq!(as_dxf.header.i64("CHAMMODE", -1), 1, "DXF CHAMMODE");
+    assert_eq!(as_dxf.header.i64("SPLINESEGS", -1), 16, "DXF SPLINESEGS");
+
+    let dwg = cadcraft_io::write(&d, "x.dwg").unwrap();
+    let as_dwg = cadcraft_io::read(&dwg, "x.dwg").unwrap();
+    assert!((as_dwg.header.f64("CHAMFERA", -1.0) - 2.0).abs() < 1e-9, "DWG CHAMFERA");
+    assert!((as_dwg.header.f64("CHAMFERB", -1.0) - 3.0).abs() < 1e-9, "DWG CHAMFERB");
+    assert_eq!(as_dwg.header.i64("CHAMMODE", 0), 0, "DWG must not restore CHAMMODE=1 without C/D");
+    assert_eq!(as_dwg.header.i64("SPLINESEGS", -1), 16, "DWG SPLINESEGS");
+
+    // Out-of-i16 SPLINESEGS is omitted rather than writing an invalid group 70 value.
+    let mut big = Drawing::new_metric();
+    big.header.set_i64("SPLINESEGS", i64::from(i16::MAX) + 1);
+    let dxf = cadcraft_io::write_dxf(&big);
+    assert!(!dxf.contains("$SPLINESEGS"), "out-of-range SPLINESEGS must be skipped");
+    assert_eq!(cadcraft_io::read_dxf(dxf.as_bytes()).unwrap().header.i64("SPLINESEGS", 8), 8);
+}
+
 /// Standard arrowheads set for new dimensions beside the current style (SETVAR DIMBLK…) come back
 /// from a DWG, which names an arrowhead only by the handle of its block, whatever their spelling.
 #[test]

@@ -38,6 +38,10 @@ pub(crate) const PLOT_SETTINGS_KEY: &str = "ACAD_PLOTSETTINGS";
 pub(crate) const HANDSEED_KEY: &str = "CADCRAFT_HANDSEED";
 /// Named-object-dictionary key of the XRECORD holding the current multileader style.
 pub(crate) const MLEADER_STYLE_KEY: &str = "CADCRAFT_MLEADERSTYLE";
+/// Named-object-dictionary key of the XRECORD holding `CHAMMODE` (1 = length and angle; 0 is the
+/// default) for DXF saves. AutoCAD's DXF Reference does not list `$CHAMMODE` in HEADER, and DWG
+/// omits it while the DWG bridge drops `CHAMFERC`/`CHAMFERD`.
+pub(crate) const CHAMMODE_KEY: &str = "CADCRAFT_CHAMMODE";
 /// Named-object-dictionary key of the XRECORD holding model space's current UCS name ($UCSNAME,
 /// which the DWG bridge drops).
 pub(crate) const UCS_NAME_KEY: &str = "CADCRAFT_UCSNAME";
