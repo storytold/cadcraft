@@ -344,6 +344,9 @@ pub struct Session {
     /// upper-right corners as the view showed them, in drawing coordinates, and that view's twist
     /// in radians (in a turned view the corners are not the world box's, #3401).
     pub plot_window: Option<([cadcraft_geom::Vec2; 2], f64)>,
+    /// The tab (`Model` or a layout's name) both corners of `plot_window` were picked on; empty when
+    /// the tab was switched between the two corners, so no tab owns the window.
+    pub plot_window_tab: String,
     /// AutoLISP: each drawing's symbols and the routine running ([`lisp`]).
     lisp: lisp::LispState,
     /// How the last LISP run ended (its value or error message).
@@ -457,6 +460,7 @@ impl Session {
             last_used: LastUsed::default(),
             clipboard_source: None,
             plot_window: None,
+            plot_window_tab: String::new(),
             lisp: lisp::LispState::default(),
             lisp_last: None,
             hatch_picks: None,
@@ -721,7 +725,7 @@ impl Session {
             .enumerate()
             .map(|(i, d)| {
                 serde_json::json!({
-                    "index": i, "title": d.title, "path": d.path, "dirty": d.is_dirty(),
+                    "index": i, "uid": d.uid, "title": d.title, "path": d.path, "dirty": d.is_dirty(),
                     "entities": d.doc.entity_count(), "active": i == self.active, "revision": d.revision,
                     "blockEditor": d.block_editor(),
                 })

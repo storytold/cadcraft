@@ -12,6 +12,7 @@ use cadcraft_geom::{Vec2, Vec3};
 use serde_json::{Value, json};
 
 use super::{parse_color, parse_transparency};
+use crate::cmd::hyperlink::{LinkEdit, Took};
 use crate::cmd::layout::{MIN_VIEW, parse_scale, view_height_at};
 use crate::cmd::{bad, point_value, str_param, targets};
 use crate::properties::{LINE_PITCH, is_dim_linetype, join_post, split_post};
@@ -53,6 +54,7 @@ const SET_KEYS: &[&str] = &[
     "altPrefix",
     "altSuffix",
     "xdata",
+    "hyperlink",
     // An insert's, hatch's or layout viewport's scale; a dimension's overall scale is `dimScale`
     // (or DIMSCALE).
     "scale",
@@ -516,6 +518,7 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     // keeps even when the command then fails): no object may end up with more xdata than a
     // file holds for one.
     let xd = p.get("xdata").filter(|v| !v.is_null()).map(super::xdata::xdata_from_json).transpose().map_err(|m| bad("properties.set", m))?;
+    let link = p.get("hyperlink").filter(|v| !v.is_null()).map(LinkEdit::from_json).transpose().map_err(|m| bad("properties.set", m))?;
     if let Some(changes) = &xd {
         // One lookup of the layers' names for every object: none is made until all are checked.
         let mut keys = crate::cmd::layer::LayerKeys::default();
@@ -563,6 +566,10 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                     format!("{}: the frozen layers a hatch is traced without are kept by CADCraft and can't be set as raw data", h.hex()),
                 ));
             }
+            // The link is in the xdata too: what counts is the size with both changes made.
+            if let Some(link) = &link {
+                link.apply(&mut after).map_err(|m| bad("properties.set", format!("{}: {m}", h.hex())))?;
+            }
             if after.len() > cadcraft_doc::MAX_XDATA_GROUPS {
                 return Err(bad("properties.set", format!("{}: xdata would exceed {} groups", h.hex(), cadcraft_doc::MAX_XDATA_GROUPS)));
             }
@@ -573,6 +580,11 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                 };
                 return Err(bad("properties.set", format!("{}: xdata group 1003 names \"{name}\", {why}", h.hex())));
             }
+        }
+    } else if let Some(link) = &link {
+        for h in &hs {
+            let Some(e) = d.entity(*h) else { continue };
+            link.apply(&mut e.common.xdata.clone()).map_err(|m| bad("properties.set", format!("{}: {m}", h.hex())))?;
         }
     }
     // A multileader's landing length; zero is no landing (#3134).
@@ -666,6 +678,8 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     // An object counts as changed when it took one of the keys: one that took none (a key no
     // object of its kind has, or an unusable value) is not reported as changed (#3729).
     let mut changed = 0;
+    // Whether anything but the link an object has already was given to it.
+    let mut wrote = false;
     for h in &hs {
         let h = *h;
         let mut taken = Used::new();
@@ -706,13 +720,21 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                 super::xdata::apply(&mut e.common.xdata, changes);
                 took.insert("xdata");
             }
+            wrote |= !took.is_empty();
+            // Checked above: it doesn't fail here.
+            let linked = link.as_ref().and_then(|link| link.apply(&mut e.common.xdata).ok()).unwrap_or(Took::Nothing);
+            if linked != Took::Nothing {
+                took.insert("hyperlink");
+            }
+            wrote |= linked == Took::Changed;
         })?;
         changed += usize::from(!taken.is_empty());
         used.extend(taken);
     }
-    if changed == 0 {
-        // No object took a key (nor `layer`, so none was made): the drawing is as it was, and stays
-        // the same one, or the call would leave an empty undo step and empty Redo (#4991).
+    if !wrote {
+        // No object took a key (nor `layer`, so none was made), or only the link it has already: the
+        // drawing is as it was, and stays the same one, or the call would leave an empty undo step
+        // and empty Redo (#4991).
         s.state_mut()?.doc = before;
     } else {
         // What the call leaves on the objects (an application given twice, or given and removed,

@@ -163,7 +163,7 @@ fn dragged_objects_keep_their_transparency() {
     // One canvas across the toggle: the cached drag mesh must be rebuilt.
     let mut c = CanvasState::default();
     let mut alpha = |transparency: bool| {
-        draw_drag_gpu(&mut c, &painter, &xf, &d, &drag, (&[], 0), Rgb(0, 0, 0), transparency);
+        draw_drag_gpu(&mut c, &painter, &xf, &d, &drag, (&[], 0), Background { base: Rgb(0, 0, 0), surround: None }, transparency);
         let mesh = c.drag_slot.lock().unwrap().take().unwrap();
         // The first line vertex's colour alpha (after its 2 × f32 position).
         mesh.lines[11]
@@ -1050,7 +1050,7 @@ fn aids_crossing_the_sheet_edge_take_the_ink_of_the_surface_under_each_part() {
     let t = Tokens::get();
     let paper = Rect::from_min_max(pos2(100.0, 50.0), pos2(500.0, 400.0));
     let mut seen = Vec::new();
-    AidSurface { model: t.canvas, paper: Some(paper) }.paint(&painter, &t, |p, ink| seen.push((p.clip_rect(), ink)));
+    AidSurface::new(&t, Some(paper), false).paint(&painter, &t, |p, ink| seen.push((p.clip_rect(), ink)));
     let area: f32 = seen.iter().map(|(r, _)| r.width() * r.height()).sum();
     assert_eq!(area, clip.width() * clip.height(), "the regions cover the clip exactly: {seen:?}");
     for (i, (a, _)) in seen.iter().enumerate() {
@@ -1069,22 +1069,31 @@ fn aids_crossing_the_sheet_edge_take_the_ink_of_the_surface_under_each_part() {
 
     // Off the sheet entirely, or with no sheet, nothing is split.
     let mut seen = Vec::new();
-    AidSurface { model: t.canvas, paper: Some(Rect::from_min_size(pos2(900.0, 0.0), vec2(10.0, 10.0))) }
+    AidSurface::new(&t, Some(Rect::from_min_size(pos2(900.0, 0.0), vec2(10.0, 10.0))), false)
         .paint(&painter, &t, |p, ink| seen.push((p.clip_rect(), ink)));
     assert_eq!(seen, vec![(clip, around)]);
     let mut seen = Vec::new();
-    AidSurface { model: t.canvas, paper: None }.paint(&painter, &t, |p, ink| seen.push((p.clip_rect(), ink)));
+    AidSurface::new(&t, None, false).paint(&painter, &t, |p, ink| seen.push((p.clip_rect(), ink)));
     assert_eq!(seen, vec![(clip, t.aids_over(t.canvas))]);
 }
 
-/// While a comparison is shown it dims the sheet and the surround alike, so the aids are drawn as
-/// on a drawing area with no sheet; with no comparison, or one made for another drawing or
-/// another tab, the sheet stays.
+/// A comparison shown on a layout with the default surround uses the model palette for the aids.
+/// With no comparison, or one for another drawing or tab, the aids follow the sheet and surround.
 #[test]
 fn aids_ignore_the_sheet_only_while_the_comparison_dims_the_view() {
     let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    let clip = Rect::from_min_size(Pos2::ZERO, vec2(200.0, 100.0));
     let paper = Rect::from_min_size(Pos2::ZERO, vec2(100.0, 100.0));
-    assert_eq!(aid_paper(&app, Some(paper)), Some(paper), "no comparison");
+    let painter = egui::Painter::new(egui::Context::default(), egui::LayerId::background(), clip);
+    let t = Tokens::DARK;
+    let painted = |app: &CadApp| {
+        let mut seen = Vec::new();
+        AidSurface::new(&t, Some(paper), compare::shown(app).is_some()).paint(&painter, &t, |p, ink| seen.push((p.clip_rect(), ink)));
+        seen
+    };
+    let surround = Rect::from_min_max(pos2(paper.right(), clip.top()), clip.max);
+    let layout = vec![(paper, t.aids_over(t.paper)), (surround, Tokens::aids_over_sheet_surround())];
+    assert_eq!(painted(&app), layout, "no comparison");
     let (uid, space) = {
         let st = app.session.state().unwrap();
         (st.uid, st.space.clone())
@@ -1106,12 +1115,43 @@ fn aids_ignore_the_sheet_only_while_the_comparison_dims_the_view() {
         at: None,
     };
     app.session.compare = Some(cmp(uid, space.clone()));
-    assert_eq!(aid_paper(&app, Some(paper)), None, "the comparison for this drawing and tab dims the sheet");
+    assert_eq!(painted(&app), vec![(clip, t.aids_over(t.canvas))], "the comparison for this drawing and tab dims the sheet");
     assert!(compare::shown(&app).is_some());
     app.session.compare = Some(cmp(uid + 1, space));
-    assert_eq!(aid_paper(&app, Some(paper)), Some(paper), "a comparison made for another drawing is not drawn");
+    assert_eq!(painted(&app), layout, "a comparison made for another drawing is not drawn");
     app.session.compare = Some(cmp(uid, cadcraft_doc::Space::Paper("Layout1".into())));
-    assert_eq!(aid_paper(&app, Some(paper)), Some(paper), "a comparison made for another tab is not drawn");
+    assert_eq!(painted(&app), layout, "a comparison made for another tab is not drawn");
+}
+
+#[test]
+fn aids_keep_contrast_on_the_custom_surround_under_compare() {
+    let clip = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+    let painter = egui::Painter::new(egui::Context::default(), egui::LayerId::background(), clip);
+    let paper = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 600.0));
+    let luminance = |c: Color32| {
+        let c = egui::Rgba::from(c);
+        0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b() + 0.05
+    };
+    for (base, layout_bg) in [(Tokens::DARK, Color32::WHITE), (Tokens::LIGHT, Color32::BLACK)] {
+        let model = base.aids_over(base.canvas);
+        let mut seen = Vec::new();
+        AidSurface::new(&base, Some(paper), true).paint(&painter, &base, |p, ink| seen.push((p.clip_rect(), ink)));
+        assert_eq!(seen, vec![(clip, model)], "COMPARE uses the model palette on the default surround");
+
+        let t = Tokens { layout_bg, ..base };
+        let washed = luminance(layout_bg.blend(compare::dimmer(&t)));
+        seen.clear();
+        AidSurface::new(&t, Some(paper), true).paint(&painter, &t, |p, ink| seen.push((p.clip_rect(), ink)));
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0], (paper, model));
+        let (region, (ink, faint)) = seen[1];
+        assert_eq!(region, Rect::from_min_max(pos2(paper.right(), clip.top()), clip.max));
+        for color in [ink, faint] {
+            let ink = luminance(color);
+            let ratio = ink.max(washed) / ink.min(washed);
+            assert!(ratio >= 3.0, "{color:?} on the washed surround: {ratio:.2}:1");
+        }
+    }
 }
 
 /// The crosshair takes its ink from the surface under where it is drawn: held on a grid point on
@@ -1141,6 +1181,24 @@ fn a_grid_held_crosshair_takes_its_ink_from_the_paper_it_sits_on() {
     assert_eq!(drawn, at);
     assert_eq!(ink, crate::theme::crosshair_color(t.paper), "the ink of the paper under the crosshair");
     assert_ne!(ink, crate::theme::crosshair_color(surround));
+}
+
+#[test]
+fn a_layout_crosshair_contrasts_with_a_custom_surround() {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+    let xf = Xf { rect, center: Vec2::ZERO, scale: 20.0, twist: 0.0 };
+    let paper = Rect::from_min_max(pos2(200.0, 100.0), pos2(600.0, 500.0));
+    let hover = pos2(100.0, 300.0);
+    let surround = Color32::from_rgb(0, 0xd4, 0);
+    let t = Tokens { crosshair: Color32::RED, ..Tokens::DARK };
+    let (_, off_sheet) = crosshair_spot(&app, &xf, hover, Some(paper), &t, surround);
+    assert_eq!(off_sheet, Color32::BLACK, "black has higher contrast on green");
+    let default = crate::theme::SHEET_SURROUND;
+    assert_eq!(crosshair_spot(&app, &xf, hover, Some(paper), &t, default).1, crate::theme::crosshair_color(default));
+    assert_eq!(crosshair_spot(&app, &xf, hover, None, &t, surround).1, t.crosshair, "the model-space override still applies");
+    app.canvas.grid = Some(Vec2::ZERO);
+    assert_eq!(crosshair_spot(&app, &xf, hover, Some(paper), &t, surround).1, crate::theme::crosshair_color(t.paper));
 }
 
 /// #4272 review: a locked Dynamic Input value clicked on a displacement prompt goes through the
@@ -1218,6 +1276,29 @@ fn a_press_that_ends_a_transparent_command_opens_no_window() {
     press(&mut app, -5.0, -5.0);
     assert!(!press(&mut app, 5.0, 5.0), "this press only ended ZOOM");
     assert!(app.session.pending_window.is_some_and(|w| w.corner.near(Vec2::new(10.0, 10.0), 0.5)), "ERASE's window is still open");
+}
+
+/// A click in the drawing is no corner of a plot window on a sheet that is not on screen: the
+/// prompt stays, and the corner is typed. With the sheet on screen the click gives it.
+#[test]
+fn a_click_gives_no_plot_window_corner_while_the_sheet_is_not_on_screen() {
+    for on_sheet in [false, true] {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        let xf = Xf { rect: Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)), center: Vec2::ZERO, scale: 20.0, twist: 0.0 };
+        app.canvas.xf = Some(xf);
+        let ctx = egui::Context::default();
+        if on_sheet {
+            app.session.execute("layout.set", &serde_json::json!({ "name": "Layout1" })).unwrap();
+        }
+        app.session.script("-PAGESETUP\nLayout1\n\n\nM P N\nW\n").unwrap();
+        let first = app.session.prompt_text();
+        press_at(&mut app, &xf, &ctx, xf.to_screen(Vec2::new(3.0, 4.0)), egui::Modifiers::NONE);
+        assert_eq!(app.session.prompt_text() != first, on_sheet, "{first:?}");
+        if !on_sheet {
+            app.session.cmdline("5,5").unwrap();
+            assert_ne!(app.session.prompt_text(), first, "the typed corner is taken");
+        }
+    }
 }
 
 /// Enter on the same typed `3,` with the same pointer moves the drawing by the same vector as the

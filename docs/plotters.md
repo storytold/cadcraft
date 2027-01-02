@@ -152,7 +152,8 @@ In the file name, characters other than letters, digits, spaces and `-_()+,` bec
   also takes the device's orientation unless `landscape` is given. `device: "None"` clears it.
 - `plot {device?, paper?, …}` plots with `device`, or with the layout's page setup device.
   - The device sets the output and resolution.
-  - `paper` (one of the device's papers) sets the size and margins for this plot.
+  - `paper` (one of the device's papers) sets the size and margins for this plot; `margins` given with
+    it win over the paper's.
   - A model-space plot without `paper`, `width` and `height` uses the device's default paper and
     orientation.
   - For Model plots, `center` defaults to `true`, preserving the existing centered output. Set
@@ -165,13 +166,19 @@ In the file name, characters other than letters, digits, spaces and `-_()+,` bec
     from the sheet corner, ignoring margins, centring and the call's offset. The move stays in
     millimetres at any scale. Quarter turns exchange the axes. The paper edge clips the result.
     Explicit `fit: true` still centres the fitted drawing. SVG places a saved window as above
-    and shows the unshifted sheet for Layout and saved extents. `previewOf: "svg"` with `output: "png"`
+    and shows the unshifted sheet for Layout and saved extents; a plot asked for `plotArea: "extents"` says so in its `warnings`. `previewOf: "svg"` with `output: "png"`
     draws a layout as its SVG plot has it; the Plot dialog's Preview asks for it on an SVG device.
   - For Model plots, `plotArea: "window"` with `window: [[x1, y1], [x2, y2]]` plots that rectangle.
     `twist` (degrees) is the twist of the view the window was picked in: the window is square to
     that view, where it must have a width and a height, and the plot is turned with it alone,
     whatever view is current. Without `twist` the corners are taken as given and turned with the
     current view. A `window` sent with its `twist` needs no `plotArea`.
+  - A layout plots the area its page setup stores: its sheet, its extents or a window. `plotArea` with
+    `"layout"`, `"extents"` or `"window"` plots another one, placed as if the page setup stored it, and
+    changes nothing in the drawing. `window` is then in the layout's paper units, and holds as many
+    viewports as lie in it, each at its own scale. With `fit: false` and no `scale`, a window or the
+    extents plot at the page setup's scale. It is for one layout at a time. `pagesetup` takes the same
+    `plotArea` and `window` and stores them; the Plot dialog's **Apply to Layout** does so.
   - `exportpdf` takes the same options and always writes PDF. Typed, or chosen from the **File** menu,
     it opens the Plot dialog without a printer; its OK asks for the PDF file.
 - `plotwindow {p1, p2}` takes two corners (drawing coordinates) picked in the current view and
@@ -200,15 +207,15 @@ above with the answers and add no plot behaviour of their own.
   5. the orientation, `Portrait` or `Landscape`;
   6. whether to plot upside down;
   7. the plot area: `Display`, `Extents`, `Limits`, `View` or `Window` on the Model tab (`Window`
-     then asks two corners, `View` a model space view's name); on a layout, what a plot of it
-     covers: `Layout`, its sheet, or `Window` or `Extents` when its page setup stores a plot window
-     or the extents (`Layout` is then refused: change the stored area with `-PAGESETUP`, or give
-     the scripted `plot` command `fit: false` without a `scale` for the plain sheet). An SVG device
-     plots the whole sheet for saved extents, so it offers `Layout` there;
+     then asks two corners, `View` a model space view's name); on a layout, `Layout`
+     (its sheet), `Extents` or `Window`, with what its page setup stores as the default. `Window`
+     asks two corners in the sheet's coordinates, also while another tab is shown (the corners are
+     typed then, as a click is not on the sheet), with the stored window's as the defaults; Enter at the plot area question keeps the stored window without
+     asking them. An SVG device plots the whole sheet for the extents, so it refuses `Extents`;
   8. the scale, as `plotted units=drawing units` (`1=50`), or `Fit`;
   9. the offset in the chosen paper units. For the Layout area, PDF, PNG and JPEG show the stored
      offset. Press Enter or type the displayed pair to confirm it. A fitted sheet or an SVG
-     sheet shows only `0,0`. Model and stored windows or extents take `x,y` or `Center`, with
+     sheet shows only `0,0`. Model and a layout's window or extents take `x,y` or `Center`, with
      the stored placement as the default for windows and extents. Model SVG takes only `Center`;
   10. whether to plot with plot styles, then the plot style table (`.` for none);
   11. whether to plot with lineweights;
@@ -225,7 +232,7 @@ answered Yes: the command tells why and ends, and the page setup stays as it was
 
 `-PAGESETUP` asks the layout and then questions 2 to 12 as on a layout, and stores the answers.
 Its plot area question shows the area the page setup stores, which a drawing file may have set to
-another one than the sheet; Enter keeps it and `Layout` sets it back to the sheet.
+another one than the sheet; Enter keeps it, and `Layout`, `Extents` or `Window` replaces it.
 When you choose or keep `Layout`, the offset question shows the saved pair. Enter keeps it.
 Typing a pair stores it, including `0,0` to clear a previous offset.
 
@@ -235,7 +242,7 @@ Typing a pair stores it, including `0,0` to clear a previous offset.
   script line, so names may hold spaces; the other answers of a line are separated by spaces.
 - A wrong answer is told and the question is asked again. So is an answer that is not available
   yet, which is never accepted without effect: a named page setup, plotting upside down, a
-  hidden, shaded or rendered plot, a plot area other than the one a plot of the layout covers
+  hidden, shaded or rendered plot, `Display` or `View` as the plot area of a layout,
   or a different offset from the one shown for a whole sheet in `-PLOT`, an offset for an SVG plot of model space, drawing
   limits without an area, a twisted view, a file name whose type is not the one the device
   writes, scaling lineweights, plotting paper space first, hiding paper space objects, and
