@@ -468,6 +468,19 @@ fn a_relative_point_after_a_refused_one_or_a_reference_is_measured_from_the_base
 }
 
 #[test]
+fn a_relative_point_after_a_dropped_modifier_is_measured_from_the_base() {
+    for modifier in ["FROM", "M2P"] {
+        let (mut s, a) = hot_end();
+        typed(&mut s, &[modifier, "20,20", "", "@4,0"]);
+        assert!(near(ends(&s, a).1, 14.0, 0.0), "{modifier}: {:?}", ends(&s, a));
+        // At the second reference point: from the first one, so the angle between them is 0.
+        let (mut s, a) = hot_end();
+        typed(&mut s, &["", "", "R", "20,20", modifier, "50,70", "", "@5,0", "@0,5"]);
+        assert!(near(ends(&s, a).0, 10.0, -10.0), "{modifier}: {:?}", ends(&s, a));
+    }
+}
+
+#[test]
 fn a_refused_reference_or_base_point_leaves_the_last_point_as_it_was() {
     // The second reference point is the first again, only higher.
     let (mut s, _) = hot_end();

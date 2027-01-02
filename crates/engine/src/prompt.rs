@@ -474,6 +474,9 @@ pub trait Interactive: Send {
     /// Called when the command is cancelled from outside (Esc, or another command starting),
     /// before it finishes: what it records on every exit path.
     fn cancelled(&mut self, _s: &mut Session) {}
+    /// Called when Enter dropped the pending point modifiers (FROM, M2P…) and the command's own
+    /// prompt is back. They may have made a point of their own LASTPOINT.
+    fn modifiers_dropped(&mut self, _s: &mut Session) {}
     /// Rubber-band geometry for the cursor position.
     fn preview(&self, _s: &Session, _cursor: Vec2) -> Vec<EntityKind> {
         Vec::new()

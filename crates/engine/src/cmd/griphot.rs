@@ -28,8 +28,8 @@ const MAX_HOT: usize = 1000;
 /// A point with its height: what the next `@` is measured from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Base {
-    at: Vec2,
-    height: PointHeight,
+    pub(crate) at: Vec2,
+    pub(crate) height: PointHeight,
 }
 
 /// What the prompt asks for besides the mode's own point.
@@ -554,10 +554,15 @@ impl Interactive for GripEdit {
         // The next point is measured from the base again, not from the one just given (a copy, a
         // reference point, the pick of a grip, a point that was refused). The second reference
         // point is measured from the first.
-        if !matches!(step, Ok(Step::Done | Step::Cancel)) && !self.picking {
-            s.measure_from(if let Ask::RefSecond(first) = self.ask { first } else { self.origin });
+        if !matches!(step, Ok(Step::Done | Step::Cancel)) {
+            self.modifiers_dropped(s);
         }
         step
+    }
+    fn modifiers_dropped(&mut self, s: &mut Session) {
+        if !self.picking {
+            s.measure_from(if let Ask::RefSecond(first) = self.ask { first } else { self.origin });
+        }
     }
 
     fn preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
@@ -616,7 +621,7 @@ impl Interactive for GripEdit {
 
 impl Session {
     /// Make `base` LASTPOINT. A point that is not finite is left out, as in [`Session::feed`].
-    fn measure_from(&mut self, base: Base) {
+    pub(crate) fn measure_from(&mut self, base: Base) {
         if base.at.is_finite() {
             self.set_last_point_with_height(base.at, base.height);
         }

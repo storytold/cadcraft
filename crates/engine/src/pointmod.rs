@@ -388,6 +388,10 @@ impl Session {
                 }
                 _ => {
                     self.clear_point_modifiers();
+                    if let Some(mut run) = self.running.take() {
+                        run.machine.modifiers_dropped(self);
+                        self.running = Some(run);
+                    }
                     (Ok(()), Some(self.pending_mods() + 1))
                 }
             },
