@@ -31,6 +31,8 @@ pub type PointsIn = (u64, u64, cadcraft_doc::Space);
 /// A pending window/crossing selection started by a click on empty space.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct PendingWindow {
+    /// Identifies this window distinctly from a later one at the same corner.
+    pub id: u64,
     pub corner: Vec2,
     pub during_command: bool,
 }

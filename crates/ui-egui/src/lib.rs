@@ -1045,6 +1045,7 @@ impl CadApp {
     /// the highlighted AutoComplete suggestion.
     pub fn cmdline_or(&mut self, text: &str, fallback: Option<&str>) -> Option<String> {
         self.sync_bars();
+        crate::canvas::discard_uncovered_selection(self);
         // An Adjust Image window whose command has ended goes before this line can start another
         // one (Esc and `-IMAGEADJUST` arriving in the same frame): the new command has no window.
         imagedlg::resume(self);

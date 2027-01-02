@@ -1157,7 +1157,7 @@ pub use text_entity::{
 };
 pub use update::{Updated, rebuild_changed};
 use viewports::{Clip, Limits, append_clipped_keep};
-pub use viewports::{MAX_VIEWPORTS, clip_list, viewport_clip, viewport_content};
+pub use viewports::{MAX_VIEWPORTS, ViewportContent, clip_list, viewport_clip, viewport_content, viewport_content_with_handles};
 
 #[cfg(test)]
 mod tests;

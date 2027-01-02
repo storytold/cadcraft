@@ -874,6 +874,13 @@ impl crate::Session {
     /// tracking, Extension, Parallel, Apparent Intersection), then ortho. At TK's "Next point" the
     /// result is on the run's axis, where a click puts the next tracking point.
     pub fn snap_cursor(&mut self, raw: Vec2, q: &CursorQuery) -> CursorSnap {
+        self.snap_cursor_drawn(raw, q, true)
+    }
+
+    /// [`Self::snap_cursor`], with `drawn` false when the model around `raw` has not been drawn
+    /// yet (a viewport area still waiting for its rebuild): object snaps and tracking paths are
+    /// skipped so nothing unseen captures the cursor, while grid snap and ORTHOMODE still apply.
+    pub fn snap_cursor_drawn(&mut self, raw: Vec2, q: &CursorQuery, drawn: bool) -> CursorSnap {
         // Snap and grid spacing are the drawing's (SNAPUNIT/GRIDUNIT live in its header).
         let mut s = self.drafting_settings();
         // Holding Shift overrides ortho while it is held: on when ORTHOMODE is off, off when it
@@ -895,6 +902,20 @@ impl crate::Session {
         if run.is_some() && !cfg.polar_angles.is_empty() {
             cfg.polar_angles = orthogonal(if s.ucs_angle.is_finite() { s.ucs_angle } else { 0.0 });
         }
+        // Grid snap (the isometric lattice with SNAPSTYL 1) moves the crosshair whatever snaps.
+        let grid = grid_point(&doc, &space, &s, raw);
+        if !drawn {
+            self.tracking.hover(None, q.now, cfg.shift_acquire, q.shift);
+            self.tracking.last = None;
+            let mut p = grid.unwrap_or(raw);
+            if let Some(b) = q.base
+                && s.orthomode
+                && !q.corner
+            {
+                p = super::iso::ortho(&s, b, p);
+            }
+            return CursorSnap { point: on_run(p), before_run: run.map(|_| p), snap: None, track: None, wait: false, grid };
+        }
         let osmode = s.osmode | if s.osnaphatch { mode::HATCH } else { 0 };
         let ix = crate::spatial::index(&doc, &space);
         let (hit, near_prims) = super::osnap_with_neighborhood(&doc, &space, &ix, raw, q.aperture, osmode, q.base, q.deferred, &frozen);
@@ -903,8 +924,6 @@ impl crate::Session {
             _ => candidate_with_frozen(&doc, &space, raw, hit.as_ref(), q.aperture, &cfg, q.base, &frozen),
         };
         let wait = self.tracking.hover(cand, q.now, cfg.shift_acquire, q.shift);
-        // Grid snap (the isometric lattice with SNAPSTYL 1) moves the crosshair whatever snaps.
-        let grid = grid_point(&doc, &space, &s, raw);
         if let Some(h) = hit {
             self.tracking.last = None;
             return CursorSnap { point: on_run(h.point), before_run: run.map(|_| h.point), snap: Some(h), track: None, wait, grid };

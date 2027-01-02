@@ -61,6 +61,19 @@ fn typed_overrides_snap_the_next_typed_point() {
 }
 
 #[test]
+fn an_uncovered_point_keeps_its_place_while_typed_points_still_snap() {
+    let mut s = drawing();
+    s.cmdline("line end").unwrap();
+    assert_eq!(s.snap_override(), Some(mode::END));
+    s.input_point_empty(Vec2::new(9.97, 0.02)).unwrap();
+    assert_eq!(s.snap_override(), None, "the press consumes the one-shot override");
+    assert!(near(s.last_point, 9.97, 0.02), "the uncovered press did not use live geometry: {:?}", s.last_point);
+    s.cmdline("end").unwrap();
+    s.cmdline("9.97,0.02").unwrap();
+    assert!(near(s.last_point, 10.0, 0.0), "a typed point still resolves the override: {:?}", s.last_point);
+}
+
+#[test]
 fn an_override_lasts_one_point_and_non_turns_snapping_off() {
     let mut s = drawing();
     s.script("LINE END 9.97,0.03 9.97,0.03\n\n").unwrap();

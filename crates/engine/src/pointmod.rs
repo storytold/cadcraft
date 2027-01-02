@@ -414,7 +414,13 @@ impl Session {
         // point starts from the Z it comes with.
         let z = self.point_z;
         let result = match self.modifier_point_frames(p) {
-            Ok(Took::Command(p)) => (self.feed(Some(Input::Point(p))), Some(0)),
+            Ok(Took::Command(p)) => {
+                let empty = self.empty_pick;
+                self.empty_pick |= self.modified_point_is_undrawn(p);
+                let result = self.feed(Some(Input::Point(p)));
+                self.empty_pick = empty;
+                (result, Some(0))
+            }
             Ok(Took::Modifier(depth)) => {
                 self.note_modifier_space();
                 (Ok(()), Some(depth))
@@ -518,6 +524,9 @@ impl Session {
                 }
                 Frame::Filter { keep, first: Some(f) } => p = keep.combine_in(&self.typing_ucs().0, f, p),
                 Frame::Angle { base, dir } => p = base + dir * (p - base).dot(dir),
+                // Nothing is drawn under an uncovered press: no object snap can be found in
+                // live geometry; the point keeps the grid snap and ortho the cursor showed.
+                Frame::Snap { .. } if self.click_is_empty() || self.modified_point_is_undrawn(p) => {}
                 Frame::Snap { mode: 0 } => {}
                 Frame::Snap { mode } => {
                     // Snap the point with this mode alone, within the aperture.

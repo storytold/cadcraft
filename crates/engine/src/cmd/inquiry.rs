@@ -298,7 +298,7 @@ pub(crate) fn found_z(s: &Session, p: Vec2) -> Option<f64> {
     let d = s.pick_doc().ok()?;
     let ap = s.pixel_size() * s.settings.pickbox.max(1.0) * 1.5;
     let space = s.space();
-    crate::select::pick_in(&d, &space, s.viewport_frozen(), p, ap).and_then(|h| d.entity(h)).and_then(|e| entity_z(e, p)).filter(|z| z.is_finite())
+    s.pick_here(&space, p, ap).ok().flatten().and_then(|h| d.entity(h)).and_then(|e| entity_z(e, p)).filter(|z| z.is_finite())
 }
 
 /// The Z of `e` at the point of it nearest `p` (seen from above), when it has one there.

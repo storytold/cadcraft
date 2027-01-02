@@ -16,6 +16,7 @@ use super::modify::{
     EdgeSet, Edges, NO_CUT, edge_segments, extend_against, extend_kind, extended, json_pick_error, trim_against, trim_kind, trimmed,
 };
 use super::{bad, point_param, points_param};
+use crate::select::PickCoverage;
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 /// Most fence points the JSON form takes.
@@ -69,21 +70,28 @@ fn apply_against(s: &mut Session, h: Handle, at: Vec2, extending: bool, edges: E
 }
 
 /// Trim (or extend) every object the fence `pts` crosses, at each crossing (extend: at the first).
-/// Returns how many trims or extends were made.
-fn fence(s: &mut Session, pts: &[Vec2], extending: bool, edges: Edges, quick: bool) -> Result<usize> {
-    let (work, tol) = fence_work(s, pts)?;
+/// Returns how many trims or extends were made. `screen`: the points came from screen clicks, so
+/// hit testing follows the installed viewport annotation context.
+fn fence(s: &mut Session, pts: &[Vec2], extending: bool, edges: Edges, quick: bool, screen: bool) -> Result<usize> {
+    let (work, tol) = fence_work(s, pts, screen)?;
     run_picks(s, work, extending, edges, quick, tol)
 }
 
 /// What a fence through `pts` trims or extends: each object it crosses with its crossings, in
 /// fence order, and the tolerance they were found to.
-fn fence_work(s: &Session, pts: &[Vec2]) -> Result<(Vec<(Handle, Vec<Vec2>)>, f64)> {
+fn fence_work(s: &Session, pts: &[Vec2], screen: bool) -> Result<(Vec<(Handle, Vec<Vec2>)>, f64)> {
     let space = s.space();
-    let d = &*s.pick_doc()?;
+    let d = &*s.pick_doc_for_screen(screen)?;
     let fb = Bounds2::from_points(pts.iter().copied());
     let tol = crate::select::window_tol(&fb);
+    let filter = s.screen_pick_filter(screen);
+    let coverage = filter.and_then(|f| f.coverage).map(PickCoverage::new);
+    let visible = |p| coverage.is_none_or(|quad| quad.is_some_and(|q| q.contains(p)));
     let mut work: Vec<(Handle, Vec<Vec2>)> = Vec::new();
     for h in crate::select::select_fence_crossings_in(d, &space, s.viewport_frozen(), pts) {
+        if filter.is_some_and(|f| !f.handles.contains(&h)) {
+            continue;
+        }
         let Some(e) = d.entity(h) else { continue };
         let polys = crate::select::hit_polylines(d, e, tol);
         let mut xs: Vec<Vec2> = Vec::new();
@@ -94,6 +102,7 @@ fn fence_work(s: &Session, pts: &[Vec2]) -> Result<(Vec<(Handle, Vec<Vec2>)>, f6
             let mut here: Vec<Vec2> = polys
                 .iter()
                 .flat_map(|pl| pl.windows(2).filter_map(|w| line_line(&fl, &Line::new(*w.first()?, *w.get(1)?))))
+                .filter(|x| visible(*x))
                 .filter(|x| !xs.iter().any(|y| y.near(*x, tol)))
                 .collect();
             here.sort_by(|x, y| x.dist(*a).total_cmp(&y.dist(*a)));
@@ -116,28 +125,33 @@ fn fence_work(s: &Session, pts: &[Vec2]) -> Result<(Vec<(Handle, Vec<Vec2>)>, f6
 const OFF_VERTEX: f64 = 1e-6;
 
 /// Trim (or extend) every object a crossing window from `a` to `b` touches, picked at its point
-/// in the window nearest the first corner `a`.
-fn crossing(s: &mut Session, a: Vec2, b: Vec2, extending: bool, edges: Edges, quick: bool) -> Result<usize> {
-    let (work, tol) = crossing_work(s, a, b)?;
+/// in the window nearest the first corner `a`. `screen`: the corners came from screen clicks.
+fn crossing(s: &mut Session, a: Vec2, b: Vec2, extending: bool, edges: Edges, quick: bool, screen: bool) -> Result<usize> {
+    let (work, tol) = crossing_work(s, a, b, screen)?;
     run_picks(s, work, extending, edges, quick, tol)
 }
 
 /// What a crossing window from `a` to `b` trims or extends: each object it touches with its pick
 /// point, and the tolerance they were found to.
-fn crossing_work(s: &Session, a: Vec2, b: Vec2) -> Result<(Vec<(Handle, Vec<Vec2>)>, f64)> {
+fn crossing_work(s: &Session, a: Vec2, b: Vec2, screen: bool) -> Result<(Vec<(Handle, Vec<Vec2>)>, f64)> {
     let space = s.space();
-    let d = &*s.pick_doc()?;
+    let d = &*s.pick_doc_for_screen(screen)?;
     let bx = Bounds2::new(a, b);
     let tol = crate::select::window_tol(&bx);
+    let filter = s.screen_pick_filter(screen);
+    let coverage = filter.and_then(|f| f.coverage).map(PickCoverage::new);
     let sides = [
         Line::new(bx.min, Vec2::new(bx.max.x, bx.min.y)),
         Line::new(Vec2::new(bx.max.x, bx.min.y), bx.max),
         Line::new(bx.max, Vec2::new(bx.min.x, bx.max.y)),
         Line::new(Vec2::new(bx.min.x, bx.max.y), bx.min),
     ];
-    let inside = |p: Vec2| bx.expand(tol).contains(p);
+    let inside = |p: Vec2| bx.expand(tol).contains(p) && coverage.is_none_or(|quad| quad.is_some_and(|q| q.contains(p)));
     let mut work: Vec<(Handle, Vec<Vec2>)> = Vec::new();
     for h in crate::select::select_window_in(d, &space, s.viewport_frozen(), bx, true) {
+        if filter.is_some_and(|f| !f.handles.contains(&h)) {
+            continue;
+        }
         let Some(e) = d.entity(h) else { continue };
         let mut best: Option<Vec2> = None;
         for pl in crate::select::hit_polylines(d, e, tol) {
@@ -149,9 +163,11 @@ fn crossing_work(s: &Session, a: Vec2, b: Vec2) -> Result<(Vec<(Handle, Vec<Vec2
                 // further than [`OFF_VERTEX`] (or `tol`, in a smaller window), so the pick stays
                 // before a cut near the end, whatever the window's size.
                 let e = (tol.min(OFF_VERTEX) / seg.len()).min(0.5);
+                let visible_ends = coverage.flatten().and_then(|quad| quad.clip_segment(*p, *q)).into_iter().flat_map(|(u, v)| [u, v]);
                 let cands = [seg.at(e), seg.at(1.0 - e), seg.at(seg.param_of(a).clamp(e, 1.0 - e))]
                     .into_iter()
-                    .chain(sides.iter().filter_map(|sd| line_line(sd, &seg)));
+                    .chain(sides.iter().filter_map(|sd| line_line(sd, &seg)))
+                    .chain(visible_ends.filter(|r| r != p && r != q));
                 for c in cands.filter(|c| inside(*c)) {
                     if best.is_none_or(|b| c.dist(a) < b.dist(a)) {
                         best = Some(c);
@@ -344,13 +360,13 @@ fn run(s: &mut Session, p: &Value, extending: bool) -> Result<Value> {
         let pts = points_param(p, "fence")
             .filter(|v| (2..=MAX_FENCE).contains(&v.len()))
             .ok_or_else(|| bad(cmd, "`fence` needs two or more points [[x,y], ...]"))?;
-        let n = fence(s, &pts, extending, edges, quick)?;
+        let n = fence(s, &pts, extending, edges, quick, false)?;
         return Ok(json!({ key: n }));
     }
     if p.get("crossing").is_some_and(|v| !v.is_null()) {
         let c = points_param(p, "crossing").filter(|v| v.len() == 2).ok_or_else(|| bad(cmd, "`crossing` needs two corners [[x,y], [x,y]]"))?;
         let (Some(a), Some(b)) = (c.first(), c.get(1)) else { return Err(bad(cmd, "`crossing` needs two corners")) };
-        let n = crossing(s, *a, *b, extending, edges, quick)?;
+        let n = crossing(s, *a, *b, extending, edges, quick, false)?;
         return Ok(json!({ key: n }));
     }
     let h = super::targets(s, p)?.first().copied().ok_or_else(|| bad(cmd, "`handle` is required"))?;
@@ -404,6 +420,9 @@ pub(crate) struct TrimM {
     /// Cutting/boundary edges; `None`: all objects.
     edges: Option<Vec<Handle>>,
     stage: Stage,
+    /// Whether the current fence or crossing has a screen-clicked point (use the installed
+    /// viewport annotation context when it completes).
+    fence_screen: bool,
     /// The drawing before each trim, extend or erase, for Undo.
     undo: OwnUndo<()>,
     /// The edges of the object under the cursor, for the rollover highlight ([`CutCache`]).
@@ -424,7 +443,7 @@ struct CutCache {
 
 impl TrimM {
     pub(crate) fn new(extend: bool) -> Self {
-        TrimM { extend, edges: None, stage: Stage::Pick, undo: OwnUndo::default(), cut: RefCell::new(None) }
+        TrimM { extend, edges: None, stage: Stage::Pick, fence_screen: false, undo: OwnUndo::default(), cut: RefCell::new(None) }
     }
     /// What a click on `h` at `cursor` changes: the piece a trim removes (the whole object when a
     /// Quick-mode trim erases it), or the stretch an extend adds. `None` when the click would
@@ -633,6 +652,11 @@ impl Interactive for TrimM {
         self.undo.leave(s);
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        // A click in a blank part of the installed viewport starts no implied fence or
+        // crossing, and cannot add to or complete a selection already waiting for a point.
+        if s.click_is_empty() && matches!(i, Input::Point(_)) {
+            return Ok(Step::Continue);
+        }
         // The edges may change (picked again, Undo): gather them afresh for the highlight.
         self.cut.take();
         let quick = quick_mode(s);
@@ -692,6 +716,7 @@ impl Interactive for TrimM {
             Stage::Fence(mut pts) => {
                 match i {
                     Input::Point(p) => {
+                        self.fence_screen |= s.screen_pointer_input();
                         pts.push(p);
                         self.stage = Stage::Fence(pts);
                     }
@@ -700,9 +725,10 @@ impl Interactive for TrimM {
                         self.stage = Stage::Fence(pts);
                     }
                     Input::Enter => {
+                        let screen = std::mem::take(&mut self.fence_screen);
                         self.stage = Stage::Pick;
                         if pts.len() >= 2 {
-                            let r = self.step(s, |m, s| fence(s, &pts, extending, m.edges(quick, implied), quick).map(|_| ()));
+                            let r = self.step(s, |m, s| fence(s, &pts, extending, m.edges(quick, implied), quick, screen).map(|_| ()));
                             if let Err(e) = r {
                                 s.echo(e.to_string());
                             }
@@ -713,9 +739,10 @@ impl Interactive for TrimM {
                 Ok(Step::Continue)
             }
             Stage::QuickFence(a) => {
+                let screen = std::mem::take(&mut self.fence_screen) || s.screen_pointer_input();
                 self.stage = Stage::Pick;
                 if let Input::Point(b) = i {
-                    let r = self.step(s, |m, s| fence(s, &[a, b], extending, m.edges(quick, implied), quick).map(|_| ()));
+                    let r = self.step(s, |m, s| fence(s, &[a, b], extending, m.edges(quick, implied), quick, screen).map(|_| ()));
                     if let Err(e) = r {
                         s.echo(e.to_string());
                     }
@@ -724,15 +751,22 @@ impl Interactive for TrimM {
             }
             Stage::Crossing(first) => {
                 match (first, i) {
-                    (None, Input::Point(p)) => self.stage = Stage::Crossing(Some(p)),
+                    (None, Input::Point(p)) => {
+                        self.fence_screen = s.screen_pointer_input();
+                        self.stage = Stage::Crossing(Some(p));
+                    }
                     (Some(a), Input::Point(b)) => {
+                        let screen = std::mem::take(&mut self.fence_screen) || s.screen_pointer_input();
                         self.stage = Stage::Pick;
-                        let r = self.step(s, |m, s| crossing(s, a, b, extending, m.edges(quick, implied), quick).map(|_| ()));
+                        let r = self.step(s, |m, s| crossing(s, a, b, extending, m.edges(quick, implied), quick, screen).map(|_| ()));
                         if let Err(e) = r {
                             s.echo(e.to_string());
                         }
                     }
-                    (_, Input::Enter) => self.stage = Stage::Pick,
+                    (_, Input::Enter) => {
+                        self.fence_screen = false;
+                        self.stage = Stage::Pick;
+                    }
                     _ => {}
                 }
                 Ok(Step::Continue)
@@ -744,6 +778,7 @@ impl Interactive for TrimM {
                     let Some(h) = s.pick_object(&space, p, ap)? else {
                         // A pick in empty space starts a two-point fence in Quick mode (as in
                         // AutoCAD, #1594) and a crossing window in Standard mode.
+                        self.fence_screen = s.screen_pointer_input();
                         self.stage = if quick { Stage::QuickFence(p) } else { Stage::Crossing(Some(p)) };
                         return Ok(Step::Continue);
                     };
@@ -757,8 +792,14 @@ impl Interactive for TrimM {
                 Input::Keyword(k) => {
                     match k.as_str() {
                         "cuTting edges" | "Boundary edges" => self.select_edges(s),
-                        "Fence" => self.stage = Stage::Fence(Vec::new()),
-                        "Crossing" => self.stage = Stage::Crossing(None),
+                        "Fence" => {
+                            self.fence_screen = false;
+                            self.stage = Stage::Fence(Vec::new());
+                        }
+                        "Crossing" => {
+                            self.fence_screen = false;
+                            self.stage = Stage::Crossing(None);
+                        }
                         "mOde" => self.stage = Stage::Mode,
                         "Project" => self.stage = Stage::Project,
                         "Edge" => self.stage = Stage::Edge,
@@ -791,10 +832,10 @@ impl Interactive for TrimM {
         let found = match &self.stage {
             Stage::Fence(pts) if !pts.is_empty() => {
                 let pts: Vec<Vec2> = pts.iter().copied().chain(std::iter::once(cursor)).collect();
-                fence_work(s, &pts)
+                fence_work(s, &pts, true)
             }
-            Stage::QuickFence(a) => fence_work(s, &[*a, cursor]),
-            Stage::Crossing(Some(a)) => crossing_work(s, *a, cursor),
+            Stage::QuickFence(a) => fence_work(s, &[*a, cursor], true),
+            Stage::Crossing(Some(a)) => crossing_work(s, *a, cursor, true),
             _ => return None,
         };
         let (work, tol) = found.ok()?;

@@ -14,7 +14,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use cadcraft_geom::{Mat3, Vec2};
+use cadcraft_geom::{Bounds2, Mat3, Vec2};
 
 use crate::{Common, Drawing, Entity, EntityKind};
 
@@ -389,6 +389,85 @@ impl Drawing {
         let mut out = self.anno_scaled(e, f);
         shift_position(&mut out.kind, by);
         out
+    }
+    /// The frame a blank MTEXT is picked in (#2810), for a top-level MTEXT and for a multileader's
+    /// MTEXT content: its insertion point, rotation and the box before turning (`x0, x1, y0, y1`
+    /// about the insertion point): its width (the text height when it has none) by its text height
+    /// (the one it is laid out at, [`Drawing::mtext_height`]), placed by its attachment point, at the
+    /// size it draws at the current annotation scale. `None` for any other entity, a multileader
+    /// without text content, a blank MTEXT without a usable position, or an annotative one the
+    /// current annotation scale hides.
+    pub fn blank_mtext_frame(&self, e: &Entity) -> Option<(Vec2, f64, [f64; 4])> {
+        self.blank_mtext_frame_in(e, None)
+    }
+    /// [`Drawing::blank_mtext_frame`] at annotation scale `view` (drawing units per paper unit, as
+    /// the renderer draws model space through a viewport), or the current annotation scale when
+    /// `None`.
+    pub fn blank_mtext_frame_in(&self, e: &Entity, view: Option<f64>) -> Option<(Vec2, f64, [f64; 4])> {
+        // Kind and blankness first: scaling clones the entity, so only blank text pays for it.
+        let text = match &e.kind {
+            EntityKind::MText(t) => t,
+            EntityKind::MLeader(m) => m.text.as_ref()?,
+            _ => return None,
+        };
+        if !cadcraft_geom::is_blank_mtext(&text.contents) {
+            return None;
+        }
+        // As it is drawn: at the given scale, where that scale places it.
+        let (f, by) = match self.anno_draw_in(e, view) {
+            crate::AnnoDraw::Plain => (1.0, Vec2::ZERO),
+            crate::AnnoDraw::Scaled { factor, by } if factor.is_finite() && factor > 0.0 => (factor, by),
+            crate::AnnoDraw::Scaled { .. } => (1.0, Vec2::ZERO),
+            crate::AnnoDraw::Hidden => return None,
+        };
+        let scaled;
+        let e = if f != 1.0 || by != Vec2::ZERO {
+            scaled = self.anno_placed(e, f, by);
+            &scaled
+        } else {
+            e
+        };
+        let t = match &e.kind {
+            EntityKind::MText(t) => t,
+            EntityKind::MLeader(m) => m.text.as_ref()?,
+            _ => return None,
+        };
+        // A text stored without a height (0, read as 1e-9) is framed at the height it is laid out at.
+        let h = self.mtext_height(t);
+        if !t.insert.xy().is_finite() || !t.rotation.is_finite() {
+            return None;
+        }
+        let w = if t.width.is_finite() && t.width > 0.0 { t.width } else { h };
+        let insert = t.insert.xy();
+        if !w.is_finite() || !h.is_finite() || !insert.is_finite() {
+            return None;
+        }
+        let dx = match t.attach {
+            2 | 5 | 8 => -w / 2.0,
+            3 | 6 | 9 => -w,
+            _ => 0.0,
+        };
+        let top = match t.attach {
+            4..=6 => h / 2.0,
+            7..=9 => h,
+            _ => 0.0,
+        };
+        // A top-level MTEXT that matches the layout orientation is drawn upright (the renderer draws
+        // non-blank text that way), so its blank frame is too; a multileader keeps its text's stored rotation.
+        let rotation = if matches!(e.kind, EntityKind::MText(_)) && e.common.matches_layout_orientation() { 0.0 } else { t.rotation };
+        Some((insert, rotation, [dx, dx + w, top - h, top]))
+    }
+    /// The box around a blank MTEXT's turned frame (a top-level MTEXT or a multileader's MTEXT
+    /// content), for the spatial index and windows.
+    pub fn blank_mtext_box(&self, e: &Entity) -> Option<Bounds2> {
+        self.blank_mtext_box_in(e, None)
+    }
+    /// [`Drawing::blank_mtext_box`] at annotation scale `view`, or the current annotation scale when
+    /// `None`.
+    pub fn blank_mtext_box_in(&self, e: &Entity, view: Option<f64>) -> Option<Bounds2> {
+        let (o, rot, [x0, x1, y0, y1]) = self.blank_mtext_frame_in(e, view)?;
+        let corners = [Vec2::new(x0, y1), Vec2::new(x1, y1), Vec2::new(x1, y0), Vec2::new(x0, y0)];
+        Some(Bounds2::from_points(corners.map(|c| o + c.rotate(rot))))
     }
     /// The scale named `name` in the drawing's scale list (case-insensitive).
     pub fn anno_scale(&self, name: &str) -> Option<&AnnoScale> {

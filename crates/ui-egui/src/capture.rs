@@ -398,7 +398,18 @@ pub(crate) fn issue(app: &mut CadApp, ctx: &egui::Context) {
     // The draw may have moved the focus or switched drawings: observe that before judging.
     note_identity(app, ctx);
     let now = Instant::now();
-    let building = app.canvas.building();
+    // A display-only preview (DVIEW) draws its own list, which does not wait on queued layout or
+    // viewport rebuilds.
+    let preview = app.session.display_only().is_some();
+    // On the Start page the drawing canvas is not drawn, so jobs and stale drawing geometry from
+    // a previous drawing must not hold up a capture of the Start page.
+    let canvas_shown = app.canvas.shown.is_some();
+    let building = app.canvas.building() && !preview && canvas_shown;
+    // A pending rebuild or unsettled viewport scale that changes the visible geometry (a clipped
+    // viewport's previous view, or viewport content built at another scale—even before its
+    // zoom-settle rebuild is queued—or whose area no longer covers the view) must land before
+    // the shot issues: issuing after the ordinary rebuild wait would capture that stale frame.
+    let geometry_pending = app.canvas.geometry_pending() && !preview && canvas_shown;
     let mut failures: Vec<(usize, String)> = Vec::new();
     for i in 0..app.shots.requests.len() {
         if app.shots.requests[i].issued {
@@ -406,7 +417,7 @@ pub(crate) fn issue(app: &mut CadApp, ctx: &egui::Context) {
         }
         app.shots.requests[i].frames = app.shots.requests[i].frames.saturating_add(1);
         let shot = &app.shots.requests[i];
-        if now < shot.ready_at || shot.frames < SETTLE_PASSES || (building && now < shot.ready_at + REBUILD_WAIT) {
+        if now < shot.ready_at || shot.frames < SETTLE_PASSES || geometry_pending || (building && now < shot.ready_at + REBUILD_WAIT) {
             continue;
         }
         if let Some(reason) = identity_change(app, ctx, shot) {

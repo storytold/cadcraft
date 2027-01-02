@@ -30,10 +30,12 @@ pub(crate) fn viewport(b: &mut Builder, d: &Drawing, e: &Entity, vp: &cadcraft_d
     }
     let unit_mm = paper::unit_mm_of(d, e.handle);
     match &poly {
-        Some(p) => contents(b, d, (e.handle, vp), p.bounds(), &Clip::Poly(p), unit_mm),
+        Some(p) => {
+            contents(b, d, (e.handle, vp), p.bounds(), &Clip::Poly(p), unit_mm, false);
+        }
         None => {
             if let Some(rect) = viewport_rect(vp) {
-                contents(b, d, (e.handle, vp), rect, &Clip::Rect(rect), unit_mm);
+                contents(b, d, (e.handle, vp), rect, &Clip::Rect(rect), unit_mm, false);
             }
         }
     }
@@ -70,10 +72,33 @@ pub(crate) fn views_model(vp: &cadcraft_doc::Viewport) -> bool {
 /// geometry instead of rebuilding the layout (see [`Options::skip_viewport`]). Empty when the
 /// viewport shows nothing.
 pub fn viewport_content(d: &Drawing, space: &Space, handle: Handle, area: Bounds2, opts: &Options) -> DisplayList {
-    let Some(e) = d.space(space).and_then(|s| s.get(handle)) else { return DisplayList::default() };
-    let EntityKind::Viewport(vp) = &e.kind else { return DisplayList::default() };
+    build_viewport_content(d, space, handle, area, opts, false).list
+}
+
+/// A viewport's model-space display list with the extra pick targets that draw nothing of their
+/// own: blank MTEXT pick frames that are covered by the built area (#2810).
+#[derive(Default)]
+pub struct ViewportContent {
+    /// The model-space content in paper units, clipped to the requested area.
+    pub list: DisplayList,
+    /// Blank MTEXT handles whose width-by-height pick frames lie in the requested area (#2810).
+    pub pick_handles: Vec<Handle>,
+}
+
+/// [`viewport_content`] with every primitive carrying the handle of the model entity that drew
+/// it, plus the handles of blank MTEXT pick frames in the built area, for the canvas to constrain
+/// screen-derived picks to installed geometry.
+pub fn viewport_content_with_handles(d: &Drawing, space: &Space, handle: Handle, area: Bounds2, opts: &Options) -> ViewportContent {
+    build_viewport_content(d, space, handle, area, opts, true)
+}
+
+/// Build viewport `handle`'s model-space content over `area`, tagging primitives and collecting
+/// blank MTEXT pick frames when `by_entity` is set.
+fn build_viewport_content(d: &Drawing, space: &Space, handle: Handle, area: Bounds2, opts: &Options, by_entity: bool) -> ViewportContent {
+    let Some(e) = d.space(space).and_then(|s| s.get(handle)) else { return ViewportContent::default() };
+    let EntityKind::Viewport(vp) = &e.kind else { return ViewportContent::default() };
     if !viewport_shown(d, e, vp) || area.is_empty() || !(area.min.is_finite() && area.max.is_finite()) {
-        return DisplayList::default();
+        return ViewportContent::default();
     }
     let opts = &with_point_view(d, space, opts);
     let styler = style_table(d, space, opts, false).map(|t| plotstyle::Styler::new(d, t));
@@ -103,16 +128,24 @@ pub fn viewport_content(d: &Drawing, space: &Space, handle: Handle, area: Bounds
         fade: fade.as_ref(),
         ole_keys: Default::default(),
     };
-    contents(&mut b, d, (handle, vp), area, &Clip::Rect(area), paper::unit_mm_of(d, handle));
-    b.list
+    let pick_handles = contents(&mut b, d, (handle, vp), area, &Clip::Rect(area), paper::unit_mm_of(d, handle), by_entity);
+    ViewportContent { list: b.list, pick_handles }
 }
 
 /// Model space seen through viewport `handle` (`vp`), in paper units, appended to `b`'s list
 /// clipped to `clip`; `area` (the clip's bounds on paper) picks the model objects to draw, and the
 /// objects inside blocks: those that cannot reach it are not built (#1719).
-pub(crate) fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cadcraft_doc::Viewport), area: Bounds2, clip: &Clip, unit_mm: f64) {
-    if !vp.on {
-        return;
+pub(crate) fn contents(
+    b: &mut Builder,
+    d: &Drawing,
+    (handle, vp): (Handle, &cadcraft_doc::Viewport),
+    area: Bounds2,
+    clip: &Clip,
+    unit_mm: f64,
+    by_entity: bool,
+) -> Vec<Handle> {
+    if !vp.on || b.opts.cancelled() {
+        return Vec::new();
     }
     // A spent build draws nothing more: once its list says objects are left out, the model is not
     // scanned (and its objects' bounds worked out) for nothing. A build spent by a list filled
@@ -120,15 +153,15 @@ pub(crate) fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cad
     // either (its runs were drawn continuous): the scan still marks the list for the contents it
     // can't draw.
     if b.spent() && b.list.left_out {
-        return;
+        return Vec::new();
     }
     // The block budget is spent and the list says so: nothing is left to mark, so the later
     // viewports return before working out their per-viewport copy of the drawing.
     if b.list.expanded >= MAX_BLOCK_EXPANSION && b.list.left_out {
-        return;
+        return Vec::new();
     }
     if !views_model(vp) {
-        return;
+        return Vec::new();
     }
     let s = vp.scale();
     // A viewport some drawing view names shows only its own views; one that none names, such as
@@ -139,6 +172,7 @@ pub(crate) fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cad
     let d = seen_through.as_ref().unwrap_or(d);
     // Model space scaled onto the sheet and turned by the viewport's view twist.
     let xf = vp.model_to_paper_matrix();
+    let mut pick_handles: Vec<Handle> = Vec::new();
     // The model box the area covers (turned, with a twist), with slack: entity bounds are
     // approximate (text, dimensions).
     let mbox = Bounds2::from_points(area.corners().map(|p| vp.paper_to_model(p)));
@@ -169,7 +203,7 @@ pub(crate) fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cad
             b.list.truncated = true;
             b.list.left_out = true;
         }
-        return;
+        return Vec::new();
     }
     // PSLTSCALE on: model-space dashes are scaled so they measure the same on paper as in
     // paper space, whatever the viewport scale.
@@ -215,7 +249,7 @@ pub(crate) fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cad
             let ents: Vec<&std::sync::Arc<Entity>> = d.model.iter().collect();
             let (opts, straight, points, thinned, max_points, prims, max_prims, dashes, max_dashes, loops, fade) =
                 (b.opts, b.straight, b.points, b.thinned, b.max_points, b.prims, b.max_prims, b.dashes, b.max_dashes, b.loops, b.fade);
-            let parts: Vec<DisplayList> = ents
+            let parts: Vec<(DisplayList, Vec<Handle>)> = ents
                 .par_chunks(PARALLEL_CHUNK)
                 .map(|chunk| {
                     let mut part = Builder {
@@ -239,22 +273,55 @@ pub(crate) fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cad
                         fade,
                         ole_keys: Default::default(),
                     };
+                    let mut picks = Vec::new();
                     // Each thread culls to the same window with block bounds of its own.
                     let cull = Cull::with(d, cull_win, &xf, decorated);
                     let c = Ctx { views_of, ..content_ctx(d, vp, xf, lt_factor, &cull) };
-                    for me in chunk.iter().filter(|me| seen(&cull, me, &win, view)) {
-                        entity(&mut part, &c, me);
+                    for me in chunk {
+                        if opts.cancelled() {
+                            break;
+                        }
+                        if by_entity && blank_pick_in_area(d, me, view, &xf, &area) {
+                            picks.push(me.handle);
+                        }
+                        if seen(&cull, me, &win, view) {
+                            let before = part.list.prims.len();
+                            entity(&mut part, &c, me);
+                            if by_entity {
+                                for p in &mut part.list.prims[before..] {
+                                    p.handle = me.handle;
+                                }
+                            }
+                        }
                     }
-                    part.list
+                    (part.list, picks)
                 })
                 .collect();
-            sub.join(parts);
+            let (lists, picks): (Vec<_>, Vec<_>) = parts.into_iter().unzip();
+            sub.join(lists);
+            for chunk in picks {
+                pick_handles.extend(chunk);
+            }
         }
     } else {
         let cull = Cull::with(d, cull_win, &xf, decorated);
         let c = Ctx { views_of, ..content_ctx(d, vp, xf, lt_factor, &cull) };
-        for me in d.model.iter().filter(|me| seen(&cull, me, &win, view)) {
-            entity(&mut sub, &c, me);
+        for me in d.model.iter() {
+            if b.opts.cancelled() {
+                return Vec::new();
+            }
+            if by_entity && blank_pick_in_area(d, me, view, &xf, &area) {
+                pick_handles.push(me.handle);
+            }
+            if seen(&cull, me, &win, view) {
+                let before = sub.list.prims.len();
+                entity(&mut sub, &c, me);
+                if by_entity {
+                    for p in &mut sub.list.prims[before..] {
+                        p.handle = me.handle;
+                    }
+                }
+            }
         }
     }
     // Plotted text glyphs move to the layout's list; their outlines carry the glyph's index there
@@ -279,6 +346,19 @@ pub(crate) fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cad
     if !fits {
         b.spend();
     }
+    pick_handles
+}
+
+/// Whether top-level entity `me` is a blank MTEXT (or a multileader with blank MTEXT content) whose
+/// pick frame lies in the viewport's built paper `area`. Such an object draws no primitives, but
+/// picking keeps its width-by-height frame (#2810), so its handle must travel with the installed
+/// content list.
+fn blank_pick_in_area(d: &Drawing, me: &Entity, view: f64, xf: &Mat3, area: &Bounds2) -> bool {
+    if !matches!(me.kind, EntityKind::MText(_) | EntityKind::MLeader(_)) {
+        return false;
+    }
+    let Some(frame) = d.blank_mtext_box_in(me, Some(view)) else { return false };
+    Bounds2::from_points(frame.corners().map(|p| xf.apply(p))).intersects(area)
 }
 
 /// The context model space is drawn with through `vp`: transform `xf` onto the sheet, the

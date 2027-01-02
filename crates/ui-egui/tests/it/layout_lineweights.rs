@@ -135,6 +135,28 @@ fn a_layout_shows_lineweights_as_they_plot() {
     assert_eq!([RED, BLUE, GREEN, MAGENTA].map(|c| width(&h, c)), close);
 }
 
+/// Toggling the drawing's LWDISPLAY updates both the sheet and the separately cached viewport.
+#[test]
+fn toggling_lineweights_rebuilds_the_sheet_and_active_viewport() {
+    let mut h = harness(None);
+    let s = &mut h.state_mut().session;
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    s.execute("view.set", &json!({"center": [100, 102], "height": 30})).unwrap();
+    s.execute("mspace", &json!({})).unwrap();
+    h.run_steps(4);
+
+    let wide = [width(&h, BLUE), width(&h, MAGENTA)];
+    assert!(wide.iter().all(|&w| w > 1.0), "{wide:?}");
+    h.state_mut().session.execute("lwdisplay", &json!({"on": false})).unwrap();
+    h.run_steps(4);
+    let thin = [width(&h, BLUE), width(&h, MAGENTA)];
+    assert!(thin.iter().all(|&w| w > 0.0 && w <= 1.0), "{thin:?}");
+
+    h.state_mut().session.execute("lwdisplay", &json!({"on": true})).unwrap();
+    h.run_steps(4);
+    assert_eq!([width(&h, BLUE), width(&h, MAGENTA)], wide);
+}
+
 #[test]
 fn model_space_lineweights_ignore_the_zoom() {
     let mut h = harness(None);

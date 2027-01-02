@@ -572,6 +572,9 @@ impl Session {
             // [`Session::typed`] first, never opens a dialog. Restored after the slice, a panic
             // in it included, so a person's later command keeps its own origin.
             let program_input = std::mem::replace(&mut self.program_input, true);
+            // The pointer answered the routine's prompt; the resumed routine supplies its own
+            // coordinates and must not inherit the viewport's pointer pick filter.
+            let screen_pointer = self.set_screen_pointer(false);
             // The routine may carry on inside the input that answered it: that point's Z is not
             // the Z of the points the routine gives next.
             let point_z = self.point_z.take();
@@ -581,6 +584,7 @@ impl Session {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| machine.run(&mut ctx, SLICE)))
             };
             self.program_input = program_input;
+            self.set_screen_pointer(screen_pointer);
             self.point_z = point_z;
             run.string_bytes = value::string_bytes_used();
             let outcome = match outcome {
@@ -978,7 +982,10 @@ impl Session {
             self.lisp_abort("Function cancelled");
             return true;
         }
-        match req.answer(self, input) {
+        let answer = req.answer(self, input);
+        // The press has been read: a routine resuming below is no longer answering it.
+        self.empty_pick = false;
+        match answer {
             input::Answer::Value(v) => {
                 if let Some(r) = self.lisp.run.as_mut() {
                     r.waiting = None;
