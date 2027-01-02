@@ -488,7 +488,7 @@ fn explode_dimension(d: &cadcraft_doc::Drawing, e: &Entity, dm: &cadcraft_doc::D
 /// pieces sit at the landing's elevation; the MTEXT and block reference keep their own. `None`
 /// (left whole) when a leader point is off that plane, as the pieces are drawn flat, or when there
 /// are no pieces to emit.
-fn explode_mleader(e: &Entity, m: &cadcraft_doc::MLeader) -> Option<Vec<Entity>> {
+fn explode_mleader(d: &cadcraft_doc::Drawing, e: &Entity, m: &cadcraft_doc::MLeader) -> Option<Vec<Entity>> {
     if !mleader_is_flat(m) {
         return None;
     }
@@ -529,6 +529,9 @@ fn explode_mleader(e: &Entity, m: &cadcraft_doc::MLeader) -> Option<Vec<Entity>>
     }
     if let Some(t) = &m.text {
         v.push(piece(EntityKind::MText(t.clone())));
+    }
+    for [a, b] in cadcraft_render::mleader_underlines(d, m) {
+        v.push(path_piece(line_at(a, b)));
     }
     if let Some(b) = &m.block {
         v.push(piece(EntityKind::Insert(b.clone())));
@@ -584,7 +587,7 @@ pub(crate) fn explode_kind(d: &cadcraft_doc::Drawing, e: &Entity) -> Option<Vec<
         // A region explodes into its boundary's lines and arcs.
         EntityKind::Region(r) => Some(segment_entities(e, r.segments())),
         EntityKind::Dimension(dm) => Some(explode_dimension(d, e, dm)),
-        EntityKind::MLeader(m) => explode_mleader(e, m),
+        EntityKind::MLeader(m) => explode_mleader(d, e, m),
         EntityKind::Tolerance(t) => Some(crate::cmd::tolerance::explode(d, e, t)),
         // A proxy explodes into the picture its file carries, as ordinary objects (the link to the
         // application's own object is gone). Layer 0 and ByBlock in that picture are the proxy's.

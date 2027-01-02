@@ -6,7 +6,7 @@ use super::dim_draw::{
 use super::display::{NO_LAYER, VIEWPORT_CONTENT};
 use super::linetype::Layout;
 use super::props::{contents_outlive_layer, is_shown, layer_drawn_on, resolve, transparency};
-use super::text_entity::{mtext, place_proxy_text_entity, place_text_entity};
+use super::text_entity::{mleader_underlines, mtext, place_proxy_text_entity, place_text_entity};
 use super::{
     Builder, Ctx, Curve, DimGeometry, Drawing, Entity, EntityKind, Handle, Ink, Mat3, Polyline, Prim, Vec2, dim, fill, hatch, linetype,
     linetype_text, mline, point, table, tolerance, wide,
@@ -572,6 +572,12 @@ fn draw_mleader(b: &mut Builder, ctx: &Ctx, e: &Entity, m: &cadcraft_doc::MLeade
         b.polyline(ctx, rgb, lw, &[land, land + Vec2::new(m.dogleg * dir, 0.0)]);
         if b.opts.text {
             mtext(b, ctx, &e.common.layer, t, rgb, lw);
+        }
+        // A selection along a fence leaves the glyphs out but takes the underlines.
+        if b.opts.text || b.straight {
+            for line in mleader_underlines(ctx.d, m) {
+                b.polyline(ctx, rgb, lw, &line);
+            }
         }
     }
     if let Some(ins) = &m.block {

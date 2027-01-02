@@ -288,6 +288,22 @@ pub struct MLeader {
     /// Block content in place of the text: a block reference placed at the landing.
     #[serde(default)]
     pub block: Option<Insert>,
+    /// Lines ruled under the text, from the side of the text that attaches to the landing
+    /// (DXF attachment types 5, 6 and 8); `None`: no line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underline: Option<MLeaderUnderline>,
+}
+
+/// Which lines of a multileader's text are underlined.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MLeaderUnderline {
+    /// Attachment 5: bottom of the bottom line, bottom line underlined.
+    BottomLine,
+    /// Attachment 6: bottom of the top line, top line underlined.
+    TopLine,
+    /// Attachment 8: bottom of the top line, every line underlined.
+    AllLines,
 }
 
 impl MLeader {

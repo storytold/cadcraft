@@ -38,6 +38,7 @@ fn text_mleader() -> MLeader {
         arrow_size: 0.3,
         spline: false,
         block: None,
+        underline: None,
     }
 }
 
@@ -135,6 +136,7 @@ fn spline_leader_with_block_content_and_attributes() {
         arrow_size: 0.18,
         spline: true,
         block: Some(ins),
+        underline: None,
     };
     d.add(&Space::Model, Common::default(), EntityKind::MLeader(m.clone())).unwrap();
     let (_, back) = roundtrip(&d);
@@ -417,4 +419,76 @@ fn an_older_version_keeps_a_spline_leaders_landing_straight() {
         assert!(!straight[0].arrow);
         assert!((from - m.landing).len() < 1e-6 && (to - Vec3::new(5.75, 4.0, 0.0)).len() < 1e-6, "from the landing to the text: {from:?}, {to:?}");
     }
+}
+
+/// Attachment types 5, 6 and 8 underline the text; an edited multileader is written from its
+/// model and must keep them (#1321).
+#[test]
+fn multileader_underline_attachment_survives_an_edited_save() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    for (attach, code) in [(1u8, "6"), (1, "8"), (7, "5")] {
+        let mut d = Drawing::new_metric();
+        let mut m = text_mleader();
+        m.text.as_mut().unwrap().attach = attach;
+        d.add(&Space::Model, Common::default(), EntityKind::MLeader(m)).unwrap();
+        // Write, then give the file the underlining attachment type as another program would.
+        let (text, _) = roundtrip(&d);
+        let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+        for c in ["174", "175", "173", "95"] {
+            let at = attachment_values(&lines, c);
+            // The context's 174 / 175 come first; the entity's 173 / 95 come last.
+            let i = if c.starts_with("17") && c != "173" { at[0] } else { at[at.len() - 1] };
+            lines[i] = code.into();
+        }
+        let mut back = cadcraft_io::read_dxf((lines.join("\n") + "\n").as_bytes()).unwrap();
+        let h = back.model.iter().find(|e| matches!(e.kind, EntityKind::MLeader(_))).unwrap().handle;
+        back.modify_entity(h, |e| {
+            let EntityKind::MLeader(m) = &mut e.kind else { return };
+            m.text.as_mut().unwrap().contents = "EDITED".into();
+        })
+        .unwrap();
+        let (text, again) = roundtrip(&back);
+        let lines: Vec<String> = text.lines().map(str::to_string).collect();
+        assert_eq!(lines[attachment_values(&lines, "174")[0]].trim(), code, "DXF keeps the attachment type");
+        assert_eq!(mleaders(&again), mleaders(&back));
+        // The DWG bridge is unavailable on wasm and FreeBSD ARM64 (#2526).
+        if cfg!(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))) {
+            let dwg = cadcraft_io::write_with(&back, "x.dwg", &cadcraft_io::SaveOptions::default()).unwrap();
+            let from_dwg = cadcraft_io::read(&dwg, "x.dwg").unwrap();
+            let (text, _) = roundtrip(&from_dwg);
+            let lines: Vec<String> = text.lines().map(str::to_string).collect();
+            assert_eq!(lines[attachment_values(&lines, "174")[0]].trim(), code, "DWG keeps the attachment type");
+        }
+    }
+}
+
+/// A file older than 2007 has no MULTILEADER: the lines it rules under its text are saved as
+/// lines, one per underlined text line (#1321).
+#[test]
+fn an_older_version_keeps_the_underline() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let opts = cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2004), binary: false };
+    let mut names = vec!["x.dxf"];
+    if cfg!(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))) {
+        names.push("x.dwg");
+    }
+    for underline in [None, Some(MLeaderUnderline::TopLine), Some(MLeaderUnderline::AllLines)] {
+        let mut d = Drawing::new_metric();
+        let m = MLeader { underline, ..text_mleader() };
+        let want = cadcraft_render::mleader_underlines(&d, &m).len();
+        assert_eq!(want > 0, underline.is_some(), "{underline:?}");
+        d.add(&Space::Model, Common { layer: "0".into(), ..Common::default() }, EntityKind::MLeader(m)).unwrap();
+        for name in &names {
+            let back = cadcraft_io::read(&cadcraft_io::write_with(&d, name, &opts).unwrap(), name).unwrap();
+            let lines = back.model.iter().filter(|e| matches!(e.kind, EntityKind::Line(_))).count();
+            assert_eq!(lines, want, "{name}, {underline:?}");
+        }
+    }
+}
+
+/// The line numbers of the values of group `code` in the file's MULTILEADER.
+fn attachment_values(lines: &[String], code: &str) -> Vec<usize> {
+    let start = (1..lines.len()).find(|&i| lines[i].trim() == "MULTILEADER" && lines[i - 1].trim() == "0").unwrap();
+    let end = start + lines[start..].iter().position(|l| l.trim() == "ENDSEC").unwrap();
+    (start + 1..end).step_by(2).filter(|i| lines[*i].trim() == code).map(|i| i + 1).collect()
 }

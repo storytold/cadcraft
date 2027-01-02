@@ -1639,6 +1639,7 @@ mod tests {
             arrow_size: 1.0,
             spline: false,
             block: None,
+            underline: None,
         };
         let b = bounds(EntityKind::MLeader(ml.clone()));
         // The glyph spans x 25.45..28.78, y -2.5..2.5.
@@ -1882,6 +1883,7 @@ mod tests {
                 arrow_size: 1.0,
                 spline: false,
                 block: Some(reference("B")),
+                underline: None,
             }),
         );
         let frozen = ["HIDDEN".to_string()];

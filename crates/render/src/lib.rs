@@ -1153,7 +1153,8 @@ pub use plotted_blocks::plotted_blocks;
 use props::{default_lineweight, resolve_common};
 use text_entity::text_style;
 pub use text_entity::{
-    fitted_text_entity, layout_mtext_entity, layout_mtext_rows_entity, mtext_background, place_text_entity, style_font, text_align,
+    fitted_text_entity, layout_mtext_entity, layout_mtext_rows_entity, mleader_underlines, mtext_background, place_text_entity, style_font,
+    text_align,
 };
 pub use update::{Updated, rebuild_changed};
 use viewports::{Clip, Limits, append_clipped_keep};

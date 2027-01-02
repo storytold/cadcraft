@@ -151,6 +151,7 @@ mod tests {
             arrow_size: 0.3,
             spline: false,
             block: None,
+            underline: None,
         };
         d.add(&Space::Model, Common::default(), EntityKind::MLeader(m)).unwrap();
         let opts = crate::SaveOptions { version: Some(craft_dxf::Version::R2018), binary: false };

@@ -229,6 +229,7 @@ fn a_loop_through_a_multileader_or_proxy_graphics_is_cut_too() {
                     arrow_size: 1.0,
                     spline: false,
                     block: Some(to_k.clone()),
+                    underline: None,
                 })
             };
             let mut d = Drawing::new_imperial();

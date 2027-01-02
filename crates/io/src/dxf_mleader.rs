@@ -15,7 +15,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use cadcraft_doc::{Attrib, Drawing, Entity, EntityKind, Handle, Insert, MLeader, MLeaderStyle, MText};
+use cadcraft_doc::{Attrib, Drawing, Entity, EntityKind, Handle, Insert, MLeader, MLeaderStyle, MLeaderUnderline, MText};
 use cadcraft_geom::Vec3;
 use craft_dxf::Tag;
 
@@ -325,6 +325,13 @@ pub(crate) fn read(tags: &[Tag]) -> MLeader {
     };
     let has_block = p.has_block.unwrap_or(p.content == Some(1));
     let has_text = !has_block && p.has_text.unwrap_or(p.content == Some(2));
+    let text_left = text_location.unwrap_or(landing).x < landing.x;
+    let underline = match facing_attachment(&p, text_left) {
+        Some(5) if has_text => Some(MLeaderUnderline::BottomLine),
+        Some(6) if has_text => Some(MLeaderUnderline::TopLine),
+        Some(8) if has_text => Some(MLeaderUnderline::AllLines),
+        _ => None,
+    };
     let text = has_text.then(|| {
         let rotation = match p.text_direction.get() {
             Some(d) if d.x != 0.0 || d.y != 0.0 => d.y.atan2(d.x),
@@ -334,7 +341,7 @@ pub(crate) fn read(tags: &[Tag]) -> MLeader {
             insert: text_location.unwrap_or(landing),
             height: pos(p.text_height).unwrap_or(def.text_height),
             width: p.text_width.unwrap_or(0.0).max(0.0),
-            attach: attach_point(&p, text_location.unwrap_or(landing).x < landing.x),
+            attach: attach_point(&p, text_left),
             rotation,
             style: def.text_style.clone(),
             contents: p.text.clone().unwrap_or_default(),
@@ -369,15 +376,20 @@ pub(crate) fn read(tags: &[Tag]) -> MLeader {
         arrow_size: pos(p.arrow_ctx).or(pos(p.arrow)).unwrap_or(def.arrow_size),
         spline: p.leader_type == Some(2),
         block,
+        underline,
     }
+}
+
+/// The attachment type of the side of the text that faces the landing.
+fn facing_attachment(p: &Parsed, text_left_of_landing: bool) -> Option<i64> {
+    if text_left_of_landing { p.right_attach.or(p.left_attach) } else { p.left_attach.or(p.right_attach) }
 }
 
 /// The MText attachment point (1..=9) of the text: its column from the text side (171), its
 /// row from how the side facing the landing attaches (top line, middle or bottom line).
 fn attach_point(p: &Parsed, text_left_of_landing: bool) -> u8 {
     let col = p.side.unwrap_or(1).clamp(1, 3);
-    let side = if text_left_of_landing { p.right_attach.or(p.left_attach) } else { p.left_attach.or(p.right_attach) };
-    let row = match side.unwrap_or(0) {
+    let row = match facing_attachment(p, text_left_of_landing).unwrap_or(0) {
         2 | 9 => 1,
         3..=5 => 2,
         _ => 0,
@@ -516,10 +528,14 @@ pub(crate) fn entity_tags(d: &Drawing, m: &MLeader, r: &Refs<'_>) -> Vec<Tag> {
     let dir = if content_pt.is_some_and(|c| c.x < m.landing.x) { -1.0 } else { 1.0 };
     let attach = text.map_or(1, |x| x.attach.clamp(1, 9));
     // The text's row as its attachment to the landing (top of top line, middle of text,
-    // bottom of bottom line) and its column as the text side and alignment.
-    let vert = match attach {
-        1..=3 => 0,
-        4..=6 => 2,
+    // bottom of bottom line) and its column as the text side and alignment. An underline has
+    // its own attachment type, as long as the text still hangs from the row that type means.
+    let vert = match (attach, m.underline.filter(|_| text.is_some())) {
+        (1..=3, Some(MLeaderUnderline::TopLine)) => 6,
+        (1..=3, Some(MLeaderUnderline::AllLines)) => 8,
+        (7..=9, Some(MLeaderUnderline::BottomLine)) => 5,
+        (1..=3, _) => 0,
+        (4..=6, _) => 2,
         _ => 4,
     };
     let align = i64::from((attach - 1) % 3);

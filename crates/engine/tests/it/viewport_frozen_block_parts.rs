@@ -824,6 +824,7 @@ fn block_drawers() -> BlockDrawers {
         arrow_size: 0.18,
         spline: false,
         block: Some(reference("BM", [127.36, -4.0])),
+        underline: None,
     };
     let leader = d.add(&model, Common::default(), EntityKind::MLeader(leader)).unwrap();
     // A dimension along (150, -10) to (160, -10) that draws *D9.
@@ -1006,6 +1007,7 @@ fn point_holders() -> PointHolders {
         arrow_size: 0.18,
         spline: false,
         block: Some(reference("BMQ", [72.36, -19.0])),
+        underline: None,
     };
     let leader = d.add(&model, Common::default(), EntityKind::MLeader(leader)).unwrap();
     let cut = Insert { clip: rectangle([-2.0, -3.0], [10.0, 6.0]), ..reference("BCQ", [0.0, 10.0]) };

@@ -1979,6 +1979,7 @@ fn renamed_mleader_block_keeps_its_handle() {
             row_spacing: 0.0,
             clip: None,
         }),
+        underline: None,
     };
     d.add(&Space::Model, Common::default(), EntityKind::MLeader(m)).unwrap();
     let bytes = cadcraft_io::write(&d, "a.dxf").unwrap();

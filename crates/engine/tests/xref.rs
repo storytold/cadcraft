@@ -936,6 +936,7 @@ fn xbind_block_brings_its_table_and_multileader_styles() {
         arrow_size: 2.5,
         spline: false,
         block: Some(Insert { block: "Tree".into(), ..Insert::default() }),
+        underline: None,
     });
     // The file has no table style "Gone".
     for kind in [table("Grid"), table("Gone"), leader] {
@@ -1564,6 +1565,7 @@ fn publish_follows_the_plot_flag_of_layers_as_the_plot_does() {
         arrow_size: 1.0,
         spline: false,
         block: Some(content.clone()),
+        underline: None,
     };
     let on_notes = |plot: bool, kind: EntityKind| {
         missing_from("Model", |d| {

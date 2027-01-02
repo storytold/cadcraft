@@ -710,6 +710,7 @@ fn with_mleader() -> (Drawing, Handle) {
         arrow_size: 0.18,
         spline: false,
         block: None,
+        underline: None,
     };
     let h = d.add(&Space::Model, common, EntityKind::MLeader(m)).unwrap();
     (d, h)

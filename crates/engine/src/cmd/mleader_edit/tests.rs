@@ -136,6 +136,7 @@ mod units {
             arrow_size: 1.0,
             spline: false,
             block: None,
+            underline: None,
         }
     }
 
@@ -149,6 +150,7 @@ mod units {
             arrow_size: 1.0,
             spline: false,
             block: None,
+            underline: None,
         }
     }
 

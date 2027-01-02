@@ -1082,8 +1082,9 @@ fn write_other_entity(w: &mut W, _d: &Drawing, e: &Entity, owner: &str, paper: b
 }
 
 /// A multileader for a file older than 2007 (no MULTILEADER): a LEADER per leader line, running
-/// along the landing, plus its MTEXT or its block's INSERT, with the multileader's properties. The
-/// leaders carry the multileader's own arrowhead, not the current dimension style's.
+/// along the landing, plus its MTEXT or its block's INSERT and a LINE per underline, with the
+/// multileader's properties. The leaders carry the multileader's own arrowhead, not the current
+/// dimension style's.
 fn mleader_fallback(w: &mut W, d: &Drawing, e: &Entity, m: &MLeader, owner: &str, paper: bool, cx: &Ctx) {
     let part = |w: &mut W, kind: EntityKind| Entity { handle: Handle::parse_hex(&w.h()).unwrap_or(Handle(0)), common: e.common.clone(), kind };
     let style = d.header.str("DIMSTYLE", "Standard");
@@ -1118,6 +1119,13 @@ fn mleader_fallback(w: &mut W, d: &Drawing, e: &Entity, m: &MLeader, owner: &str
     if let Some(t) = &m.text {
         let te = part(w, EntityKind::MText(t.clone()));
         entity(w, d, &te, owner, paper, cx);
+    }
+    // The lines ruled under the text (attachment types 5, 6 and 8), at the landing's elevation,
+    // continuous as they are drawn whatever the multileader's or layer's linetype.
+    for [a, b] in cadcraft_render::mleader_underlines(d, m) {
+        let mut le = part(w, EntityKind::Line(cadcraft_doc::Line { a: a.to3(m.landing.z), b: b.to3(m.landing.z) }));
+        le.common.linetype = "Continuous".into();
+        entity(w, d, &le, owner, paper, cx);
     }
     if let Some(ins) = &m.block {
         let ie = part(w, EntityKind::Insert(ins.clone()));
