@@ -5,6 +5,8 @@
 
 use cadcraft_engine::ImageSettings;
 use cadcraft_engine::properties::VARIES;
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Props as _, Show as _};
 
 use crate::CadApp;
 use crate::theme::Tokens;
@@ -123,8 +125,9 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let was = live.set.over(live.shared);
     let mut shown = was;
     let mut reset = false;
-    // An Esc pressed in one of the window's fields; elsewhere it reaches the command itself.
-    let mut action = if ctx.input(|i| i.key_pressed(egui::Key::Escape)) { Action::Cancel } else { Action::None };
+    // An Esc pressed with the keyboard in the window: egui's key from a field, the window's cancel from a button.
+    // With nothing focused the command line took it first and the command is gone by now.
+    let mut action = if crate::framework::escape_pressed(ctx) { Action::Cancel } else { Action::None };
     egui::Window::new(crate::tl!("Adjust Image")).id(egui::Id::unique("image_adjust")).open(open).collapsible(false).resizable(false).show(
         ctx,
         |ui| {
@@ -149,13 +152,13 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 }
                 crate::dialogs::rule(ui);
                 ui.horizontal(|ui| {
-                    if ui.button(crate::tl!("OK")).clicked() {
+                    if Button::new(crate::tl!("OK")).show(ui).clicked() {
                         action = Action::Ok;
                     }
-                    if ui.button(crate::tl!("Cancel")).clicked() {
+                    if Button::new(crate::tl!("Cancel")).show(ui).clicked() {
                         action = Action::Cancel;
                     }
-                    if ui.button(crate::tl!("Reset")).on_hover_text(crate::tl!("Show the images as their files have them")).clicked() {
+                    if Button::new(crate::tl!("Reset")).tooltip(crate::tl!("Show the images as their files have them")).show(ui).clicked() {
                         reset = true;
                     }
                 });
