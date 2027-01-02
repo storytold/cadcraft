@@ -394,7 +394,8 @@ fn whole(d: &Drawing) -> bool {
     let styles: Vec<_> = mleaders(d).iter().map(|m| &m.style).collect();
     assert_eq!(pieces, if one { (0, 0) } else { (2, 1) }, "LEADERs and MTEXTs beside multileaders of styles {styles:?}");
     assert!(one || styles.is_empty(), "{styles:?}");
-    one && d.mleader_styles.iter().any(|s| s.name == "Callout" && s.arrow_size == 0.3)
+    assert!(!one || d.mleader_styles.iter().any(|s| s.name == "Callout" && s.arrow_size == 0.3), "a multileader without its style");
+    one
 }
 
 /// The file names a multileader is saved to: DWG where its bridge is built (#2526).
