@@ -384,6 +384,11 @@ impl Interactive for OrdinateM {
     fn name(&self) -> &'static str {
         "DIMORDINATE"
     }
+    /// Once an origin is chosen the command stays for a row of dimensions, which end as one undo
+    /// step: an edit made from outside meanwhile would land inside it, so it waits for Enter.
+    fn exclusive_undo_batch(&self) -> bool {
+        self.origin.is_some() || self.zero
+    }
     fn prompt(&self, _s: &Session) -> Prompt {
         match self.ask {
             OrdinateAsk::Origin => return Prompt::new("Specify the origin the values are measured from", Accept::POINT),
@@ -417,8 +422,10 @@ impl Interactive for OrdinateM {
                 }
                 Ok(Step::Continue)
             }
-            // Enter with nothing chosen goes back to the feature prompt, the origin unchanged.
+            // Enter with nothing chosen goes back to the feature prompt, the origin unchanged. A
+            // selection corner a click on empty space left is dropped, so the next Select starts afresh.
             (OrdinateAsk::Origin | OrdinateAsk::Select, Input::Enter) => {
+                s.pending_window = None;
                 self.ask = OrdinateAsk::Feature;
                 Ok(Step::Continue)
             }

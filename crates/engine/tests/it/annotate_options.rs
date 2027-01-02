@@ -235,6 +235,39 @@ fn dimordinate_select_refuses_an_object_that_is_not_an_ordinate_dimension() {
 }
 
 #[test]
+fn dimordinate_row_holds_its_undo_step_until_enter() {
+    let line = serde_json::json!({ "points": [[0, 0], [10, 0]] });
+    let mut s = Session::new();
+    // A plain call ends at once and leaves the drawing free.
+    s.script("dimordinate 1,1 1,5\n").unwrap();
+    s.execute("line", &line).unwrap();
+
+    // With an origin chosen the row is one undo step: no other edit or undo slips in before Enter.
+    s.script("dimordinate o 5,7 8,9 8,20\n").unwrap();
+    assert!(s.running.is_some());
+    assert!(s.execute("line", &line).is_err());
+    assert!(s.undo().is_err());
+    s.script("\n").unwrap();
+    assert!(s.running.is_none());
+    s.execute("line", &line).unwrap();
+}
+
+#[test]
+fn dimordinate_select_left_with_enter_drops_the_selection_corner_a_miss_left() {
+    let mut s = Session::new();
+    s.script("dimordinate s\n").unwrap();
+    // A click on empty space only opens a selection window.
+    s.input(Input::Point(Vec2::new(500.0, 500.0))).unwrap();
+    assert!(s.pending_window.is_some());
+    s.script("\n").unwrap();
+    assert!(s.pending_window.is_none(), "Enter gives up the selection and its corner with it");
+    // Select again: the next click starts a new window instead of closing the old one.
+    s.script("s\n").unwrap();
+    s.input(Input::Point(Vec2::new(600.0, 600.0))).unwrap();
+    assert_eq!(s.pending_window.as_ref().map(|w| w.corner), Some(Vec2::new(600.0, 600.0)));
+}
+
+#[test]
 fn dimordinate_zero_makes_the_first_feature_the_origin_and_the_next_ones_measure_from_it() {
     let mut s = Session::new();
     s.script("dimordinate z 10,10 10,20\n").unwrap();
