@@ -30,4 +30,3 @@ jobs:
         libgl1-mesa-dev
       # Block Harden-Runner egress to the shared list (craft-common-actions#611)
       egress-policy: block
-
