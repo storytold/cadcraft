@@ -3,7 +3,7 @@
 //! explode and snap like other objects.
 
 use cadcraft_doc::{EntityKind, Handle, Region, Space};
-use cadcraft_engine::Session;
+use cadcraft_engine::{Input, Session};
 use cadcraft_geom::{PI, Vec2};
 use serde_json::{Value, json};
 
@@ -70,6 +70,20 @@ fn region_from_closed_objects_measures() {
     let pm = &m["regions"][0]["principalMoments"];
     assert!((pm[0].as_f64().unwrap() - 4.0 * PI).abs() < 1e-9 && (pm[1].as_f64().unwrap() - 4.0 * PI).abs() < 1e-9, "{pm}");
     assert!(s.execute("massprop", &json!({"handles": [line.hex()]})).is_err());
+}
+
+/// #1956: with feet-and-inches units MASSPROP's area is square inches and square feet and its
+/// moments are plain numbers, none of them a feet-and-inches length; the perimeter stays one.
+#[test]
+fn massprop_area_in_architectural_units_is_not_a_length() {
+    let mut s = Session::new();
+    s.cmdline("setvar lunits 4").unwrap();
+    let a = rect_region(&mut s, [0.0, 0.0], [240.0, 120.0]);
+    let m = s.execute("massprop", &json!({"handles": [a.hex()]})).unwrap();
+    let text = m["message"].as_str().unwrap();
+    assert!(text.contains("Area:                    28800.0000 sq in (200.0000 sq ft)"), "{text}");
+    assert!(text.contains("Perimeter:               60'"), "{text}");
+    assert!(text.contains("Moments of inertia:   X: 138240000.0000"), "{text}");
 }
 
 /// #1440: MASSPROP says what it measured and what it skipped, and carries a self-check.
@@ -279,4 +293,132 @@ fn tiny_hole_near_curved_circle_boundary_is_subtracted_accurately() {
     let mp = s.execute("massprop", &json!({"handles": [big.hex()]})).unwrap();
     let got_area = mp["regions"][0]["area"].as_f64().unwrap();
     assert!((got_area - expected).abs() < 1e-11, "got={got_area} expected={expected}");
+}
+
+/// Put `hd` on the layer KEEP and lock it.
+fn lock(s: &mut Session, hd: Handle) {
+    s.execute("layer.new", &json!({"name": "KEEP"})).unwrap();
+    s.execute("properties.set", &json!({"handles": [hd.hex()], "layer": "KEEP"})).unwrap();
+    s.execute("layer.set", &json!({"name": "KEEP", "locked": true})).unwrap();
+}
+
+/// REGION converts the editable objects, leaves a closed one on a locked layer as it is and says so
+/// (#5379).
+#[test]
+fn region_leaves_objects_on_locked_layers() {
+    let mut s = Session::new();
+    let free = h(&s.execute("circle", &json!({"center": [0, 0], "radius": 2})).unwrap());
+    let locked = h(&s.execute("circle", &json!({"center": [10, 0], "radius": 2})).unwrap());
+    lock(&mut s, locked);
+    let r = s.execute("region", &json!({"handles": [locked.hex(), free.hex()]})).unwrap();
+    assert_eq!(r["message"], "1 Region(s) created. 1 object was on a locked layer.");
+    assert_eq!(region(&s, free).loops.len(), 1);
+    assert!(matches!(s.doc().unwrap().entity(locked).unwrap().kind, EntityKind::Circle(_)));
+}
+
+/// UNION, SUBTRACT and INTERSECT refuse a region on a locked layer, first or not, and change
+/// nothing (#5379).
+#[test]
+fn booleans_refuse_regions_on_locked_layers() {
+    for lock_first in [false, true] {
+        let mut s = Session::new();
+        let a = rect_region(&mut s, [0.0, 0.0], [10.0, 10.0]);
+        let b = rect_region(&mut s, [5.0, 5.0], [15.0, 15.0]);
+        lock(&mut s, if lock_first { a } else { b });
+        let before = (region(&s, a), region(&s, b));
+        let both = json!({"handles": [a.hex(), b.hex()]});
+        for (cmd, p) in [("union", both.clone()), ("intersect", both), ("subtract", json!({"from": [a.hex()], "remove": [b.hex()]}))] {
+            let e = s.execute(cmd, &p).unwrap_err().to_string();
+            assert!(e.contains("on a locked layer"), "{cmd}: {e}");
+            assert_eq!((region(&s, a), region(&s, b)), before, "{cmd}");
+        }
+        // MASSPROP only reads, so it still takes both.
+        let m = s.execute("massprop", &json!({"handles": [a.hex(), b.hex()]})).unwrap();
+        assert_eq!(m["regions"].as_array().unwrap().len(), 2);
+    }
+}
+
+/// At the prompts SUBTRACT refuses a locked region in either selection and keeps asking for that
+/// selection: with the locked region removed from it, the command goes on.
+#[test]
+fn subtract_asks_again_after_a_locked_region() {
+    let mut s = Session::new();
+    let a = rect_region(&mut s, [0.0, 0.0], [10.0, 10.0]);
+    let c = circle_region(&mut s, [5.0, 5.0], 2.0);
+    let locked = rect_region(&mut s, [20.0, 0.0], [22.0, 2.0]);
+    lock(&mut s, locked);
+    s.set_selection(Vec::new());
+    s.cmdline("subtract").unwrap();
+    for h in [a, c] {
+        s.input(Input::Pick(vec![h, locked])).unwrap();
+        let said = |s: &Session| s.log.iter().filter(|l| l.contains("A region is on a locked layer.")).count();
+        let n = said(&s);
+        s.input(Input::Enter).unwrap();
+        assert_eq!(said(&s), n + 1, "{:?}", s.log);
+        assert!(s.running.is_some() && s.doc().unwrap().model.len() == 3);
+        s.input(Input::Text("r".into())).unwrap();
+        s.input(Input::Pick(vec![locked])).unwrap();
+        s.input(Input::Enter).unwrap();
+    }
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(region(&s, a).loops.len(), 2);
+    assert!(s.doc().unwrap().entity(c).is_none() && s.doc().unwrap().entity(locked).is_some());
+}
+
+/// A region of the first selection locked while the second one is picked sends SUBTRACT back to the
+/// first selection, which is kept to take that region out of it.
+#[test]
+fn subtract_goes_back_when_a_first_region_gets_locked() {
+    let mut s = Session::new();
+    let a = rect_region(&mut s, [0.0, 0.0], [10.0, 10.0]);
+    let b = rect_region(&mut s, [20.0, 0.0], [22.0, 2.0]);
+    let c = circle_region(&mut s, [5.0, 5.0], 2.0);
+    s.set_selection(Vec::new());
+    s.cmdline("subtract").unwrap();
+    s.input(Input::Pick(vec![a, b])).unwrap();
+    s.input(Input::Enter).unwrap();
+    lock(&mut s, b);
+    s.input(Input::Pick(vec![c])).unwrap();
+    s.input(Input::Enter).unwrap();
+    assert!(s.log.iter().any(|l| l.contains("A region is on a locked layer.")), "{:?}", s.log);
+    assert!(s.doc().unwrap().model.len() == 3);
+    s.input(Input::Text("r".into())).unwrap();
+    s.input(Input::Pick(vec![b])).unwrap();
+    s.input(Input::Enter).unwrap();
+    s.input(Input::Pick(vec![c])).unwrap();
+    s.input(Input::Enter).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(region(&s, a).loops.len(), 2);
+    assert!(s.doc().unwrap().entity(c).is_none() && s.doc().unwrap().entity(b).is_some());
+}
+
+/// SUBTRACT does not go on to the second selection without a region to subtract from: not with a
+/// first selection that holds none, and not once the regions of the first one are erased.
+#[test]
+fn subtract_needs_a_region_to_subtract_from() {
+    let mut s = Session::new();
+    let line = Handle::parse_hex(s.execute("line", &json!({"points": [[30, 0], [31, 0]]})).unwrap()["handles"][0].as_str().unwrap()).unwrap();
+    let gone = rect_region(&mut s, [20.0, 0.0], [22.0, 2.0]);
+    let a = rect_region(&mut s, [0.0, 0.0], [10.0, 10.0]);
+    let c = circle_region(&mut s, [5.0, 5.0], 2.0);
+    s.set_selection(Vec::new());
+    s.cmdline("subtract").unwrap();
+    s.input(Input::Pick(vec![line])).unwrap();
+    s.input(Input::Enter).unwrap();
+    // The whole line: the message the command begins with starts the same way.
+    assert!(s.log.iter().any(|l| l == "Select regions to subtract from."), "{:?}", s.log);
+    // The selection is still the first one: a region added to it goes on.
+    s.input(Input::Pick(vec![gone])).unwrap();
+    s.input(Input::Enter).unwrap();
+    s.execute("erase", &json!({"handles": [gone.hex()]})).unwrap();
+    s.input(Input::Pick(vec![c])).unwrap();
+    s.input(Input::Enter).unwrap();
+    // Both selections are asked for again.
+    for hd in [a, c] {
+        s.input(Input::Pick(vec![hd])).unwrap();
+        s.input(Input::Enter).unwrap();
+    }
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(region(&s, a).loops.len(), 2);
+    assert!(s.doc().unwrap().entity(c).is_none());
 }

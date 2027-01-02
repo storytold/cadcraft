@@ -1,5 +1,6 @@
 //! TOLERANCE: geometric tolerances (feature control frames) and their explosion.
 
+use cadcraft_color::Color;
 use cadcraft_doc::{Drawing, Entity, EntityKind, GdtDatum, GdtFrame, GdtLine, GdtPrim, GdtSymbol, GdtTol, Handle, MAX_FRAME_CHARS, Tolerance};
 use cadcraft_geom::{PolyVertex, Vec2};
 use serde_json::{Value, json};
@@ -146,10 +147,13 @@ fn run_tolerance(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// TOLERANCE at the command line: characteristic, two tolerance values, up to three datums,
 /// then the location.
-struct ToleranceM {
+pub(crate) struct ToleranceM {
     step: usize,
     line: GdtLine,
     style: String,
+    /// Asked for QLEADER's Tolerance annotation: the frame goes at the leader's end, so the
+    /// prompts end after the datums, without a location.
+    embedded: bool,
 }
 
 const SYMBOL_KW: &[&str] = &[
@@ -175,7 +179,17 @@ const VALUE: Accept = Accept { point: false, number: false, text: false, select:
 
 impl ToleranceM {
     fn new(s: &Session) -> Self {
-        ToleranceM { step: 0, line: GdtLine { symbol: Some(GdtSymbol::Position), ..Default::default() }, style: current_dimstyle(s) }
+        ToleranceM { step: 0, line: GdtLine { symbol: Some(GdtSymbol::Position), ..Default::default() }, style: current_dimstyle(s), embedded: false }
+    }
+    /// The prompts without the location: the frame's contents are taken with
+    /// [`ToleranceM::frame_text`] once input ends with [`Step::Done`]; [`Step::Cancel`] is an
+    /// empty frame.
+    pub(crate) fn embedded(s: &Session) -> Self {
+        ToleranceM { embedded: true, ..ToleranceM::new(s) }
+    }
+    /// The frame's contents as asked so far.
+    pub(crate) fn frame_text(&self) -> String {
+        self.text()
     }
     fn text(&self) -> String {
         cadcraft_doc::compose_frame(&GdtFrame { lines: vec![self.line.clone()], ..Default::default() })
@@ -186,7 +200,7 @@ impl ToleranceM {
             s.echo("The feature control frame is empty.");
             return Step::Cancel;
         }
-        Step::Continue
+        if self.embedded { Step::Done } else { Step::Continue }
     }
 }
 
@@ -271,45 +285,60 @@ impl Interactive for ToleranceM {
 }
 
 /// EXPLODE of a feature control frame: lines, circles, arcs, solids (arrowheads) and texts in the
-/// dimension style's text style.
+/// dimension style's text style. Each piece takes the colour it was drawn in, as in
+/// `cadcraft_render`: the boxes DIMCLRD, symbols and text DIMCLRT (ByBlock: the frame's own).
 pub(crate) fn explode(d: &Drawing, e: &Entity, t: &Tolerance) -> Vec<Entity> {
     let g = cadcraft_render::tolerance_in(d, t);
     let st = d.dim_style(&t.style).cloned().unwrap_or_default();
     let wf = d.text_style(&st.text_style).map(|s| s.width_factor).filter(|w| w.is_finite() && *w > 0.0).unwrap_or(1.0);
-    let mk = |kind| Entity { handle: Handle(0), common: e.common.clone(), kind };
+    let oblique = d.text_style(&st.text_style).map(|s| s.oblique).filter(|a| a.is_finite()).unwrap_or(0.0);
+    let mk = |color: Color, kind| {
+        let mut common = e.common.clone();
+        if color != Color::ByBlock {
+            common.color = color;
+        }
+        Entity { handle: Handle(0), common, kind }
+    };
     let mut v = Vec::new();
-    for p in g.frame.iter().chain(&g.symbols) {
+    let frame = g.frame.iter().map(|p| (st.dim_line_color, p));
+    for (color, p) in frame.chain(g.symbols.iter().map(|p| (st.text_color, p))) {
         match p {
             GdtPrim::Line(pts) => match pts.as_slice() {
-                [a, b] => v.push(mk(line(*a, *b))),
-                pts if pts.len() > 2 => v.push(mk(lwpoly(pts.iter().map(|q| PolyVertex::new(*q)).collect(), false))),
+                [a, b] => v.push(mk(color, line(*a, *b))),
+                pts if pts.len() > 2 => v.push(mk(color, lwpoly(pts.iter().map(|q| PolyVertex::new(*q)).collect(), false))),
                 _ => {}
             },
-            GdtPrim::Circle { center, radius } => v.push(mk(super::helpers::circle(*center, *radius))),
-            GdtPrim::Arc { center, radius, start, end } => v.push(mk(EntityKind::Arc(cadcraft_doc::Arc {
-                center: v3(*center),
-                radius: *radius,
-                start: cadcraft_geom::norm_angle(*start),
-                end: cadcraft_geom::norm_angle(*end),
-            }))),
-            GdtPrim::Fill([a, b, c]) => v.push(mk(EntityKind::Solid(cadcraft_doc::Solid { corners: [v3(*a), v3(*b), v3(*c), v3(*c)] }))),
+            GdtPrim::Circle { center, radius } => v.push(mk(color, super::helpers::circle(*center, *radius))),
+            GdtPrim::Arc { center, radius, start, end } => v.push(mk(
+                color,
+                EntityKind::Arc(cadcraft_doc::Arc {
+                    center: v3(*center),
+                    radius: *radius,
+                    start: cadcraft_geom::norm_angle(*start),
+                    end: cadcraft_geom::norm_angle(*end),
+                }),
+            )),
+            GdtPrim::Fill([a, b, c]) => v.push(mk(color, EntityKind::Solid(cadcraft_doc::Solid { corners: [v3(*a), v3(*b), v3(*c), v3(*c)] }))),
         }
     }
     for tx in &g.texts {
-        v.push(mk(EntityKind::Text(cadcraft_doc::Text {
-            insert: v3(tx.pos),
-            align_pt: None,
-            height: tx.height,
-            value: tx.value.clone(),
-            rotation: tx.rotation,
-            width_factor: wf,
-            oblique: 0.0,
-            style: st.text_style.clone(),
-            halign: Default::default(),
-            valign: Default::default(),
-            backwards: false,
-            upside_down: false,
-        })));
+        v.push(mk(
+            st.text_color,
+            EntityKind::Text(cadcraft_doc::Text {
+                insert: v3(tx.pos),
+                align_pt: None,
+                height: tx.height,
+                value: tx.value.clone(),
+                rotation: tx.rotation,
+                width_factor: wf,
+                oblique,
+                style: st.text_style.clone(),
+                halign: Default::default(),
+                valign: Default::default(),
+                backwards: false,
+                upside_down: false,
+            }),
+        ));
     }
     v
 }

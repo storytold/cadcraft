@@ -238,10 +238,35 @@ impl Session {
         if u.is_planar() { u } else { UcsFrame::WORLD }
     }
 
+    /// The UCS a point typed at the running command's prompt is read in, with how its angles are:
+    /// [`Session::input_ucs`], or World for a sheet that is not on screen
+    /// ([`crate::prompt::Prompt::off_screen`]).
+    pub fn typing_ucs(&self) -> (UcsFrame, crate::units::AngleSettings) {
+        let angles = self.angle_settings();
+        if self.current_prompt().is_some_and(|p| p.off_screen) { (UcsFrame::WORLD, angles.world()) } else { (self.input_ucs(), angles) }
+    }
+
+    /// Refuse a point clicked at a prompt for a point of a sheet that is not on screen
+    /// ([`crate::prompt::Prompt::off_screen`]): the click is on what is shown instead.
+    pub fn check_click(&self) -> Result<()> {
+        if self.current_prompt().is_some_and(|p| p.off_screen) {
+            return Err(crate::EngineError::Other("The layout's sheet is not on screen: type the point, in the sheet's units.".into()));
+        }
+        Ok(())
+    }
+
+    /// What ordinate dimensions measure from when no datum is picked, the origin of the UCS points
+    /// are typed in, and the direction of its X axis, which they measure along (radians).
+    pub(crate) fn ordinate_frame(&self) -> (Vec2, f64) {
+        let u = self.input_ucs();
+        (u.origin.xy(), u.x.xy().angle())
+    }
+
     /// A typed point as the user means it: in the current UCS (`*` for world coordinates), with
     /// the drawing's angle settings; relative forms from `last`. A world point.
     pub fn parse_typed_point(&self, text: &str, last: Vec2) -> Option<Vec2> {
-        crate::prompt::parse_point_in(text, last, &self.angle_settings(), &self.input_ucs())
+        let (ucs, angles) = self.typing_ucs();
+        crate::prompt::parse_point_in(text, last, &angles, &ucs)
     }
 
     /// A typed displacement as the user means it: a vector along the current UCS's axes (`*` for
@@ -252,8 +277,8 @@ impl Session {
         if t.strip_prefix('@').is_some_and(|b| b.trim().trim_start_matches('*').trim().is_empty()) {
             return None;
         }
-        let at_origin = self.input_ucs().with_origin(Vec3::ZERO);
-        crate::prompt::parse_point_in(text, Vec2::ZERO, &self.angle_settings(), &at_origin)
+        let (ucs, angles) = self.typing_ucs();
+        crate::prompt::parse_point_in(text, Vec2::ZERO, &angles, &ucs.with_origin(Vec3::ZERO))
     }
 
     /// The first point of a command, taken as the displacement (Enter at the second point
@@ -270,7 +295,8 @@ impl Session {
 
     /// [`Session::parse_typed_point`] keeping Z ([`crate::prompt::parse_point3_in`]).
     pub fn parse_typed_point3(&self, text: &str, last: Vec3) -> Option<Vec3> {
-        crate::prompt::parse_point3_in(text, last, &self.angle_settings(), &self.input_ucs())
+        let (ucs, angles) = self.typing_ucs();
+        crate::prompt::parse_point3_in(text, last, &angles, &ucs)
     }
 
     /// A world point in the coordinates shown to the user (the current UCS).

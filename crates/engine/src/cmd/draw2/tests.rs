@@ -203,6 +203,633 @@ fn circle_ttr_json_and_command_line() {
     assert!(near(c, 0.5, 0.5) && (r - 0.5).abs() < 1e-9);
 }
 
+// ---------------- ARC Ttr ----------------
+
+/// Two circles that do not touch: (centre, radius).
+const LEFT: (Vec2, f64) = (Vec2::new(10.0, 20.0), 30.0);
+const RIGHT: (Vec2, f64) = (Vec2::new(110.0, 35.0), 18.0);
+
+/// The two circles, and `arc.ttr` parameters picking each at its lowest point.
+fn two_circles(s: &mut Session) -> serde_json::Value {
+    let mut ids = Vec::new();
+    for (k, r) in [LEFT, RIGHT] {
+        ids.push(h(&s.execute("circle", &json!({"center": [k.x, k.y], "radius": r})).unwrap()));
+    }
+    json!({"h1": ids[0], "p1": [LEFT.0.x, LEFT.0.y - LEFT.1], "h2": ids[1], "p2": [RIGHT.0.x, RIGHT.0.y - RIGHT.1]})
+}
+
+fn with(p: &serde_json::Value, key: &str, v: serde_json::Value) -> serde_json::Value {
+    let mut p = p.clone();
+    p[key] = v;
+    p
+}
+
+/// The centre `d1` from the first circle's and `d2` from the second's, on one side of the line
+/// joining them: below it for `side` 1, above it for -1.
+fn centre_at(d1: f64, d2: f64, side: f64) -> Vec2 {
+    let v = RIGHT.0 - LEFT.0;
+    let apart = v.len();
+    let along = (d1 * d1 - d2 * d2 + apart * apart) / (2.0 * apart);
+    let off = (d1 * d1 - along * along).sqrt();
+    let u = v / apart;
+    LEFT.0 + u * along - u.perp() * (off * side)
+}
+
+/// The arc of radius `r` under the two circles: curving in between them (`sign` 1, its circle
+/// touching both from outside) or around both (`sign` -1). Returns centre, tangent points and the
+/// middle of the arc.
+fn under(r: f64, sign: f64) -> (Vec2, Vec2, Vec2, Vec2) {
+    // An arc curving in has its centre below the circles; one going around, above them.
+    let c = centre_at(r + sign * LEFT.1, r + sign * RIGHT.1, sign);
+    // Touching from outside or from inside, the tangent point lies towards the circle's centre.
+    let (u1, u2) = ((LEFT.0 - c).normalized(), (RIGHT.0 - c).normalized());
+    (c, c + u1 * r, c + u2 * r, c + (u1 + u2).normalized() * r)
+}
+
+fn assert_arc(k: &EntityKind, c: Vec2, r: f64, t1: Vec2, t2: Vec2) {
+    let a = as_arc(k);
+    assert!(a.center.near(c, 1e-6) && (a.radius - r).abs() < 1e-6, "{a:?}, centre {c:?} radius {r}");
+    let (s, e) = (a.start_point(), a.end_point());
+    assert!(s.near(t1, 1e-6) && e.near(t2, 1e-6) || s.near(t2, 1e-6) && e.near(t1, 1e-6), "{s:?} {e:?}, ends {t1:?} {t2:?}");
+    assert!(a.sweep() < std::f64::consts::PI, "{a:?}");
+}
+
+#[test]
+fn arc_ttr_typed_radius_draws_the_arc_beside_the_side_point() {
+    let mut s = Session::new();
+    let p = two_circles(&mut s);
+    // Radius 120 is more than half the overall length, so both kinds exist below the circles.
+    for sign in [1.0, -1.0] {
+        let (c, t1, t2, mid) = under(120.0, sign);
+        s.execute("arc.ttr", &with(&with(&p, "radius", json!(120)), "side", json!([mid.x, mid.y]))).unwrap();
+        assert_arc(&last(&s), c, 120.0, t1, t2);
+    }
+    // Without a side point: the circle `circle.ttr` draws for these picks, its shorter arc.
+    s.execute("arc.ttr", &with(&p, "radius", json!(120))).unwrap();
+    let a = as_arc(&last(&s));
+    s.execute("circle.ttr", &with(&p, "radius", json!(120))).unwrap();
+    let (c, r) = as_circle(&last(&s));
+    assert!(a.center.near(c, 1e-9) && (a.radius - r).abs() < 1e-9 && a.sweep() <= std::f64::consts::PI, "{a:?}");
+}
+
+#[test]
+fn arc_ttr_runs_through_the_given_point_either_way_round() {
+    let mut s = Session::new();
+    let p = two_circles(&mut s);
+    // The picks are at the bottom in both cases: the point alone says which arc is meant.
+    for (r, sign) in [(45.0, 1.0), (300.0, 1.0), (90.0, -1.0), (400.0, -1.0)] {
+        let (c, t1, t2, mid) = under(r, sign);
+        s.execute("arc.ttr", &with(&p, "through", json!([mid.x, mid.y]))).unwrap();
+        assert_arc(&last(&s), c, r, t1, t2);
+    }
+    // A point on one of the circles is where the arc leaves it, the short way, whichever object
+    // was picked first.
+    let u = Vec2::from_angle(5.2);
+    let q = LEFT.0 + u * LEFT.1;
+    let v = q - RIGHT.0;
+    let r = (v.len2() - RIGHT.1 * RIGHT.1) / (2.0 * (RIGHT.1 - u.dot(v)));
+    let swapped = json!({"h1": p["h2"], "p1": p["p2"], "h2": p["h1"], "p2": p["p1"]});
+    for p in [&p, &swapped] {
+        s.execute("arc.ttr", &with(p, "through", json!([q.x, q.y]))).unwrap();
+        let a = as_arc(&last(&s));
+        assert!(a.center.near(q + u * r, 1e-6) && a.sweep() < std::f64::consts::PI, "{a:?}");
+        assert!(a.start_point().near(q, 1e-6) || a.end_point().near(q, 1e-6), "{a:?} {q:?}");
+    }
+}
+
+/// Whether the arc's circle goes around one of the two circles and only touches the other from
+/// outside.
+fn goes_around_one(a: &Arc) -> bool {
+    let around = |k: (Vec2, f64)| (a.center.dist(k.0) - (a.radius - k.1)).abs() < 1e-6;
+    around(LEFT) != around(RIGHT)
+}
+
+#[test]
+fn arc_ttr_pointing_never_picks_an_arc_around_one_circle_only() {
+    let mut s = Session::new();
+    let p = two_circles(&mut s);
+    let mut drawn = 0;
+    for x in (-80..=200).step_by(10) {
+        for y in (-150..=200).step_by(10) {
+            // No such arc through this point: nothing is drawn.
+            if s.execute("arc.ttr", &with(&p, "through", json!([x, y]))).is_err() {
+                continue;
+            }
+            drawn += 1;
+            let a = as_arc(&last(&s));
+            assert!(!goes_around_one(&a), "({x}, {y}): {a:?}");
+        }
+    }
+    assert!(drawn > 300, "{drawn}");
+}
+
+#[test]
+fn arc_ttr_typed_radius_reaches_every_arc_of_that_radius() {
+    let mut s = Session::new();
+    let p = two_circles(&mut s);
+    // Four ways of touching two circles, each with a mirrored twin, and two arcs on each circle.
+    let r = 120.0;
+    let mut reached = 0;
+    for (s1, s2) in [(1.0, 1.0), (-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0)] {
+        for side in [1.0, -1.0] {
+            let c = centre_at(r + s1 * LEFT.1, r + s2 * RIGHT.1, side);
+            let t1 = c + (LEFT.0 - c).normalized() * r;
+            let t2 = c + (RIGHT.0 - c).normalized() * r;
+            let (a1, a2) = (c.angle_to(t1), c.angle_to(t2));
+            for arc in [Arc::new(c, r, a1, a2), Arc::new(c, r, a2, a1)] {
+                // A point a little inside one end lies on this arc and on no other.
+                let at = arc.at(0.03);
+                s.execute("arc.ttr", &with(&with(&p, "radius", json!(r)), "side", json!([at.x, at.y]))).unwrap();
+                let got = as_arc(&last(&s));
+                assert!(got.center.near(c, 1e-6) && (got.sweep() - arc.sweep()).abs() < 1e-6, "{arc:?} {got:?}");
+                reached += 1;
+            }
+        }
+    }
+    assert_eq!(reached, 16);
+}
+
+#[test]
+fn arc_ttr_to_lines_and_a_circle() {
+    let mut s = Session::new();
+    let (a, b) = corner(&mut s);
+    let p = json!({"h1": a, "p1": [3, 0], "h2": b, "p2": [0, 3]});
+    // The corner is rounded, curving towards it, both by radius and by a point on the arc.
+    let mid = 4.0 - 4.0 / 2f64.sqrt();
+    for (key, value) in [("radius", json!(4)), ("through", json!([mid, mid]))] {
+        s.execute("arc.ttr", &with(&p, key, value)).unwrap();
+        assert_arc(&last(&s), Vec2::new(4.0, 4.0), 4.0, Vec2::new(4.0, 0.0), Vec2::new(0.0, 4.0));
+    }
+    // The point where the arc leaves one of the lines, in either pick order.
+    let swapped = json!({"h1": p["h2"], "p1": p["p2"], "h2": p["h1"], "p2": p["p1"]});
+    for p in [&p, &swapped] {
+        s.execute("arc.ttr", &with(p, "through", json!([4, 0]))).unwrap();
+        assert_arc(&last(&s), Vec2::new(4.0, 4.0), 4.0, Vec2::new(4.0, 0.0), Vec2::new(0.0, 4.0));
+    }
+    // A line and a circle: tangent to both, also where the point of tangency is past the line's end.
+    let line = line_h(&mut s, json!([[-60, -30], [-55, -30]]));
+    let ring = h(&s.execute("circle", &json!({"center": [LEFT.0.x, LEFT.0.y], "radius": LEFT.1})).unwrap());
+    s.execute("arc.ttr", &json!({"h1": line, "p1": [-57, -30], "h2": ring, "p2": [-10, 0], "radius": 100})).unwrap();
+    let arc = as_arc(&last(&s));
+    assert!((arc.center.y - 70.0).abs() < 1e-9 && (arc.center.dist(LEFT.0) - (100.0 - LEFT.1)).abs() < 1e-9, "{arc:?}");
+    let on_line = |p: Vec2| (p.y - -30.0).abs() < 1e-9 && p.x > -55.0;
+    assert!(on_line(arc.start_point()) || on_line(arc.end_point()), "{arc:?}");
+    // The same arc from a point on it.
+    let mid = arc.mid_point();
+    s.execute("arc.ttr", &json!({"h1": line, "p1": [-57, -30], "h2": ring, "p2": [-10, 0], "through": [mid.x, mid.y]})).unwrap();
+    let again = as_arc(&last(&s));
+    assert!(again.center.near(arc.center, 1e-6) && (again.sweep() - arc.sweep()).abs() < 1e-6, "{again:?}");
+}
+
+/// The end of a slot: a radius that fills the gap of two parallel lines, or of two concentric
+/// circles, fits anywhere along them, so the arc lies midway between the picks.
+#[test]
+fn arc_ttr_fills_the_gap_of_a_slot() {
+    let mut s = Session::new();
+    // A slot 10 wide along (4, 3), whose sides are computed, and the lines drawn opposite ways.
+    let (along, across) = (Vec2::new(0.8, 0.6), Vec2::new(-0.6, 0.8));
+    let at = |x: f64, y: f64| Vec2::new(1000.0, 500.0) + along * x + across * y;
+    let xy = |p: Vec2| json!([p.x, p.y]);
+    let one = line_h(&mut s, json!([xy(at(0.0, 0.0)), xy(at(40.0, 0.0))]));
+    let two = line_h(&mut s, json!([xy(at(40.0, 10.0)), xy(at(0.0, 10.0))]));
+    let p = json!({"h1": one, "p1": xy(at(39.0, 0.0)), "h2": two, "p2": xy(at(41.0, 10.0)), "radius": 5});
+    let center = at(40.0, 5.0);
+    for (side, bulge) in [(at(60.0, 5.0), at(45.0, 5.0)), (at(20.0, 7.0), at(35.0, 5.0))] {
+        s.execute("arc.ttr", &with(&p, "side", xy(side))).unwrap();
+        let arc = as_arc(&last(&s));
+        assert!(arc.center.near(center, 1e-9) && arc.radius == 5.0 && arc.mid_point().near(bulge, 1e-9), "{arc:?}");
+        let mut ends = [arc.start_point(), arc.end_point()].map(|e| (e - at(40.0, 0.0)).dot(across));
+        ends.sort_by(f64::total_cmp);
+        assert!(ends[0].abs() < 1e-9 && (ends[1] - 10.0).abs() < 1e-9, "{ends:?}");
+    }
+    s.execute("arc.ttr", &p).unwrap();
+    let arc = as_arc(&last(&s));
+    assert!(arc.center.near(center, 1e-9) && (arc.sweep() - std::f64::consts::PI).abs() < 1e-9, "{arc:?}");
+    // No other radius fits between them.
+    for r in [4.99, 5.01] {
+        assert!(s.execute("arc.ttr", &with(&p, "radius", json!(r))).is_err(), "{r}");
+    }
+    // Far from the origin rounding makes the parallel sides cross, billions of units away.
+    let one = line_h(&mut s, json!([[600000, 1200000], [600005.6, 1200004.2]]));
+    let two = line_h(&mut s, json!([[599994.8, 1200008.6], [599997.2, 1200010.4]]));
+    let p = json!({"h1": one, "p1": [600004, 1200003], "h2": two, "p2": [599997.2, 1200010.4], "radius": 5});
+    for r in [3, 4, 6] {
+        assert!(s.execute("arc.ttr", &with(&p, "radius", json!(r))).is_err(), "{r}");
+    }
+    s.execute("arc.ttr", &p).unwrap();
+    let arc = as_arc(&last(&s));
+    assert!(arc.center.near(Vec2::new(600000.6, 1200006.7), 1e-6), "{arc:?}");
+    // Two concentric circles: a curved slot 10 wide, ended at the top.
+    let mut ring = |r: f64| h(&s.execute("circle", &json!({"center": [0, 0], "radius": r})).unwrap());
+    let (inner, outer) = (ring(20.0), ring(30.0));
+    let p = json!({"h1": inner, "p1": [0, 20], "h2": outer, "p2": [0, 30], "radius": 5});
+    for (side, x) in [([50, 25], 5.0), ([-50, 25], -5.0)] {
+        s.execute("arc.ttr", &with(&p, "side", json!(side))).unwrap();
+        let arc = as_arc(&last(&s));
+        assert!(arc.center.near(Vec2::new(0.0, 25.0), 1e-9) && arc.mid_point().near(Vec2::new(x, 25.0), 1e-9), "{arc:?}");
+        let mut ends = [arc.start_point(), arc.end_point()];
+        ends.sort_by(|p, q| p.y.total_cmp(&q.y));
+        assert!(ends[0].near(Vec2::new(0.0, 20.0), 1e-9) && ends[1].near(Vec2::new(0.0, 30.0), 1e-9), "{ends:?}");
+        assert!((arc.sweep() - std::f64::consts::PI).abs() < 1e-9, "{arc:?}");
+    }
+    // Points given on opposite sides, with the common center midway between them.
+    s.execute("arc.ttr", &json!({"h1": inner, "p1": [25, 0], "h2": outer, "p2": [-25, 0], "radius": 5})).unwrap();
+    let arc = as_arc(&last(&s));
+    assert!(arc.center.near(Vec2::new(25.0, 0.0), 1e-9), "{arc:?}");
+    // A center that an edit left off by rounding is still the common center.
+    let off = h(&s.execute("circle", &json!({"center": [0, 1e-14], "radius": 30})).unwrap());
+    let p = json!({"h1": inner, "p1": [0, 20], "h2": off, "p2": [0, 30], "radius": 5});
+    for request in [p.clone(), with(&p, "side", json!([50, 25]))] {
+        s.execute("arc.ttr", &request).unwrap();
+        let arc = as_arc(&last(&s));
+        assert!(arc.center.near(Vec2::new(0.0, 25.0), 1e-9), "{arc:?}");
+    }
+    // So is one that far from the origin, where rounding also moves the point midway.
+    let mut ring = |x: f64, r: f64| h(&s.execute("circle", &json!({"center": [x, 0], "radius": r})).unwrap());
+    let (inner, outer) = (ring(0.0, 2e8), ring(0.0, 3e8));
+    s.execute("arc.ttr", &json!({"h1": inner, "p1": [2.5e8, 0], "h2": outer, "p2": [-2.5e8, 1e-7], "radius": 5e7})).unwrap();
+    let arc = as_arc(&last(&s));
+    assert!(arc.center.near(Vec2::new(2.5e8, 0.0), 1.0), "{arc:?}");
+}
+
+/// Only the radius that fills the gap fits a slot, to within rounding of its coordinates, at any
+/// size; and one more or less than that leaves an arc short of the objects.
+#[test]
+fn arc_ttr_refuses_a_radius_that_misses_the_gap_at_any_scale() {
+    let mut s = Session::new();
+    // Lines 2000001 apart: the radius of a million is half a unit short.
+    let one = line_h(&mut s, json!([[-5e6, 0], [5e6, 0]]));
+    let two = line_h(&mut s, json!([[-5e6, 2000001], [5e6, 2000001]]));
+    let p = json!({"h1": one, "p1": [0, 0], "h2": two, "p2": [0, 2000001], "radius": 1000000});
+    for r in [1000000.0, 1000001.0, 1000000.25, 1000000.4999, 1000000.5, 1000000.5000001] {
+        let request = with(&p, "radius", json!(r));
+        assert_eq!(s.execute("arc.ttr", &request).is_ok(), r == 1000000.5, "{r}");
+        assert!(s.execute("arc.ttr", &with(&request, "side", json!([3e6, 1e6]))).is_ok() == (r == 1000000.5), "{r}");
+    }
+    let arc = as_arc(&last(&s));
+    assert!(arc.center.near(Vec2::new(0.0, 1000000.5), 1e-6) && arc.radius == 1000000.5, "{arc:?}");
+    // Concentric circles 1e7 and 1e7 + 3 in radius, 3 apart: the radius of 1.5 fills the gap.
+    let mut ring = |r: f64| h(&s.execute("circle", &json!({"center": [0, 0], "radius": r})).unwrap());
+    let (inner, outer) = (ring(1e7), ring(1e7 + 3.0));
+    let p = json!({"h1": inner, "p1": [0, 1e7], "h2": outer, "p2": [0, 1e7 + 3.0], "radius": 1.5});
+    s.execute("arc.ttr", &p).unwrap();
+    for r in [1.4999, 1.5001, 1.0, 2.0] {
+        assert!(s.execute("arc.ttr", &with(&p, "radius", json!(r))).is_err(), "{r}");
+    }
+}
+
+/// A circle tangent to a picked circle and line that is the picked circle itself has no point
+/// to leave it at, so it is no arc.
+#[test]
+fn arc_ttr_never_draws_the_picked_circle_itself() {
+    for scale in [1.0, 1e6] {
+        let mut s = Session::new();
+        let circle = h(&s.execute("circle", &json!({"center": [0, 0], "radius": 10.0 * scale})).unwrap());
+        let line = line_h(&mut s, json!([[-50.0 * scale, -10.0 * scale], [50.0 * scale, -10.0 * scale]]));
+        let p = json!({"h1": circle, "p1": [0, -10.0 * scale], "h2": line, "p2": [5.0 * scale, -10.0 * scale]});
+        // Through the point opposite their contact: only the picked circle itself touches both.
+        let opposite = json!([0, 10.0 * scale]);
+        assert!(s.execute("arc.ttr", &with(&p, "through", opposite.clone())).is_err(), "{scale}");
+        let swapped = json!({"h1": line, "p1": p["p2"], "h2": circle, "p2": p["p1"], "through": opposite});
+        assert!(s.execute("arc.ttr", &swapped).is_err(), "{scale}");
+        // The same radius: circles beside the picked one are drawn, never the circle itself.
+        for side in [[0.0, 10.0 * scale], [0.0, 0.0], [30.0 * scale, 0.0], [-30.0 * scale, 0.0]] {
+            let request = with(&with(&p, "radius", json!(10.0 * scale)), "side", json!(side));
+            if s.execute("arc.ttr", &request).is_ok() {
+                let arc = as_arc(&last(&s));
+                assert!(arc.center.len() > 5.0 * scale, "{arc:?}");
+            }
+        }
+        // A point off the circle still finds the circles that touch both.
+        s.execute("arc.ttr", &with(&p, "through", json!([20.0 * scale, -10.0 * scale]))).unwrap();
+        assert!(as_arc(&last(&s)).center.len() > 5.0 * scale);
+    }
+}
+
+#[test]
+fn arc_ttr_can_enclose_the_inner_of_two_concentric_circles() {
+    let mut s = Session::new();
+    let mut ring = |r| h(&s.execute("circle", &json!({"center": [0, 0], "radius": r})).unwrap());
+    let (inner, outer) = (ring(20), ring(30));
+    let p = json!({"h1": inner, "p1": [0, -20], "h2": outer, "p2": [0, 30], "radius": 25});
+    let swapped = json!({"h1": p["h2"], "p1": p["p2"], "h2": p["h1"], "p2": p["p1"], "radius": 25});
+    for p in [&p, &swapped] {
+        for (request, bulge) in [(p.clone(), None), (with(p, "side", json!([-25, 5])), Some(Vec2::new(-25.0, 5.0)))] {
+            s.execute("arc.ttr", &request).unwrap();
+            let arc = as_arc(&last(&s));
+            assert!(arc.center.near(Vec2::new(0.0, 5.0), 1e-9) && (arc.sweep() - std::f64::consts::PI).abs() < 1e-9, "{arc:?}");
+            let mut ends = [arc.start_point(), arc.end_point()];
+            ends.sort_by(|p, q| p.y.total_cmp(&q.y));
+            assert!(ends[0].near(Vec2::new(0.0, -20.0), 1e-9) && ends[1].near(Vec2::new(0.0, 30.0), 1e-9), "{ends:?}");
+            assert!(bulge.is_none_or(|q| arc.mid_point().near(q, 1e-9)), "{arc:?}");
+        }
+        assert!(s.execute("arc.ttr", &with(p, "radius", json!(24.99))).is_err());
+    }
+}
+
+#[test]
+fn arc_ttr_keeps_resolvable_circle_centers_separate() {
+    let mut s = Session::new();
+    let mut ring = |x, r| h(&s.execute("circle", &json!({"center": [x, 0], "radius": r})).unwrap());
+    let (inner, outer) = (ring(0.0, 1000000), ring(0.0005, 1000002));
+    let p = json!({"h1": inner, "p1": [1000000, 0], "h2": outer, "p2": [1000002.0005, 0], "radius": 1.0001});
+    let r = 1.0001;
+    for request in [p.clone(), with(&p, "side", json!([400000, 916515]))] {
+        s.execute("arc.ttr", &request).unwrap();
+        let arc = as_arc(&last(&s));
+        assert!((arc.center.len() - (1000000.0 + r)).abs() < 1e-6, "{arc:?}");
+        assert!((arc.center.dist(Vec2::new(0.0005, 0.0)) - (1000002.0 - r)).abs() < 1e-6, "{arc:?}");
+    }
+}
+
+/// Circles whose centers differ by more than the rounding of their own coordinates are not
+/// concentric, however far from the origin they lie.
+#[test]
+fn arc_ttr_keeps_resolvable_centers_far_from_the_origin_separate() {
+    let mut s = Session::new();
+    let mut ring = |y, r| h(&s.execute("circle", &json!({"center": [1e9, y], "radius": r})).unwrap());
+    let (inner, outer) = (ring(0.0, 20), ring(0.00001, 22));
+    let p = json!({"h1": inner, "p1": [1e9, 20], "h2": outer, "p2": [1e9, 22.00001], "radius": 1});
+    let centers = [Vec2::new(1e9, 0.0), Vec2::new(1e9, 0.00001)];
+    for request in [p.clone(), with(&p, "side", json!([1e9, 21]))] {
+        s.execute("arc.ttr", &request).unwrap();
+        let arc = as_arc(&last(&s));
+        // Tangent to each circle, from inside or outside.
+        for (c, r) in centers.into_iter().zip([20.0, 22.0]) {
+            let d = arc.center.dist(c);
+            assert!(((d - (r + 1.0)).abs()).min((d - (r - 1.0).abs()).abs()) < 1e-6, "{arc:?}");
+        }
+    }
+}
+
+#[test]
+fn arc_ttr_through_a_point_is_independent_of_line_length() {
+    let mut s = Session::new();
+    let mid = 1.0 - 1.0 / 2f64.sqrt();
+    for length in [10.0, 1e9] {
+        let a = line_h(&mut s, json!([[0, 0], [length, 0]]));
+        let b = line_h(&mut s, json!([[0, length], [0, 0]]));
+        let p = json!({"h1": a, "p1": [1, 0], "h2": b, "p2": [0, 1]});
+        for through in [[mid, mid], [1.0, 0.0]] {
+            s.execute("arc.ttr", &with(&p, "through", json!(through))).unwrap();
+            assert_arc(&last(&s), Vec2::new(1.0, 1.0), 1.0, Vec2::X, Vec2::Y);
+        }
+        assert!(s.execute("arc.ttr", &with(&p, "through", json!([0, 0]))).is_err());
+    }
+}
+
+/// A point just off one of the objects, far from their crossing: there is still an arc through it.
+#[test]
+fn arc_ttr_runs_through_a_point_next_to_an_object() {
+    let mut s = Session::new();
+    let (a, b) = corner(&mut s);
+    let ring = h(&s.execute("circle", &json!({"center": [0, -10], "radius": 10})).unwrap());
+    let lines = json!({"h1": a, "p1": [1, 0], "h2": b, "p2": [0, 1]});
+    let line_and_circle = json!({"h1": ring, "p1": [0, 0], "h2": b, "p2": [0, 1]});
+    let off_circle = Vec2::new(0.0, -10.0) + Vec2::from_angle(0.3) * (10.0 + 2e-9);
+    for (p, q) in [(&lines, Vec2::new(1000.0, 2e-9)), (&line_and_circle, off_circle)] {
+        s.execute("arc.ttr", &with(p, "through", json!([q.x, q.y]))).unwrap();
+        let arc = as_arc(&last(&s));
+        assert!(arc.closest(q).dist(q) < 1e-6, "{arc:?}");
+        // Tangent to the line x = 0, and to the other object.
+        assert!((arc.center.x.abs() - arc.radius).abs() < 1e-6, "{arc:?}");
+        let other = if p == &lines {
+            arc.center.y.abs() - arc.radius
+        } else {
+            let apart = arc.center.dist(Vec2::new(0.0, -10.0));
+            (apart - (arc.radius + 10.0)).abs().min((apart - (arc.radius - 10.0).abs()).abs())
+        };
+        assert!(other.abs() < 1e-6, "{arc:?}");
+    }
+}
+
+#[test]
+fn arc_ttr_of_a_long_and_a_very_short_line_is_no_slot() {
+    let mut s = Session::new();
+    let long = line_h(&mut s, json!([[0, 0], [1e9, 0]]));
+    let short = line_h(&mut s, json!([[0, 0], [0, 1e-6]]));
+    s.execute("arc.ttr", &json!({"h1": long, "p1": [1, 0], "h2": short, "p2": [0, 1e-6], "radius": 1})).unwrap();
+    let arc = as_arc(&last(&s));
+    assert!(arc.center.near(Vec2::new(1.0, 1.0), 1e-6) && arc.radius == 1.0, "{arc:?}");
+}
+
+#[test]
+fn arc_ttr_draws_no_arc_too_small_to_see() {
+    let mut s = Session::new();
+    // At the crossing of the two objects, and as near to it as rounding leaves a snapped point.
+    let (a, b) = corner(&mut s);
+    let p = json!({"h1": a, "p1": [3, 0], "h2": b, "p2": [0, 3]});
+    for q in [[0.0, 0.0], [1e-10, 0.0]] {
+        assert!(s.execute("arc.ttr", &with(&p, "through", json!(q))).is_err(), "{q:?}");
+    }
+    // Far from the origin, where the computed crossing is off by rounding.
+    let a = line_h(&mut s, json!([[500029, 1200039], [500023, 1200017]]));
+    let b = line_h(&mut s, json!([[500008, 1200011], [500055, 1200043]]));
+    let p = json!({"h1": a, "p1": [500026, 1200028], "h2": b, "p2": [500040, 1200033]});
+    let q = json!([500024.4109263658, 1200022.1733966747]);
+    assert!(s.execute("arc.ttr", &with(&p, "through", q)).is_err());
+    // The same for lines crossing at a small angle.
+    let a = line_h(&mut s, json!([[794025.6863190574, -636884.3865707773], [794007.373978161, -636859.4960758003]]));
+    let b = line_h(&mut s, json!([[794026.2235205708, -636883.6346207388], [794015.05498147, -636867.7994179265]]));
+    let p = json!({"h1": a, "p1": [794010, -636863], "h2": b, "p2": [794020, -636875]});
+    let q = json!([794051.5069560466, -636919.482489913]);
+    assert!(s.execute("arc.ttr", &with(&p, "through", q)).is_err());
+    assert_eq!(kinds(&s), ["Line"; 6]);
+}
+
+#[test]
+fn arc_ttr_between_touching_circles_leaves_out_the_circle_without_an_arc() {
+    let mut s = Session::new();
+    let a = h(&s.execute("circle", &json!({"center": [0, 0], "radius": 10})).unwrap());
+    let b = h(&s.execute("circle", &json!({"center": [25, 0], "radius": 15})).unwrap());
+    // Both picks next to the touching point, where a circle touches both objects at once.
+    s.execute("arc.ttr", &json!({"h1": a, "p1": [9.9, 1], "h2": b, "p2": [10.1, 1], "radius": 8})).unwrap();
+    let arc = as_arc(&last(&s));
+    assert!((arc.center.dist(Vec2::ZERO) - 18.0).abs() < 1e-9 && (arc.center.dist(Vec2::new(25.0, 0.0)) - 23.0).abs() < 1e-9, "{arc:?}");
+    assert!(arc.center.y > 0.0, "{arc:?}");
+    // A line touching a circle far from the origin, where rounding parts the two tangent points.
+    let ring = h(&s.execute("circle", &json!({"center": [500000.5, 250000.25], "radius": 10})).unwrap());
+    let line = line_h(&mut s, json!([[500014.8197341183, 249951.3118225229], [500006.1041598435, 250050.93129233207]]));
+    let at = json!([500010.2876354954, 250003.11394682367]);
+    s.execute("arc.ttr", &json!({"h1": ring, "p1": at, "h2": line, "p2": at, "radius": 8})).unwrap();
+    let arc = as_arc(&last(&s));
+    assert!(arc.start_point().dist(arc.end_point()) > 1.0, "{arc:?}");
+}
+
+#[test]
+fn arc_ttr_refuses_what_it_cannot_draw() {
+    let mut s = Session::new();
+    let p = two_circles(&mut s);
+    let gap = LEFT.0.dist(RIGHT.0) - LEFT.1 - RIGHT.1;
+    let bad = [
+        with(&p, "radius", json!(gap / 2.0 - 1.0)),
+        with(&p, "radius", json!(0)),
+        with(&p, "radius", json!(-50)),
+        p.clone(),
+        with(&with(&p, "radius", json!(50)), "through", json!([60, 0])),
+        with(&with(&p, "through", json!([60, 0])), "side", json!([60, 0])),
+        with(&with(&p, "radius", json!(50)), "side", json!("here")),
+        with(&with(&p, "radius", json!(50)), "h2", p["h1"].clone()),
+        with(&p, "through", json!([1e308, -1e308])),
+    ];
+    for params in bad {
+        assert!(s.execute("arc.ttr", &params).is_err(), "{params}");
+    }
+    assert_eq!(kinds(&s).len(), 2);
+}
+
+#[test]
+fn arc_ttr_prompts_preview_what_the_click_draws() {
+    let mut s = Session::new();
+    two_circles(&mut s);
+    let (p1, p2) = (Vec2::new(LEFT.0.x, LEFT.0.y - LEFT.1), Vec2::new(RIGHT.0.x, RIGHT.0.y - RIGHT.1));
+    let preview = |s: &Session, c: Vec2| -> Vec<EntityKind> { s.preview(c).into_iter().map(|e| e.kind).collect() };
+    let asked = |s: &Session| s.current_prompt().unwrap().message;
+    // Bare `tt` and `_tt` are still temporary tracking at ARC's first prompt.
+    for typed in ["tt", "TT", "_tt"] {
+        s.cmdline("arc").unwrap();
+        s.cmdline(typed).unwrap();
+        assert!(s.current_prompt().unwrap().message.contains("OTRACK"), "{typed}");
+        s.input(Input::Cancel).unwrap();
+        s.input(Input::Cancel).unwrap();
+    }
+    // A script that starts ARC with `tt` goes on as before: the tracking point, then the arc's start.
+    s.cmdline("arc tt 5,5 6,6 7,7 8,6").unwrap();
+    assert!(s.running.is_none());
+    assert_eq!(kinds(&s), ["Circle", "Circle", "Arc"]);
+    s.undo().unwrap();
+    // `ttr` and `t` still start the tangent option.
+    s.cmdline("arc").unwrap();
+    s.cmdline("ttr").unwrap();
+    assert!(asked(&s).contains("first tangent"), "{}", asked(&s));
+    s.input(Input::Cancel).unwrap();
+    // The radius given by a point.
+    s.cmdline("arc").unwrap();
+    s.cmdline("t").unwrap();
+    s.cmdline("10,-10,7").unwrap();
+    s.input(Input::Point(p1)).unwrap();
+    assert!(asked(&s).contains("second tangent"), "the same object twice: {}", asked(&s));
+    s.input(Input::Point(p2)).unwrap();
+    for sign in [1.0, -1.0] {
+        let (c, t1, t2, mid) = under(150.0, sign);
+        let shown = preview(&s, mid);
+        assert_eq!(shown.len(), 1);
+        assert_arc(&shown[0], c, 150.0, t1, t2);
+    }
+    let (_, _, _, mid) = under(150.0, -1.0);
+    let shown = preview(&s, mid);
+    s.input(Input::Point(mid)).unwrap();
+    assert!(s.running.is_none());
+    assert_eq!(shown, vec![last(&s)]);
+    assert!(matches!(&shown[0], EntityKind::Arc(a) if a.center.z == 7.0));
+    s.undo().unwrap();
+    assert_eq!(kinds(&s), ["Circle", "Circle"]);
+    // A typed radius, then the side. A radius too small keeps the prompt open.
+    s.cmdline("arc.ttr").unwrap();
+    s.input(Input::Point(p1)).unwrap();
+    s.input(Input::Point(p2)).unwrap();
+    for refused in ["10", "-10"] {
+        s.input(Input::Text(refused.into())).unwrap();
+        assert!(asked(&s).contains("radius"), "{refused}: {}", asked(&s));
+    }
+    s.input(Input::Text("120".into())).unwrap();
+    for sign in [1.0, -1.0] {
+        let (c, t1, t2, mid) = under(120.0, sign);
+        assert_arc(&preview(&s, mid)[0], c, 120.0, t1, t2);
+    }
+    let (_, _, _, mid) = under(120.0, 1.0);
+    let shown = preview(&s, mid);
+    s.input(Input::Point(mid)).unwrap();
+    assert!(s.running.is_none());
+    assert_eq!(shown, vec![last(&s)]);
+    // Enter in place of the side: the same arc as the JSON form without one.
+    s.cmdline("arc ttr 10,-10 110,17 120").unwrap();
+    s.input(Input::Enter).unwrap();
+    assert!(s.running.is_none());
+    let typed = last(&s);
+    assert_eq!(kinds(&s), ["Circle", "Circle", "Arc", "Arc"]);
+    s.undo().unwrap();
+    let ids: Vec<String> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+    s.execute("arc.ttr", &json!({"h1": ids[0], "p1": [10, -10], "h2": ids[1], "p2": [110, 17], "radius": 120})).unwrap();
+    assert_eq!(last(&s), typed);
+}
+
+#[test]
+fn arc_ttr_requires_fresh_picks_after_an_independent_edit() {
+    for (command, typed, erase, finish) in [
+        ("arc ttr", false, false, Input::Point(Vec2::new(1.0, 1.0))),
+        ("arc.ttr", true, true, Input::Point(Vec2::new(1.0, 1.0))),
+        ("arc.ttr", true, false, Input::Enter),
+    ] {
+        let mut s = Session::new();
+        let (a, b) = corner(&mut s);
+        s.cmdline(command).unwrap();
+        s.cmdline("6,0 0,6").unwrap();
+        if typed {
+            s.cmdline("3").unwrap();
+        }
+        let cursor = Vec2::new(1.0, 1.0);
+        assert_eq!(s.preview(cursor).len(), 1);
+        if erase {
+            s.execute("erase", &json!({"handles": [b]})).unwrap();
+        } else {
+            s.execute("move", &json!({"handles": [a], "delta": [0, -2]})).unwrap();
+        }
+        assert!(s.preview(cursor).is_empty());
+        s.input(finish).unwrap();
+        assert!(s.take_refusal().unwrap().contains("Select the objects again"));
+        assert!(s.current_prompt().unwrap().message.contains("first tangent"));
+        assert_eq!(kinds(&s), vec!["Line"; if erase { 1 } else { 2 }]);
+        if erase {
+            line_h(&mut s, json!([[0, 0], [0, 10]]));
+        }
+        let y = if erase { 0.0 } else { -2.0 };
+        s.input(Input::Point(Vec2::new(6.0, y))).unwrap();
+        s.input(Input::Point(Vec2::new(0.0, 6.0))).unwrap();
+        s.cmdline("3").unwrap();
+        s.input(Input::Enter).unwrap();
+        assert_arc(&last(&s), Vec2::new(3.0, y + 3.0), 3.0, Vec2::new(3.0, y), Vec2::new(0.0, y + 3.0));
+        s.undo().unwrap();
+        assert_eq!(kinds(&s), ["Line", "Line"]);
+        // Only the arc is undone: a moved line stays moved.
+        let moved = s.doc().unwrap().model.iter().any(|e| matches!(&e.kind, EntityKind::Line(l) if l.a.y == -2.0 && l.b.y == -2.0));
+        assert_eq!(moved, !erase);
+    }
+}
+
+#[test]
+fn circle_ttr_previews_the_circle_it_would_draw() {
+    let mut s = Session::new();
+    corner(&mut s);
+    s.cmdline("circle ttr 6,0,7 0,6").unwrap();
+    let at = Vec2::new(0.0, 9.0);
+    let shown: Vec<EntityKind> = s.preview(at).into_iter().map(|e| e.kind).filter(|k| matches!(k, EntityKind::Circle(_))).collect();
+    s.input(Input::Point(at)).unwrap();
+    assert_eq!(shown, vec![last(&s)]);
+    assert!(matches!(&shown[0], EntityKind::Circle(c) if c.center.z == 7.0));
+}
+
+#[test]
+fn circle_ttr_requires_fresh_picks_after_an_independent_edit() {
+    for erase in [false, true] {
+        let mut s = Session::new();
+        let (a, b) = corner(&mut s);
+        s.cmdline("circle ttr 6,0 0,6").unwrap();
+        let cursor = Vec2::new(0.0, 3.0);
+        assert_eq!(s.preview(cursor).len(), 2);
+        if erase {
+            s.execute("erase", &json!({"handles": [b]})).unwrap();
+        } else {
+            s.execute("move", &json!({"handles": [a], "delta": [0, -2]})).unwrap();
+        }
+        assert!(s.preview(cursor).is_empty());
+        s.input(Input::Point(cursor)).unwrap();
+        assert!(s.take_refusal().unwrap().contains("Select the objects again"));
+        assert!(s.current_prompt().unwrap().message.contains("first tangent"));
+        assert_eq!(kinds(&s), vec!["Line"; if erase { 1 } else { 2 }]);
+    }
+}
+
 #[test]
 fn circle_ttt_json_and_command_line() {
     let mut s = Session::new();
@@ -706,6 +1333,95 @@ fn measure_counts_coincident_vertices_and_runs_ellipses_by_parameter() {
     }
 }
 
+/// Where the POINT and INSERT objects of the drawing are.
+fn markers(s: &Session) -> Vec<Vec3> {
+    s.doc()
+        .unwrap()
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Point(p) => Some(p.p),
+            EntityKind::Insert(i) => Some(i.insert),
+            _ => None,
+        })
+        .collect()
+}
+
+fn at_points(got: &[Vec3], want: &[[f64; 3]]) -> bool {
+    got.len() == want.len() && got.iter().zip(want).all(|(p, w)| (*p - Vec3::new(w[0], w[1], w[2])).len() < 1e-9)
+}
+
+/// On a sloping line, 12 long seen from above and 15 along it, lengths are those along it, and the
+/// markers are on the line. A block marker leaves out the block's variable attributes.
+#[test]
+fn divide_and_measure_along_a_slope() {
+    let slope = [[4.0, 0.0, 5.0], [8.0, 0.0, 8.0]];
+    let back = [slope[1], slope[0]];
+    let cases = [
+        ("divide", json!({"segments": 3}), slope),
+        ("measure", json!({"length": 5}), slope),
+        ("measure", json!({"length": 5, "from": [11.5, 0]}), back),
+        ("divide", json!({"segments": 3, "block": "TICK"}), slope),
+        ("measure", json!({"length": 5, "block": "TICK"}), slope),
+    ];
+    for (cmd, mut params, want) in cases {
+        let mut s = Session::new();
+        let tag = s.execute("attdef", &json!({"at": [0, 0], "tag": "NO", "default": "1", "height": 1})).unwrap();
+        s.execute("block", &json!({"name": "TICK", "base": [0, 0], "handles": [h(&tag)], "keep": "delete"})).unwrap();
+        let l = s.execute("line", &json!({"points": [[0, 0, 2], [12, 0, 11]]})).unwrap()["handles"][0].clone();
+        params["handle"] = l;
+        s.execute(cmd, &params).unwrap();
+        assert!(at_points(&markers(&s), &want), "{cmd} {params}: {:?}", markers(&s));
+        for e in s.doc().unwrap().model.iter() {
+            if let EntityKind::Insert(i) = &e.kind {
+                assert!(i.attribs.is_empty(), "{i:?}");
+            }
+        }
+    }
+}
+
+/// A 3D polyline with an upright side, which has no length seen from above, open (4 + 5 long) and
+/// closed (a side of 8.54 more).
+#[test]
+fn measure_a_3d_polyline_along_its_real_length() {
+    let want = [[0.0, 0.0, 3.0], [1.2, 0.0, 5.6], [3.0, 0.0, 8.0]];
+    for (closed, count) in [(false, 2), (true, 5)] {
+        let mut s = Session::new();
+        let p = h(&s.execute("3dpoly", &json!({"points": [[0, 0, 0], [0, 0, 4], [3, 0, 8]], "closed": closed})).unwrap());
+        s.execute("measure", &json!({"handle": p, "length": 3})).unwrap();
+        let got = markers(&s);
+        let known = count.min(want.len());
+        assert!(got.len() == count && at_points(&got[..known], &want[..known]), "{closed}: {got:?}");
+    }
+}
+
+/// Markers on a flat curve are in its plane, also for a polyline facing down, whose elevation runs
+/// the other way.
+#[test]
+fn divide_a_flat_curve_in_its_plane() {
+    let curves = [
+        ("circle", json!({"center": [0, 0], "radius": 5}), 1.0),
+        ("arc", json!({"center": [0, 0], "radius": 5, "start": 0, "end": 90}), 1.0),
+        ("ellipse", json!({"center": [0, 0], "major": [5, 0], "ratio": 0.5}), 1.0),
+        ("pline", json!({"vertices": [[0, 0], [5, 0], [5, 5]]}), 1.0),
+        ("pline", json!({"vertices": [[0, 0], [5, 0], [5, 5]]}), -1.0),
+    ];
+    for (cmd, params, up) in curves {
+        let mut s = Session::new();
+        let c = h(&s.execute(cmd, &params).unwrap());
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(cadcraft_doc::Handle::parse_hex(&c).unwrap(), |e| {
+                e.common.extrusion.z = up;
+                e.kind.place_heights(0.0, 1.0, 7.0);
+            })
+            .unwrap();
+        s.execute("divide", &json!({"handle": c, "segments": 3})).unwrap();
+        let got = markers(&s);
+        assert!(!got.is_empty() && got.iter().all(|p| (p.z - 7.0 * up).abs() < 1e-9), "{cmd} {up}: {got:?}");
+    }
+}
+
 #[test]
 fn divide_and_measure_command_line() {
     let mut s = Session::new();
@@ -1079,6 +1795,26 @@ fn wipeout_json_and_command_line() {
     assert_eq!(kinds(&s), vec!["Wipeout"; 4]);
     s.cmdline("wipeout f on").unwrap();
     assert_eq!(s.doc().unwrap().header.i64("WIPEOUTFRAME", 0), 1);
+}
+
+#[test]
+fn wipeout_can_use_a_locked_polyline_only_if_it_keeps_it() {
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({"name": "KEEP"})).unwrap();
+    s.execute("layer.current", &json!({"name": "KEEP"})).unwrap();
+    let source = h(&s.execute("rectang", &json!({"p1": [0, 0], "p2": [10, 10]})).unwrap());
+    s.execute("layer.current", &json!({"name": "0"})).unwrap();
+    s.execute("layer.set", &json!({"name": "KEEP", "locked": true})).unwrap();
+
+    assert!(s.execute("wipeout", &json!({"handle": source, "erase": true})).is_err());
+    assert_eq!(kinds(&s), ["Polyline"]);
+
+    s.cmdline("wipeout p 5,0 y").unwrap();
+    assert_eq!(kinds(&s), ["Polyline"]);
+    // The erase question stays open so the same pick can still supply the outline.
+    s.cmdline("n").unwrap();
+    assert!(s.running.is_none());
+    assert_eq!(kinds(&s), ["Polyline", "Wipeout"]);
 }
 
 // ---------------- XLINE ----------------
@@ -1806,6 +2542,7 @@ fn new_draw_commands_survive_garbage_input() {
         "arc.csa",
         "arc.csl",
         "arc.continue",
+        "arc.ttr",
         "circle.cd",
         "circle.2p",
         "circle.3p",

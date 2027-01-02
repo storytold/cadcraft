@@ -238,6 +238,53 @@ fn picks_merge_into_the_state() {
     assert_eq!((st.fill.specified, st.fill.origin), (true, Some([1.0, 2.0])));
 }
 
+#[test]
+fn object_picks_that_change_the_shown_outlines_are_refused_in_the_dialog() {
+    use cadcraft_engine::Input;
+
+    let (mut s, outer) = session_with_rect();
+    s.doc_mut().unwrap().header.set_f64("HPGAPTOL", 1.0);
+    let hatch = s.execute("hatch", &json!({"handles": [outer.hex()]})).unwrap();
+    let uid = s.state().unwrap().uid;
+    let created = |s: &mut cadcraft_engine::Session, cmd, params| {
+        s.execute(cmd, &params).unwrap();
+        *s.doc().unwrap().model.handles().last().unwrap()
+    };
+    let a = created(&mut s, "pline", json!({"vertices": [[0, 0], [10, 0], [10, -10], [0, -10], [0, 0], [-1, 0]]}));
+    let b = created(&mut s, "pline", json!({"vertices": [[0, 0.5], [10, 0.5], [10, 10.5], [0, 10.5], [0, 0.5], [-1, 0.5]]}));
+    let stray = created(&mut s, "line", json!({"points": [[-100, -100], [-1.1, 0]]}));
+    let pick = |s: &mut cadcraft_engine::Session, handles| {
+        s.start("hatchpick").unwrap();
+        s.input(Input::Text("Objects".into())).unwrap();
+        s.input(Input::Pick(handles)).unwrap();
+        s.input(Input::Enter).unwrap();
+        s.hatch_picks.take().unwrap()
+    };
+
+    for gradient in [false, true] {
+        let mut create = create_state(s.doc().unwrap(), uid, gradient);
+        let first = pick(&mut s, vec![a]);
+        stage_picks(&mut create, &s, first);
+        assert_eq!(create.handles, [a]);
+        let shown = create.object_loops.len();
+        let repeated = pick(&mut s, vec![a]);
+        stage_picks(&mut create, &s, repeated);
+        assert_eq!(create.object_loops.len(), shown);
+        let next = pick(&mut s, vec![b]);
+        stage_picks(&mut create, &s, next);
+        assert_eq!(create.handles, [a]);
+        assert!(create.error.as_deref().is_some_and(|e| e.contains("different outlines")), "{:?}", create.error);
+    }
+
+    let hatch = hatch["handle"].as_str().and_then(Handle::parse_hex).unwrap();
+    let mut edit = edit_state(s.doc().unwrap(), uid, vec![hatch]).unwrap();
+    let shown = pick(&mut s, vec![a, b, stray]);
+    assert!(shown.handles.contains(&stray));
+    stage_picks(&mut edit, &s, shown);
+    assert!(edit.handles.is_empty());
+    assert!(edit.error.as_deref().is_some_and(|e| e.contains("closes no boundary")), "{:?}", edit.error);
+}
+
 fn frames(app: &mut CadApp) -> egui::Context {
     let ctx = egui::Context::default();
     crate::framework::install_headless(&ctx);
@@ -257,7 +304,7 @@ fn the_dialog_fits_on_screen_with_its_buttons() {
         let (mut app, _) = app_with_rect();
         open_create(&mut app, gradient);
         let ctx = frames(&mut app);
-        let r = ctx.memory(|m| m.area_rect(egui::Id::unique("hatch_dialog"))).unwrap();
+        let r = craft::ui::runtime::overlay::entry(&ctx, egui::Id::unique("hatch_dialog")).map(|entry| entry.rect).unwrap();
         // The screen is 1000 points high: the window keeps to its content.
         assert!(r.height() < 700.0, "gradient {gradient}: {r:?}");
     }
@@ -707,7 +754,7 @@ fn gallery_filters_by_description_and_selects_the_pattern_in_list_view() {
     use egui_kittest::{Harness, kittest::Queryable};
     let mut session = Session::new();
     session.execute("hatch.patterns", &json!({"text":"*GALLERY_TEST, Quarry sample\n0,0,0,0,1\n"})).unwrap();
-    let mut h = Harness::builder().with_size(egui::vec2(360., 420.)).build_ui_state(
+    let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(360., 420.)).build_ui_state(
         |ui, selected: &mut String| {
             if let Some(name) = crate::palettes::patterns::manager(ui, selected, &cadcraft_engine::pattern_choices()) {
                 *selected = name;
@@ -717,9 +764,9 @@ fn gallery_filters_by_description_and_selects_the_pattern_in_list_view() {
     );
     h.get_by_label("Filter").click();
     h.run_steps(3);
-    h.get_by_role(egui::accesskit::Role::TextInput).click();
+    h.get(egui_kittest::kittest::by().role(egui::accesskit::Role::TextInput).predicate(|node| !node.is_hidden())).click();
     h.run_steps(2);
-    h.get_by_role(egui::accesskit::Role::TextInput).type_text("quarry");
+    h.get(egui_kittest::kittest::by().role(egui::accesskit::Role::TextInput).predicate(|node| !node.is_hidden())).type_text("quarry");
     h.run_steps(3);
     assert!(h.query_by_label("ANSI31").is_none());
     h.get_by_role(egui::accesskit::Role::ComboBox).click();
@@ -767,7 +814,7 @@ fn same_name_in_two_drawings_uses_the_active_drawings_geometry() {
 
 #[test]
 fn aligned_sparse_marks_still_get_a_visible_swatch() {
-    let family = cadcraft_doc::library::PatternLine { angle: 0., origin: (70., 0.), delta: (100., 1.), dashes: vec![1., -99.] };
+    let family = cadcraft_doc::library::PatternLine { angle: 0., origin: (70., 0.), delta: (100., 1.), dashes: vec![1., -99.], file: None };
     assert!(!cadcraft_render::pattern_swatch(&[family], 1.).is_empty());
 }
 

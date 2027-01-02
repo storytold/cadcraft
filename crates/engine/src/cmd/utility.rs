@@ -1,9 +1,12 @@
 //! Utilities: CAL (expression calculator), FIND (find and replace text), MASSPROP, MEASUREGEOM.
 
+use std::ops::Range;
+
 use cadcraft_doc::{EntityKind, Handle};
 use cadcraft_geom::{Segment, Vec2};
 use serde_json::{Value, json};
 
+use super::inquiry::fmt_d;
 use super::{CommandSpec, always, bad, bool_or, point_param, points_param, str_param, targets};
 
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
@@ -109,7 +112,14 @@ fn run_cal(_s: &mut Session, p: &Value) -> Result<Value> {
     Ok(r)
 }
 
-/// CAL at the command line: one expression, its value echoed.
+/// A value CAL gives a prompt: more digits than the text it shows, but not those that only hold
+/// the error of the sum (0.1*3*10 is 3, for a prompt that takes a whole number).
+fn answer_text(n: f64) -> String {
+    format!("{n:.14e}").parse().ok().filter(|r: &f64| r.is_finite()).unwrap_or(n).to_string()
+}
+
+/// CAL at the command line: one expression, its value echoed. Run inside another command (`'CAL`),
+/// the value answers that command's prompt.
 struct CalM;
 
 impl Interactive for CalM {
@@ -125,7 +135,13 @@ impl Interactive for CalM {
             return Ok(Step::Done);
         }
         match calc::eval_val(&t, &serde_json::Map::new()) {
-            Ok(v) => s.echo(v.text()),
+            Ok(v) => {
+                s.echo(v.text());
+                s.cal_answer = Some(match v {
+                    calc::Val::Num(n) => answer_text(n),
+                    calc::Val::Pt(p) => format!("{},{}", answer_text(p.x), answer_text(p.y)),
+                });
+            }
             Err(m) => s.echo(format!("CAL: {m}")),
         }
         Ok(Step::Done)
@@ -208,70 +224,94 @@ fn run_quickcalc_pick(s: &mut Session, p: &Value) -> Result<Value> {
 /// Characters of context kept on each side of a hit in the Find dialog's result list.
 const SNIPPET_CONTEXT: usize = 18;
 
+/// `text` with its letters in one case, and where each of them starts there and in `text`; the last
+/// entry is the end of both. A letter can take more bytes, or more characters, in lower case (İ),
+/// so a place in one text is no place in the other. Both kinds of small sigma are the same letter.
+fn one_case(text: &str) -> (String, Vec<(usize, usize)>) {
+    let mut low = String::with_capacity(text.len());
+    let mut starts = Vec::with_capacity(text.len() + 1);
+    for (i, c) in text.char_indices() {
+        starts.push((low.len(), i));
+        low.extend(c.to_lowercase().map(|c| if c == 'ς' { 'σ' } else { c }));
+    }
+    starts.push((low.len(), text.len()));
+    (low, starts)
+}
+
+/// How much of `needle` the text read so far ends with, once `byte` follows text that ended with its
+/// first `matched` bytes. `borders` holds, for each length, the longest shorter start of `needle`
+/// that ends there too, so no byte of the text is read twice.
+fn matched_with(needle: &[u8], borders: &[usize], mut matched: usize, byte: u8) -> usize {
+    while matched > 0 && needle.get(matched) != Some(&byte) {
+        matched = borders.get(matched - 1).copied().unwrap_or(0);
+    }
+    matched + usize::from(needle.get(matched) == Some(&byte))
+}
+
+/// Where `find` is in `text`, from left to right and without overlaps. A part of a letter's lower
+/// case is no hit. A place that is no hit doesn't hide one that starts inside it.
+fn hits(text: &str, find: &str, case: bool, whole: bool) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let folded = (!case).then(|| (one_case(text), one_case(find).0));
+    let (hay, needle) = folded.as_ref().map_or((text, find), |((hay, _), needle)| (hay.as_str(), needle.as_str()));
+    let needle = needle.as_bytes();
+    if needle.is_empty() {
+        return out;
+    }
+    let mut borders = vec![0];
+    for byte in needle.iter().skip(1) {
+        borders.push(matched_with(needle, &borders, borders.last().copied().unwrap_or(0), *byte));
+    }
+    // The place in `text` of the letter that starts at `at` in `hay`.
+    let place = |at: usize| match &folded {
+        None => Some(at),
+        Some(((_, starts), _)) => starts.binary_search_by_key(&at, |s| s.0).ok().and_then(|i| starts.get(i)).map(|s| s.1),
+    };
+    let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    let mut matched = 0;
+    for (i, byte) in hay.bytes().enumerate() {
+        matched = matched_with(needle, &borders, matched, byte);
+        if matched < needle.len() {
+            continue;
+        }
+        let end = i + 1;
+        let (Some(from), Some(to)) = (place(end - matched), place(end)) else { continue };
+        let before = text.get(..from).and_then(|s| s.chars().next_back());
+        let after = text.get(to..).and_then(|s| s.chars().next());
+        if !whole || !(word(before) || word(after)) {
+            out.push(from..to);
+            matched = 0;
+        }
+    }
+    out
+}
+
 /// The text around the first hit of `find` in `text`, for the result list: at most
 /// [`SNIPPET_CONTEXT`] characters before the hit and as many after it, the hit's offset in the
 /// snippet (in characters) and its length (in characters).
 ///
 /// The offset and length are character counts, not bytes: the dialog slices the snippet by
-/// character so a Chinese or Vietnamese drawing never splits a glyph. Lower-casing can change a
-/// string's character count in rare scripts, so every slice goes through `get` and a snippet that
-/// cannot be cut is reported as absent rather than guessed at.
+/// character so a Chinese or Vietnamese drawing never splits a glyph.
 fn snippet_at(text: &str, find: &str, case: bool, whole: bool) -> Option<(String, usize, usize)> {
-    if find.is_empty() {
-        return None;
-    }
-    let (hay, needle) = if case { (text.to_string(), find.to_string()) } else { (text.to_lowercase(), find.to_lowercase()) };
-    let mut at = 0;
-    let pos = loop {
-        let rest = hay.get(at..)?;
-        let p = rest.find(&needle)? + at;
-        let end = p + needle.len();
-        let boundary = |i: usize| hay.get(..i).and_then(|s| s.chars().last()).is_none_or(|c| !c.is_alphanumeric());
-        let after = hay.get(end..).and_then(|s| s.chars().next()).is_none_or(|c| !c.is_alphanumeric());
-        if !whole || (boundary(p) && after) {
-            break p;
-        }
-        at = end.max(p + 1);
-        if at >= hay.len() {
-            return None;
-        }
-    };
-    let start = hay.get(..pos)?.chars().count();
-    let hit_len = needle.chars().count();
-    let chars: Vec<char> = text.chars().collect();
+    let hit = hits(text, find, case, whole).into_iter().next()?;
+    let start = text.get(..hit.start)?.chars().count();
+    let hit_len = text.get(hit)?.chars().count();
     let from = start.saturating_sub(SNIPPET_CONTEXT);
-    let to = start.saturating_add(hit_len).saturating_add(SNIPPET_CONTEXT).min(chars.len());
-    let snippet: String = chars.get(from..to)?.iter().collect();
-    Some((snippet, start.saturating_sub(from), hit_len))
+    let snippet: String = text.chars().skip(from).take(start - from + hit_len + SNIPPET_CONTEXT).collect();
+    Some((snippet, start - from, hit_len))
 }
 
 fn replace_in(text: &str, find: &str, rep: &str, case: bool, whole: bool) -> (String, usize) {
-    if find.is_empty() {
-        return (text.to_string(), 0);
-    }
-    let hay = if case { text.to_string() } else { text.to_lowercase() };
-    let needle = if case { find.to_string() } else { find.to_lowercase() };
+    let hits = hits(text, find, case, whole);
     let mut out = String::new();
-    let mut n = 0;
     let mut last = 0;
-    let mut start = 0;
-    while let Some(pos) = hay.get(start..).and_then(|h| h.find(&needle)).map(|p| p + start) {
-        let end = pos + needle.len();
-        let boundary = |i: usize| hay.get(..i).and_then(|s| s.chars().last()).is_none_or(|c| !c.is_alphanumeric());
-        let after = hay.get(end..).and_then(|s| s.chars().next()).is_none_or(|c| !c.is_alphanumeric());
-        if !whole || (boundary(pos) && after) {
-            out.push_str(text.get(last..pos).unwrap_or(""));
-            out.push_str(rep);
-            last = end;
-            n += 1;
-        }
-        start = end.max(pos + 1);
-        if start >= hay.len() {
-            break;
-        }
+    for hit in &hits {
+        out.push_str(text.get(last..hit.start).unwrap_or(""));
+        out.push_str(rep);
+        last = hit.end;
     }
     out.push_str(text.get(last..).unwrap_or(""));
-    (out, n)
+    (out, hits.len())
 }
 
 fn run_find(s: &mut Session, p: &Value) -> Result<Value> {
@@ -292,7 +332,7 @@ fn run_find(s: &mut Session, p: &Value) -> Result<Value> {
         None => d.space(&space).map(|st| st.handles()).unwrap_or_default(),
     };
     let mut found: Vec<Value> = Vec::new();
-    let mut total = 0;
+    let mut total: u64 = 0;
     let mut edits: Vec<(Handle, EntityKind)> = Vec::new();
     for h in hs {
         let Some(e) = d.entity(h) else { continue };
@@ -306,7 +346,7 @@ fn run_find(s: &mut Session, p: &Value) -> Result<Value> {
         // The first hit's surroundings, taken before a replacement rewrites the text.
         let mut snippet: Option<(String, usize, usize)> = None;
         let r = rep.as_deref().unwrap_or(&find);
-        let mut apply = |t: &mut String| {
+        let mut apply = |t: &mut String| -> bool {
             let (nt, n) = replace_in(t, &find, r, case, whole);
             if n > 0 {
                 hits += n;
@@ -317,23 +357,35 @@ fn run_find(s: &mut Session, p: &Value) -> Result<Value> {
                     *t = nt;
                 }
             }
+            n > 0
         };
         match &mut k {
-            EntityKind::Text(t) => apply(&mut t.value),
-            EntityKind::MText(t) => apply(&mut t.contents),
-            EntityKind::Insert(i) => i.attribs.iter_mut().for_each(|a| apply(&mut a.text.value)),
-            EntityKind::Dimension(dm) => apply(&mut dm.text),
+            EntityKind::Text(t) => _ = apply(&mut t.value),
+            EntityKind::MText(t) => _ = apply(&mut t.contents),
+            EntityKind::Insert(i) => i.attribs.iter_mut().for_each(|a| _ = apply(&mut a.text.value)),
+            EntityKind::Dimension(dm) => _ = apply(&mut dm.text),
             EntityKind::MLeader(m) => {
                 if let Some(t) = &mut m.text {
-                    apply(&mut t.contents)
+                    _ = apply(&mut t.contents);
                 }
             }
             // A formula cell's text is computed, so recalculation would discard a replacement in it.
-            EntityKind::Table(t) => t.cells.iter_mut().flatten().filter(|c| rep.is_none() || c.formula.is_none()).for_each(|c| apply(&mut c.text)),
+            EntityKind::Table(t) => {
+                let mut rows = Vec::new();
+                for (r, row) in t.cells.iter_mut().enumerate() {
+                    if row.iter_mut().filter(|c| rep.is_none() || c.formula.is_none()).fold(false, |hit, c| hit | apply(&mut c.text)) && rep.is_some()
+                    {
+                        rows.push(r);
+                    }
+                }
+                if !rows.is_empty() {
+                    super::table::fit_rows(d, t, rows);
+                }
+            }
             _ => {}
         }
         if hits > 0 {
-            total += hits;
+            total += hits as u64;
             let (text, at, len) = snippet.unwrap_or_default();
             found.push(json!({
                 "handle": h.hex(),
@@ -348,9 +400,21 @@ fn run_find(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
+    // Replacing leaves the objects that can't be edited as they are, and counts only what it changes;
+    // finding lists them all.
+    let (free, left_out) = super::props::LeftOut::split(s, edits.iter().map(|(h, _)| *h).collect())?;
+    if free.len() < edits.len() {
+        let free: std::collections::HashSet<Handle> = free.into_iter().collect();
+        edits.retain(|(h, _)| free.contains(h));
+        found.retain(|v| v["handle"].as_str().and_then(Handle::parse_hex).is_some_and(|h| free.contains(&h)));
+        total = found.iter().filter_map(|v| v["count"].as_u64()).sum();
+    }
     let n = edits.len();
-    // With nothing to edit, `doc_mut` must not run: it would record an empty undo step.
-    if !edits.is_empty() {
+    if rep.is_none() {
+        let sel: Vec<Handle> = found.iter().filter_map(|v| v["handle"].as_str().and_then(Handle::parse_hex)).collect();
+        s.set_selection(sel);
+    } else if !edits.is_empty() {
+        // With nothing to edit, `doc_mut` must not run: it would record an empty undo step.
         let hs: Vec<Handle> = edits.iter().map(|(h, _)| *h).collect();
         let doc = s.doc_mut()?;
         for (h, k) in edits {
@@ -363,12 +427,13 @@ fn run_find(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // Formula cells show a result computed from other cells, which may have just changed.
         super::table::recalc(s, Some(hs))?;
-    } else if rep.is_none() {
-        let sel: Vec<Handle> = found.iter().filter_map(|v| v["handle"].as_str().and_then(Handle::parse_hex)).collect();
-        s.set_selection(sel);
     }
-    let msg =
+    let mut msg =
         if rep.is_some() { format!("{total} replacement(s) in {n} object(s)") } else { format!("{total} match(es) in {} object(s)", found.len()) };
+    if let Some(note) = left_out.note(n) {
+        msg.push_str(". ");
+        msg.push_str(&note);
+    }
     Ok(json!({ "matches": found, "total": total, "message": msg }))
 }
 
@@ -389,7 +454,8 @@ fn run_radius(s: &mut Session, p: &Value) -> Result<Value> {
         }
         _ => return Err(bad("radius.measure", "select an arc, circle or polyline arc")),
     };
-    Ok(json!({ "radius": r, "diameter": 2.0 * r, "message": format!("Radius = {r:.4}\nDiameter = {:.4}", 2.0 * r) }))
+    let message = format!("Radius = {}\nDiameter = {}", fmt_d(s, r), fmt_d(s, 2.0 * r));
+    Ok(json!({ "radius": r, "diameter": 2.0 * r, "message": message }))
 }
 
 /// MEASUREGEOM's Radius option and Tools > Inquiry > Radius: the radius and diameter of a picked
@@ -416,6 +482,9 @@ impl RadiusM {
 }
 
 impl Interactive for RadiusM {
+    fn holds_point(&self) -> bool {
+        false
+    }
     fn name(&self) -> &'static str {
         "MEASUREGEOM"
     }
@@ -500,6 +569,9 @@ struct MeasureM {
 }
 
 impl Interactive for MeasureM {
+    fn holds_point(&self) -> bool {
+        self.inner.as_ref().is_some_and(|m| m.holds_point())
+    }
     fn name(&self) -> &'static str {
         "MEASUREGEOM"
     }
@@ -556,6 +628,9 @@ impl AngleM {
 }
 
 impl Interactive for AngleM {
+    fn holds_point(&self) -> bool {
+        self.first.is_some() || self.vertex.as_ref().is_some_and(|v| !v.is_empty())
+    }
     fn name(&self) -> &'static str {
         "MEASUREGEOM"
     }
@@ -659,6 +734,27 @@ mod tests {
         assert_eq!(replace_in("Bolt bolt BOLTS", "bolt", "Pin", false, true), ("Pin Pin BOLTS".to_string(), 2));
         assert_eq!(replace_in("aaa", "a", "b", true, false), ("bbb".to_string(), 3));
         assert_eq!(replace_in("x", "", "y", true, false).1, 0);
+        // The first A A is part of a longer word, and the second one starts inside it.
+        assert_eq!(replace_in("BA A A", "A A", "x", true, true), ("BA x".to_string(), 1));
+        assert_eq!(replace_in("aabaabaac", "aabaac", "x", true, false), ("aabx".to_string(), 1));
+        assert_eq!(replace_in("abababab", "abab", "x", true, false), ("xx".to_string(), 2));
+    }
+
+    /// A letter that is longer in lower case, in the text or in the word, moves nothing after it.
+    #[test]
+    fn a_letter_longer_in_lower_case_moves_no_hit() {
+        for (text, find, new) in
+            [("İ ROAD, İ road.", "road", "İ STREET, İ STREET."), ("AİB aİb", "aİb", "STREET STREET"), ("İİİ门ROAD", "门road", "İİİSTREET")]
+        {
+            assert_eq!(replace_in(text, find, "STREET", false, false).0, new);
+            let (snippet, hit, len) = snippet_at(text, find, false, false).expect("a hit");
+            let shown: String = snippet.chars().skip(hit).take(len).collect();
+            assert_eq!(shown.to_lowercase(), find.to_lowercase());
+        }
+        // A part of a letter in lower case is no hit.
+        assert_eq!(replace_in("İx i", "i", "o", false, false), ("İx o".to_string(), 1));
+        // A sigma is another letter at the end of a word, in small letters only.
+        assert_eq!(replace_in("ΟΔΟΣ οδος ΟΔΟΣΑ", "οδοσ", "x", false, false), ("x x xΑ".to_string(), 3));
     }
 
     /// `snippet_at` returns the whole text when the hit fills it, with the hit at offset 0.

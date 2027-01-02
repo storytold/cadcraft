@@ -2,12 +2,15 @@
 //! the comparison colours (only in this drawing / only in the other one), their areas are
 //! outlined, and a bar shows the counts with previous / next area and close.
 
+use craft::ui::display::{Divider, Shade, Text};
 use std::sync::Arc;
 
 use cadcraft_engine::cmd::file::compare::Comparison;
 use cadcraft_engine::doc::{Drawing, Handle};
 use cadcraft_render::DisplayList;
-use egui::{Rect, RichText, Stroke, vec2};
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Props as _, Show as _};
+use egui::{Color32, Rect, Stroke, vec2};
 use serde_json::json;
 
 use super::{Xf, draw_highlight};
@@ -48,20 +51,26 @@ fn cache_for(ctx: &egui::Context, key: (u64, u64, usize, usize, i64), doc: &Draw
 }
 
 /// The comparison, when it was made for the drawing and tab shown (and no model space is open in
-/// a viewport): the one [`paint`] draws. While it is drawn the whole view is dimmed, the sheet
-/// and the grey around it included.
+/// a viewport): the one [`paint`] draws. While it is drawn the whole view is dimmed, including
+/// the sheet and its surround.
 pub(super) fn shown(app: &CadApp) -> Option<&Comparison> {
     let st = app.session.state().ok()?;
-    app.session.compare.as_ref().filter(|c| c.uid == st.uid && c.space == st.space && st.mspace.is_none())
+    app.session.compare.as_ref().filter(|c| c.uid == st.uid && c.space == st.space && st.active_viewport().is_none())
 }
 
-/// Draw the comparison over the canvas when it was made for the drawing and tab shown.
-pub(super) fn paint(app: &mut CadApp, ctx: &egui::Context, p: &egui::Painter, xf: &Xf, rect: Rect) {
+/// The wash behind comparison highlights. Drawing aids and pointer overlays see the washed surface.
+pub(super) fn dimmer(t: &Tokens) -> Color32 {
+    t.canvas.gamma_multiply(0.75)
+}
+
+/// Draw the comparison over the canvas when it was made for the drawing and tab shown. Returns
+/// whether the wash was painted this frame.
+pub(super) fn paint(app: &mut CadApp, ctx: &egui::Context, p: &egui::Painter, xf: &Xf, rect: Rect) -> bool {
     let t = Tokens::get();
-    let Ok(st) = app.session.state() else { return };
-    let Some(c) = shown(app) else { return };
+    let Ok(st) = app.session.state() else { return false };
+    let Some(c) = shown(app) else { return false };
     // Dim everything; the differences are drawn on top.
-    p.rect_filled(rect, 0.0, t.canvas.gamma_multiply(0.75));
+    p.rect_filled(rect, 0.0, dimmer(&t));
     let band = xf.scale.max(1e-300).log2().round() as i64;
     let key = (st.uid, st.revision, Arc::as_ptr(&c.other) as usize, c.differences(), band);
     let cache = cache_for(ctx, key, &st.doc, c, xf.scale);
@@ -85,26 +94,30 @@ pub(super) fn paint(app: &mut CadApp, ctx: &egui::Context, p: &egui::Painter, xf
     egui::Area::new(id().with("bar")).order(egui::Order::Foreground).fixed_pos(rect.center_top() + vec2(-200.0, 8.0)).show(ctx, |ui| {
         egui::Frame::new().fill(t.cmd_bg).stroke(Stroke::new(1.0, t.cmd_border)).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("■").color(t.compare_this));
-                ui.label(RichText::new(crate::tf!("Only in this drawing: {n}", n = added)).color(t.text));
-                ui.label(RichText::new("■").color(t.compare_other));
-                ui.label(RichText::new(crate::tf!("Only in {name}: {n}", name = name, n = removed)).color(t.text));
-                ui.label(RichText::new(crate::tf!("Changed: {n}", n = changed)).color(t.text));
-                ui.separator();
+                let marker = |ui: &mut egui::Ui, color| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
+                    ui.painter().rect_filled(rect, 0.0, color);
+                };
+                marker(ui, t.compare_this);
+                Text::new(crate::tf!("Only in this drawing: {n}", n = added)).show(ui);
+                marker(ui, t.compare_other);
+                Text::new(crate::tf!("Only in {name}: {n}", name = name, n = removed)).show(ui);
+                Text::new(crate::tf!("Changed: {n}", n = changed)).show(ui);
+                Divider::vertical().show(ui);
                 if areas > 0 {
                     let shown = at.map_or_else(|| "–".to_string(), |i| (i + 1).to_string());
-                    ui.label(RichText::new(format!("{shown}/{areas}")).color(t.text_dim));
+                    Text::new(format!("{shown}/{areas}")).shade(Shade::Muted).show(ui);
                 }
-                if ui.button("◀").on_hover_text(crate::tl!("Previous Change")).clicked() {
+                if Button::new("◀").tooltip(crate::tl!("Previous Change")).show(ui).clicked() {
                     action = Some("compare.previous");
                 }
-                if ui.button("▶").on_hover_text(crate::tl!("Next Change")).clicked() {
+                if Button::new("▶").tooltip(crate::tl!("Next Change")).show(ui).clicked() {
                     action = Some("compare.next");
                 }
-                if ui.button(crate::tl!("Export")).on_hover_text(crate::tl!("Export Comparison")).clicked() {
+                if Button::new(crate::tl!("Export")).tooltip(crate::tl!("Export Comparison")).show(ui).clicked() {
                     action = Some("compareexport");
                 }
-                if ui.button("×").on_hover_text(crate::tl!("Close Comparison")).clicked() {
+                if Button::new("×").tooltip(crate::tl!("Close Comparison")).show(ui).clicked() {
                     action = Some("compareclose");
                 }
             });
@@ -113,4 +126,5 @@ pub(super) fn paint(app: &mut CadApp, ctx: &egui::Context, p: &egui::Painter, xf
     if let Some(a) = action {
         let _ = app.run(a, json!({}));
     }
+    true
 }

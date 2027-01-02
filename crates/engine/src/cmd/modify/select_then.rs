@@ -3,7 +3,7 @@ use super::explode::explode;
 use super::transform::{at_elevation, erase, say_skipped, scale_entities, transform_entities, transform_entities_quiet};
 use super::{
     Accept, EngineError, EntityKind, Handle, Input, Interactive, Mat3, Prompt, Result, SelOutcome, SelectPhase, Session, Step, Vec2, line,
-    mirror_entities, mirror_kind, number,
+    mirror_entities, mirror_kind, mirror_size, number, previewed_kind,
 };
 
 // ---------------- interactive ----------------
@@ -116,6 +116,15 @@ impl SelectThen {
                 Ok(Step::Continue)
             }
             Op::Join => {
+                if super::break_join::retain_current_space(s, &mut self.objs)? {
+                    // After a refusal the next command must not get the objects left out either.
+                    s.set_selection(self.objs.clone());
+                    // A mixed set reduced to one arc must not turn into a request to close it.
+                    if self.objs.len() < 2 {
+                        s.echo("Select at least two objects to join.");
+                        return Ok(Step::Done);
+                    }
+                }
                 if let [h] = self.objs[..]
                     && s.doc()?.entity(h).is_some_and(|e| crate::cmd::modify2::closed_kind(&e.kind).is_some())
                 {
@@ -154,13 +163,16 @@ impl SelectThen {
             .take(500)
             .filter_map(|h| d.entity(*h))
             .map(|e| {
-                let mut k = e.kind.clone();
                 if self.op == Op::Mirror {
-                    mirror_kind(&mut k, &m);
+                    // A degenerate line (Mat3::mirror's identity) reflects nothing, so it lays nothing out.
+                    let mut k = previewed_kind(d, e, s.anno_view());
+                    mirror_kind(&mut k, &m, mirror_size(d, e, &m).as_ref());
+                    k
                 } else {
+                    let mut k = e.kind.clone();
                     k.transform(&m);
+                    k
                 }
-                k
             })
             .collect();
         if !self.ask_erase {
@@ -199,8 +211,9 @@ impl SelectThen {
                 handles.push(*h);
             } else if individual < MAX_MIRROR_OBJECT_PREVIEW {
                 individual += 1;
-                let mut k = e.kind.clone();
-                mirror_kind(&mut k, &matrix);
+                let mut k = previewed_kind(d, e, s.anno_view());
+                // A degenerate line (Mat3::mirror's identity) reflects nothing, so it lays nothing out.
+                mirror_kind(&mut k, &matrix, mirror_size(d, e, &matrix).as_ref());
                 extra.push(k);
             }
         }
@@ -939,10 +952,17 @@ impl DisplaceM {
     }
     /// The second point after a deferred base: the base is resolved from it, then the point
     /// moves or copies the objects as if the base had been picked (COPY keeps the base).
-    /// Anything but a point, or a point the base cannot be resolved from, asks again; the prompt
-    /// then says why ([`Self::second_point_prompt`]), so the text reaches the user translated.
+    /// Enter ends the command with nothing moved or copied: without a base there is no first
+    /// point to use as the displacement (#3693). Anything else, or a point the base cannot be
+    /// resolved from, asks again; the prompt then says why ([`Self::second_point_prompt`]), so the
+    /// text reaches the user translated.
     fn second_point_after_deferred(&mut self, s: &mut Session, d: crate::snap::Deferred, i: Input) -> Result<Step> {
-        let Input::Point(p) = i else { return Ok(Step::Continue) };
+        let p = match i {
+            Input::Point(p) => p,
+            Input::Enter => return self.inner.copy_done(s),
+            Input::Keyword(k) if k == "Exit" => return self.inner.copy_done(s),
+            _ => return Ok(Step::Continue),
+        };
         let Some(base) = Self::resolve_base(d, p) else {
             self.no_base_from_second = true;
             return Ok(Step::Continue);
@@ -960,7 +980,7 @@ impl DisplaceM {
             (true, true) => "No tangent from that point. Specify another second point",
             (true, false) => "No perpendicular from that point. Specify another second point",
         };
-        Prompt::new(message, Accept::POINT)
+        Prompt::new(message, Accept::POINT).kw(&["Exit"]).default("Exit")
     }
     /// The deferred base resolved from the cursor `c`, for the preview.
     fn preview_base(&self, c: Vec2) -> Option<Vec2> {

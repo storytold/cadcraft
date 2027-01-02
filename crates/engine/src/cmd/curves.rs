@@ -40,6 +40,12 @@ pub fn is_locked(s: &Session, h: Handle) -> bool {
     s.doc().ok().is_some_and(|d| d.entity(h).and_then(|e| d.layer(&e.common.layer)).is_some_and(|l| l.locked) || super::blocks::refedit::locked(d, h))
 }
 
+/// Is the entity on a locked layer? For a command that leaves the working set to the check REFEDIT
+/// makes after each command (`refedit::after_command`), which undoes a change outside it.
+pub(crate) fn on_locked_layer(s: &Session, h: Handle) -> bool {
+    s.doc().ok().is_some_and(|d| d.entity(h).and_then(|e| d.layer(&e.common.layer)).is_some_and(|l| l.locked))
+}
+
 // ---------------- JOIN and PEDIT's rule for a connected end ----------------
 
 /// Whether an object faces down: an arc or a polyline whose normal points down Z (a line faces up
@@ -143,9 +149,28 @@ pub fn arc_ser(st: Vec2, en: Vec2, radius: f64) -> Option<Arc> {
     finite_arc(Arc::new(c, r, c.angle_to(st), c.angle_to(en)))
 }
 
-/// End point and outgoing unit tangent of the last line/arc/open polyline in the current space
-/// (ARC "Continue" and LINE continuation).
-pub fn last_curve_end(s: &Session) -> Option<(Vec2, Vec2)> {
+/// Where the last line, arc or open polyline ended ([`last_curve_end`]).
+#[derive(Clone, Copy)]
+pub struct CurveEnd {
+    pub at: Vec3,
+    /// Unit tangent, leaving the curve; zero for a vertical line ([`last_drawn_end`] only).
+    pub dir: Vec2,
+    /// It is an arc, or a polyline's arc segment.
+    pub arc: bool,
+}
+
+/// The end of the last line/arc/open polyline in the current space, for ARC, which leaves it
+/// tangent: a vertical line has no direction in the plane and is passed over.
+pub fn last_curve_end(s: &Session) -> Option<CurveEnd> {
+    last_end(s, false)
+}
+
+/// The same for LINE, which only starts there: a vertical line counts too.
+pub fn last_drawn_end(s: &Session) -> Option<CurveEnd> {
+    last_end(s, true)
+}
+
+fn last_end(s: &Session, vertical: bool) -> Option<CurveEnd> {
     let d = s.doc().ok()?;
     let space = s.space();
     let store = d.space(&space)?;
@@ -153,24 +178,25 @@ pub fn last_curve_end(s: &Session) -> Option<(Vec2, Vec2)> {
         match &e.kind {
             EntityKind::Line(l) => {
                 let dir = (l.b.xy() - l.a.xy()).normalized();
-                if dir != Vec2::ZERO {
-                    return Some((l.b.xy(), dir));
+                if dir != Vec2::ZERO || (vertical && l.a != l.b) {
+                    return Some(CurveEnd { at: l.b, dir, arc: false });
                 }
             }
             EntityKind::Arc(a) => {
                 let g = Arc::new(a.center.xy(), a.radius, a.start, a.end);
                 // Arcs are stored CCW: one drawn clockwise ended on its start point, so continue
                 // from the last picked point (LASTPOINT), leaving it in the drawing direction.
+                let end = |p: Vec2, dir: Vec2| Some(CurveEnd { at: p.to3(a.center.z), dir, arc: true });
                 let tol = 1e-9 * g.radius.max(1.0);
                 if g.start_point().near(s.last_point, tol) && !g.end_point().near(s.last_point, tol) {
-                    return Some((g.start_point(), -Vec2::from_angle(g.start).perp()));
+                    return end(g.start_point(), -Vec2::from_angle(g.start).perp());
                 }
-                return Some((g.end_point(), Vec2::from_angle(g.end).perp()));
+                return end(g.end_point(), Vec2::from_angle(g.end).perp());
             }
             EntityKind::LwPolyline(p) if !p.closed => {
                 let segs = Polyline { vertices: p.vertices.clone(), closed: false }.segments();
                 if let Some(sg) = segs.last() {
-                    return Some((sg.end(), sg.tangent(1.0)));
+                    return Some(CurveEnd { at: sg.end().to3(end_heights(e).1), dir: sg.tangent(1.0), arc: matches!(sg, Segment::Arc { .. }) });
                 }
             }
             _ => {}
@@ -324,25 +350,33 @@ fn score(c: &Circle, objs: &[(TanObj, Vec2)]) -> f64 {
     objs.iter().map(|(o, p)| o.touch(c).dist(*p)).sum()
 }
 
-/// Circle of radius `r` tangent to two objects, nearest the pick points.
-pub fn ttr(o1: TanObj, p1: Vec2, o2: TanObj, p2: Vec2, r: f64) -> Option<Circle> {
+/// Every circle of radius `r` tangent to two objects. One may be listed twice.
+pub fn circles_of_radius(o1: TanObj, o2: TanObj, r: f64) -> Vec<Circle> {
+    let mut out = Vec::new();
     if !(r.is_finite() && r > EPS) {
-        return None;
+        return out;
     }
-    let objs = [(o1, p1), (o2, p2)];
-    let mut best: Option<(f64, Circle)> = None;
     for a in o1.offsets(r) {
         for b in o2.offsets(r) {
             for c in intersect_tan(&a, &b) {
-                let ci = Circle::new(c, r);
                 if !c.is_finite() || o1.residual(c, r).abs() > 1e-6 * r.max(1.0) || o2.residual(c, r).abs() > 1e-6 * r.max(1.0) {
                     continue;
                 }
-                let sc = score(&ci, &objs);
-                if best.is_none_or(|(b, _)| sc < b) {
-                    best = Some((sc, ci));
-                }
+                out.push(Circle::new(c, r));
             }
+        }
+    }
+    out
+}
+
+/// Circle of radius `r` tangent to two objects, nearest the pick points.
+pub fn ttr(o1: TanObj, p1: Vec2, o2: TanObj, p2: Vec2, r: f64) -> Option<Circle> {
+    let objs = [(o1, p1), (o2, p2)];
+    let mut best: Option<(f64, Circle)> = None;
+    for c in circles_of_radius(o1, o2, r) {
+        let sc = score(&c, &objs);
+        if best.is_none_or(|(b, _)| sc < b) {
+            best = Some((sc, c));
         }
     }
     best.map(|(_, c)| c)
@@ -558,15 +592,8 @@ impl Chain {
     /// [`Self::at_length`] with the segment end lengths computed once (`ends` from
     /// [`Self::end_lengths`]), so many samples along one chain each cost a binary search.
     pub fn at_length_in(&self, ends: &[f64], d: f64) -> Option<(Vec2, Vec2)> {
-        let first = ends.partition_point(|e| d > e + 1e-12);
-        // A segment of no length can't hold the point; the next one that has length does.
-        // `ends` never decreases, so the first segment past `first` with length is found by search
-        // (a run of zero-length segments can be long) instead of a scan.
-        let base = first.checked_sub(1).and_then(|p| ends.get(p)).copied().unwrap_or(0.0);
-        let i = first + ends.get(first..).unwrap_or_default().partition_point(|e| *e <= base);
-        let i = (i < self.segs.len()).then_some(i);
-        if let Some(s) = i.and_then(|i| self.segs.get(i)) {
-            let start = i.and_then(|i| i.checked_sub(1)).and_then(|p| ends.get(p)).copied().unwrap_or(0.0);
+        let (i, start) = span_at(ends, d);
+        if let Some(s) = self.segs.get(i) {
             let t = ((d - start) / s.len()).clamp(0.0, 1.0);
             return Some((s.at(t), s.tangent(t)));
         }
@@ -626,6 +653,18 @@ impl Chain {
     }
 }
 
+/// The segment that holds length `d` along a chain whose segments end at the lengths `ends`, and
+/// the length it starts at. Past the last segment when `d` is beyond the end.
+pub(crate) fn span_at(ends: &[f64], d: f64) -> (usize, f64) {
+    let first = ends.partition_point(|e| d > e + 1e-12);
+    // A segment of no length can't hold the point; the next one that has length does.
+    // `ends` never decreases, so the first segment past `first` with length is found by search
+    // (a run of zero-length segments can be long) instead of a scan. It starts where the ones
+    // skipped do.
+    let start = first.checked_sub(1).and_then(|p| ends.get(p)).copied().unwrap_or(0.0);
+    (first + ends.get(first..).unwrap_or_default().partition_point(|e| *e <= start), start)
+}
+
 /// The polyline parameter of the point nearest `p` on spans `(start, end, bulge)` taken from the
 /// source vertices: the span's index plus the fraction along it. Unlike [`Chain::param_of`] it
 /// counts zero-length spans, which a polyline's parameter range includes (one per vertex) but its
@@ -681,10 +720,7 @@ pub fn prim_distance(pr: &Prim, p: Vec2) -> f64 {
         Prim::Seg(s) => s.closest(p).dist(p),
         Prim::Circle(c) => c.closest(p).dist(p),
         Prim::Ellipse(e) => e.closest(p).dist(p),
-        Prim::Spline(sp) => {
-            let pts = sp.tessellate(1e-3);
-            pts.windows(2).filter_map(|w| Some(Line::new(*w.first()?, *w.get(1)?).closest(p).dist(p))).fold(f64::INFINITY, f64::min)
-        }
+        Prim::Spline(sp) => sp.closest(p).map_or(f64::INFINITY, |q| q.dist(p)),
         Prim::Point(q) => q.dist(p),
         Prim::Infinite { base, dir, .. } => Line::new(*base, *base + *dir).project(p).dist(p),
         Prim::Fill(f) => {
@@ -706,30 +742,10 @@ pub fn sub_spline(sp: &Spline, a: f64, b: f64) -> Option<Spline> {
     sp.sub_between(a, b)
 }
 
-/// Parameter of the point on the spline nearest `p`.
+/// Parameter of the point on the spline nearest `p` ([`Spline::closest_param`]: every knot span
+/// is looked at, however short it is in parameter).
 pub fn spline_param_of(sp: &Spline, p: Vec2) -> f64 {
-    let (lo, hi) = sp.domain();
-    let n = 400;
-    let mut best = (f64::INFINITY, lo);
-    for i in 0..=n {
-        let t = lo + (hi - lo) * i as f64 / n as f64;
-        let d = sp.eval(t).dist(p);
-        if d < best.0 {
-            best = (d, t);
-        }
-    }
-    let step = (hi - lo) / n as f64;
-    let (mut a, mut b) = ((best.1 - step).max(lo), (best.1 + step).min(hi));
-    for _ in 0..60 {
-        let m1 = a + (b - a) / 3.0;
-        let m2 = b - (b - a) / 3.0;
-        if sp.eval(m1).dist(p) < sp.eval(m2).dist(p) {
-            b = m2;
-        } else {
-            a = m1;
-        }
-    }
-    (a + b) / 2.0
+    sp.closest_param(p).map(|(t, _)| t).unwrap_or_else(|| sp.domain().0)
 }
 
 /// Reverse a spline's direction (control, weights, fit points and knots).

@@ -10,7 +10,8 @@ pub struct HatchLoop {
     /// DXF group 92 bits as read, except Derived (4) cleared when the hatch's pixel
     /// size (group 47) was not read with it (AutoCAD rejects the bit without one,
     /// observed #3664; the writer clears it too, #3972). At write the writer sets
-    /// Polyline (2) and derives External (1) from `outer`.
+    /// Polyline (2) and derives External (1) from `outer`. The internal
+    /// [`Self::SAMPLED_CURVE`] bit may also be set (see there); the writer never writes it.
     /// None uses the flags of a locally created loop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boundary_flags: Option<i64>,
@@ -18,6 +19,14 @@ pub struct HatchLoop {
     /// hatch re-fills the loop from them when they change.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<Handle>,
+}
+
+impl HatchLoop {
+    /// Internal `boundary_flags` bit, never a DXF group 92 bit: the reader sets it when an
+    /// elliptic or spline edge was sampled into this loop's vertices. The exact curve is not
+    /// retained, so saving the loop as a polyline changes its geometry rather than only how
+    /// the boundary is encoded.
+    pub const SAMPLED_CURVE: i64 = 1 << 6;
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -66,4 +75,25 @@ pub struct Gradient {
     pub angle: f64,
     #[serde(default)]
     pub centered: bool,
+}
+
+impl Gradient {
+    /// Turn from [`Self::angle`] to the direction of the gradient's highlight side, matching the
+    /// renderer: `-90°` for `HEMISPHERICAL`/`INVHEMISPHERICAL`, `+135°` for off-centre
+    /// `SPHERICAL`/`INVSPHERICAL`, and `0` otherwise.
+    pub fn highlight_turn(&self) -> f64 {
+        let name = self.name.trim().to_ascii_uppercase();
+        match name.strip_prefix("INV").unwrap_or(&name) {
+            "HEMISPHERICAL" => -std::f64::consts::FRAC_PI_2,
+            "SPHERICAL" if !self.centered => 3.0 * std::f64::consts::FRAC_PI_4,
+            _ => 0.0,
+        }
+    }
+
+    /// Angle of this gradient after a reflection whose `rot` is twice the mirror line's angle
+    /// (`PI` reflects across the Y axis, `0` across the X axis), so the highlight side mirrors
+    /// with the boundary.
+    pub fn mirrored_angle(&self, rot: f64) -> f64 {
+        cadcraft_geom::norm_angle(rot - self.angle - 2.0 * self.highlight_turn())
+    }
 }

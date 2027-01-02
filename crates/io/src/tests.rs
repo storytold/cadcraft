@@ -323,6 +323,28 @@ fn reads_r12_style_polyline_and_paper_flag() {
     assert_eq!(d.layouts[0].entities.len(), 1);
 }
 
+/// #4578: a written GROUP's members name it as a persistent reactor (ACAD_REACTORS), as AutoCAD
+/// writes it, so other readers keep the membership live.
+#[test]
+fn group_members_name_their_group_as_a_reactor() {
+    let mut d = Drawing::new_metric();
+    let h1 = d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) })).unwrap();
+    let h2 = d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(0.0, 1.0, 0.0) })).unwrap();
+    d.groups.push(Group { name: "G1".into(), description: String::new(), selectable: true, members: vec![h1, h2] });
+    let text = write_dxf(&d);
+    // DXF group codes are right-aligned to three characters ("  0", "  5").
+    let marker = "\r\n  0\r\nGROUP\r\n  5\r\n";
+    let at = text.find(marker).expect("a GROUP object") + marker.len();
+    let gh = &text[at..at + text[at..].find("\r\n").unwrap()];
+    for h in [h1, h2] {
+        let hex = h.hex();
+        let eat = text.find(&format!("\r\n  5\r\n{hex}\r\n")).expect("the member is written");
+        let record = &text[eat..eat + text[eat..].find("\r\n  0\r\n").unwrap()];
+        assert!(record.contains("{ACAD_REACTORS"), "member {hex} has reactors: {record}");
+        assert!(record.contains(&format!("\r\n330\r\n{gh}\r\n")), "member {hex} names group {gh}: {record}");
+    }
+}
+
 #[test]
 fn entity_transparency_roundtrips_as_group_440() {
     // Issue #132: ByLayer writes nothing, ByBlock 0x01000000, a percentage its alpha | 0x02000000.
@@ -371,6 +393,133 @@ fn entity_groups_after_the_entitys_own_subclass_marker_are_read() {
         let c = &e.common;
         let read = (c.layer.as_str(), c.color, c.lineweight, c.linetype.as_str(), c.ltscale);
         assert_eq!(read, ("Dzialki", Color::from_aci(3), Lineweight::from_dxf(50), "DASHED", 1.0), "{}", e.kind.type_name());
+    }
+}
+
+/// Common groups written after the entity's geometry, or split between AcDbEntity and the
+/// entity's own subclass, are read for the types whose own data does not use the codes (#2856);
+/// an MTEXT's column width (48) stays its own.
+#[test]
+fn entity_groups_anywhere_in_a_plain_record_are_read() {
+    let common = "62\n3\n370\n50\n6\nDASHED\n48\n2\n380\n1\n";
+    let after = |kind: &str, marker: &str, own: &str| format!("0\n{kind}\n100\nAcDbEntity\n100\n{marker}\n{own}8\nDzialki\n{common}");
+    let split = |kind: &str, marker: &str, own: &str| format!("0\n{kind}\n100\nAcDbEntity\n8\nDzialki\n100\n{marker}\n{common}{own}");
+    let point = "10\n0\n20\n0\n30\n0\n";
+    let line = format!("{point}11\n1\n21\n1\n31\n0\n");
+    let circle = format!("{point}40\n1\n");
+    let mut records = Vec::new();
+    for layout in [&after as &dyn Fn(&str, &str, &str) -> String, &split] {
+        records.push(layout("LINE", "AcDbLine", &line));
+        records.push(layout("CIRCLE", "AcDbCircle", &circle));
+        records.push(layout("ARC", "AcDbCircle", &format!("{circle}100\nAcDbArc\n50\n0\n51\n90\n")));
+        records.push(layout("TEXT", "AcDbText", &format!("{circle}1\nA\n100\nAcDbText\n")));
+        records.push(layout("INSERT", "AcDbBlockReference", &format!("2\nB\n{point}")));
+        records.push(layout("POINT", "AcDbPoint", point));
+        records.push(layout("INSERT", "AcDbMInsertBlock", &format!("2\nB\n{point}70\n2\n71\n3\n44\n5\n45\n5\n")));
+        records.push(layout("LWPOLYLINE", "AcDbPolyline", "90\n2\n70\n0\n10\n0\n20\n0\n10\n1\n20\n1\n"));
+    }
+    let mtext = format!("0\nMTEXT\n100\nAcDbEntity\n8\nDzialki\n100\nAcDbMText\n{circle}1\nA\n75\n1\n76\n1\n48\n5\n49\n1\n62\n3\n");
+    // A colour or plot style set inside AcDbEntity wins over a later one, with the layer inside too or not.
+    let inside = format!(
+        "0\nLINE\n100\nAcDbEntity\n8\nDzialki\n62\n3\n380\n1\n100\nAcDbLine\n{line}420\n255\n380\n0\n0\nLINE\n100\nAcDbEntity\n62\n3\n380\n1\n100\nAcDbLine\n8\nDzialki\n420\n255\n380\n0\n{line}"
+    );
+    let blocks = "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nB\n70\n0\n10\n0\n20\n0\n30\n0\n3\nB\n0\nENDBLK\n8\n0\n0\nENDSEC\n";
+    let text = format!("{blocks}0\nSECTION\n2\nENTITIES\n{}{inside}{mtext}0\nENDSEC\n0\nEOF\n", records.concat());
+    let d = read(text.as_bytes(), "a.dxf").unwrap();
+    let read: Vec<_> = d.model.iter().collect();
+    assert_eq!(read.len(), records.len() + 3);
+    let (last, read) = read.split_last().unwrap();
+    let (plain, inside) = read.split_at(records.len());
+    for (n, e) in plain.iter().enumerate() {
+        let c = &e.common;
+        let got = (c.layer.as_str(), c.color, c.lineweight, c.linetype.as_str(), c.ltscale, c.plot_style.as_str());
+        assert_eq!(got, ("Dzialki", Color::from_aci(3), Lineweight::from_dxf(50), "DASHED", 2.0, "ByBlock"), "{n} {}", e.kind.type_name());
+    }
+    for e in inside {
+        let c = &e.common;
+        assert_eq!((c.layer.as_str(), c.color, c.plot_style.as_str()), ("Dzialki", Color::from_aci(3), "ByBlock"), "inside AcDbEntity");
+    }
+    assert_eq!((last.common.color, last.common.ltscale), (Color::ByLayer, 1.0), "the MTEXT's own groups");
+}
+
+/// A record that owns the ones after it (an INSERT its ATTRIBs, a POLYLINE its VERTEXes) takes
+/// no common group from them.
+#[test]
+fn entity_groups_do_not_reach_into_the_next_record() {
+    let head = |kind: &str, marker: &str| format!("0\n{kind}\n100\nAcDbEntity\n8\nOwn\n100\n{marker}\n10\n0\n20\n0\n30\n0\n");
+    let other = "100\nAcDbEntity\n8\nOther\n62\n3\n370\n50\n48\n2\n380\n1\n";
+    let insert = format!(
+        "{}66\n1\n2\nB\n0\nATTRIB\n{other}100\nAcDbText\n10\n0\n20\n0\n40\n1\n1\nA\n100\nAcDbAttribute\n2\nT\n70\n0\n0\nSEQEND\n{other}",
+        head("INSERT", "AcDbBlockReference")
+    );
+    let polyline = format!(
+        "{}66\n1\n70\n0\n0\nVERTEX\n{other}100\nAcDbVertex\n100\nAcDb2dVertex\n10\n0\n20\n0\n0\nVERTEX\n{other}100\nAcDbVertex\n100\nAcDb2dVertex\n10\n1\n20\n1\n0\nSEQEND\n{other}",
+        head("POLYLINE", "AcDb2dPolyline")
+    );
+    let blocks = "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nB\n70\n0\n10\n0\n20\n0\n30\n0\n3\nB\n0\nENDBLK\n8\n0\n0\nENDSEC\n";
+    let text = format!("{blocks}0\nSECTION\n2\nENTITIES\n{insert}{polyline}0\nENDSEC\n0\nEOF\n");
+    let d = read(text.as_bytes(), "a.dxf").unwrap();
+    assert_eq!(d.model.iter().count(), 2);
+    for e in d.model.iter() {
+        let c = &e.common;
+        let got = (c.layer.as_str(), c.color, c.lineweight, c.ltscale, c.plot_style.as_str());
+        let plain = Common::default();
+        assert_eq!(got, ("Own", Color::ByLayer, plain.lineweight, 1.0, plain.plot_style.as_str()), "{}", e.kind.type_name());
+    }
+}
+
+/// An application-defined group (`102 {` to `102 }`) holds the application's own codes. They are
+/// not the entity's colour or plot style, and a 100 among them does not end its common groups.
+#[test]
+fn application_group_codes_are_not_common_groups() {
+    let line = |prefix: &str, late: &str| format!("0\nLINE\n100\nAcDbEntity\n{prefix}8\nOwn\n100\nAcDbLine\n10\n0\n20\n0\n11\n1\n21\n1\n{late}");
+    let app = |groups: &str| format!("102\n{{APP\n{groups}102\n}}\n");
+    let records = [
+        line(&app("62\n1\n"), "62\n3\n"),
+        line(&format!("{}62\n3\n", app("62\n1\n")), ""),
+        line(&format!("{}62\n3\n380\n1\n", app("100\nOther\n")), ""),
+        line(&format!("62\n3\n{}", app("380\n1\n")), ""),
+    ];
+    let text = format!("0\nSECTION\n2\nENTITIES\n{}0\nENDSEC\n0\nEOF\n", records.concat());
+    let d = read(text.as_bytes(), "a.dxf").unwrap();
+    let read: Vec<_> = d.model.iter().map(|e| (e.common.color, e.common.plot_style.as_str())).collect();
+    let (own_colour, none) = (Color::from_aci(3), Common::default().plot_style);
+    assert_eq!(read, [(own_colour, none.as_str()), (own_colour, none.as_str()), (own_colour, "ByBlock"), (own_colour, none.as_str())]);
+}
+
+/// Nor are they an ATTRIB's own layer, colour, linetype, lineweight or visibility.
+#[test]
+fn application_group_codes_are_not_an_attributes_own_properties() {
+    let app = "102\n{APP\n8\nTheirs\n6\nTHEIRS\n62\n1\n370\n50\n60\n1\n102\n}\n";
+    let text = format!(
+        "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nB\n70\n0\n10\n0\n20\n0\n30\n0\n3\nB\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n0\nINSERT\n8\nHost\n2\nB\n10\n0\n20\n0\n66\n1\n0\nATTRIB\n100\nAcDbEntity\n{app}8\nOwn\n\
+         100\nAcDbText\n10\n0\n20\n0\n40\n1\n1\nA\n100\nAcDbAttribute\n2\nT\n70\n0\n0\nSEQEND\n0\nENDSEC\n0\nEOF\n"
+    );
+    let d = read(text.as_bytes(), "a.dxf").unwrap();
+    let insert = d.model.iter().find_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i) } else { None }).unwrap();
+    let a = &insert.attribs[0];
+    assert_eq!((a.props.layer.as_deref(), a.props.color, a.props.linetype.as_deref(), a.props.lineweight), (Some("Own"), None, None, None));
+    assert!(!a.modes.hidden);
+}
+
+/// An ATTRIB's colour or lineweight written where it is not read leaves its definition's, not an
+/// explicit ByLayer.
+#[test]
+fn an_attributes_unread_colour_and_lineweight_are_not_overrides() {
+    let attrib =
+        |late: &str| format!("0\nATTRIB\n100\nAcDbEntity\n8\nOwn\n100\nAcDbText\n10\n0\n20\n0\n40\n1\n1\nA\n100\nAcDbAttribute\n2\nT\n70\n0\n{late}");
+    let text = format!(
+        "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nB\n70\n0\n10\n0\n20\n0\n30\n0\n3\nB\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n0\nINSERT\n8\nHost\n2\nB\n10\n0\n20\n0\n66\n1\n{}{}0\nSEQEND\n0\nENDSEC\n0\nEOF\n",
+        attrib("62\n3\n370\n50\n"),
+        attrib("420\n255\n"),
+    );
+    let d = read(text.as_bytes(), "a.dxf").unwrap();
+    let insert = d.model.iter().find_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i) } else { None }).unwrap();
+    assert_eq!(insert.attribs.len(), 2);
+    for a in &insert.attribs {
+        assert_eq!((a.props.layer.as_deref(), a.props.color, a.props.lineweight), (Some("Own"), None, None));
     }
 }
 
@@ -986,6 +1135,10 @@ fn image_export_frames_window() {
     let png_framed = write_framed(&d, "a.png", Some(win)).unwrap();
     assert_eq!(&png_framed[1..4], b"PNG");
     assert_ne!(png_framed, write(&d, "a.png").unwrap());
+    // JPEG shows what PNG does.
+    let jpeg_framed = write_framed(&d, "a.jpeg", Some(win)).unwrap();
+    assert!(jpeg_framed.starts_with(&[0xff, 0xd8, 0xff]));
+    assert_ne!(jpeg_framed, write(&d, "a.jpg").unwrap());
     // PDF: the window is fitted to the sheet instead of the extents.
     let pdf_framed = write_framed(&d, "a.pdf", Some(win)).unwrap();
     check_pdf(&pdf_framed);
@@ -1141,6 +1294,7 @@ fn pdf_layout_one_to_one_with_viewport() {
             on: true,
             ucs: None,
             ucs_per_viewport: false,
+            from_below: false,
             extra: Vec::new(),
             twist: 0.0,
         }),
@@ -1357,6 +1511,58 @@ fn dxf_roundtrips_page_setup() {
     assert_eq!(p.paper, a3.name);
 }
 
+/// The file has a turned sheet's margins on the unturned media: a layout of a landscape plot has
+/// its lower-left limits at minus the top and left margins (groups 43 and 40).
+#[test]
+fn dxf_turns_the_margins_with_the_sheet() {
+    let sheet = [20.0, 6.0, 7.0, 8.0];
+    // The groups holding the sheet's left, bottom, right and top margins at each rotation.
+    for (rotation, codes) in [(0, [40, 41, 42, 43]), (1, [43, 40, 41, 42]), (2, [42, 43, 40, 41]), (3, [41, 42, 43, 40])] {
+        let mut d = sample();
+        let p = &mut d.layouts[0].page;
+        (p.width_mm, p.height_mm, p.landscape) = (297.0, 420.0, rotation % 2 == 1);
+        p.file_paper = Some((297.0, 420.0, rotation));
+        p.margins_mm = sheet;
+        let text = write_dxf(&d);
+        let layout = text.split("AcDbPlotSettings").find(|s| s.contains("AcDbLayout") && s.contains("Layout1")).unwrap();
+        let lines: Vec<&str> = layout.lines().map(str::trim).skip(1).collect();
+        let group = |code: i32| lines.chunks(2).find(|t| t[0] == code.to_string()).unwrap()[1].parse::<f64>().unwrap();
+        assert_eq!(group(73), rotation as f64);
+        assert_eq!(codes.map(group), sheet, "rotation {rotation}");
+        let back = read_dxf(text.as_bytes()).unwrap();
+        assert_eq!(back.layout("Layout1").unwrap().page.margins_mm, sheet, "rotation {rotation}");
+    }
+}
+
+/// A layout without a paper size (groups 44, 45), or without a rotation, doesn't say which turn
+/// the writer gives it: an edited margin still reads back on its side, on the same sheet.
+#[test]
+fn an_edited_margin_survives_a_layout_without_its_paper_size() {
+    for (name, rotation, dropped) in [("A3", 2, &["44", "45"][..]), ("A3", 3, &["44", "45"]), ("A3 (420.00 x 297.00 MM)", 0, &["44", "45", "73"])] {
+        let mut d = sample();
+        let p = &mut d.layouts[0].page;
+        (p.width_mm, p.height_mm, p.landscape) = (297.0, 420.0, rotation % 2 == 1);
+        p.paper = name.into();
+        p.file_paper = Some((297.0, 420.0, rotation));
+        p.margins_mm = [20.0, 6.0, 7.0, 8.0];
+        let text = write_dxf(&d);
+        let lines: Vec<&str> = text.lines().collect();
+        let pairs: Vec<&[&str]> = lines.chunks(2).collect();
+        let layout = pairs.windows(2).position(|w| w[0][1] == "AcDbLayout" && w[1][1] == "Layout1").unwrap();
+        let start = pairs[..layout].iter().rposition(|p| p[1] == "AcDbPlotSettings").unwrap();
+        let cut = pairs.iter().enumerate().filter(|(i, p)| !((start..layout).contains(i) && dropped.contains(&p[0].trim())));
+        let text: String = cut.map(|(_, p)| p.join("\r\n") + "\r\n").collect();
+        let mut d = read_dxf(text.as_bytes()).unwrap();
+        let p = &mut d.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+        assert!(p.file_paper.is_none(), "{name}, rotation {rotation}: no paper size");
+        p.margins_mm[0] += 1.0;
+        let (margins, landscape) = (p.margins_mm, p.landscape);
+        let back = read_dxf(write_dxf(&d).as_bytes()).unwrap();
+        let p = &back.layout("Layout1").unwrap().page;
+        assert_eq!((p.margins_mm, p.landscape), (margins, landscape), "{name}, rotation {rotation}");
+    }
+}
+
 /// Groups 44, 45 and 73 of a layout's AcDbPlotSettings in DXF text.
 fn plot_paper_groups(dxf: &str, layout: &str) -> (f64, f64, i64) {
     let lines: Vec<&str> = dxf.lines().map(str::trim).collect();
@@ -1519,6 +1725,7 @@ fn viewport_frozen_layers_roundtrip() {
             on: true,
             ucs: None,
             ucs_per_viewport: false,
+            from_below: false,
             extra: Vec::new(),
             twist: 0.0,
         })
@@ -1710,6 +1917,7 @@ fn frozen_vp_dxf() -> (Drawing, Vec<(String, String)>) {
         on: true,
         ucs: None,
         ucs_per_viewport: false,
+        from_below: false,
         extra: Vec::new(),
         twist: 0.0,
     });
@@ -1857,6 +2065,7 @@ fn viewport_layer_colors_roundtrip() {
             on: true,
             ucs: None,
             ucs_per_viewport: false,
+            from_below: false,
             extra: Vec::new(),
             twist: 0.0,
         })
@@ -3548,9 +3757,7 @@ fn dwg_roundtrip_keeps_extension_data() {
     crate::dwg_worker::allow_in_process();
     let d = extension_sample();
     let back = read(&write(&d, "x.dwg").unwrap(), "x.dwg").unwrap();
-    // The bridge loses DIMFXL and DIMJOGANG (0 and its 5° minimum come back).
-    let norm = |s: Option<&DimStyle>| s.cloned().map(|s| DimStyle { fixed_ext_length: 1.0, jog_angle: 45.0, ..s });
-    assert_eq!(norm(back.dim_style("Mech")), norm(d.dim_style("Mech")));
+    assert_eq!(back.dim_style("Mech"), d.dim_style("Mech"));
     assert_eq!(back.constraints, d.constraints);
     assert_eq!(back.parametric, d.parametric);
     let dims =
@@ -3754,12 +3961,39 @@ fn hatches(d: &Drawing) -> Vec<Hatch> {
     d.model.iter().filter_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h.clone()) } else { None }).collect()
 }
 
+/// `d` as an R2004 DXF, the first version with gradient groups, in ASCII with `\U+` escapes.
+fn dxf_2004(d: &Drawing) -> String {
+    craft_dxf::write_ascii(&dxf_write::tags(d, Version::R2004))
+}
+
+/// #4756: AutoCAD refuses a DXF 2000 with gradient groups, so only 2004 and later have them; the
+/// gradient comes back from the xdata. The DWG bridge's R2000 text keeps them for the DWG writer.
+#[test]
+fn gradient_groups_start_at_dxf_2004() {
+    let (d, gradients) = gradient_sample();
+    // How many hatches have any of the gradient groups.
+    let native = |text: &str| {
+        let pairs = dxf_pairs(text);
+        let is_native = |p: &(String, String)| matches!(p.0.parse::<i32>(), Ok(63 | 421 | 450..=470));
+        dxf_records(&pairs, "HATCH").into_iter().filter(|h| h.iter().any(is_native)).count()
+    };
+    for (version, count) in [(Version::R2000, 0), (Version::R2004, 2), (Version::R2018, 2)] {
+        let bytes = write_with(&d, "g.dxf", &SaveOptions { version: Some(version), binary: false }).unwrap();
+        assert_eq!(native(std::str::from_utf8(&bytes).unwrap()), count, "{version:?}");
+        let back = read(&bytes, "g.dxf").unwrap();
+        assert_eq!(hatches(&back).into_iter().map(|h| h.gradient).collect::<Vec<_>>(), gradients, "{version:?}");
+    }
+    for version in Version::ALL {
+        assert_eq!(native(&dxf_write::dwg_bridge(&d, version).unwrap().0), 2, "DWG {version:?}");
+    }
+}
+
 /// Issue #80: a DXF save/reopen keeps each hatch's gradient (name, both colours, angle and
 /// centered setting) as native HATCH groups 450–470, and a plain solid stays plain.
 #[test]
 fn gradient_hatch_roundtrips_through_dxf() {
     let (d, gradients) = gradient_sample();
-    let text = write_dxf(&d);
+    let text = dxf_2004(&d);
     for code in ["450", "451", "452", "453", "460", "461", "462", "463", "421", "470"] {
         assert!(text.lines().any(|l| l.trim() == code), "missing group {code}");
     }
@@ -3778,7 +4012,7 @@ fn gradient_hatch_roundtrips_through_dxf() {
 #[test]
 fn gradient_falls_back_to_xdata_and_native_groups_win() {
     let (d, gradients) = gradient_sample();
-    let text = write_dxf(&d);
+    let text = dxf_2004(&d);
     // Strip groups 450–470 and 63/421 (pairs of lines) from every entity.
     let lines: Vec<&str> = text.lines().collect();
     let mut stripped = String::new();
@@ -3846,11 +4080,13 @@ fn hostile_gradient_groups_never_panic() {
             }
         }
         let _ = cadcraft_render::build(&d, &Space::Model, &cadcraft_render::Options::default());
-        let back = read_dxf(write_dxf(&d).as_bytes()).unwrap();
-        assert_eq!(
-            hatches(&back).into_iter().map(|h| h.gradient).collect::<Vec<_>>(),
-            hatches(&d).into_iter().map(|h| h.gradient).collect::<Vec<_>>()
-        );
+        for text in [write_dxf(&d), dxf_2004(&d)] {
+            let back = read_dxf(text.as_bytes()).unwrap();
+            assert_eq!(
+                hatches(&back).into_iter().map(|h| h.gradient).collect::<Vec<_>>(),
+                hatches(&d).into_iter().map(|h| h.gradient).collect::<Vec<_>>()
+            );
+        }
     }
 }
 
@@ -3865,9 +4101,9 @@ fn long_gradient_name_is_cut_only_in_xdata() {
         g.name = name.clone();
     }
     d.add(&Space::Model, Common::default(), EntityKind::Hatch(h)).unwrap();
-    let text = write_dxf(&d);
+    let text = dxf_2004(&d);
     let lines: Vec<&str> = text.lines().collect();
-    // Non-ASCII text is written as \U+ escapes (R2000 files are ANSI).
+    // Non-ASCII text is written as \U+ escapes (R2004 files are ANSI).
     assert!(lines.contains(&"\\U+00C4".repeat(200).as_str()));
     assert!(lines.contains(&"\\U+00C4".repeat(127).as_str()));
     let back = read_dxf(text.as_bytes()).unwrap();
@@ -4113,6 +4349,76 @@ fn mirrored_hatch_mirrors_its_pattern_lines() {
     assert_eq!(dashes, vec![0.5, -0.25]);
 }
 
+/// A mirrored gradient HATCH (extrusion (0,0,-1)) mirrors its drawn highlight along with its
+/// boundary for every shape, centred and off-centre, on read and after saving back to a +Z DXF.
+#[test]
+fn mirrored_hatch_mirrors_its_gradient_angle() {
+    use cadcraft_color::{Rgb, aci_rgb};
+    use cadcraft_render::{DisplayList, Kind, Options, build};
+    let highlight = |d: &Drawing, peak: Rgb| {
+        let l: DisplayList = build(d, &Space::Model, &Options::default());
+        let dist = |x: Rgb| {
+            (i32::from(x.0) - i32::from(peak.0)).abs() + (i32::from(x.1) - i32::from(peak.1)).abs() + (i32::from(x.2) - i32::from(peak.2)).abs()
+        };
+        let best = l.prims.iter().skip(1).filter(|p| p.kind == Kind::Tris).min_by_key(|p| dist(p.color)).expect("steps");
+        let pts: Vec<Vec2> =
+            l.prims.iter().filter(|p| p.kind == Kind::Tris && p.color == best.color).flat_map(|p| l.points(p).iter().copied()).collect();
+        pts.iter().fold(Vec2::ZERO, |a, p| a + *p) * (1.0 / pts.len() as f64)
+    };
+    let dxf = |nz: f64, name: &str, rad: f64, centered: bool| {
+        let shift = if centered { 0 } else { 1 };
+        format!(
+            "0\nSECTION\n2\nENTITIES\n0\nHATCH\n8\n0\n10\n0\n20\n0\n30\n0\n210\n0\n220\n0\n230\n{nz}\n\
+             2\nSOLID\n70\n1\n71\n0\n91\n1\n92\n2\n72\n0\n73\n1\n93\n4\n\
+             10\n10\n20\n0\n10\n20\n20\n0\n10\n20\n20\n10\n10\n10\n20\n10\n97\n0\n75\n0\n76\n1\n\
+             450\n1\n451\n0\n452\n0\n453\n2\n460\n{rad}\n461\n{shift}\n463\n0\n63\n5\n463\n1\n63\n3\n470\n{name}\n\
+             0\nENDSEC\n0\nEOF\n"
+        )
+    };
+    let (blue, green) = (aci_rgb(5), aci_rgb(3));
+    for name in
+        ["LINEAR", "INVLINEAR", "CYLINDER", "INVCYLINDER", "CURVED", "INVCURVED", "SPHERICAL", "INVSPHERICAL", "HEMISPHERICAL", "INVHEMISPHERICAL"]
+    {
+        let peak = if name.starts_with("INV") { blue } else { green };
+        for centered in [true, false] {
+            for deg in [0.0_f64, 45.0, 90.0, 135.0, 315.0] {
+                let rad = deg.to_radians();
+                let plain = read(dxf(1.0, name, rad, centered).as_bytes(), "p.dxf").unwrap();
+                let want = {
+                    let p = highlight(&plain, peak);
+                    Vec2::new(-p.x, p.y)
+                };
+                let d = read(dxf(-1.0, name, rad, centered).as_bytes(), "g.dxf").unwrap();
+                let b = d.extents(&Space::Model);
+                assert!(b.min.x < 0.0 && b.max.x < 0.0, "boundary mirrored into -X: {b:?}");
+                for (stage, doc) in [("read", d.clone()), ("save", roundtrip(&d))] {
+                    let got = highlight(&doc, peak);
+                    if name.ends_with("HEMISPHERICAL") && !centered {
+                        let perp = Vec2::new(-rad.sin(), rad.cos());
+                        let mperp = Vec2::new(-perp.x, perp.y);
+                        assert!(
+                            (got.dot(mperp) - want.dot(mperp)).abs() < 0.75,
+                            "{name} centered=false at {deg}° on {stage}: got {got:?}, want edge of {want:?}"
+                        );
+                    } else {
+                        assert!(got.dist(want) < 0.75, "{name} centered={centered} at {deg}° on {stage}: got {got:?}, want {want:?}");
+                    }
+                }
+            }
+        }
+    }
+    // Mixed-case off-centre spherical and inverted hemispherical names match too.
+    for (name, centered, ocs_deg, want_deg) in
+        [("invhemispherical", true, 45.0_f64, 315.0_f64), ("spherical", false, 315.0, 315.0), ("invspherical", false, 0.0, 270.0)]
+    {
+        let d = read(dxf(-1.0, name, ocs_deg.to_radians(), centered).as_bytes(), "g.dxf").unwrap();
+        let h = first(&d, |k| if let EntityKind::Hatch(h) = k { Some(h.clone()) } else { None });
+        let g = h.gradient.expect("gradient");
+        let off = cadcraft_geom::norm_angle(g.angle - want_deg.to_radians() + std::f64::consts::PI) - std::f64::consts::PI;
+        assert!(off.abs() < 1e-9, "{name}: got {}°, want {want_deg}°", g.angle.to_degrees());
+    }
+}
+
 /// A TEXT in a tilted Z-up plane keeps its insertion point, alignment point and rotation in that
 /// plane's OCS, so read as WCS ones it lands millions of units away in a drawing near UTM
 /// coordinates and runs the wrong way — the read-side counterpart of #1886, which #2584 fixed for
@@ -4211,16 +4517,64 @@ fn tilted_hatch_is_drawn_as_seen_from_above() {
 }
 
 /// A tilted gradient hatch turns its gradient's direction with its boundary: in that plane OCS +X
-/// is plan -X, so a gradient at 0 runs at 180°.
+/// is plan -X, so a gradient at 0 runs at 180°. A hemispherical one at 0 stays at 0, and an
+/// off-centre spherical one projects its highlight side to the upper-right of the plan square.
 #[test]
 fn tilted_hatch_turns_its_gradient() {
-    let text = "0\nSECTION\n2\nENTITIES\n0\nHATCH\n8\n0\n10\n0\n20\n0\n30\n0\n210\n0\n220\n0.5\n230\n-0.8660254037844386\n2\nSOLID\n70\n1\n71\n0\n91\n1\n\
+    use cadcraft_color::{Rgb, aci_rgb};
+    use cadcraft_render::{DisplayList, Kind, Options, build};
+    use std::f64::consts::PI;
+    let dxf = |nz: f64, ny: f64, name: &str, centered: bool| {
+        let shift = if centered { 0 } else { 1 };
+        format!(
+            "0\nSECTION\n2\nENTITIES\n0\nHATCH\n8\n0\n10\n0\n20\n0\n30\n0\n210\n0\n220\n{ny}\n230\n{nz}\n2\nSOLID\n70\n1\n71\n0\n91\n1\n\
                 92\n2\n72\n0\n73\n1\n93\n4\n10\n1\n20\n0\n10\n3\n20\n0\n10\n3\n20\n2\n10\n1\n20\n2\n97\n0\n75\n0\n76\n1\n\
-                450\n1\n451\n0\n452\n0\n453\n2\n460\n0\n461\n0\n0\nENDSEC\n0\nEOF\n";
-    let d = read(text.as_bytes(), "h.dxf").unwrap();
-    let h = first(&d, |k| if let EntityKind::Hatch(h) = k { Some(h.clone()) } else { None });
-    let g = h.gradient.expect("a gradient");
-    assert!((g.angle - std::f64::consts::PI).abs() < 1e-9, "gradient angle {}", g.angle);
+                450\n1\n451\n0\n452\n0\n453\n2\n460\n0\n461\n{shift}\n463\n0\n63\n5\n463\n1\n63\n3\n470\n{name}\n0\nENDSEC\n0\nEOF\n"
+        )
+    };
+    for (name, want) in [("LINEAR", PI), ("HEMISPHERICAL", 0.0), ("INVHEMISPHERICAL", 0.0)] {
+        let d = read(dxf(-0.8660254037844386, 0.5, name, true).as_bytes(), "h.dxf").unwrap();
+        let h = first(&d, |k| if let EntityKind::Hatch(h) = k { Some(h.clone()) } else { None });
+        let g = h.gradient.expect("a gradient");
+        // The difference around the circle: just under 360° is as good as 0°.
+        let off = cadcraft_geom::norm_angle(g.angle - want + PI) - PI;
+        assert!(off.abs() < 1e-9, "{name}: gradient angle {}", g.angle);
+    }
+    let highlight = |d: &Drawing, peak: Rgb| {
+        let l: DisplayList = build(d, &Space::Model, &Options::default());
+        let dist = |x: Rgb| {
+            (i32::from(x.0) - i32::from(peak.0)).abs() + (i32::from(x.1) - i32::from(peak.1)).abs() + (i32::from(x.2) - i32::from(peak.2)).abs()
+        };
+        let best = l.prims.iter().skip(1).filter(|p| p.kind == Kind::Tris).min_by_key(|p| dist(p.color)).expect("steps");
+        let pts: Vec<Vec2> =
+            l.prims.iter().filter(|p| p.kind == Kind::Tris && p.color == best.color).flat_map(|p| l.points(p).iter().copied()).collect();
+        pts.iter().fold(Vec2::ZERO, |a, p| a + *p) * (1.0 / pts.len() as f64)
+    };
+    let (blue, green) = (aci_rgb(5), aci_rgb(3));
+    // (0, 0.5, -√3/2) faces down and maps OCS (x, y) to plan (-x, √3/2 · y); (0, -√3/2, 0.5) faces
+    // up and maps it to (x, 0.5 · y).
+    let steep = 0.8660254037844386;
+    for (nz, ny, sx, sy) in [(0.5, -steep, 1.0, 0.5), (-steep, 0.5, -1.0, steep)] {
+        for (name, peak) in [("SPHERICAL", green), ("INVSPHERICAL", blue)] {
+            let plain = read(dxf(1.0, 0.0, name, false).as_bytes(), "p.dxf").unwrap();
+            let p = highlight(&plain, peak);
+            let want = Vec2::new(sx * p.x, sy * p.y);
+            let tilted = read(dxf(nz, ny, name, false).as_bytes(), "t.dxf").unwrap();
+            let got = highlight(&tilted, peak);
+            assert!(got.dist(want) < 0.05, "{name} off-centre, facing ({ny}, {nz}): got {got:?}, want {want:?}");
+        }
+    }
+    // Reflect the same sloping plane across the Y axis. At a diagonal the
+    // projection changes angles, but the two highlights must still mirror.
+    for (name, peak) in [("SPHERICAL", green), ("INVSPHERICAL", blue)] {
+        let centre = |nz, ny| {
+            let input = dxf(nz, ny, name, false).replace("460\n0\n", &format!("460\n{}\n", PI / 4.0));
+            highlight(&read(input.as_bytes(), "g.dxf").unwrap(), peak)
+        };
+        let up = centre(0.5, -steep);
+        let down = centre(-0.5, steep);
+        assert!(down.near(Vec2::new(-up.x, up.y), 0.05), "{name}: {up:?} vs {down:?}");
+    }
 }
 
 /// A tilted polyline with a thickness, its normal pointing partly down Z, still extrudes toward -Z
@@ -4486,10 +4840,13 @@ fn mirrored_text_extrusion_keeps_its_footprint() {
     let a = t.align_pt.expect("right-justified text has an alignment point");
     assert!((a.x - 10.0).abs() < 1e-9 && (a.y - 5.0).abs() < 1e-9, "{a:?}");
     let list = cadcraft_render::build(&d, &Space::Model, &cadcraft_render::Options::default());
-    // The footprint ends at the alignment point: in the Hershey table 'B' inks 0.2
-    // short of its advance, so the drawn right edge stops that much (1/30 at this
-    // height) short of 10 rather than flush on it.
-    assert!(list.bounds.max.x <= 10.0 + 1e-9 && list.bounds.max.x > 9.9 && list.bounds.min.x < 9.5, "drawn left of (10,5): {:?}", list.bounds);
+    // ('B' ends a tenth short of its advance at this height.)
+    let right = list.bounds.max.x;
+    assert!(right <= 10.0 + 1e-9 && right > 9.9 - 1e-9 && list.bounds.min.x < 9.5, "drawn left of (10,5): {:?}", list.bounds);
+    // The same footprint as the text written right-justified at (10,5) in the first place.
+    let plain = "0\nSECTION\n2\nENTITIES\n0\nTEXT\n8\n0\n10\n0\n20\n5\n40\n1\n1\nAB\n72\n2\n11\n10\n21\n5\n0\nENDSEC\n0\nEOF\n";
+    let plain = cadcraft_render::build(&read(plain.as_bytes(), "p.dxf").unwrap(), &Space::Model, &cadcraft_render::Options::default());
+    assert!(list.bounds.min.dist(plain.bounds.min) < 1e-9 && list.bounds.max.dist(plain.bounds.max) < 1e-9, "{:?} {:?}", list.bounds, plain.bounds);
 }
 
 #[test]
@@ -5197,6 +5554,33 @@ fn kept_xrecord_application_group_roundtrips_as_read() {
     assert!(!out.contains("291\n2"), "no handle may be written under a bool code");
 }
 
+/// A group of references under different codes (a layer's linetype in one viewport: 335 the
+/// viewport, 343 the linetype) keeps each code, and both places when one object is gone. A
+/// handle list still drops what is gone.
+#[test]
+fn kept_xrecord_group_of_references_keeps_each_code() {
+    let dxf = "0\nSECTION\n2\nOBJECTS\n\
+0\nDICTIONARY\n5\nC\n330\n0\n100\nAcDbDictionary\n3\nTD_OVERRIDES\n350\n20\n\
+0\nXRECORD\n5\n20\n102\n{ACAD_REACTORS\n330\n99\n330\n21\n102\n}\n330\nC\n100\nAcDbXrecord\n280\n1\n\
+102\n{ADSK_LYR_LINETYPE_OVERRIDE\n335\n21\n343\n22\n102\n}\n\
+102\n{ADSK_LYR_LINETYPE_OVERRIDE\n335\n21\n343\n99\n102\n}\n\
+0\nXRECORD\n5\n21\n330\n20\n100\nAcDbXrecord\n280\n1\n1\nViewport\n\
+0\nXRECORD\n5\n22\n330\n20\n100\nAcDbXrecord\n280\n1\n1\nLinetype\n\
+0\nENDSEC\n0\nEOF\n";
+    let p = dxf_pairs(&write_dxf(&read_dxf(dxf.as_bytes()).expect("read")));
+    let records = dxf_records(&p, "XRECORD");
+    let handle = |name: &str| records.iter().find(|r| group(r, "1") == Some(name)).and_then(|r| group(r, "5")).expect("target kept");
+    let (viewport, linetype) = (handle("Viewport"), handle("Linetype"));
+    let kept = records.iter().find(|r| group(r, "335").is_some()).expect("override kept");
+    // What each `{NAME` group of the record holds.
+    let held = |name: &str| -> Vec<Vec<(&str, &str)>> {
+        let starts = kept.iter().enumerate().filter(|(_, (c, v))| c == "102" && v == name).map(|(i, _)| i + 1);
+        starts.map(|i| kept[i..].iter().take_while(|(c, _)| c != "102").map(|(c, v)| (c.as_str(), v.as_str())).collect()).collect()
+    };
+    assert_eq!(held("{ADSK_LYR_LINETYPE_OVERRIDE"), [[("335", viewport), ("343", linetype)], [("335", viewport), ("343", "0")]]);
+    assert_eq!(held("{ACAD_REACTORS"), [[("330", viewport)]]);
+}
+
 // ---------- plot transparency ----------
 
 /// A black line under a red solid at `percent` transparency (drawn after it, so on top).
@@ -5548,19 +5932,46 @@ fn group<'a>(rec: &'a [(String, String)], code: &str) -> Option<&'a str> {
     rec.iter().find(|p| p.0 == code).map(|p| p.1.as_str())
 }
 
+/// New CLASS records name the application of their type in DXF (raster images; multileaders and
+/// wipeouts, #4450), and the generic one in the text for the DWG writer.
 #[test]
-fn raster_class_applications_in_dxf_and_dwg_bridge() {
+fn class_applications_in_dxf_and_dwg_bridge() {
     let mut d = Drawing::new_imperial();
     let image = Image { path: "logo.png".into(), ..Image::default() };
-    d.add(&Space::Model, Common::default(), EntityKind::Image(image)).unwrap();
+    let boundary = vec![Vec2::new(0.0, 0.0), Vec2::new(4.0, 0.0), Vec2::new(4.0, 3.0)];
+    let mleader = MLeader {
+        leaders: vec![vec![Vec3::new(0.0, 0.0, 0.0)]],
+        landing: Vec3::new(10.0, 5.0, 0.0),
+        dogleg: 2.0,
+        text: None,
+        style: "Standard".into(),
+        arrow_size: 2.5,
+        spline: false,
+        block: None,
+    };
+    for kind in [EntityKind::Image(image), EntityKind::Wipeout(Wipeout { boundary }), EntityKind::MLeader(mleader)] {
+        d.add(&Space::Model, Common::default(), kind).unwrap();
+    }
+    d.header.set_i64("WIPEOUTFRAME", 0);
 
-    let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018);
-    for (text, expected) in [(write_dxf(&d), "ISM"), (bridge, "ObjectDBX Classes")] {
+    let wipeout = "WipeOut|ACAD Express Tool|www.autodesk.com";
+    let applications = [
+        ("IMAGE", "ISM"),
+        ("IMAGEDEF", "ISM"),
+        ("IMAGEDEF_REACTOR", "ISM"),
+        ("RASTERVARIABLES", "ISM"),
+        ("MULTILEADER", "ACDB_MLEADER_CLASS"),
+        ("MLEADERSTYLE", "ACDB_MLEADERSTYLE_CLASS"),
+        ("WIPEOUT", wipeout),
+        ("WIPEOUTVARIABLES", wipeout),
+    ];
+    let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018).unwrap();
+    for (text, to_dwg) in [(dxf_2018(&d), false), (bridge, true)] {
         let pairs = dxf_pairs(&text);
         let classes = dxf_records(&pairs, "CLASS");
-        for name in ["IMAGE", "IMAGEDEF", "IMAGEDEF_REACTOR", "RASTERVARIABLES"] {
-            let class = classes.iter().find(|r| group(r, "1") == Some(name)).unwrap();
-            assert_eq!(group(class, "3"), Some(expected), "CLASS {name}");
+        for (name, application) in applications {
+            let class = classes.iter().find(|r| group(r, "1") == Some(name)).unwrap_or_else(|| panic!("no CLASS {name}"));
+            assert_eq!(group(class, "3"), Some(if to_dwg { "ObjectDBX Classes" } else { application }), "CLASS {name}");
         }
     }
 }
@@ -5644,6 +6055,71 @@ fn proxy_file() -> Vec<u8> {
         ],
     );
     pairs.iter().map(|(c, v)| format!("{c}\n{v}\n")).collect::<String>().into_bytes()
+}
+
+/// #4449: a raster class read with the generic application is saved to DXF with `ISM` instead. The
+/// places of the classes, which number the proxies' classes, and every other record stay as read.
+#[test]
+fn source_raster_classes_name_the_imaging_module() {
+    const RASTER: [&str; 4] = ["IMAGE", "IMAGEDEF", "IMAGEDEF_REACTOR", "RASTERVARIABLES"];
+    let p = |c: &str, v: &str| (c.to_string(), v.to_string());
+    // Each record as (type, application), then the class each proxy numbers.
+    let table = |pairs: &[(String, String)]| -> (Vec<(String, String)>, Vec<String>) {
+        let classes: Vec<(String, String)> =
+            dxf_records(pairs, "CLASS").iter().map(|r| (group(r, "1").unwrap().to_string(), group(r, "3").unwrap().to_string())).collect();
+        let number =
+            |r: &[(String, String)]| r.iter().skip_while(|q| !q.1.starts_with("AcDbProxy")).find(|q| q.0 == "91").unwrap().1.parse::<usize>();
+        let proxies = ["ACAD_PROXY_OBJECT", "ACAD_PROXY_ENTITY"].iter().flat_map(|k| dxf_records(pairs, k));
+        let of = proxies.map(|r| classes[number(r).unwrap() - 500].0.clone()).collect();
+        (classes, of)
+    };
+    for (source, saved) in [("ObjectDBX Classes", "ISM"), ("ACME Imaging", "ACME Imaging")] {
+        // The raster classes go between VISUALSTYLE and WIDGETX, whose proxies then number 505.
+        let mut pairs = dxf_pairs(&String::from_utf8(proxy_file()).unwrap());
+        let widget = pairs.iter().position(|q| q.0 == "1" && q.1 == "WIDGETX").unwrap() - 1;
+        let raster = RASTER
+            .iter()
+            .flat_map(|n| [p("0", "CLASS"), p("1", n), p("2", "AcDbRaster"), p("3", source), p("90", "0"), p("280", "0"), p("281", "0")]);
+        pairs.splice(widget..widget, raster);
+        pairs.iter_mut().filter(|q| q.0 == "91" && q.1 == "501").for_each(|q| q.1 = "505".to_string());
+        let bytes = pairs.iter().map(|(c, v)| format!("{c}\n{v}\n")).collect::<String>().into_bytes();
+
+        let d = read(&bytes, "p.dxf").unwrap();
+        let (classes, proxies) = table(&dxf_pairs(&write_dxf(&d)));
+        let app = |n: &str| if RASTER.contains(&n) { saved } else { "ObjectDBX Classes" };
+        let want: Vec<(String, String)> =
+            ["VISUALSTYLE"].iter().chain(&RASTER).chain(&["WIDGETX"]).map(|n| (n.to_string(), app(n).to_string())).collect();
+        assert_eq!(classes[..want.len()], want, "source application {source}");
+        assert_eq!(proxies, ["VISUALSTYLE", "WIDGETX", "WIDGETX"], "source application {source}");
+        // What goes to the DWG writer keeps the names as read.
+        let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018).unwrap();
+        let kept = table(&dxf_pairs(&bridge)).0;
+        let applications: Vec<&str> = kept.iter().filter(|c| RASTER.contains(&c.0.as_str())).map(|c| c.1.as_str()).collect();
+        assert_eq!(applications, [source; 4], "for the DWG writer");
+    }
+}
+
+/// #4449: the same without proxies, when the class comes with a kept object: an IMAGEDEF that no
+/// image uses, in a dictionary entry CADCraft doesn't model.
+#[test]
+fn a_kept_image_definition_names_the_imaging_module() {
+    let mut pairs = dxf_pairs(&write_dxf(&Drawing::new_metric()));
+    let p = |c: &str, v: &str| (c.to_string(), v.to_string());
+    let classes = pairs.iter().position(|q| q.1 == "CLASSES").unwrap() + 1;
+    pairs.splice(classes..classes, [p("0", "CLASS"), p("1", "IMAGEDEF"), p("2", "AcDbRasterImageDef"), p("3", "ObjectDBX Classes")]);
+    let nod = pairs.iter().position(|q| q.1 == "OBJECTS").unwrap() + 1;
+    let nod_handle = pairs[nod + 1].1.clone();
+    let entries = nod + pairs[nod..].iter().position(|q| q.0 == "281").unwrap() + 1;
+    pairs.splice(entries..entries, [p("3", "SCANS"), p("350", "AAA1")]);
+    let end = nod + pairs[nod..].iter().position(|q| q.1 == "ENDSEC").unwrap();
+    pairs.splice(end..end, [p("0", "IMAGEDEF"), p("5", "AAA1"), p("330", &nod_handle), p("100", "AcDbRasterImageDef"), p("1", "scan.png")]);
+    let bytes = pairs.iter().map(|(c, v)| format!("{c}\n{v}\n")).collect::<String>().into_bytes();
+
+    let saved = dxf_pairs(&write_dxf(&read(&bytes, "scan.dxf").unwrap()));
+    assert_eq!(dxf_records(&saved, "IMAGEDEF").len(), 1, "the definition is kept");
+    let applications: Vec<_> =
+        dxf_records(&saved, "CLASS").iter().filter(|r| group(r, "1") == Some("IMAGEDEF")).map(|r| group(r, "3").unwrap().to_string()).collect();
+    assert_eq!(applications, ["ISM"]);
 }
 
 /// #3229: a file with a proxy object in the 2010 layout (as the DWG bridge brings it from a 2010
@@ -6350,6 +6826,24 @@ fn duplicate_handles_keep_the_first_non_empty_xdata() {
     assert!(own > 100 && given > 100, "{own} {given}");
 }
 
+/// `$TILEMODE` is the tab a drawing was saved on: 0 for a layout, 1 for Model. It is written and
+/// read back, in DXF and through the DWG bridge; a drawing that never had it opens on Model.
+#[test]
+fn tilemode_survives_a_dxf_and_a_dwg_round_trip() {
+    crate::dwg_worker::allow_in_process();
+    for (tilemode, expect) in [(Some(0), 0), (Some(1), 1), (None, 1)] {
+        let mut d = sample();
+        if let Some(t) = tilemode {
+            d.header.set_i64("TILEMODE", t);
+        }
+        let dxf = write_dxf(&d);
+        assert_eq!(dxf.contains("$TILEMODE"), tilemode.is_some(), "the DXF text, TILEMODE {tilemode:?}");
+        assert_eq!(read_dxf(dxf.as_bytes()).unwrap().header.i64("TILEMODE", 1), expect, "DXF, TILEMODE {tilemode:?}");
+        let dwg = write(&d, "t.dwg").unwrap();
+        assert_eq!(read(&dwg, "t.dwg").unwrap().header.i64("TILEMODE", 1), expect, "DWG, TILEMODE {tilemode:?}");
+    }
+}
+
 /// #4175: other applications' xdata on an ATTRIB is written back with the attribute: its
 /// application, strings, integers and reals, and a handle group, in the file's order.
 #[test]
@@ -6416,9 +6910,82 @@ fn attribute_keeps_its_xdata_when_its_owner_group_names_another_reference() {
     assert!(!with_value("second").contains(&("1001", "APP")), "second took first's xdata: {attribs:?}");
 }
 
+/// A model with one line and `extra` single references to an empty block, after a reference that
+/// arrays the block `MAX_BLOCK_EXPANSION` times: an empty block's copies are each charged one
+/// visit, so `extra == 0` is exactly the render limit and `extra == 1` is one past it (#4110).
+fn drawing_at_the_block_limit(extra: usize) -> Drawing {
+    let mut d = Drawing::new_imperial();
+    d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(10.0, 5.0, 0.0) })).unwrap();
+    d.blocks.insert("E".into(), std::sync::Arc::new(Block::new("E")));
+    let insert = |cols: u32, rows: u32| Insert {
+        block: "E".into(),
+        insert: Vec3::ZERO,
+        scale: Vec3::new(1.0, 1.0, 1.0),
+        rotation: 0.0,
+        attribs: Vec::new(),
+        cols,
+        rows,
+        col_spacing: 0.0,
+        row_spacing: 0.0,
+        clip: None,
+    };
+    // 10,000 columns is the most one reference charges for a row.
+    let rows = u32::try_from(cadcraft_render::MAX_BLOCK_EXPANSION / 10_000).unwrap();
+    d.add(&Space::Model, Common::default(), EntityKind::Insert(insert(10_000, rows))).unwrap();
+    for _ in 0..extra {
+        d.add(&Space::Model, Common::default(), EntityKind::Insert(insert(1, 1))).unwrap();
+    }
+    d
+}
+
+/// An image export or a plot of a drawing past a render limit says objects are missing, in every
+/// output, and says nothing for a drawing exactly at the limit (#4110).
+#[test]
+fn outputs_past_a_render_limit_say_objects_are_left_out() {
+    let note = left_out_note(true).expect("a note");
+    for (extra, left_out) in [(0, false), (1, true)] {
+        let d = drawing_at_the_block_limit(extra);
+        let says = |notes: &[String]| notes.contains(&note);
+        for name in ["a.pdf", "a.png", "a.jpg", "a.svg"] {
+            let (_, notes) = write_framed_noted(&d, name, None).unwrap();
+            assert_eq!(says(&notes), left_out, "{name} export with {extra} extra visits: {notes:?}");
+        }
+        for output in ["pdf", "png", "jpg", "svg"] {
+            let (_, notes) = plotter::plot_noted(&d, &Space::Model, &serde_json::json!({ "output": output })).unwrap();
+            assert_eq!(says(&notes), left_out, "{output} plot with {extra} extra visits: {notes:?}");
+        }
+    }
+}
+
+/// The note names the limits that can bind: the primitive limit is named where it is below the
+/// point limit (the 32-bit web build) and not where it equals it, whatever this build's target.
+#[test]
+fn the_left_out_note_names_the_primitive_limit_only_where_it_is_the_lower_one() {
+    let (points, blocks) = (64_000_000, 2_000_000);
+    let web = limits_text(points, 1 << 24, blocks);
+    assert!(web.contains(&format!("{} primitives", 1 << 24)) && web.contains(&format!("{points} points")), "{web}");
+    let desktop = limits_text(points, points, blocks);
+    assert!(!desktop.contains("primitives") && desktop.contains(&format!("{points} points, {blocks} block contents")), "{desktop}");
+    // This build's own note names its real limits.
+    let note = left_out_note(true).expect("a note");
+    assert!(note.contains(&cadcraft_render::MAX_DISPLAY_POINTS.to_string()) && note.contains(&cadcraft_render::MAX_BLOCK_EXPANSION.to_string()));
+    assert_eq!(note.contains("primitives"), cadcraft_render::MAX_DISPLAY_PRIMS < cadcraft_render::MAX_DISPLAY_POINTS);
+}
+
+/// Dashed runs drawn continuous and objects left out are noted apart, and a loss adds up over the
+/// pages of a PDF.
+#[test]
+fn a_plot_loss_names_each_kind_and_adds_up() {
+    assert!(PlotLoss::default().notes().is_empty());
+    assert_eq!(PlotLoss { undashed: 2, left_out: false }.notes(), [undashed_note(2).unwrap()]);
+    assert_eq!(PlotLoss { undashed: 0, left_out: true }.notes(), [left_out_note(true).unwrap()]);
+    assert_eq!(PlotLoss { undashed: 1, left_out: true }.notes().len(), 2);
+    assert_eq!(PlotLoss { undashed: 1, left_out: false }.plus(PlotLoss { undashed: 2, left_out: true }), PlotLoss { undashed: 3, left_out: true });
+}
+
 /// A loop flagged as not closed may come first and carry source objects: skipping it consumes
 /// its edges and its 97/330 groups, so the closed loop after it is read whole, with its own
-/// source. Only bit 32 drops a loop: 32 alone too; other flags (outermost 16, none) keep it.
+/// source. Only bit 32 drops an open loop: 32 alone too; other flags (outermost 16, none) keep it.
 #[test]
 fn hatch_loop_not_closed_is_skipped_whole_wherever_it_is() {
     let line = |x0: f64, y0: f64, x1: f64, y1: f64| format!("72\n1\n10\n{x0}\n20\n{y0}\n11\n{x1}\n21\n{y1}\n");
@@ -6455,7 +7022,243 @@ fn hatch_loop_not_closed_is_skipped_whole_wherever_it_is() {
     assert!(h.iter().all(|h| h.loops.is_empty()), "{h:?}");
 
     // Bit 32 alone drops a loop; 16 (outermost) and 0 keep theirs.
-    let h = read_hatches(&[hatch(&[(32, square(0.0, 1.0), "97\n0\n"), (16, square(2.0, 3.0), "97\n0\n"), (0, square(4.0, 5.0), "97\n0\n")])]);
+    let h = read_hatches(&[hatch(&[(32, open.clone(), "97\n0\n"), (16, square(2.0, 3.0), "97\n0\n"), (0, square(4.0, 5.0), "97\n0\n")])]);
     let firsts: Vec<f64> = h[0].loops.iter().map(|l| l.vertices[0].p.x).collect();
     assert_eq!(firsts, [2.0, 4.0]);
+}
+
+/// A loop flagged as not closed whose edges do meet (#4907) is read as a closed one: also when its
+/// corners differ by rounding, its edges are out of order, turned around or curved, or it crosses
+/// itself. One edge short, or running back along itself, it encloses nothing and is left out.
+#[test]
+fn hatch_loop_flagged_not_closed_is_kept_when_its_edges_meet() {
+    let line = |x0: f64, y0: f64, x1: f64, y1: f64| format!("72\n1\n10\n{x0}\n20\n{y0}\n11\n{x1}\n21\n{y1}\n");
+    let d = 1e-7;
+    let sides = [line(0.0, 0.0, 2.0, d), line(2.0, 0.0, 2.0 + d, 1.0), line(2.0, 1.0, 0.0, 1.0 - d), line(0.0, 1.0, d, 0.0)];
+    let mixed = [line(2.0, 1.0, 0.0, 1.0), line(0.0, 0.0, 2.0, 0.0), line(0.0, 0.0, 0.0, 1.0), line(2.0, 0.0, 2.0, 1.0)];
+    // The left half of a circle of radius 1 as an elliptic edge, and its diameter.
+    let half = ["72\n3\n10\n0\n20\n0\n11\n0\n21\n1\n40\n1\n50\n0\n51\n180\n73\n1\n".to_string(), line(0.0, -1.0, 0.0, 1.0)];
+    let there_and_back = [line(0.0, 0.0, 2.0, 1.0), line(2.0, 1.0, 0.0, 0.0)];
+    let half_circle = std::f64::consts::FRAC_PI_2;
+    // A spline whose control points start and end at (0,0) and (2,2), and the curve at (1,0) and (2,1).
+    let unclamped =
+        "72\n4\n94\n2\n73\n0\n74\n0\n95\n6\n96\n3\n40\n0\n40\n1\n40\n2\n40\n3\n40\n4\n40\n5\n10\n0\n20\n0\n10\n2\n20\n0\n10\n2\n20\n2\n".to_string();
+    let past_its_ends = [unclamped.clone(), line(2.0, 2.0, 0.0, 0.0)];
+    let at_its_ends = [unclamped, line(2.0, 1.0, 1.0, 0.0)];
+    // Two equal triangles, turning opposite ways: their signed areas cancel out.
+    let bow_tie = [line(0.0, 0.0, 1.0, 1.0), line(1.0, 1.0, 1.0, 0.0), line(1.0, 0.0, 0.0, 1.0), line(0.0, 1.0, 0.0, 0.0)];
+    // A spline from (0,0) to (1,2), with (1,0) and (0,1) between: that outline encloses as much on
+    // each side of the line, the curve does not.
+    let uneven = [
+        "72\n4\n94\n2\n73\n0\n74\n0\n95\n7\n96\n4\n40\n0\n40\n1\n40\n2\n40\n3\n40\n4\n40\n5\n40\n6\n10\n-1\n20\n0\n10\n1\n20\n0\n10\n0\n20\n1\n10\n2\n20\n3\n".to_string(),
+        line(1.0, 2.0, 0.0, 0.0),
+    ];
+    let bent = [line(0.0, 0.0, 1.0, 1.0), line(1.0, 1.0, 2.0, 0.0), line(2.0, 0.0, 1.0, 1.0), line(1.0, 1.0, 0.0, 0.0)];
+    let arc = "72\n2\n10\n0\n20\n0\n40\n1\n50\n0\n51\n180\n73\n1\n".to_string();
+    let arc_twice = [arc.clone(), arc];
+    let spur = [line(0.0, 0.0, 2.0, 0.0), line(2.0, 0.0, 3.0, 0.0), line(3.0, 0.0, 2.0, 0.0), line(2.0, 0.0, 0.0, 2.0), line(0.0, 2.0, 0.0, 0.0)];
+    // A curve from (0,0) to (10,0) that rises about a unit, with a control point of next to no
+    // weight a million units away, and a line that starts half a unit from its end.
+    let far_control = [
+        "72\n4\n94\n2\n73\n1\n74\n0\n95\n6\n96\n3\n40\n0\n40\n0\n40\n0\n40\n1\n40\n1\n40\n1\n10\n0\n20\n0\n42\n1\n10\n0\n20\n1000000\n42\n0.000001\n10\n10\n20\n0\n42\n1\n"
+            .to_string(),
+        line(10.0, 0.5, 0.0, 0.0),
+    ];
+    // Two curves between (0,0) and (2,0) with the same control points and different weights: the
+    // lens between them. Read coarsely they are the same points.
+    let rational = |weight: u8| {
+        format!(
+            "72\n4\n94\n2\n73\n1\n74\n0\n95\n6\n96\n3\n40\n0\n40\n0\n40\n0\n40\n1\n40\n1\n40\n1\n10\n0\n20\n0\n42\n1\n10\n1\n20\n1\n42\n{weight}\n10\n2\n20\n0\n42\n1\n"
+        )
+    };
+    let lens = [rational(1), rational(3)];
+    // Three paths of three edges between (0,0) and (4,0), the top one also listed back. Every
+    // end has an even number of edges, so the runs all close; without the repeat two paths close
+    // and the third stays open.
+    let path = |y: f64| [line(0.0, 0.0, 1.0, y), line(1.0, y, 3.0, y), line(3.0, y, 4.0, 0.0)];
+    let top_back = [line(4.0, 0.0, 3.0, 2.0), line(3.0, 2.0, 1.0, 2.0), line(1.0, 2.0, 0.0, 0.0)];
+    let three_paths = [path(1.0), path(-1.0), path(2.0), top_back].concat();
+    // An outer square, a cut line out to a smaller square turned the other way and back along the
+    // same line: the edges run on, so they are published as listed.
+    let cut_to_inner = [
+        line(0.0, 0.0, 4.0, 0.0),
+        line(4.0, 0.0, 4.0, 4.0),
+        line(4.0, 4.0, 0.0, 4.0),
+        line(0.0, 4.0, 0.0, 0.0),
+        line(0.0, 0.0, 1.0, 1.0),
+        line(1.0, 1.0, 1.0, 2.0),
+        line(1.0, 2.0, 2.0, 2.0),
+        line(2.0, 2.0, 2.0, 1.0),
+        line(2.0, 1.0, 1.0, 1.0),
+        line(1.0, 1.0, 0.0, 0.0),
+    ];
+    let diagonal_there_and_back = [
+        line(0.0, 0.0, 2.0, 0.0),
+        line(2.0, 0.0, 2.0, 2.0),
+        line(2.0, 2.0, 0.0, 2.0),
+        line(0.0, 2.0, 0.0, 0.0),
+        line(0.0, 0.0, 1.0, 1.0),
+        line(1.0, 1.0, 0.0, 0.0),
+    ];
+    // Two straight sides and an arc between their ends, each listed twice: the arc twice is kept
+    // as two edges, so what is left of the loop is open and a straight segment would close it.
+    let side_arc = "72\n2\n10\n0\n20\n0\n40\n1\n50\n0\n51\n180\n73\n1\n".to_string();
+    let sides_and_arc =
+        [line(-1.0, 0.0, 0.0, -1.0), line(-1.0, 0.0, 0.0, -1.0), line(0.0, -1.0, 1.0, 0.0), line(0.0, -1.0, 1.0, 0.0), side_arc.clone(), side_arc];
+    // The same spline listed from each end (degree 1, controls (0,0) (1,1) (2,0), then reversed).
+    let spline_from = |controls: [(u8, u8); 3]| {
+        let groups: String = controls.iter().map(|(x, y)| format!("10\n{x}\n20\n{y}\n")).collect();
+        format!("72\n4\n94\n1\n73\n0\n74\n0\n95\n5\n96\n3\n40\n0\n40\n0\n40\n1\n40\n2\n40\n2\n{groups}")
+    };
+    let spline_there_and_back = [spline_from([(0, 0), (1, 1), (2, 0)]), spline_from([(2, 0), (1, 1), (0, 0)])];
+    // A curve of degree 2 and the same curve listed from its other end: its knots, written as 1
+    // less each, are 0.7 where the curve has 0.3, and 1 - 0.7 is not exactly 0.3.
+    let quadratic = |knot: f64, controls: [(u8, u8); 4]| {
+        let groups: String = controls.iter().map(|(x, y)| format!("10\n{x}\n20\n{y}\n")).collect();
+        format!("72\n4\n94\n2\n73\n0\n74\n0\n95\n7\n96\n4\n40\n0\n40\n0\n40\n0\n40\n{knot}\n40\n1\n40\n1\n40\n1\n{groups}")
+    };
+    let rounded_there_and_back = [quadratic(0.3, [(0, 0), (0, 2), (2, 1), (2, 0)]), quadratic(1.0 - 0.3, [(2, 0), (2, 1), (0, 2), (0, 0)])];
+    // Two runs that each go out and back along a line, one above the other.
+    let two_flat_runs = [
+        line(0.0, 0.0, 1.0, 0.0),
+        line(1.0, 0.0, 2.0, 0.0),
+        line(2.0, 0.0, 0.0, 0.0),
+        line(0.0, 1.0, 1.0, 1.0),
+        line(1.0, 1.0, 2.0, 1.0),
+        line(2.0, 1.0, 0.0, 1.0),
+    ];
+    for (name, edges, kept, area) in [
+        ("a loop that crosses itself", &bow_tie[..], true, 0.0),
+        ("splines with other weights", &lens[..], true, 0.2246),
+        ("three paths, one listed back", &three_paths[..], false, 0.0),
+        ("a cut line out to an inner square and back", &cut_to_inner[..], true, 15.0),
+        ("a diagonal out and back", &diagonal_there_and_back[..], true, 4.0),
+        ("sides and an arc, each twice", &sides_and_arc[..], false, 0.0),
+        ("a spline there and back", &spline_there_and_back[..], false, 0.0),
+        ("a spline there and back, knots rounded", &rounded_there_and_back[..], false, 0.0),
+        ("two runs that are each a line there and back", &two_flat_runs[..], false, 0.0),
+        ("a bent line there and back", &bent, false, 0.0),
+        ("an arc listed twice", &arc_twice, false, 0.0),
+        ("a triangle with a line out and back", &spur, true, 2.0),
+        ("a gap that is small next to a far control point", &far_control, false, 0.0),
+        ("rounded corners", &sides[..], true, 2.0),
+        ("mixed edges", &mixed, true, 2.0),
+        ("half a circle", &half, true, half_circle),
+        ("three sides", &sides[..3], false, 0.0),
+        ("a line there and back", &there_and_back, false, 0.0),
+        ("a line between the ends of a spline's control points", &past_its_ends, false, 0.0),
+        ("a line between the ends of the spline", &at_its_ends, true, 1.0 / 3.0),
+        ("a line across the outline of a spline's control points", &uneven, true, 1.0 / 12.0),
+    ] {
+        let text = |flags: i32| {
+            format!(
+                "0\nSECTION\n2\nENTITIES\n0\nHATCH\n8\n0\n2\nSOLID\n70\n1\n91\n1\n92\n{flags}\n93\n{}\n{}97\n0\n75\n0\n98\n0\n0\nENDSEC\n0\nEOF\n",
+                edges.len(),
+                edges.concat()
+            )
+        };
+        let loops = |flags: i32| hatches(&read(text(flags).as_bytes(), "h.dxf").unwrap())[0].loops.clone();
+        let flagged = loops(33);
+        let got = cadcraft_doc::Region { loops: flagged.clone() }.area();
+        assert!((got - area).abs() < 0.01, "{name}: area {got}");
+        assert_eq!(flagged, if kept { loops(1) } else { Vec::new() }, "{name}");
+    }
+}
+
+/// An arbitrary handle (group 320) an application stored goes into a DWG as the save wrote it, and no record
+/// has its number: not one the encoder adds either, the dictionaries a drawing doesn't have (#4685).
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn an_arbitrary_handle_saved_as_read_names_no_record_of_a_dwg() {
+    crate::dwg_worker::allow_in_process();
+    // Past every number the save gives a record, the encoder's too.
+    let values: String = (0x1000..0x1800).map(|h| format!("320\n{h:X}\n")).collect();
+    let src = format!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
+         0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n5\n10\n330\n0\n100\nAcDbDictionary\n281\n1\n3\nDEMO\n350\n11\n\
+         0\nXRECORD\n5\n11\n330\n10\n100\nAcDbXrecord\n280\n1\n{values}0\nENDSEC\n0\nEOF\n"
+    );
+    let d = read(src.as_bytes(), "x.dxf").unwrap();
+    let stored = |text: &str| -> Vec<String> {
+        let pairs = dxf_pairs(text);
+        let record = dxf_records(&pairs, "XRECORD").into_iter().find(|r| group(r, "320").is_some()).expect("the XRECORD");
+        record.iter().filter(|p| p.0 == "320").map(|p| p.1.clone()).collect()
+    };
+    let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018).unwrap();
+    let saved = String::from_utf8(craft_dwg::dwg_to_dxf(&write_dwg(&d, Version::R2018).unwrap().0).unwrap()).unwrap();
+    let (read_in, kept) = (stored(&src), stored(&saved));
+    assert_eq!(kept, stored(&bridge), "the encoder changes no value");
+    let pairs = dxf_pairs(&saved);
+    let records: std::collections::HashSet<&str> = pairs.iter().filter(|p| p.0 == "5" || p.0 == "105").map(|p| p.1.as_str()).collect();
+    // The save clears a number that one of its records has, and only such a number.
+    let expected: Vec<&str> = read_in.iter().map(|v| if records.contains(v.as_str()) { "0" } else { v }).collect();
+    assert_eq!(kept, expected, "no value is lost, and none is the number of a record");
+}
+
+/// The DWG writer adds its full variable dictionary when a lone table-style dictionary is omitted
+/// (#3972). A reference to either record keeps both, so the pointer stays valid.
+#[test]
+fn a_lone_table_style_variable_that_a_record_points_at_stays_in_the_dwg_bridge() {
+    let src = |pointer: &str| {
+        format!(
+            "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
+             0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n5\n10\n330\n0\n100\nAcDbDictionary\n281\n1\n3\nACME\n350\n14\n3\nAcDbVariableDictionary\n350\n12\n\
+             0\nDICTIONARY\n5\n12\n330\n10\n100\nAcDbDictionary\n281\n1\n3\nCTABLESTYLE\n350\n13\n\
+             0\nDICTIONARYVAR\n5\n13\n330\n12\n100\nDictionaryVariables\n280\n0\n1\nStandard\n\
+             0\nXRECORD\n5\n14\n330\n10\n100\nAcDbXrecord\n280\n1\n{pointer}0\nENDSEC\n0\nEOF\n"
+        )
+    };
+    let pointed_at = |pointer: &str| {
+        let d = read(src(pointer).as_bytes(), "x.dxf").unwrap();
+        let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018).unwrap();
+        let pairs = dxf_pairs(&bridge);
+        let record = dxf_records(&pairs, "XRECORD").into_iter().find(|r| group(r, "340").is_some());
+        let variables = dxf_records(&pairs, "DICTIONARYVAR").len();
+        (record.and_then(|r| group(r, "340")).map(str::to_string), variables)
+    };
+    let (target, variables) = pointed_at("340\n13\n");
+    assert!(target.is_some_and(|t| t != "0"), "the pointer to the variable is kept");
+    assert_eq!(variables, 1);
+    let (target, variables) = pointed_at("340\n12\n");
+    assert!(target.is_some_and(|t| t != "0"), "the pointer to the dictionary is kept");
+    assert_eq!(variables, 1);
+    // Nothing points at them: they are left out.
+    let (target, variables) = pointed_at("");
+    assert_eq!(target, None);
+    assert_eq!(variables, 0);
+}
+
+#[test]
+fn a_lone_table_style_variable_referenced_by_xdata_stays_in_the_dwg_bridge() {
+    for (kind, source, target, target_kind) in [("LINE", 0x20, "13", "DICTIONARYVAR"), ("ATTRIB", 0x40, "12", "DICTIONARY")] {
+        let xdata = format!("1001\nAPP\n1005\n{target}\n");
+        let (line_data, attrib_data) = if kind == "LINE" { (xdata.as_str(), "") } else { ("", xdata.as_str()) };
+        let src = format!(
+            "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
+             0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nB\n70\n2\n10\n0\n20\n0\n30\n0\n3\nB\n\
+             0\nATTDEF\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nx\n3\n\n2\nT\n70\n0\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+             0\nSECTION\n2\nENTITIES\n0\nLINE\n5\n20\n8\n0\n10\n0\n20\n0\n11\n1\n21\n1\n{line_data}\
+             0\nINSERT\n5\n40\n8\n0\n66\n1\n2\nB\n10\n0\n20\n0\n30\n0\n\
+             0\nATTRIB\n5\n41\n330\n40\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nv\n2\nT\n70\n0\n{attrib_data}\
+             0\nSEQEND\n5\n42\n330\n40\n8\n0\n0\nENDSEC\n\
+             0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n5\n10\n330\n0\n100\nAcDbDictionary\n281\n1\n3\nAcDbVariableDictionary\n350\n12\n\
+             0\nDICTIONARY\n5\n12\n330\n10\n100\nAcDbDictionary\n281\n1\n3\nCTABLESTYLE\n350\n13\n\
+             0\nDICTIONARYVAR\n5\n13\n330\n12\n100\nDictionaryVariables\n280\n0\n1\nStandard\n0\nENDSEC\n0\nEOF\n"
+        );
+        let mut d = read_dxf(src.as_bytes()).unwrap();
+        let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018).unwrap();
+        let pairs = dxf_pairs(&bridge);
+        let reference = dxf_records(&pairs, kind).into_iter().find_map(|r| group(r, "1005")).expect("the xdata handle");
+        assert_ne!(reference, "0", "the {kind} reference was cleared");
+        let target = dxf_records(&pairs, target_kind).into_iter().find(|r| group(r, "5") == Some(reference)).expect("the referenced record");
+        if target_kind == "DICTIONARY" {
+            assert_eq!(group(target, "3"), Some("CTABLESTYLE"));
+        } else {
+            assert_eq!(group(target, "1"), Some("Standard"));
+        }
+
+        assert!(d.remove_entity(Handle(source)).is_some());
+        let (bridge, _) = dxf_write::dwg_bridge(&d, Version::R2018).unwrap();
+        assert!(dxf_records(&dxf_pairs(&bridge), "DICTIONARYVAR").is_empty(), "the last reference was removed");
+    }
 }

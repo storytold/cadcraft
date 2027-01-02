@@ -5,7 +5,17 @@
 
 use cadcraft_color::{Color, Rgb};
 use cadcraft_doc::{Handle, Layer, Lineweight};
-use egui::{Color32, Rect, RichText, Sense, Stroke, pos2, vec2};
+use craft::behavior::overlay::MinWidth;
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Bind, Entry, Props as _, Show, ShowContainer as _, Sizing, Trigger};
+use craft::ui::dialog::Dialog;
+use craft::ui::display::{Divider, Shade, Text};
+use craft::ui::menu::MenuItem;
+use craft::ui::popover::Popover;
+use craft::ui::runtime::focus::FocusRequest;
+use craft::ui::style::TypeRole;
+use craft::ui::text::{NumberField, TextField};
+use egui::{Color32, Rect, Sense, Stroke, pos2, vec2};
 use serde_json::{Value, json};
 
 use crate::CadApp;
@@ -19,13 +29,21 @@ struct LpmState {
     filter: u8,
     search: String,
     selected: Option<String>,
-    /// (layer, buffer) while renaming.
-    renaming: Option<(String, String)>,
-    /// (layer, buffer) while editing the description.
-    describing: Option<(String, String)>,
+    /// (layer, buffer, opening) while renaming.
+    renaming: Option<(String, String, bool)>,
+    /// (layer, buffer, opening) while editing the description.
+    describing: Option<(String, String, bool)>,
     sort_desc: bool,
     state_name: String,
     state_sel: Option<String>,
+}
+
+impl LpmState {
+    fn clear_missing_selection(&mut self, drawing: Option<&cadcraft_doc::Drawing>) {
+        if self.selected.as_deref().is_some_and(|name| drawing.and_then(|d| d.layer(name)).is_none()) {
+            self.selected = None;
+        }
+    }
 }
 
 fn rgb32(r: Rgb) -> Color32 {
@@ -62,30 +80,27 @@ pub fn color_button_resolved(ui: &mut egui::Ui, id: egui::Id, current: Color, re
     swatch_rgb(p, Rect::from_min_size(pos2(rect.left() + 3.0, rect.center().y - 6.0), vec2(12.0, 12.0)), resolved);
     p.text(pos2(rect.left() + 20.0, rect.center().y), egui::Align2::LEFT_CENTER, crate::i18n::t(label), crate::theme::body(), t.text);
     let mut out = None;
-    egui::Popup::from_toggle_button_response(&resp).id(id).width(300.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        out = color_palette(ui, id, current, by);
-        if out.is_some() {
-            ui.close();
-        }
-    });
+    let popover = Popover::new(crate::tl!("Select Color"), Bind::kept())
+        .id(id.with("popover"))
+        .overlay(|o| o.opened_by(&resp, Trigger::Click).min_width(MinWidth::Points(300.0)))
+        .show(ui, |ui, cx| {
+            out = color_palette(ui, id, current, by);
+            if out.is_some() {
+                cx.request_close();
+            }
+        });
+    crate::framework::return_drawing_focus_after_pointer_popover(ui, &resp, popover.output.closed);
     out
 }
 
 /// The palette body (index colours + true colour).
 pub fn color_palette(ui: &mut egui::Ui, id: egui::Id, current: Color, by: bool) -> Option<Color> {
-    let t = Tokens::get();
     let tab_id = id.with("tab");
     let mut tab = ui.data_mut(|d| d.get_temp::<u8>(tab_id)).unwrap_or(if matches!(current, Color::True(_)) { 1 } else { 0 });
     let mut out = None;
-    ui.horizontal(|ui| {
-        for (i, l) in ["Index Color", "True Color"].iter().enumerate() {
-            if ui.selectable_label(tab == i as u8, crate::i18n::t(l)).clicked() {
-                tab = i as u8;
-            }
-        }
-    });
+    tab = crate::dialogs::page_tabs(ui, crate::tl!("Color"), usize::from(tab), [crate::tl!("Index Color"), crate::tl!("True Color")]) as u8;
     ui.data_mut(|d| d.insert_temp(tab_id, tab));
-    ui.separator();
+    crate::dialogs::rule(ui);
     let cell = |ui: &mut egui::Ui, color: Color, out: &mut Option<Color>| {
         let size = 11.0;
         let (r, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
@@ -126,37 +141,58 @@ pub fn color_palette(ui: &mut egui::Ui, id: egui::Id, current: Color, by: bool) 
         ui.add_space(6.0);
         if by {
             ui.horizontal(|ui| {
-                if ui.button(crate::tl!("ByLayer")).clicked() {
+                if Button::new(crate::tl!("ByLayer")).show(ui).clicked() {
                     out = Some(Color::ByLayer);
                 }
-                if ui.button(crate::tl!("ByBlock")).clicked() {
+                if Button::new(crate::tl!("ByBlock")).show(ui).clicked() {
                     out = Some(Color::ByBlock);
                 }
             });
         }
-        ui.label(RichText::new(crate::tf!("Current: {color}", color = crate::i18n::t(&current.name()))).small().color(t.text_dim));
+        Text::new(crate::tf!("Current: {color}", color = crate::i18n::t(&current.name()))).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
     } else {
         let rid = id.with("rgb");
         let start = current.resolve(Color::Index(7), Color::Index(7));
-        let mut c = ui.data_mut(|d| d.get_temp::<[u8; 3]>(rid)).unwrap_or([start.0, start.1, start.2]);
-        let mut c32 = Color32::from_rgb(c[0], c[1], c[2]);
-        egui::color_picker::color_picker_color32(ui, &mut c32, egui::color_picker::Alpha::Opaque);
-        c = [c32.r(), c32.g(), c32.b()];
-        ui.horizontal(|ui| {
-            for (i, l) in ["R", "G", "B"].iter().enumerate() {
-                ui.label(*l);
-                if let Some(v) = c.get_mut(i) {
-                    ui.add(egui::DragValue::new(v).range(0..=255));
-                }
-            }
-        });
-        ui.data_mut(|d| d.insert_temp(rid, c));
-        if ui.button(crate::tl!("Apply true color")).clicked() {
-            out = Some(Color::True(cadcraft_color::Rgb(c[0], c[1], c[2])));
-            ui.data_mut(|d| d.remove::<[u8; 3]>(rid));
+        let mut color = ui.data(|d| d.get_temp::<Color32>(rid)).unwrap_or_else(|| rgb32(start));
+        spectrum(ui, &mut color);
+        if Button::new(crate::tl!("Apply true color")).show(ui).clicked() {
+            out = Some(Color::True(Rgb(color.r(), color.g(), color.b())));
+            ui.data_mut(|d| d.remove::<Color32>(rid));
+        } else {
+            ui.data_mut(|d| d.insert_temp(rid, color));
         }
     }
     out
+}
+
+/// CAD true colours have no alpha. The compact picker supplies the channel
+/// fields and the hex editor as well as the hue and saturation controls.
+fn spectrum(ui: &mut egui::Ui, color: &mut Color32) -> bool {
+    use craft::color_ui::ui::{ColorPicker, PickedColor};
+    let mut picked = PickedColor::rgb((*color).into());
+    let _ = ColorPicker::new(crate::tl!("Color"), Bind::bound(&mut picked)).alpha(false).eyedropper(false).hex_unfocused(true).show(ui);
+    let next = Color32::from(picked.color);
+    let changed = next != *color;
+    *color = next;
+    changed
+}
+
+/// An editable true-colour swatch for preferences and formatted text.
+pub(crate) fn true_color(ui: &mut egui::Ui, color: Color32, label: Option<egui::Id>) -> Option<Color32> {
+    let name = crate::tl!("Color");
+    let well = craft::ui::choice::Swatch::new(name, craft::theme::Srgba::from(color)).show(ui);
+    if let Some(label) = label {
+        well.response.clone().labelled_by(label);
+    }
+    let mut next = color;
+    let mut changed = false;
+    craft::ui::popover::Popover::new(name, Bind::kept())
+        .id(well.response.id.with("rgb"))
+        .overlay(|overlay| overlay.opened_by(&well.response, craft::ui::contract::Trigger::Click))
+        .show(ui, |ui, _| {
+            changed = spectrum(ui, &mut next);
+        });
+    changed.then_some(next)
 }
 
 /// A small horizontal bar showing a lineweight.
@@ -219,16 +255,33 @@ pub(crate) fn natural_lower(s: &str) -> String {
     s.to_lowercase()
 }
 
+/// Whether the delete alert belongs to the open manager and its active drawing.
+pub(crate) fn delete_alert_open(app: &CadApp) -> bool {
+    app.ui.dialog.as_deref() == Some("layers")
+        && app.layer_delete_refusal.as_ref().is_some_and(|(uid, _)| app.session.state().is_ok_and(|st| st.uid == *uid))
+}
+
+/// Drop a refusal when its manager or drawing is no longer active. Commands can switch away and
+/// back between frames, so check after dispatch as well as when drawing the dialogs.
+pub(crate) fn clear_inactive_delete_alert(app: &mut CadApp) {
+    if !delete_alert_open(app) {
+        app.layer_delete_refusal = None;
+    }
+}
+
 /// The Layer Properties Manager window.
 pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
-    let t = Tokens::get();
     let sid = egui::Id::unique("lpm_state");
     let mut st: LpmState = ctx.data_mut(|d| d.get_temp(sid)).unwrap_or_default();
     let mut actions: Vec<(&str, Value)> = Vec::new();
-    let Ok(dst) = app.session.state() else {
+    let dst = app.session.try_state();
+    st.clear_missing_selection(dst.map(|dst| dst.doc.as_ref()));
+    let Some(dst) = dst else {
         *open = false;
+        ctx.data_mut(|dd| dd.insert_temp(sid, st));
         return;
     };
+    let uid = dst.uid;
     let d = &dst.doc;
     let cur = d.header.str("CLAYER", "0");
     let used = used_layers(d);
@@ -246,19 +299,18 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let shown: Vec<Layer> = layers
         .into_iter()
         .filter(|l| st.filter == 0 || used.contains(&l.name.to_ascii_lowercase()))
-        .filter(|l| q.is_empty() || crate_wild(&q, &l.name.to_lowercase()))
+        .filter(|l| q.is_empty() || matches_filter(&q, &l.name.to_lowercase()))
         .collect();
     let title = match &vp {
         Some(_) => "Layer Properties Manager — current viewport",
         None => "Layer Properties Manager",
     };
-    egui::Window::new(crate::i18n::t(title))
-        .id(egui::Id::unique("lpm_window"))
-        .open(open)
-        .default_size(vec2(1180.0, 440.0))
-        .min_width(640.0)
-        .resizable(true)
-        .show(ctx, |ui| {
+    crate::dialogs::tool(
+        ctx,
+        egui::Id::unique("lpm_window"),
+        Dialog::new(crate::i18n::t(title).to_string()).opened(Bind::bound(open)).resizable(true).overlay(|layer| layer.size(vec2(1180.0, 440.0))),
+        |ui| {
+            ui.set_min_width(640.0_f32.min(ui.available_width()));
             // ----- tool row -----
             ui.horizontal(|ui| {
                 if icons::button(ui, Icon::Plus, 24.0, "New Layer", false).clicked() {
@@ -268,7 +320,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     }
                     let name = format!("Layer{n}");
                     actions.push(("layer.new", json!({ "name": name })));
-                    st.renaming = Some((name.clone(), name.clone()));
+                    st.renaming = Some((name.clone(), name.clone(), true));
                     st.selected = Some(name);
                 }
                 if icons::button(ui, Icon::Close, 24.0, "Delete Layer", false).clicked()
@@ -281,41 +333,47 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 {
                     actions.push(("layer.current", json!({ "name": s })));
                 }
-                ui.separator();
+                Divider::vertical().show(ui);
                 // Layer states.
-                ui.label(crate::tl!("Layer State"));
+                Text::new(crate::tl!("Layer State")).show(ui);
                 let label = st.state_sel.clone().unwrap_or_else(|| crate::tl!("Unsaved Layer State").into());
-                egui::ComboBox::from_id_salt("lpm_states").selected_text(label).width(170.0).show_ui(ui, |ui| {
-                    for s in &states {
-                        if ui.selectable_label(st.state_sel.as_deref() == Some(s), s).clicked() {
-                            st.state_sel = Some(s.clone());
-                        }
-                    }
-                    if states.is_empty() {
-                        ui.label(RichText::new(crate::tl!("No saved layer states")).color(t.text_dim));
-                    }
-                });
+                let mut saved_states = states.iter().map(|name| Entry::new(Some(name.clone()), name.clone())).collect::<Vec<_>>();
+                if saved_states.is_empty() {
+                    saved_states.push(Entry::heading(crate::tl!("No saved layer states")));
+                }
+                crate::framework::select(crate::tl!("Layer State"), Bind::bound(&mut st.state_sel), &saved_states).unlisted_label(label).show(ui);
                 let has = st.state_sel.is_some();
-                if ui.add_enabled(has, egui::Button::new(crate::tl!("Restore"))).clicked()
+                if Button::new(crate::tl!("Restore")).enabled(has).show(ui).clicked()
                     && let Some(s) = &st.state_sel
                 {
                     actions.push(("layerstate.restore", json!({ "name": s })));
                 }
-                if ui.add_enabled(has, egui::Button::new(crate::tl!("Delete"))).clicked()
+                if Button::new(crate::tl!("Delete")).enabled(has).show(ui).clicked()
                     && let Some(s) = st.state_sel.take()
                 {
                     actions.push(("layerstate.delete", json!({ "name": s })));
                 }
-                ui.add(egui::TextEdit::singleline(&mut st.state_name).hint_text(crate::tl!("New state name")).desired_width(120.0))
+                TextField::new(crate::tl!("New state name"), Bind::bound(&mut st.state_name))
+                    .limit(None)
+                    .placeholder(crate::tl!("New state name"))
+                    .width_chars(13)
+                    .show(ui)
+                    .response
                     .on_hover_text(crate::tl!("New state name"));
-                if ui.add_enabled(!st.state_name.trim().is_empty(), egui::Button::new(crate::tl!("Save State"))).clicked() {
+                if Button::new(crate::tl!("Save State")).enabled(!st.state_name.trim().is_empty()).show(ui).clicked() {
                     let n = st.state_name.trim().to_string();
                     actions.push(("layerstate.save", json!({ "name": n })));
                     st.state_sel = Some(n);
                     st.state_name.clear();
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut st.search).hint_text(crate::tl!("Search for layer")).desired_width(160.0))
+                    TextField::new(crate::tl!("Search for layer"), Bind::bound(&mut st.search))
+                        .limit(None)
+                        .placeholder(crate::tl!("Search for layer"))
+                        .width_chars(18)
+                        .keeps_on_escape()
+                        .show(ui)
+                        .response
                         .on_hover_text(crate::tl!("Search for layer"));
                     icons::paint(
                         ui.painter(),
@@ -326,9 +384,11 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     ui.add_space(18.0);
                 });
             });
-            ui.separator();
-            // A fixed-height table: the window keeps its size instead of growing to the screen.
-            let avail = 330.0;
+            crate::dialogs::rule(ui);
+            // The overlay can scroll the entire form. Reserve the summary row
+            // before sizing the table so it stays visible below the scrollbar.
+            let footer = ui.text_style_height(&egui::TextStyle::Small) + 4.0 * ui.spacing().item_spacing.y;
+            let avail = (ui.clip_rect().bottom() - ui.cursor().top() - footer).clamp(90.0, 330.0);
             ui.horizontal_top(|ui| {
                 // Cap the row: the vertical separator below takes all the height it is offered, and a
                 // resizable window offers its whole previous height, so the window grew every frame (#29).
@@ -336,21 +396,21 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 // ----- filter tree -----
                 ui.allocate_ui_with_layout(vec2(150.0, avail), egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.set_min_width(150.0);
-                    ui.label(RichText::new(crate::tl!("Filters")).small().color(t.text_dim));
+                    Text::new(crate::tl!("Filters")).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
                     for (i, l) in ["All", "All Used Layers"].iter().enumerate() {
                         ui.horizontal(|ui| {
                             ui.add_space(if i == 0 { 0.0 } else { 14.0 });
-                            if ui.selectable_label(st.filter == i as u8, crate::i18n::t(l)).clicked() {
+                            if crate::dialogs::choice(ui, crate::i18n::t(l), st.filter == i as u8, false).clicks > 0 {
                                 st.filter = i as u8;
                             }
                         });
                     }
                     ui.add_space(8.0);
                     if let Some((h, _)) = &vp {
-                        ui.label(RichText::new(crate::tf!("Viewport {id}", id = h.hex())).small().color(t.text_dim));
+                        Text::new(crate::tf!("Viewport {id}", id = h.hex())).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
                     }
                 });
-                ui.separator();
+                Divider::vertical().show(ui);
                 // ----- the table -----
                 ui.vertical(|ui| {
                     egui::ScrollArea::both().id_salt("lpm_table").auto_shrink([false, false]).max_height(avail).show(ui, |ui| {
@@ -360,23 +420,34 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                             cols.extend(["VP Freeze", "VP Color"]);
                         }
                         cols.extend(["New VP Freeze", "Description"]);
-                        egui::Grid::new("lpm_grid").striped(true).num_columns(cols.len()).spacing(vec2(10.0, 3.0)).min_row_height(22.0).show(
+                        egui::Grid::new("lpm_grid").striped(true).num_columns(cols.len()).spacing(vec2(7.0, 3.0)).min_row_height(22.0).show(
                             ui,
                             |ui| {
                                 for h in &cols {
                                     if *h == "Name" {
                                         let arrow = if st.sort_desc { " ▼" } else { " ▲" };
-                                        if ui
-                                            .add(
-                                                egui::Label::new(RichText::new(format!("{}{arrow}", crate::tl!("Name"))).strong())
-                                                    .sense(Sense::click()),
-                                            )
-                                            .clicked()
-                                        {
+                                        let clicked = craft::ui::runtime::env::with_env(
+                                            ui,
+                                            |o| {
+                                                o.values.set(craft::ui::buttons::ControlPlace::CallToAction);
+                                            },
+                                            |ui| {
+                                                crate::dialogs::grid_cell(
+                                                    ui,
+                                                    Button::new(format!("{}{arrow}", crate::tl!("Name")))
+                                                        .id_salt("lpm_sort_name")
+                                                        .variant(craft::theme::Variant::GHOST)
+                                                        .size(craft::theme::ControlSize::Sm)
+                                                        .sizing(Sizing::Content),
+                                                )
+                                                .clicked()
+                                            },
+                                        );
+                                        if clicked {
                                             st.sort_desc = !st.sort_desc;
                                         }
                                     } else {
-                                        ui.label(RichText::new(crate::i18n::t(h)).strong());
+                                        crate::dialogs::grid_cell(ui, crate::dialogs::grid_label(crate::i18n::t(h)).role(TypeRole::BodyStrong));
                                     }
                                 }
                                 ui.end_row();
@@ -401,24 +472,71 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     });
                 });
             });
-            ui.separator();
+            crate::dialogs::rule(ui);
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(crate::tf!(
-                        "Layers displayed: {shown} of {total}.   Current layer: {layer}",
-                        shown = shown.len(),
-                        total = total,
-                        layer = cur
-                    ))
-                    .small()
-                    .color(t.text_dim),
-                );
+                Text::new(crate::tf!(
+                    "Layers displayed: {shown} of {total}.   Current layer: {layer}",
+                    shown = shown.len(),
+                    total = total,
+                    layer = cur
+                ))
+                .role(TypeRole::Caption)
+                .shade(Shade::Muted)
+                .show(ui);
             });
-        });
-    ctx.data_mut(|dd| dd.insert_temp(sid, st));
-    for (c, p) in actions {
-        let _ = app.run(c, p);
+        },
+    );
+    if *open
+        && delete_alert_open(app)
+        && let Some((_, text)) = &app.layer_delete_refusal
+        && not_deleted_alert(ctx, text, app.shows_modal() || app.framework_dialogs.shows_modal())
+    {
+        app.layer_delete_refusal = None;
+        ctx.request_repaint();
     }
+    let refused = run_actions(app, actions);
+    st.clear_missing_selection(app.session.try_doc());
+    if !*open {
+        app.layer_delete_refusal = None;
+    } else if let Some(message) = refused {
+        app.layer_delete_refusal = Some((uid, message));
+        ctx.request_repaint();
+    }
+    ctx.data_mut(|dd| dd.insert_temp(sid, st));
+}
+
+/// Run the dialog's actions in order. Each one's error is echoed to the command line
+/// ([`CadApp::run`]); a refused Delete Layer's error is also returned, for the alert.
+fn run_actions(app: &mut CadApp, actions: Vec<(&str, Value)>) -> Option<String> {
+    let mut refused = None;
+    for (c, p) in actions {
+        if let Err(e) = app.run(c, p)
+            && c == "layer.delete"
+        {
+            refused = Some(e);
+        }
+    }
+    refused
+}
+
+/// Show the refusal and return whether the user dismissed it. `covered` accounts for a prompt
+/// (the app's own or a framework dialog) drawn later in this pass, before egui knows it is the
+/// top modal.
+fn not_deleted_alert(ctx: &egui::Context, text: &str, covered: bool) -> bool {
+    let mut close = false;
+    let modal = crate::modal::instant(ctx, egui::Id::unique("lpm_not_deleted")).show(ctx, |ui| {
+        ui.set_width(340.0);
+        ui.label(egui::RichText::new(crate::tl!("Layer Not Deleted")).strong());
+        ui.add_space(4.0);
+        ui.label(text);
+        ui.add_space(10.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            close = ui.add(egui::Button::new(crate::tl!("OK")).min_size(vec2(84.0, 22.0))).clicked();
+        });
+    });
+    !covered
+        && modal.is_top_modal
+        && (crate::framework::take_escape(ctx) || ctx.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape)) || close)
 }
 
 /// One Layer Properties Manager row.
@@ -488,12 +606,11 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
             resp
         })
         .inner;
-    egui::Popup::from_toggle_button_response(&lt_resp)
+    Popover::new(crate::tl!("Linetype"), Bind::kept())
         .id(egui::Id::unique(("lpm_lt", &name)))
-        .width(240.0)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            ui.label(RichText::new(crate::tl!("Loaded linetypes")).small().color(t.text_dim));
+        .overlay(|o| o.opened_by(&lt_resp, Trigger::Click).min_width(MinWidth::Points(240.0)))
+        .show(ui, |ui, cx| {
+            Text::new(crate::tl!("Loaded linetypes")).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
             for lt in linetypes.iter().filter(|x| !["bylayer", "byblock"].contains(&x.name.to_ascii_lowercase().as_str())) {
                 let (r, resp) = ui.allocate_exact_size(vec2(230.0, 20.0), Sense::click());
                 if resp.hovered() || lt.name.eq_ignore_ascii_case(&l.linetype) {
@@ -503,27 +620,29 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
                 ui.painter().text(pos2(r.left() + 62.0, r.center().y), egui::Align2::LEFT_CENTER, &lt.name, crate::theme::body(), t.text);
                 if resp.on_hover_text(&lt.description).clicked() {
                     actions.push(("layer.set", json!({ "name": name, "linetype": lt.name })));
-                    ui.close();
+                    cx.request_close();
                 }
             }
             if !library.is_empty() {
-                ui.separator();
-                ui.menu_button("Load...", |ui| {
-                    egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                crate::dialogs::rule(ui);
+                let load = Button::new(crate::tl!("Load...")).show(ui).response;
+                craft::ui::menu::Menu::new(crate::tl!("Load...")).id_salt(("linetype_load", &name)).opened_by(&load, Trigger::Click).show(
+                    ui,
+                    |ui, _| {
                         for n in library {
-                            if ui.button(n).clicked() {
+                            if MenuItem::new(n.to_string()).show(ui).ran {
                                 actions.push(("linetype", json!({ "load": n })));
                                 actions.push(("layer.set", json!({ "name": name, "linetype": n })));
-                                ui.close();
+                                cx.request_close();
                             }
                         }
-                    });
-                    ui.separator();
-                    if ui.button(crate::tl!("Load all")).clicked() {
-                        actions.push(("linetype", json!({ "load": "*" })));
-                        ui.close();
-                    }
-                });
+                        Divider::horizontal().show(ui);
+                        if MenuItem::new(crate::tl!("Load all")).show(ui).ran {
+                            actions.push(("linetype", json!({ "load": "*" })));
+                            cx.request_close();
+                        }
+                    },
+                );
             }
         });
     // Lineweight.
@@ -576,17 +695,19 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
             });
         });
     // Transparency (commits when the drag or edit ends).
-    let tid = egui::Id::unique(("lpm_tr", &name));
-    let mut tr = ui.data_mut(|d| d.get_temp::<u8>(tid)).unwrap_or(l.transparency);
-    let r = ui.add(egui::DragValue::new(&mut tr).range(0..=90).speed(0.5));
-    if r.dragged() || r.has_focus() {
-        ui.data_mut(|d| d.insert_temp(tid, tr));
-    }
-    if (r.drag_stopped() || r.lost_focus()) && tr != l.transparency {
-        actions.push(("layer.set", json!({ "name": name, "transparency": tr })));
-        ui.data_mut(|d| d.remove::<u8>(tid));
-    } else if !r.dragged() && !r.has_focus() {
-        ui.data_mut(|d| d.remove::<u8>(tid));
+    let transparency =
+        NumberField::named(crate::tl!("Transparency"), Bind::given(f64::from(l.transparency)).policy(craft::behavior::EditPolicy::OnCommit))
+            .id_salt(("lpm_tr", &name))
+            .whole_only(true)
+            .range(0.0..=90.0)
+            .max_decimals(0)
+            .scrub_step(0.5)
+            .sizing(Sizing::Content)
+            .show(ui);
+    if let Some(&value) = transparency.edit.events.committed()
+        && value as u8 != l.transparency
+    {
+        actions.push(("layer.set", json!({ "name": name, "transparency": value as u8 })));
     }
     // VP Freeze / VP Color (inside a layout viewport).
     if let Some((h, v)) = vp {
@@ -600,7 +721,14 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
             if let Some(c) = color_button(ui, egui::Id::unique(("lpm_vpcolor", &name)), vc.unwrap_or(l.color), false, 96.0) {
                 actions.push(("vplayer", json!({ "handle": h.hex(), "colors": { name.clone(): c.name() } })));
             }
-            if vc.is_some() && ui.small_button("×").on_hover_text(crate::tl!("Remove the viewport override")).clicked() {
+            if vc.is_some()
+                && Button::new("×")
+                    .size(craft::theme::ControlSize::Sm)
+                    .show(ui)
+                    .response
+                    .on_hover_text(crate::tl!("Remove the viewport override"))
+                    .clicked()
+            {
                 actions.push(("vplayer", json!({ "handle": h.hex(), "colors": { name.clone(): Value::Null } })));
             }
         });
@@ -617,27 +745,42 @@ fn row(ui: &mut egui::Ui, args: LayerRow<'_>) {
     }
     // Description (double-click to edit).
     match st.describing.clone() {
-        Some((n, mut buf)) if n.eq_ignore_ascii_case(&name) => {
-            let r = ui
-                .add(egui::TextEdit::singleline(&mut buf).desired_width(200.0).id(egui::Id::unique(("lpm_desc", &name))))
-                .accessible_name(crate::tl!("Description"));
-            if !r.has_focus() && !r.lost_focus() {
-                r.request_focus();
+        Some((n, mut buf, opening)) if n.eq_ignore_ascii_case(&name) => {
+            let id = egui::Id::unique(("lpm_desc", &name));
+            let mut field = TextField::new(crate::tl!("Description"), Bind::bound(&mut buf)).id(id).width_chars(22).limit(None).submits();
+            if opening {
+                field = field.request_focus(FocusRequest::Take);
             }
-            if r.lost_focus() {
-                if !ui.input(|i| i.key_pressed(egui::Key::Escape)) && buf != l.description {
+            let r = field.show(ui);
+            let escaped = r.escaped || crate::framework::field_escaped(ui.ctx(), id);
+            if escaped || r.submitted || r.text_lost_focus {
+                if !escaped && buf != l.description {
                     actions.push(("layer.set", json!({ "name": name, "description": buf })));
                 }
                 st.describing = None;
             } else {
-                st.describing = Some((n, buf));
+                st.describing = Some((n, buf, false));
             }
         }
         _ => {
-            let text = if l.description.is_empty() { RichText::new("—").color(t.text_faint) } else { RichText::new(&l.description) };
-            let r = ui.add_sized([200.0, 20.0], egui::Label::new(text).sense(Sense::click()).truncate());
-            if r.on_hover_text(crate::tl!("Double-click to edit the description")).double_clicked() {
-                st.describing = Some((name.clone(), l.description.clone()));
+            let text = if l.description.is_empty() { "—" } else { &l.description };
+            let hint = crate::tl!("Double-click to edit the description");
+            let tip = if l.description.is_empty() { hint.to_owned() } else { format!("{}\n{hint}", l.description) };
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(200.0, 20.0), Sense::hover());
+            let r = Button::new(crate::tl!("Description"))
+                .id_salt(("lpm_desc_cell", &name))
+                .variant(craft::theme::Variant::GHOST)
+                .align(craft::ui::primitives::HAlign::Start)
+                .ink(if l.description.is_empty() { craft::ui::style::TextInk::Dimmed } else { craft::ui::style::TextInk::Normal })
+                .painted(text.to_owned())
+                .tooltip(tip)
+                .show_at(ui, rect);
+            ui.ctx().accesskit_node_builder(r.response.id, |node| {
+                node.set_value(l.description.clone());
+            });
+            if crate::dialogs::activated_for_edit(&r) {
+                st.describing = Some((name.clone(), l.description.clone(), true));
+                ui.ctx().request_repaint();
             }
         }
     }
@@ -674,22 +817,22 @@ fn layer_identity(
     }
     // Name (double-click or F2-style rename).
     match st.renaming.clone() {
-        Some((n, mut buf)) if n.eq_ignore_ascii_case(&name) => {
-            let r = ui
-                .add(egui::TextEdit::singleline(&mut buf).desired_width(150.0).id(egui::Id::unique(("lpm_rename", &name))))
-                .accessible_name(crate::tl!("Name"));
-            if !r.has_focus() && !r.lost_focus() {
-                r.request_focus();
+        Some((n, mut buf, opening)) if n.eq_ignore_ascii_case(&name) => {
+            let id = egui::Id::unique(("lpm_rename", &name));
+            let mut field = TextField::new(crate::tl!("Name"), Bind::bound(&mut buf)).id(id).width_chars(17).limit(None).submits();
+            if opening {
+                field = field.request_focus(FocusRequest::Take);
             }
-            if r.lost_focus() {
-                let cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                if !cancel && buf.trim() != name && !buf.trim().is_empty() {
+            let r = field.show(ui);
+            let escaped = r.escaped || crate::framework::field_escaped(ui.ctx(), id);
+            if escaped || r.submitted || r.text_lost_focus {
+                if !escaped && buf.trim() != name && !buf.trim().is_empty() {
                     actions.push(("layer.set", json!({ "name": name, "newName": buf.trim() })));
                     st.selected = Some(buf.trim().to_string());
                 }
                 st.renaming = None;
             } else {
-                st.renaming = Some((n, buf));
+                st.renaming = Some((n, buf, false));
             }
         }
         _ => {
@@ -704,20 +847,17 @@ fn layer_identity(
                 st.selected = Some(name.clone());
             }
             if r.double_clicked() && name != "0" && !name.eq_ignore_ascii_case("Defpoints") {
-                st.renaming = Some((name.clone(), name.clone()));
+                st.renaming = Some((name.clone(), name.clone(), true));
             }
-            r.context_menu(|ui| {
-                if ui.button(crate::tl!("Set Current")).clicked() {
+            crate::framework::context_menu(ui, crate::tl!("Layer"), &r, ("lpm_row_menu", &name), |ui| {
+                if MenuItem::new(crate::tl!("Set Current")).show(ui).ran {
                     actions.push(("layer.current", json!({ "name": name })));
-                    ui.close();
                 }
-                if ui.button(crate::tl!("Rename Layer")).clicked() {
-                    st.renaming = Some((name.clone(), name.clone()));
-                    ui.close();
+                if MenuItem::new(crate::tl!("Rename Layer")).show(ui).ran {
+                    st.renaming = Some((name.clone(), name.clone(), true));
                 }
-                if ui.button(crate::tl!("Delete Layer")).clicked() {
+                if MenuItem::new(crate::tl!("Delete Layer")).show(ui).ran {
                     actions.push(("layer.delete", json!({ "name": name })));
-                    ui.close();
                 }
             });
         }
@@ -741,23 +881,25 @@ fn used_layers(d: &cadcraft_doc::Drawing) -> std::collections::HashSet<String> {
 }
 
 /// Layer search: plain text matches anywhere; `*` / `?` are wildcards.
-fn crate_wild(q: &str, name: &str) -> bool {
+/// Whether a lower-case layer name holds the lower-case text `q`, or is what the pattern `q` (with
+/// `*` or `?`) stands for: what the layer lists' search fields keep.
+pub(crate) fn matches_filter(q: &str, name: &str) -> bool {
     if !q.contains('*') && !q.contains('?') {
         return name.contains(q);
     }
-    wild(q.as_bytes(), name.as_bytes())
+    wild(&q.chars().collect::<Vec<_>>(), &name.chars().collect::<Vec<_>>())
 }
 
-fn wild(p: &[u8], t: &[u8]) -> bool {
+fn wild(p: &[char], t: &[char]) -> bool {
     let (mut pi, mut ti, mut star, mut mark) = (0usize, 0usize, None::<usize>, 0usize);
     while ti < t.len() {
         match p.get(pi) {
-            Some(b'*') => {
+            Some('*') => {
                 star = Some(pi);
                 pi += 1;
                 mark = ti;
             }
-            Some(&c) if c == b'?' || Some(&c) == t.get(ti) => {
+            Some(&c) if c == '?' || Some(&c) == t.get(ti) => {
                 pi += 1;
                 ti += 1;
             }
@@ -771,7 +913,7 @@ fn wild(p: &[u8], t: &[u8]) -> bool {
             },
         }
     }
-    p.iter().skip(pi).all(|c| *c == b'*')
+    p.iter().skip(pi).all(|c| *c == '*')
 }
 
 #[cfg(test)]
@@ -803,10 +945,11 @@ mod tests {
 
     #[test]
     fn layer_search() {
-        assert!(crate_wild("wal", "walls"));
-        assert!(crate_wild("w*s", "walls"));
-        assert!(crate_wild("?alls", "walls"));
-        assert!(!crate_wild("x*", "walls"));
+        assert!(matches_filter("wal", "walls"));
+        assert!(matches_filter("w*s", "walls"));
+        assert!(matches_filter("?alls", "walls"));
+        assert!(matches_filter("a-?", "a-墙") && !matches_filter("a-??", "a-墙"), "a character, not a byte");
+        assert!(!matches_filter("x*", "walls"));
     }
 
     /// Issue #29: just opening the dialog must not grow its window frame after frame.
@@ -816,6 +959,7 @@ mod tests {
         session.open_drawing(cadcraft_engine::sample::default_sample(), "Bracket", None);
         let mut app = CadApp::new(session, crate::Services::default());
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(1600.0, 1000.0));
         let mut heights = Vec::new();
         for _ in 0..30 {
@@ -825,10 +969,395 @@ mod tests {
                 dialog(&mut app, ui.ctx(), &mut open);
             });
             out.textures_delta.clear();
-            let id = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("lpm_window"));
-            heights.push(ctx.memory(|m| m.area_rect(id.id)).map_or(0.0, |r| r.height()));
+            let id = egui::Id::unique("lpm_window");
+            heights.push(craft::ui::runtime::overlay::entry(&ctx, id).map_or(0.0, |entry| entry.rect.height()));
         }
         let (first, last) = (heights[5], heights[29]);
         assert!(first > 0.0 && first < 700.0 && (last - first).abs() < 0.5, "window height drifted: {heights:?}");
+    }
+
+    #[test]
+    fn deleting_the_selected_layer_clears_the_selection() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.run("layer.new", json!({ "name": "Empty" })).unwrap();
+        app.run("ui.dialog.layers", json!({})).unwrap();
+        let sid = egui::Id::unique("lpm_state");
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(1400.0, 900.0))
+            .with_context_setup(move |ctx| {
+                crate::framework::install_headless(ctx);
+                crate::theme::install_fonts(ctx, "en");
+                ctx.data_mut(|d| d.insert_temp(sid, LpmState { selected: Some("Empty".into()), ..LpmState::default() }));
+            })
+            .with_accessibility_check(false)
+            .build_ui_state(|ui, app: &mut CadApp| crate::dialogs::show(app, ui.ctx()), app);
+        h.run_steps(2);
+        h.get_by_label("Delete Layer").click();
+        h.run_steps(3);
+        assert!(h.state().session.doc().unwrap().layer("Empty").is_none());
+        assert!(h.ctx.data(|d| d.get_temp::<LpmState>(sid).unwrap().selected.is_none()));
+    }
+
+    /// Ask to quit, let the Save Changes prompt settle for `settled_frames` frames, then press Escape
+    /// until it cancels. The prompt is a craft dialog, which ignores a key pressed on the frame it
+    /// first appears, so a first Escape with no settled frames leaves it and the alert open.
+    fn escape_save_changes(h: &mut egui_kittest::Harness<'_, CadApp>, settled_frames: usize, alert: &str) {
+        use egui_kittest::kittest::Queryable;
+        assert!(h.state_mut().request_quit());
+        h.run_steps(settled_frames);
+        assert!(h.state().close_prompt().is_some());
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        if settled_frames == 0 {
+            assert!(h.state().close_prompt().is_some(), "the first Escape leaves Save Changes open");
+            assert!(h.query_by_label(alert).is_some(), "the first Escape leaves the alert open");
+            h.key_press(egui::Key::Escape);
+            h.run_steps(3);
+        }
+        assert!(h.state().close_prompt().is_none(), "Escape cancels Save Changes");
+        assert!(h.query_by_label(alert).is_some(), "the alert under it stays");
+    }
+
+    /// #2860: a refused Delete Layer explains why, takes its own dismissal keys, and belongs
+    /// to the open manager for that drawing.
+    #[test]
+    fn a_refused_delete_says_why_in_an_alert() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.run("layer.new", json!({ "name": "Walls", "current": true })).unwrap();
+        app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        app.run("layer.current", json!({ "name": "0" })).unwrap();
+        app.run("ui.dialog.layers", json!({})).unwrap();
+        // The app's fonts: egui's defaults have no ▲ for the sort arrow. The accessibility check is
+        // off because some of the dialog's controls (a combo box, the rows' spin boxes) have no
+        // accessible names yet, which this test is not about.
+        let builder = egui_kittest::Harness::builder()
+            .with_size(vec2(1400.0, 900.0))
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::theme::install_fonts(ctx, "en");
+            })
+            .with_accessibility_check(false);
+        let mut h = builder.build_ui_state(
+            |ui, app: &mut CadApp| {
+                crate::menus::shortcuts(app, ui.ctx());
+                crate::cmdline::keyboard(app, ui.ctx());
+                crate::dialogs::show(app, ui.ctx());
+                crate::closing::prompt(app, ui);
+            },
+            app,
+        );
+        let sid = egui::Id::unique("lpm_state");
+        let selected = LpmState { selected: Some("Walls".into()), ..LpmState::default() };
+        h.ctx.data_mut(|d| d.insert_temp(sid, selected.clone()));
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Delete Layer").click();
+        h.run_steps(3);
+        let alert = "Layer \"Walls\" was not deleted: it has objects on it or is named by xdata.";
+        assert!(h.query_by_label(alert).is_some(), "the alert says why");
+        assert!(h.state().session.state().unwrap().doc.layer("Walls").is_some());
+        h.get_by_label("OK").click();
+        h.run_steps(3);
+        assert!(h.query_by_label(alert).is_none(), "OK closes the alert");
+        // With the drawing focused, these keys would otherwise clear or submit its command line.
+        for key in [egui::Key::Escape, egui::Key::Enter] {
+            h.get_by_role_and_label(egui::accesskit::Role::Button, "Delete Layer").click();
+            h.run_steps(3);
+            assert!(h.query_by_label(alert).is_some());
+            h.state_mut().cmd.buffer = "LINE".into();
+            h.ctx.memory_mut(|m| m.request_focus(crate::framework::drawing_id()));
+            h.key_press(key);
+            h.run_steps(3);
+            assert!(h.query_by_label(alert).is_none(), "{key:?} closes the alert");
+            assert_eq!(h.state().cmd.buffer, "LINE", "{key:?} stays with the alert");
+            assert!(!h.state().session.prompting());
+        }
+        // Save Changes opened above the alert takes the Escape alone.
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Delete Layer").click();
+        h.run_steps(3);
+        for settled_frames in [0, 3] {
+            escape_save_changes(&mut h, settled_frames, alert);
+        }
+
+        h.ctx.memory_mut(|m| m.request_focus(crate::framework::drawing_id()));
+        h.key_press(egui::Key::F1);
+        h.run_steps(3);
+        assert_eq!(h.state().ui.dialog.as_deref(), Some("commands"));
+        h.state_mut().run("ui.dialog.layers", json!({})).unwrap();
+        h.run_steps(3);
+        assert!(h.query_by_label(alert).is_none(), "reopening the manager starts without an alert");
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Delete Layer").click();
+        h.run_steps(3);
+        assert!(h.query_by_label(alert).is_some());
+        h.state_mut().run("ui.dialog.close", json!({})).unwrap();
+        h.state_mut().run("ui.dialog.layers", json!({})).unwrap();
+        h.run_steps(3);
+        assert!(h.query_by_label(alert).is_none(), "close and reopen between frames clears the alert");
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Delete Layer").click();
+        h.run_steps(3);
+        assert!(h.query_by_label(alert).is_some());
+        h.state_mut().session.new_drawing(false);
+        h.run_steps(3);
+        assert!(h.query_by_label(alert).is_none(), "the alert belongs to the previous drawing");
+        h.state_mut().run("document.switch", json!({ "index": 0 })).unwrap();
+        h.run_steps(3);
+        assert!(h.query_by_label(alert).is_none(), "returning to the drawing starts without an alert");
+        assert!(h.ctx.data(|d| d.get_temp::<LpmState>(sid).unwrap().selected.is_none()));
+        h.ctx.data_mut(|d| d.insert_temp(sid, selected));
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Delete Layer").click();
+        h.run_steps(3);
+        assert!(h.query_by_label(alert).is_some());
+        h.state_mut().run("document.switch", json!({ "index": 1 })).unwrap();
+        h.state_mut().run("document.switch", json!({ "index": 0 })).unwrap();
+        h.run_steps(3);
+        assert!(h.query_by_label(alert).is_none(), "switching away and back between frames clears the alert");
+        // `ui.set` closing and reopening the manager before a frame is drawn.
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Delete Layer").click();
+        h.run_steps(3);
+        assert!(h.query_by_label(alert).is_some());
+        for dialog in [json!(null), json!("layers")] {
+            let patch = json!({ "dialog": dialog });
+            h.state_mut().set_ui_state(patch.as_object().unwrap()).unwrap();
+        }
+        h.run_steps(3);
+        assert_eq!(h.state().ui.dialog.as_deref(), Some("layers"));
+        assert!(h.query_by_label(alert).is_none(), "ui.set close and reopen clears the alert");
+    }
+
+    #[test]
+    fn description_cell_is_named_button_without_toggle_and_shows_full_text_in_tooltip() {
+        use egui::accesskit::Role;
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::{NodeT, Queryable};
+
+        let long_desc = "Exterior load-bearing masonry walls with continuous thermal insulation and vapour barrier";
+        let mut session = cadcraft_engine::Session::new();
+        session.execute("layer.new", &json!({ "name": "Walls" })).unwrap();
+        session.execute("layer.set", &json!({ "name": "Walls", "description": long_desc })).unwrap();
+        let app = CadApp::new(session, crate::Services::default());
+
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::theme::install_fonts(ctx, "en");
+            })
+            .with_size(vec2(1600.0, 900.0))
+            .with_step_dt(0.1)
+            .build_ui_state(
+                |ui, app: &mut CadApp| {
+                    let mut open = true;
+                    dialog(app, ui.ctx(), &mut open);
+                },
+                app,
+            );
+        h.run_steps(4);
+
+        let layer_count = h.state().session.doc().unwrap().layers.len();
+        let cells: Vec<_> = h.get_all_by_role_and_label(Role::Button, "Description").collect();
+        assert_eq!(cells.len(), layer_count, "each layer row exposes a Description button");
+        assert!(h.query_by_role_and_label(Role::Button, "—").is_none(), "empty description is not named by its placeholder dash");
+
+        let mut saw_empty = false;
+        let mut saw_long = false;
+        let mut empty_center = None;
+        let mut long_center = None;
+        for cell in cells {
+            let node = cell.accesskit_node();
+            assert_eq!(node.role(), Role::Button);
+            assert_eq!(node.label().as_deref(), Some("Description"));
+            assert_eq!(node.toggled(), None, "description cell must not announce a toggle state");
+            match node.value().as_deref() {
+                Some("") => {
+                    saw_empty = true;
+                    empty_center = Some(cell.rect().center());
+                }
+                Some(v) if v == long_desc => {
+                    saw_long = true;
+                    long_center = Some(cell.rect().center());
+                }
+                other => panic!("unexpected description value: {other:?}"),
+            }
+        }
+        assert!(saw_empty, "blank description reports an empty accessible value");
+        assert!(saw_long, "populated description reports its full text as accessible value");
+
+        let hint = "Double-click to edit the description";
+        h.event(egui::Event::PointerMoved(long_center.unwrap()));
+        h.run_steps(10);
+        let tip_label = h
+            .query_all_by_role(Role::Tooltip)
+            .find_map(|n| {
+                let label = n.accesskit_node().label()?.to_string();
+                label.contains(long_desc).then_some(label)
+            })
+            .expect("hovering a long description shows a tooltip with the full description");
+        assert!(tip_label.contains(hint), "tooltip includes the edit hint: {tip_label:?}");
+        assert!(tip_label.find(long_desc) < tip_label.find(hint), "full description precedes the edit hint: {tip_label:?}");
+
+        h.event(egui::Event::PointerMoved(empty_center.unwrap()));
+        h.run_steps(10);
+        assert!(h.query_by_role_and_label(Role::Tooltip, hint).is_some(), "hovering an empty description shows only the edit hint");
+    }
+
+    #[test]
+    fn description_cell_opens_editor_on_enter_space_accesskit_and_double_click_not_single_click() {
+        use egui::accesskit::{Action, ActionRequest, Role};
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::{NodeT, Queryable};
+
+        let mut session = cadcraft_engine::Session::new();
+        session.execute("layer.new", &json!({ "name": "Walls" })).unwrap();
+        session.execute("layer.set", &json!({ "name": "Walls", "description": "Initial" })).unwrap();
+        let mut app = CadApp::new(session, crate::Services::default());
+        app.ui.in_window_menu = false;
+        app.ui.start_tab = false;
+        app.ui.dialog = Some("layers".into());
+
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::theme::install_fonts(ctx, "en");
+            })
+            .with_size(vec2(1600.0, 900.0))
+            .with_step_dt(1.0 / 60.0)
+            .build_ui_state(
+                |ui, app: &mut CadApp| {
+                    app.logic(ui.ctx());
+                    app.ui(ui);
+                },
+                app,
+            );
+        h.run_steps(5);
+
+        let desc_pos = |h: &Harness<'_, CadApp>| {
+            h.get_all_by_role_and_label(Role::Button, "Description")
+                .find(|n| n.accesskit_node().value().as_deref() == Some("Initial"))
+                .expect("Walls description cell")
+                .rect()
+                .center()
+        };
+
+        // 1. Single mouse click must NOT open the editor.
+        let pos = desc_pos(&h);
+        h.event(egui::Event::PointerMoved(pos));
+        h.run_steps(2);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.run_steps(1);
+        }
+        h.run_steps(3);
+        assert!(h.query_by_role_and_label(Role::TextInput, "Description").is_none(), "single pointer click must not open Description editor");
+
+        // 2. Keyboard Enter on focused Description button opens the editor.
+        h.get_all_by_role_and_label(Role::Button, "Description").find(|n| n.accesskit_node().value().as_deref() == Some("Initial")).unwrap().focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert!(h.get_by_role_and_label(Role::TextInput, "Description").is_focused(), "Enter opens and focuses Description editor");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(h.query_by_role_and_label(Role::TextInput, "Description").is_none());
+
+        // 3. Keyboard Space on focused Description button also opens the editor.
+        h.get_all_by_role_and_label(Role::Button, "Description").find(|n| n.accesskit_node().value().as_deref() == Some("Initial")).unwrap().focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Space);
+        h.run_steps(3);
+        assert!(h.get_by_role_and_label(Role::TextInput, "Description").is_focused(), "Space opens and focuses Description editor");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(h.query_by_role_and_label(Role::TextInput, "Description").is_none());
+
+        // 4. Screen-reader AccessKit Action::Click opens the editor.
+        let (target_node, target_tree) = h
+            .get_all_by_role_and_label(Role::Button, "Description")
+            .find(|n| n.accesskit_node().value().as_deref() == Some("Initial"))
+            .unwrap()
+            .accesskit_node()
+            .locate();
+        h.event(egui::Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target_node, target_tree, data: None }));
+        h.run_steps(3);
+        assert!(h.get_by_role_and_label(Role::TextInput, "Description").is_focused(), "AccessKit Click opens and focuses Description editor");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(h.query_by_role_and_label(Role::TextInput, "Description").is_none());
+
+        // 5. Mouse double-click still opens the editor and Enter commits the change.
+        let pos = desc_pos(&h);
+        h.event(egui::Event::PointerMoved(pos));
+        h.run_steps(2);
+        for _ in 0..2 {
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+                h.run_steps(1);
+            }
+        }
+        h.run_steps(3);
+        assert!(h.get_by_role_and_label(Role::TextInput, "Description").is_focused(), "mouse double-click opens and focuses Description editor");
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text("Updated".into()));
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(h.state().session.doc().unwrap().layer("Walls").unwrap().description, "Updated");
+    }
+
+    #[test]
+    fn name_column_header_is_non_toggle_button_and_reverses_sort_order() {
+        use egui::accesskit::Role;
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::{NodeT, Queryable};
+
+        let mut session = cadcraft_engine::Session::new();
+        session.execute("layer.new", &json!({ "name": "Alpha" })).unwrap();
+        session.execute("layer.set", &json!({ "name": "Alpha", "description": "alpha-row" })).unwrap();
+        session.execute("layer.new", &json!({ "name": "Zebra" })).unwrap();
+        session.execute("layer.set", &json!({ "name": "Zebra", "description": "zebra-row" })).unwrap();
+        let app = CadApp::new(session, crate::Services::default());
+
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::theme::install_fonts(ctx, "en");
+            })
+            .with_size(vec2(1600.0, 900.0))
+            .build_ui_state(
+                |ui, app: &mut CadApp| {
+                    let mut open = true;
+                    dialog(app, ui.ctx(), &mut open);
+                },
+                app,
+            );
+        h.run_steps(4);
+
+        let row_top = |h: &Harness<'_, CadApp>, desc: &str| {
+            h.get_all_by_role_and_label(Role::Button, "Description")
+                .find(|n| n.accesskit_node().value().as_deref() == Some(desc))
+                .expect(desc)
+                .rect()
+                .top()
+        };
+
+        let header = h.get_by_role_and_label(Role::Button, "Name ▲");
+        assert_eq!(header.accesskit_node().toggled(), None, "Name column header must not announce a toggle state");
+        assert!(row_top(&h, "alpha-row") < row_top(&h, "zebra-row"), "ascending sort puts Alpha above Zebra");
+
+        header.click();
+        h.run_steps(3);
+
+        let header = h.get_by_role_and_label(Role::Button, "Name ▼");
+        assert_eq!(header.accesskit_node().toggled(), None, "reversed Name column header must still not announce a toggle state");
+        assert!(row_top(&h, "zebra-row") < row_top(&h, "alpha-row"), "clicking Name header reverses sort order");
+
+        // Keyboard Enter on the focused header also reverses sort order and keeps focus.
+        header.focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        let restored = h.get_by_role_and_label(Role::Button, "Name ▲");
+        assert!(restored.is_focused(), "toggling sort order keeps keyboard focus on the Name header");
+        assert_eq!(restored.accesskit_node().toggled(), None);
+        assert!(row_top(&h, "alpha-row") < row_top(&h, "zebra-row"), "activating Name header again restores ascending order");
     }
 }

@@ -12,7 +12,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
-const UNNAMED: &str = "<<Unnamed Profile>>";
+use cadcraft_ui_egui::options::FIRST;
 
 fn app() -> CadApp {
     CadApp::new(Session::new(), Services::default())
@@ -29,7 +29,7 @@ fn temp_dir(name: &str) -> PathBuf {
 fn profiles_are_added_switched_renamed_deleted_exported_and_imported() {
     let dir = temp_dir("options_profiles_json");
     let mut a = app();
-    assert_eq!(a.run("options.profile", json!({})).unwrap(), json!({"current": UNNAMED, "profiles": [UNNAMED]}));
+    assert_eq!(a.run("options.profile", json!({})).unwrap(), json!({"current": FIRST, "profiles": [FIRST]}));
     assert!(a.ui.dialog.is_none(), "JSON calls never open dialogs");
 
     // Add copies the current settings; Set Current keeps the old profile's and applies the new.
@@ -42,7 +42,7 @@ fn profiles_are_added_switched_renamed_deleted_exported_and_imported() {
     assert_eq!(a.profiles.current, "Office", "names match in any case");
     assert_eq!(a.session.settings.pickbox, 7.0);
     assert_eq!(a.options.model_background, Some(Color32::WHITE));
-    a.run("options.profile", json!({"action": "set", "name": UNNAMED})).unwrap();
+    a.run("options.profile", json!({"action": "set", "name": FIRST})).unwrap();
     assert_eq!(a.session.settings.pickbox, 3.0);
     assert_eq!(a.options.model_background, None);
 
@@ -50,7 +50,7 @@ fn profiles_are_added_switched_renamed_deleted_exported_and_imported() {
     a.run("options", json!({"interfaceLanguage": "it"})).unwrap();
     a.run("options.profile", json!({"action": "set", "name": "Office"})).unwrap();
     assert_eq!(a.run("options", json!({})).unwrap()["interfaceLanguage"], "it");
-    a.run("options.profile", json!({"action": "set", "name": UNNAMED})).unwrap();
+    a.run("options.profile", json!({"action": "set", "name": FIRST})).unwrap();
 
     // Rename and copy; names are unique, and the current profile can't be deleted.
     a.run("options.profile", json!({"action": "rename", "name": "Office", "newName": "Studio"})).unwrap();
@@ -58,7 +58,7 @@ fn profiles_are_added_switched_renamed_deleted_exported_and_imported() {
     for bad in [
         json!({"action": "add", "name": "studio"}),
         json!({"action": "rename", "name": "Studio", "newName": "Studio B"}),
-        json!({"action": "delete", "name": UNNAMED}),
+        json!({"action": "delete", "name": FIRST}),
         json!({"action": "set", "name": "Nobody"}),
         json!({"action": "add", "name": ""}),
         json!({"action": "add", "name": "a\nb"}),
@@ -106,11 +106,11 @@ fn hostile_saved_profiles_are_capped_and_skipped() {
     let many: serde_json::Map<String, serde_json::Value> = (0..200).map(|i| (format!("P{i}"), json!({"PICKBOX": 3}))).collect();
     let mut a = app();
     a.load_profile(&json!({"profileName": "\n", "profiles": many}).to_string());
-    assert_eq!(a.profiles.current, UNNAMED, "a bad name is skipped");
+    assert_eq!(a.profiles.current, FIRST, "a bad name is skipped");
     assert_eq!(a.profiles.names().len(), cadcraft_ui_egui::options::MAX_PROFILES);
     let mut b = app();
     b.load_profile(r#"{"profiles": {"A": "not settings", "": {}, "B": [1]}}"#);
-    assert_eq!(b.profiles.names(), vec![UNNAMED.to_string()]);
+    assert_eq!(b.profiles.names(), vec![FIRST.to_string()]);
     // A saved profile with a bad setting still applies the rest.
     let mut c = app();
     c.load_profile(r#"{"profiles": {"Odd": {"PICKBOX": 9, "GRIPSIZE": "big", "theme": "sepia"}}}"#);
@@ -140,14 +140,16 @@ fn click(h: &mut Harness<'static, CadApp>, label: &str) {
     h.run_steps(3);
 }
 
-/// Type `name` into the profile name field labelled `label` and press its OK.
+/// Type `name` over the profile name in the field labelled `label`, which has the keyboard, and
+/// press Enter.
 fn type_name(h: &mut Harness<'static, CadApp>, label: &str, name: &str) {
-    h.get_by_role_and_label(Role::TextInput, label).focus();
-    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::TextInput, label).accesskit_node().is_focused(), "{label} takes the keyboard");
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-    h.get_by_role_and_label(Role::TextInput, label).type_text(name);
+    h.run_steps(1);
+    h.input_mut().events.push(egui::Event::Text(name.into()));
     h.run_steps(2);
-    click(h, "OK");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
 }
 
 fn shot(h: &mut Harness<'static, CadApp>, name: &str) {
@@ -158,12 +160,72 @@ fn shot(h: &mut Harness<'static, CadApp>, name: &str) {
 }
 
 #[test]
+fn switching_profiles_leaves_the_drawing_and_the_panels_alone() {
+    let mut a = app();
+    a.session.new_drawing(true);
+    a.run("options", json!({"PICKBOX": 7, "SNAPUNIT": [5, 5], "dimStyle": {"DIMTXT": 9}, "commandLineWidth": 700})).unwrap();
+    a.run("options.profile", json!({"action": "add", "name": "Office"})).unwrap();
+    a.run("options", json!({"PICKBOX": 3, "SNAPUNIT": [2, 2], "dimStyle": {"DIMTXT": 4}, "commandLineWidth": 900})).unwrap();
+    a.run("ui.panel.properties", json!({})).unwrap();
+    let drawing = a.session.doc().unwrap().clone();
+    let panels = a.ui.docking.clone();
+    a.run("options.profile", json!({"action": "set", "name": "Office"})).unwrap();
+    assert_eq!(a.session.settings.pickbox, 7.0);
+    assert!(*a.session.doc().unwrap() == drawing, "the drawing keeps its dimension style and spacing");
+    assert!(a.ui.docking == panels && a.ui.cmdline_width == Some(900.0), "the panels keep their arrangement");
+}
+
+#[test]
+fn profile_files_stay_in_the_folders_automation_was_given() {
+    use cadcraft_engine::file_access::{AutomationRoots, confine};
+    let (inside, outside) = (temp_dir("options_profiles_root"), temp_dir("options_profiles_outside"));
+    let roots = AutomationRoots::new(Some(&inside), Some(&inside)).unwrap();
+    let mut a = app();
+    let file = |dir: &std::path::Path| dir.join("office.json").to_string_lossy().to_string();
+    let kept = outside.join("kept.json");
+    a.run("options.profile", json!({"action": "export", "path": kept.to_string_lossy()})).unwrap();
+    confine(roots.as_ref(), || {
+        assert!(a.run("options.profile", json!({"action": "export", "path": file(&outside)})).is_err());
+        assert!(a.run("options.profile", json!({"action": "import", "path": kept.to_string_lossy()})).is_err());
+        a.run("options.profile", json!({"action": "export", "path": file(&inside)})).unwrap();
+        a.run("options.profile", json!({"action": "import", "path": file(&inside)})).unwrap();
+    });
+    assert!(!outside.join("office.json").exists(), "nothing written outside");
+    assert_eq!(a.profiles.names().len(), 2, "only the file inside was read");
+    let _ = (std::fs::remove_dir_all(&inside), std::fs::remove_dir_all(&outside));
+}
+
+#[test]
+fn a_profile_file_from_elsewhere_is_held_to_what_a_profile_is() {
+    let mut a = app();
+    let folder = "/somewhere/else";
+    let text = json!({"format": "cadcraft-profile", "version": 1, "name": "Theirs", "settings": {
+        "PICKBOX": 8, "SaveFilePath": folder, "QNEWTEMPLATE": "/somewhere/else.dwt", "reset": true, "junk": "x".repeat(50_000), "theme": "sepia",
+    }});
+    let reply = a.run("options.profile", json!({"action": "import", "text": text.to_string()})).unwrap();
+    let ignored: Vec<&str> = reply["ignored"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+    for name in ["SaveFilePath", "QNEWTEMPLATE", "junk", "theme"] {
+        assert!(ignored.contains(&name), "{name} is reported: {ignored:?}");
+    }
+    assert!(!a.profile_json().contains("xxxx"), "what is no setting is not kept");
+    a.run("options.profile", json!({"action": "set", "name": "Theirs"})).unwrap();
+    assert_eq!(a.session.settings.pickbox, 8.0);
+    let now = a.run("options", json!({})).unwrap();
+    assert!(now["SAVEFILEPATH"] != folder && now["QNEWTEMPLATE"] == "", "the file chooses no folder of this computer");
+
+    // Nor does a file made here name this computer's.
+    a.run("options", json!({"QNEWTEMPLATE": "/home/me/mine.dwt"})).unwrap();
+    let text = a.run("options.profile", json!({"action": "export"})).unwrap()["text"].to_string();
+    assert!(text.contains("PICKBOX") && !text.contains("mine.dwt") && !text.contains("SAVEFILEPATH"), "{text}");
+}
+
+#[test]
 fn the_profiles_tab_drives_every_action() {
     let dir = temp_dir("options_profiles_tab");
     let (out, back) = (dir.join("dialog.json"), dir.join("dialog.json"));
     let services = Services {
         pick_save_file: Some(Box::new(move |name: &str, _: &str, exts: &[&str]| {
-            assert!(name.ends_with(".json") && exts == ["json"]);
+            assert!(name.ends_with(" profile.json") && exts == ["json"]);
             Some(out.to_string_lossy().to_string())
         })),
         pick_file: Some(Box::new(move |_: &str, _: &[&str]| Some(back.to_string_lossy().to_string()))),
@@ -175,41 +237,50 @@ fn the_profiles_tab_drives_every_action() {
     a.ui.dialog = Some("options:profiles".into());
     let mut h = harness(a);
     h.get_by_label("Current profile:");
-    assert_eq!(h.get_all_by_label(UNNAMED).count(), 2, "above the tabs and in the list");
 
-    // Add to List... asks for a name and copies the current settings.
-    click(&mut h, "Add to List...");
+    // The name is asked for; Esc takes the question away and gives the keyboard back.
+    click(&mut h, "Save as New Profile...");
+    assert!(h.get_by_role_and_label(Role::TextInput, "New profile name:").accesskit_node().is_focused());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_label("New profile name:").is_none() && h.state().ui.dialog.is_some(), "only the question closes");
+    assert!(h.get_by_label("Save as New Profile...").accesskit_node().is_focused());
+    click(&mut h, "Save as New Profile...");
+    type_name(&mut h, "New profile name:", "default");
+    h.get_by_label("There is already a profile named \"Default\".");
     type_name(&mut h, "New profile name:", "Night");
     assert!(h.state().profiles.names().contains(&"Night".to_string()), "{:?}", h.state().profiles.names());
     // The new profile stays selected: Set Current makes it current.
     click(&mut h, "Set Current");
     assert_eq!(h.state().profiles.current, "Night");
     assert_eq!(h.state().session.settings.pickbox, 7.0);
+    shot(&mut h, "options-profiles.png");
 
     // Rename... the selected profile.
     click(&mut h, "Rename...");
     type_name(&mut h, "New name:", "Evening");
     assert_eq!(h.state().profiles.current, "Evening");
-    shot(&mut h, "options-profiles.png");
 
     // Export... and Import... through the host's pickers.
     click(&mut h, "Export...");
     assert!(dir.join("dialog.json").is_file());
     click(&mut h, "Import...");
     assert!(h.state().profiles.names().contains(&"Evening (2)".to_string()), "{:?}", h.state().profiles.names());
-    h.get_by_label("Imported as \"Evening (2)\"");
+    let done = h.get_by_label("Imported as \"Evening (2)\"");
+    assert_ne!(done.accesskit_node().live(), egui::accesskit::Live::Off, "announced");
 
-    // The imported profile is selected; Delete removes it. The current one can't be deleted.
-    click(&mut h, "Delete");
+    // The imported profile is selected; Delete... asks first, with the keyboard on Cancel.
+    click(&mut h, "Delete...");
+    assert!(h.get_by_label("Cancel").accesskit_node().is_focused());
+    shot(&mut h, "options-profiles-delete.png");
+    click(&mut h, "Delete Profile");
     assert!(!h.state().profiles.names().contains(&"Evening (2)".to_string()));
-    assert!(h.get_by_label("Delete").accesskit_node().is_disabled(), "the current profile is selected again");
+    assert!(h.get_by_label("Delete...").accesskit_node().is_disabled(), "the current profile is selected again");
 
     // Back to the first profile.
-    click(&mut h, UNNAMED);
-    let unnamed_in_list = h.get_all_by_label(UNNAMED).count();
-    assert_eq!(unnamed_in_list, 1, "only in the list while Evening is current");
+    click(&mut h, FIRST);
     click(&mut h, "Set Current");
-    assert_eq!(h.state().profiles.current, UNNAMED);
+    assert_eq!(h.state().profiles.current, FIRST);
     let unnamed = h.unnamed_widgets();
     assert!(unnamed.is_empty(), "unnamed controls: {unnamed:?}");
     let _ = std::fs::remove_dir_all(&dir);
