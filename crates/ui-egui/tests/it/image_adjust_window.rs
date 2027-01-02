@@ -118,7 +118,7 @@ fn double_click_adjusts_an_image_by_keyboard() {
 
 #[test]
 fn cancel_esc_and_x_leave_the_images_as_they_were() {
-    for way in ["Cancel", "Esc", "Close window"] {
+    for way in ["Cancel", "Esc", "Esc on a button", "Close window"] {
         let (mut h, [a, _]) = harness();
         let before = textures(&h);
         click(&mut h, Vec2::new(0.0, 5.0), PointerButton::Primary, 2);
@@ -127,6 +127,11 @@ fn cancel_esc_and_x_leave_the_images_as_they_were() {
         assert_ne!(preview, before, "{way}");
         match way {
             "Esc" => h.key_press(Key::Escape),
+            "Esc on a button" => {
+                h.get_by_label("Cancel").focus();
+                h.run_steps(2);
+                h.key_press(Key::Escape);
+            }
             name => h.get_by_label(name).click(),
         }
         h.run_steps(4);
