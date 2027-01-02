@@ -36,7 +36,7 @@ pub fn route(app: &mut CadApp, id: &str) -> Result<Value, String> {
             .unwrap_or_else(|| no_picker(app, "IMPORT", r#"import {"path": "parts.dxf"}"#)),
         "publish" => {
             if app.pending_pick.is_some() {
-                return Err(app.refuse_pick("A file dialog is already open; answer it first.".into()));
+                return Err(app.refuse_second_pick());
             }
             app.ui.dialog = Some("publish".into());
             Ok(Value::Null)
@@ -797,10 +797,15 @@ mod tests {
         assert!(app.pending_pick.is_some() && app.status.is_none(), "nothing runs before the answer");
         // A second dialog is refused, and says so: in the status bar for a typed or menu
         // command, and as an error for a programmatic call.
+        let raised = Rc::new(std::cell::Cell::new(false));
+        let flag = raised.clone();
+        app.services.raise_pick = Some(Box::new(move || flag.set(true)));
         app.start("publish");
+        assert!(raised.replace(false));
         assert!(status(&app).contains("already open"), "{:?}", app.status);
         let e = app.run("ui.open", json!(null)).unwrap_err();
         assert!(e.contains("already open"), "{e}");
+        assert!(raised.get());
         assert_eq!(asked.borrow().len(), 2, "no second dialog while one is open");
         app.status = None;
         let missing = std::env::temp_dir().join(format!("cadcraft-missing-{}.dxf", std::process::id()));

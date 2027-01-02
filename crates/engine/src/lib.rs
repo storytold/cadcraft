@@ -176,6 +176,14 @@ impl PointHeight {
 pub struct Session {
     pub docs: Vec<DocState>,
     pub active: usize,
+    /// The drawing-lock instance this session writes its locks with (the window's autosaver);
+    /// `None` for a headless session, which holds no locks. Ignore our own locks (#4583).
+    pub lock_instance: Option<String>,
+    /// Scope document.list identities to this session even where there are no drawing locks.
+    pub(crate) document_session: std::sync::OnceLock<String>,
+    /// Who is asking to save. A window also serves control requests, so ownership of a
+    /// drawing lock alone cannot tell whether a person is choosing to save.
+    pub save_origin: Origin,
     /// Monotonic count of changes to the open drawings and the active one. A screenshot queued
     /// across a switch is rejected even when a later switch returns to the same drawing.
     pub doc_epoch: u64,
@@ -396,6 +404,9 @@ impl Session {
         Session {
             docs: Vec::new(),
             active: 0,
+            lock_instance: None,
+            document_session: Default::default(),
+            save_origin: Origin::Program,
             doc_epoch: 0,
             refedit_instances: 0,
             settings: Settings::default(),

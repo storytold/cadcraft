@@ -95,16 +95,23 @@ pub struct MText {
     /// one column.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub columns: Option<MTextColumns>,
-    /// Background mask (DXF 90/63/421/45); `None` when off.
+    /// Background mask and text frame (DXF 90/63/421/45); `None` when both are off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<MTextBackground>,
 }
 
-/// MTEXT background mask (DXF 90, 63/421, 45).
+impl MText {
+    /// Whether a text frame is drawn round it (DXF 90 bit 16).
+    pub fn framed(&self) -> bool {
+        self.background.as_ref().is_some_and(|b| b.mask & 0x10 != 0)
+    }
+}
+
+/// MTEXT background mask and text frame (DXF 90, 63/421, 45).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MTextBackground {
-    /// DXF group 90 bitmask: bit 1 = fill colour set, bit 2 = use drawing background colour.
+    /// DXF group 90 bitmask: 1 = fill colour set, 2 = use drawing background colour, 16 = text frame.
     pub mask: u8,
     /// DXF group 63 (ACI) or 421 (true colour); `None` when using drawing background.
     #[serde(default, skip_serializing_if = "Option::is_none")]

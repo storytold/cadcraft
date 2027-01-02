@@ -102,6 +102,7 @@ pub const NO_FILES: &[&str] = &[
     "close",
     "closeall",
     "document.switch",
+    "document.list",
     "document.next",
     "document.prev",
     "document.bytes",
@@ -316,6 +317,7 @@ pub const NO_FILES: &[&str] = &[
     "breakatpoint",
     "join",
     "hyperlink",
+    "hyperlink.open",
     "justifytext",
     "tcase",
     "tcount",
@@ -413,6 +415,7 @@ pub const NO_FILES: &[&str] = &[
     "vports.4",
     "viewport.set",
     "vplayer",
+    "vpsync",
     "mspace",
     "pspace",
     "plotwindow",
@@ -561,9 +564,10 @@ mod tests {
 
     /// Words in a command's parameter doc that usually name a file. In these commands they don't:
     /// `array` and `arraypath` follow a path of objects, `refedit.levels` reports paths of nested
-    /// references, and `blocks.reference.grips` reports a direction. `hyperlink` keeps the address
-    /// of a file as text and opens nothing.
-    const NOT_FILES: &[&str] = &["array", "arraypath", "refedit.levels", "blocks.reference.grips", "hyperlink"];
+    /// references, and `blocks.reference.grips` reports a direction. `document.list` reports the
+    /// open drawings' paths but takes none. `hyperlink` keeps the address of a file as text and
+    /// opens nothing.
+    const NOT_FILES: &[&str] = &["array", "arraypath", "refedit.levels", "blocks.reference.grips", "document.list", "hyperlink"];
 
     /// The words of a command's documentation, lower case.
     fn words(doc: &str) -> BTreeSet<String> {

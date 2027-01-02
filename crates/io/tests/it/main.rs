@@ -188,4 +188,6 @@ mod window_plot_build;
 mod wipeout_frame;
 mod wipeout_rectangle;
 mod xclip_roundtrip;
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+mod xdata_dwg_text_limit;
 mod xref_roundtrip;

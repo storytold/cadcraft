@@ -54,7 +54,7 @@ use transform::{mirror_entities, mirror_kind, run_copy, run_erase, run_mirror, r
 #[cfg(test)]
 pub(crate) use trim::GATHERED;
 pub(crate) use trim::{
-    CUT_ONCE, EdgeSet, Edges, edge_segments, extend_against, extend_kind, extended, inherit, json_pick_error, trim, trim_against, trim_kind, trimmed,
+    EdgeSet, Edges, NO_CUT, edge_segments, extend_against, extend_kind, extended, inherit, json_pick_error, trim, trim_against, trim_kind, trimmed,
 };
 
 pub fn specs() -> Vec<CommandSpec> {

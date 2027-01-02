@@ -21,6 +21,7 @@ mod build_channel;
 mod build_flavor;
 mod control_server;
 mod desktop_theme;
+mod dialogs;
 mod env;
 #[cfg(any(target_os = "windows", test))]
 mod graphics;
@@ -34,8 +35,6 @@ mod portable;
 mod process_identity;
 mod profile_root;
 mod renderer;
-#[cfg(target_os = "macos")]
-mod sheet;
 mod single_instance;
 mod spacemouse;
 mod start_failure;
@@ -49,6 +48,7 @@ use cadcraft_ui_egui::{CadApp, Pick, Services, i18n};
 
 struct App {
     cad: CadApp,
+    dialogs: dialogs::FileDialogs,
     spacemouse: spacemouse::SpaceMouse,
     /// The desktop's light/dark choice where winit reports none (Linux, the BSDs).
     desktop_theme: desktop_theme::DesktopTheme,
@@ -101,7 +101,10 @@ fn follow_desktop(raw: &mut egui::RawInput, desktop: Option<egui::Theme>) {
 
 impl eframe::App for App {
     /// eframe logic callback: syncs the OS animation setting and runs `CadApp::logic`; when the pass index is 0 (the first pass or a hidden tick) it also installs/polls the macOS native menu, polls the spacemouse and persists the workspace; a quit request closes the viewport.
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // Deliver any file-dialog answers that arrived since the previous frame before `CadApp`
+        // polls `pending_pick`, so the picked file is acted on in the same frame.
+        self.dialogs.deliver_answers();
         self.cad.system_animations = self.system_animations.current();
         // Files another launch handed over open as tabs here, and the window comes forward.
         if let Some(server) = &self.single_instance {
@@ -137,6 +140,7 @@ impl eframe::App for App {
             // After `cad.logic`, so a control command's workspace change is saved in the same frame.
             self.persist_workspace(Some(ctx));
         }
+        self.dialogs.show_pending(Some(frame));
         if std::mem::take(&mut self.cad.quit_requested) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -152,6 +156,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         cadcraft_ui_egui::framework::before_ui(ui.ctx(), &*frame);
         self.cad.guarded_ui(ui);
+        self.dialogs.show_pending(Some(frame));
     }
     /// A normal exit: the workspace is saved, and this run's autosave files are not needed (a
     /// crash leaves them for recovery).
@@ -239,7 +244,7 @@ pub fn install_io() {
     cadcraft_engine::cmd::file::set_recovery_write(|d| cadcraft_io::write_recovery(d).map_err(|e| e.to_string()));
 }
 
-fn services() -> Services {
+fn services(dialogs: &dialogs::FileDialogs) -> Services {
     Services {
         clipboard_picture: Some(Box::new(cadcraft_ui_egui::clipboard::system_picture)),
         pick_open: Some(Box::new(|| file_dialog(&Pick::Open).pick_file().map(|p| p.to_string_lossy().to_string()))),
@@ -250,8 +255,9 @@ fn services() -> Services {
         // PDFIMPORT: PDF files first.
         pick_pdf: Some(Box::new(|| file_dialog(&Pick::Pdf).pick_file().map(|p| p.to_string_lossy().to_string()))),
         pick_save: Some(Box::new(|name: &str| file_dialog(&Pick::Save(name.into())).save_file().map(|p| p.to_string_lossy().to_string()))),
-        // macOS shows the dialogs as sheets (`sheet::start_pick`), set once the window exists.
-        start_pick: None,
+        // Windows and macOS use this queue. Linux and the BSDs install their worker in main.
+        start_pick: Some(dialogs.start_pick()),
+        raise_pick: Some(dialogs.raise_pick()),
         // APPLOAD: AutoLISP routines only, starting where the last one was loaded from.
         pick_lisp: Some(Box::new(|dir: &str| file_dialog(&Pick::Lisp(dir.into())).pick_file().map(|p| p.to_string_lossy().to_string()))),
         // IMAGEATTACH: raster images.
@@ -288,8 +294,8 @@ fn open_folder(dir: &str) -> Result<(), OpenFolderError> {
     std::process::Command::new(program).arg(dir).spawn().map(|_| ()).map_err(|source| OpenFolderError::Launch { program, source })
 }
 
-/// The file types `pick` offers: (label, extensions). Shared by the blocking dialogs and the
-/// macOS sheets.
+/// The file types `pick` offers: (label, extensions). Shared by `craft-dialogs` and the
+/// threaded and synchronous `rfd` pickers.
 fn filters(pick: &Pick) -> Vec<(&'static str, Vec<&'static str>)> {
     match pick {
         Pick::Open => vec![
@@ -299,6 +305,11 @@ fn filters(pick: &Pick) -> Vec<(&'static str, Vec<&'static str>)> {
             (i18n::t("All files"), vec!["*"]),
         ],
         Pick::Pdf => vec![(i18n::t("PDF files (PDF)"), vec!["pdf"]), (i18n::t("All files"), vec!["*"])],
+        // Save As already chose the writer and its options. Other saves still offer all types.
+        Pick::SaveAs(name) => {
+            let (label, exts) = filters_for_save(name)[0];
+            vec![(i18n::t(label), exts.to_vec())]
+        }
         Pick::Save(name) => filters_for_save(name).iter().map(|(label, exts)| (i18n::t(label), exts.to_vec())).collect(),
         Pick::PlotStyleOpen | Pick::PlotStyleSave(_) => {
             vec![(i18n::t("CADCraft plot styles (JSON)"), vec!["json"]), (i18n::t("All files"), vec!["*"])]
@@ -325,7 +336,8 @@ fn start_pick(ui: egui::Context) -> cadcraft_ui_egui::StartPick {
         let filters = filters(&pick);
         let spawned = std::thread::Builder::new().name("file-dialog".into()).spawn(move || {
             let dialog = file_dialog_with(&pick, &filters);
-            let picked = if matches!(pick, Pick::Save(_) | Pick::PlotStyleSave(_)) { dialog.save_file() } else { dialog.pick_file() };
+            let picked =
+                if matches!(pick, Pick::Save(_) | Pick::SaveAs(_) | Pick::PlotStyleSave(_)) { dialog.save_file() } else { dialog.pick_file() };
             done(picked.map(|p| p.to_string_lossy().to_string()));
             ui.request_repaint();
         });
@@ -335,7 +347,7 @@ fn start_pick(ui: egui::Context) -> cadcraft_ui_egui::StartPick {
     })
 }
 
-/// The blocking dialog for `pick` (Windows, Linux, FreeBSD).
+/// Synchronous fallback file dialog for callers that invoke `Services::pick_*` directly.
 fn file_dialog(pick: &Pick) -> rfd::FileDialog {
     file_dialog_with(pick, &filters(pick))
 }
@@ -345,7 +357,7 @@ fn file_dialog(pick: &Pick) -> rfd::FileDialog {
 fn file_dialog_with(pick: &Pick, filters: &[(&'static str, Vec<&'static str>)]) -> rfd::FileDialog {
     let dialog = filters.iter().fold(rfd::FileDialog::new(), |d, (label, exts)| d.add_filter(*label, exts));
     match pick {
-        Pick::Save(name) | Pick::PlotStyleSave(name) => dialog.set_file_name(name),
+        Pick::Save(name) | Pick::SaveAs(name) | Pick::PlotStyleSave(name) => dialog.set_file_name(name),
         Pick::Lisp(dir) | Pick::Pgp(dir) if !dir.is_empty() => dialog.set_directory(dir),
         _ => dialog,
     }
@@ -793,25 +805,20 @@ fn main() -> eframe::Result {
         vars.stencil,
         Box::new(move |cc, started| {
             cadcraft_ui_egui::framework::install(&cc.egui_ctx, forced_x11, frame.clone())?;
-            let mut app = CadApp::new(Session::empty(), services());
+            let dialogs = dialogs::FileDialogs::new(cc.egui_ctx.clone());
+            let mut app = CadApp::new(Session::empty(), services(&dialogs));
             // The exit hook runs in `on_exit`: macOS ends the process inside AppKit's terminate after
             // it, so nothing after `run_native` can be relied on there.
             app.services.at_exit = Some(Box::new(move || nightly_session::finish_once(&exit_watch, previous_unclean)));
             if previous_unclean {
                 app.set_status("CADCraft Nightly ended unexpectedly last time; your drawings were recovered where autosave had them.");
             }
-            // File dialogs are sheets on macOS: a modal loop inside the event handler crashes the
-            // app when the dialog is resized (#1527).
-            #[cfg(target_os = "macos")]
-            if let Some(window) = cc.winit_window().cloned() {
-                app.services.start_pick = Some(sheet::start_pick(window, cc.egui_ctx.clone()));
-            }
-            // On Linux and the BSDs the dialog is the desktop portal's, another process: waiting
-            // for it in the event handler leaves the window unanswered for as long as it is open,
-            // and the desktop then offers to force-quit the app.
+            // Give the portal the complete suggested name, including the extension, so it
+            // checks the actual destination for overwrite. Wait off the event loop.
             #[cfg(all(unix, not(target_os = "macos")))]
             {
                 app.services.start_pick = Some(start_pick(cc.egui_ctx.clone()));
+                app.services.raise_pick = None;
             }
             if let Some(ui) = restored {
                 app.ui = ui;
@@ -929,6 +936,7 @@ fn main() -> eframe::Result {
                 desktop_theme,
                 system_animations,
                 cad: app,
+                dialogs,
                 spacemouse: spacemouse::SpaceMouse::start(cc.egui_ctx.clone()),
                 workspace,
                 workspace_error,

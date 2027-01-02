@@ -207,6 +207,7 @@ fn missing_marked_ui_literals(language: &str) -> BTreeSet<String> {
         "mtext_editor",
         "layers",
         "laywalkdlg",
+        "link_open",
         "paste_special",
         "managers",
         "bedit",
