@@ -8,8 +8,8 @@ use super::linetype::Layout;
 use super::props::{contents_outlive_layer, is_shown, layer_drawn_on, resolve, transparency};
 use super::text_entity::{mtext, place_proxy_text_entity, place_text_entity};
 use super::{
-    Builder, Ctx, DimGeometry, Drawing, Entity, EntityKind, Handle, Ink, Mat3, Polyline, Prim, Vec2, dim, fill, hatch, linetype, linetype_text,
-    mline, point, table, tolerance, wide,
+    Builder, Ctx, Curve, DimGeometry, Drawing, Entity, EntityKind, Handle, Ink, Mat3, Polyline, Prim, Vec2, dim, fill, hatch, linetype,
+    linetype_text, mline, point, table, tolerance, wide,
 };
 use cadcraft_doc::AnnoDraw;
 use cadcraft_geom::Segment;
@@ -192,15 +192,18 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
         let pl = Polyline { vertices: p.vertices.clone(), closed: p.closed };
         if b.straight {
             straight_sides(b, ctx, rgb, lw, &pl);
-        } else if p.plinegen && p.closed {
-            stroke_in(b, rgb, &pl.tessellate_within(tol, budget), Layout::Closed { anchor: wide::second_vertex_at(p, tol) }, dots);
-        } else if !b.opts.linetypes || p.plinegen || lt.is_none() {
-            stroke_in(b, rgb, &pl.tessellate_within(tol, budget), Layout::Open, dots);
+        } else if p.closed && p.plinegen || !b.opts.linetypes || p.plinegen || lt.is_none() {
+            let how = if p.plinegen && p.closed { Layout::Closed { anchor: wide::second_vertex_at(p, tol) } } else { Layout::Open };
+            let (pts, before, tolerance) = (pl.tessellate_within(tol, budget), b.list.prims.len(), b.opts.tolerance);
+            stroke_in(b, rgb, &pts, how, dots);
+            b.keep_curve(before, &ctx.xf, &pts, || Curve::polyline(&ctx.xf, &pl, tolerance));
         } else {
             for s in pl.segments() {
                 let mut pts = Vec::new();
                 fill::sample_within(&s, tol, budget, &mut pts);
+                let before = b.list.prims.len();
                 stroke_in(b, rgb, &pts, Layout::Open, dots);
+                b.keep_curve(before, &ctx.xf, &pts, || Curve::segment(&ctx.xf, &s));
             }
         }
     };
@@ -353,23 +356,31 @@ fn draw_prims(b: &mut Builder, ctx: &Ctx, kind: &EntityKind, rgb: Ink, lw: f32, 
             Prim::Seg(s) => {
                 let mut pts = Vec::new();
                 s.tessellate(tol, &mut pts);
+                let before = b.list.prims.len();
                 stroke_as(b, &pts, Layout::Open);
+                b.keep_curve(before, &ctx.xf, &pts, || Curve::segment(&ctx.xf, &s));
             }
             // Closed runs from angle 0 (or the ellipse's start parameter).
             Prim::Circle(_) | Prim::Ellipse(_) | Prim::Spline(_) if b.straight => {}
             Prim::Circle(c) => {
                 let mut pts = Vec::new();
                 c.tessellate(tol, &mut pts);
+                let before = b.list.prims.len();
                 stroke_as(b, &pts, Layout::Closed { anchor: 0.0 });
+                b.keep_curve(before, &ctx.xf, &pts, || Curve::arc(&ctx.xf, c.center, c.radius, 0.0, cadcraft_geom::TAU));
             }
             Prim::Ellipse(el) => {
                 let mut pts = Vec::new();
                 el.tessellate(tol, &mut pts);
+                let before = b.list.prims.len();
                 stroke_as(b, &pts, if el.is_full() { Layout::Closed { anchor: 0.0 } } else { Layout::Open });
+                b.keep_curve(before, &ctx.xf, &pts, || Curve::ellipse(&ctx.xf, &el));
             }
             Prim::Spline(s) => {
                 let pts = s.tessellate(tol);
+                let (before, tolerance) = (b.list.prims.len(), b.opts.tolerance);
                 stroke_as(b, &pts, Layout::Open);
+                b.keep_curve(before, &ctx.xf, &pts, || Curve::spline(&ctx.xf, &s, tolerance, pts.len().saturating_sub(1)));
             }
             Prim::Point(p) => b.point(ctx, rgb, p),
             Prim::Infinite { base, dir, ray } => b.infinite(ctx, rgb, base, dir, ray),

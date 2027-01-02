@@ -10,7 +10,7 @@ use cadcraft_engine::doc::{Drawing, Handle};
 use cadcraft_render::DisplayList;
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Props as _, Show as _};
-use egui::{Rect, Stroke, vec2};
+use egui::{Color32, Rect, Stroke, vec2};
 use serde_json::json;
 
 use super::{Xf, draw_highlight};
@@ -51,20 +51,26 @@ fn cache_for(ctx: &egui::Context, key: (u64, u64, usize, usize, i64), doc: &Draw
 }
 
 /// The comparison, when it was made for the drawing and tab shown (and no model space is open in
-/// a viewport): the one [`paint`] draws. While it is drawn the whole view is dimmed, the sheet
-/// and the grey around it included.
+/// a viewport): the one [`paint`] draws. While it is drawn the whole view is dimmed, including
+/// the sheet and its surround.
 pub(super) fn shown(app: &CadApp) -> Option<&Comparison> {
     let st = app.session.state().ok()?;
     app.session.compare.as_ref().filter(|c| c.uid == st.uid && c.space == st.space && st.active_viewport().is_none())
 }
 
-/// Draw the comparison over the canvas when it was made for the drawing and tab shown.
-pub(super) fn paint(app: &mut CadApp, ctx: &egui::Context, p: &egui::Painter, xf: &Xf, rect: Rect) {
+/// The wash behind comparison highlights. Drawing aids and pointer overlays see the washed surface.
+pub(super) fn dimmer(t: &Tokens) -> Color32 {
+    t.canvas.gamma_multiply(0.75)
+}
+
+/// Draw the comparison over the canvas when it was made for the drawing and tab shown. Returns
+/// whether the wash was painted this frame.
+pub(super) fn paint(app: &mut CadApp, ctx: &egui::Context, p: &egui::Painter, xf: &Xf, rect: Rect) -> bool {
     let t = Tokens::get();
-    let Ok(st) = app.session.state() else { return };
-    let Some(c) = shown(app) else { return };
+    let Ok(st) = app.session.state() else { return false };
+    let Some(c) = shown(app) else { return false };
     // Dim everything; the differences are drawn on top.
-    p.rect_filled(rect, 0.0, t.canvas.gamma_multiply(0.75));
+    p.rect_filled(rect, 0.0, dimmer(&t));
     let band = xf.scale.max(1e-300).log2().round() as i64;
     let key = (st.uid, st.revision, Arc::as_ptr(&c.other) as usize, c.differences(), band);
     let cache = cache_for(ctx, key, &st.doc, c, xf.scale);
@@ -120,4 +126,5 @@ pub(super) fn paint(app: &mut CadApp, ctx: &egui::Context, p: &egui::Painter, xf
     if let Some(a) = action {
         let _ = app.run(a, json!({}));
     }
+    true
 }

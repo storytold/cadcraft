@@ -140,6 +140,11 @@ fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usi
         crate::blockedit::copies::for_export(&mut d, name);
     }
     super::roomtag::refresh(&mut d);
+    // The written file is another drawing: its records get new handles.
+    if d.foreign.keep_handles {
+        let doc = std::sync::Arc::make_mut(&mut d);
+        std::sync::Arc::make_mut(&mut doc.foreign).keep_handles = false;
+    }
     let hooks = super::super::file::io().ok_or_else(|| bad(cmd, "file formats are not available in this build"))?;
     let bytes = (hooks.write)(&d, path).map_err(|e| bad(cmd, e))?;
     // Through a temporary file, as SAVE writes, so a failed write keeps the file it replaces.

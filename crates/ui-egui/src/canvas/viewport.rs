@@ -1,4 +1,4 @@
-use super::draw::draw_list;
+use super::draw::{Background, draw_list_on_background};
 use super::{Bounds2, CadApp, DisplayList, Handle, Kind, Mat3, Rect, Rgb, Vec2, Weights, Xf};
 
 /// The active MSPACE viewport when its contents are drawn apart from the layout's list (see
@@ -144,6 +144,7 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
             min_dash: 2f64.powi(band) * 2.0,
             text: true,
             linetypes: true,
+            curves: false,
             fill: true,
             lineweights: lwdisplay,
             view_height: st.paper_view().height,
@@ -179,10 +180,10 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
 /// Draw the active viewport's contents (see [`VpContent`]) as [`ensure_vp_content`] set out;
 /// `p` clips them to the viewport's rectangle, and a clipped viewport's outline is masked with
 /// the stencil buffer first.
-pub(super) fn draw_vp_content(c: &mut VpContent, gpu: bool, p: &egui::Painter, f: &VpFrame, xf_paper: &Xf, bg: Rgb, weights: Weights) {
+pub(super) fn draw_vp_content(c: &mut VpContent, gpu: bool, p: &egui::Painter, f: &VpFrame, xf_paper: &Xf, bg: Background, weights: Weights) {
     let xf = &f.xf;
     if !gpu {
-        draw_list(p, xf, &c.list, bg, weights);
+        draw_list_on_background(p, xf, &c.list, bg, weights);
         return;
     }
     // Images first, under the lines, as in `draw_list_gpu` (`p` clips them to the viewport's
@@ -196,7 +197,7 @@ pub(super) fn draw_vp_content(c: &mut VpContent, gpu: bool, p: &egui::Painter, f
     let mesh_hash = |o: Vec2| {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (c.builds, o.x.to_bits(), o.y.to_bits(), bg.0, bg.1, bg.2, weights.mesh_key()).hash(&mut h);
+        (c.builds, o.x.to_bits(), o.y.to_bits(), bg.base.0, bg.base.1, bg.base.2, weights.mesh_key()).hash(&mut h);
         h.finish()
     };
     let view_height = f64::from(xf.rect.height()) / xf.scale.max(1e-300);
@@ -204,7 +205,7 @@ pub(super) fn draw_vp_content(c: &mut VpContent, gpu: bool, p: &egui::Painter, f
     let origin = if reuse { c.mesh_origin } else { crate::gpu::choose_origin(&c.list.bounds, xf.center, view_height) };
     let key = mesh_hash(origin);
     if c.mesh_key != Some(key) {
-        let mesh = crate::gpu::build_mesh(&c.list, origin, bg, weights);
+        let mesh = crate::gpu::build_mesh(&c.list, origin, bg.base, weights);
         if let Ok(mut slot) = c.mesh_slot.lock() {
             *slot = Some(mesh);
         }
@@ -212,8 +213,7 @@ pub(super) fn draw_vp_content(c: &mut VpContent, gpu: bool, p: &egui::Painter, f
         c.mesh_origin = origin;
     }
     let center = xf.rect.center();
-    p.add(egui_wgpu::Callback::new_paint_callback(
-        xf.rect,
+    p.add(
         crate::gpu::CanvasCallback {
             key,
             slot: c.mesh_slot.clone(),
@@ -225,8 +225,9 @@ pub(super) fn draw_vp_content(c: &mut VpContent, gpu: bool, p: &egui::Painter, f
             dash: 0.0,
             points_per_mm: weights.points_per_mm(),
             stencil,
-        },
-    ));
+        }
+        .paint_callback(xf.rect, bg.surround),
+    );
 }
 
 /// Mask a clipped viewport's `outline` (paper units) in the stencil buffer: a triangle fan from

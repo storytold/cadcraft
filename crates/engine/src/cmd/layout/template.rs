@@ -146,7 +146,6 @@ impl Source {
         let mut src = template_of(&src, names)?;
         let host = s.state()?.path.clone();
         let elsewhere = self.fix_paths(&mut src, host.as_deref());
-        let fields = take_attdef_fields(&mut src);
 
         let mut d = s.doc()?.clone();
         let had = |it: &mut dyn Iterator<Item = &String>| it.map(|n| n.to_ascii_lowercase()).collect::<BTreeSet<String>>();
@@ -158,6 +157,8 @@ impl Source {
         let need = |n: &str| shown.contains(n) || !folded.contains(&n.to_ascii_uppercase());
         let renames = Renames::new(block_renames_of(&d, &src, &[], None, None, need));
         keep_xref_layers(&mut src, &self.drawing, &renames);
+        // After the renames, which the kept data this returns has to follow.
+        let fields = take_attdef_fields(&mut src);
         merge_tables(&mut d, &src);
         rename_style_arrows(&mut d, &own_dim_styles, &renames);
         let copied = copy_blocks(&mut d, &src, &renames, None);
@@ -305,6 +306,8 @@ fn keep_xref_layers(src: &mut Drawing, file: &Drawing, renames: &Renames) {
             *n = to;
         }
     };
+    // XDATA names those layers too.
+    src.rename_xdata_layers(|n| here(n));
     for l in &mut src.layers {
         rename(&mut l.name);
         rename(&mut l.linetype);
@@ -428,6 +431,7 @@ fn copy_layout(d: &mut Drawing, src: &Drawing, l: &Layout, name: &str, renames: 
         flags: l.flags,
         block_name: None,
     });
+    super::forget_record_under_new_layout(d, name);
 }
 
 /// The page setup of a layout of `src` for `d`, which gets the plot style table it names if that

@@ -157,12 +157,11 @@ fn field(s: &Session, h: Handle, tag: &str) -> String {
     reference(s, h).attribs.iter().find(|a| a.tag == tag).unwrap_or_else(|| panic!("no field {tag}")).text.value.clone()
 }
 
-/// Writing the drawing brings every label up to date first: after a command that did its work
-/// there is nothing to change, so it stays the very same drawing.
-fn settled(s: &mut Session) {
-    let held = s.state().unwrap().doc.clone();
-    run(s, "document.bytes", json!({}));
-    assert!(Arc::ptr_eq(&held, &s.state().unwrap().doc), "a command left an area behind");
+/// After a command that did its work, refreshing the room labels for output leaves the same drawing.
+fn settled(s: &Session) {
+    let held = s.state().unwrap().drawing();
+    let (written, _) = cadcraft_engine::cmd::file::drawing_for_output(s).unwrap();
+    assert!(Arc::ptr_eq(held, &written), "a command left an area behind");
 }
 
 /// The AREA of one label.
@@ -1509,7 +1508,7 @@ fn an_exploded_label_is_plain_objects() {
         run(&mut s, cmd, json!({ "handles": [t.hex()] }));
         assert!(labels(&s).is_empty());
         widen(&mut s, 0.0, 0.0);
-        settled(&mut s);
+        settled(&s);
         let mut pieces: Vec<String> = Vec::new();
         for e in s.doc().unwrap().model.iter() {
             assert!(!e.common.xdata.iter().any(|x| x.value == APP), "no link is left");
@@ -1803,8 +1802,8 @@ fn a_copy_made_by_another_program_never_shows_another_rooms_area() {
     ] {
         let mut d = s.doc().unwrap().clone();
         d.modify_entity(t, |e| e.common.xdata = broken).unwrap();
-        let mut s = open(d);
-        settled(&mut s);
+        let s = open(d);
+        settled(&s);
         assert!(s.doc().unwrap().entity(t).unwrap().common.xdata.is_empty());
     }
 }
@@ -1991,7 +1990,7 @@ fn an_edit_on_a_large_floor_touches_only_its_own_label() {
     double(&mut s, before[7].handle);
     let changed = before.iter().zip(&model(&s)).filter(|(a, b)| !Arc::ptr_eq(a, b)).count();
     assert_eq!(changed, 2, "the outline and its label");
-    settled(&mut s);
+    settled(&s);
 }
 
 #[test]
@@ -2398,7 +2397,7 @@ fn pending_area_rejects_manual_text_after_reopening() {
     assert_eq!(extracted_area(&mut s, t, "AREA", None), UNKNOWN);
     run(&mut s, "attsync", json!({"name":"TAG"}));
     assert_eq!(field(&s, t, "SIZE"), "20.00 m²");
-    settled(&mut s);
+    settled(&s);
 }
 
 #[test]
@@ -5296,7 +5295,7 @@ fn compareexport_cannot_lose_a_dynamic_labels_parents_defaults() {
             match s.execute("compareexport", &json!({})) {
                 Ok(_) => {
                     assert!(!blank, "{case}");
-                    settled(&mut s);
+                    settled(&s);
                     let areas: Vec<String> = s
                         .doc()
                         .unwrap()
@@ -5338,7 +5337,7 @@ fn a_number_in_a_reused_zone_field_is_kept() {
         d.header.set_i64("INSUNITS", 4);
         let mut s = open(d);
         run(&mut s, cmd, args);
-        settled(&mut s);
+        settled(&s);
         let shown: Vec<String> = s
             .doc()
             .unwrap()
@@ -5632,7 +5631,7 @@ fn a_reused_zone_field_taken_into_a_block_is_kept() {
                 "plan"
             }
         };
-        settled(&mut s);
+        settled(&s);
         let d = s.doc().unwrap();
         let shown = |name: &str| {
             d.block(block).unwrap().entities.iter().find_map(|e| match &e.kind {
@@ -5653,7 +5652,7 @@ fn a_reused_zone_field_pasted_from_another_program_is_kept() {
     let mut s = open(d);
     assert!(clipboard::load_system_text(&mut s, &text));
     run(&mut s, "pasteclip", json!({"at":[0,0]}));
-    settled(&mut s);
+    settled(&s);
     let shown: Vec<String> = labels(&s).into_iter().map(|h| field(&s, h, "AREA")).collect();
     assert_eq!(shown, ["101"], "{:?}", s.log);
 }
@@ -5716,8 +5715,8 @@ fn recovered_heading(bsave: bool) {
     assert_eq!(area(&mut r, t), "GIA: 24.00 m²");
 }
 
-/// A drawing file written while the Block Editor is open (the CLI's `--save`) shows the labels of
-/// a heading BSAVE saved the way SAVE writes them, and the drawing open stays as it is.
+/// A drawing file written while the Block Editor is open shows the labels of a heading BSAVE
+/// saved the way SAVE writes them. Headless output and connected export leave the open drawing as it is.
 #[test]
 fn drawing_for_output_brings_the_labels_of_a_saved_heading_up_to_date() {
     let mut d = studio(4, &[("NAME", "ROOM"), ("AREA", "NIA: 0.00 m²")], Vec::new());
@@ -5736,6 +5735,39 @@ fn drawing_for_output_brings_the_labels_of_a_saved_heading_up_to_date() {
     let shown = label.attribs.iter().find(|a| a.tag == "AREA").unwrap().text.value.clone();
     assert_eq!(shown, "GIA: 20.00 m²");
     assert!(Arc::ptr_eq(&host, s.state().unwrap().drawing()), "the drawing open stays as it is");
+
+    let error = s.execute("document.bytes", &json!({"format": "dwg", "binary": true})).unwrap_err();
+    assert!(error.to_string().contains("binary applies to DXF files only"));
+    assert!(Arc::ptr_eq(&host, s.state().unwrap().drawing()), "a writer error leaves the open drawing as it was");
+
+    let reply = run(&mut s, "document.bytes", json!({}));
+    let bytes = cadcraft_engine::cmd::file::base64_decode(reply["data"].as_str().unwrap()).unwrap();
+    let copy = cadcraft_io::read(&bytes, "copy.dxf").unwrap();
+    assert_eq!(shown_in(&copy, None, t), shown);
+    assert!(Arc::ptr_eq(&host, s.state().unwrap().drawing()), "the open drawing stays as it was after export");
+}
+
+#[test]
+fn drawing_bytes_does_not_refresh_live_labels_while_lisp_waits() {
+    use cadcraft_engine::cmd::file::{EntityCodec, set_entity_codec, set_entity_sub_record};
+    set_entity_codec(EntityCodec { groups: cadcraft_io::entity_groups, entity: cadcraft_io::entity_from_groups });
+    set_entity_sub_record(cadcraft_io::entity_sub_record);
+    let mut d = studio(0, &[("AREA", "0.00")], Vec::new());
+    let o = rect(&mut d, 0.0, 0.0, 5.0, 4.0);
+    let mut s = open(d);
+    let t = tag(&mut s, o);
+    let prior = field(&s, t, "AREA");
+    s.cmdline(&format!(r#"(progn (setq ed (entget (handent "{}"))) (entmod (subst '(10 -1.0 3.0) '(10 5.0 0.0) ed)) (getpoint))"#, o.hex())).unwrap();
+    assert!(s.lisp_running());
+    assert_eq!(field(&s, t, "AREA"), prior, "the routine has yet to refresh the label");
+    let live = s.state().unwrap().doc.clone();
+
+    let reply = run(&mut s, "document.bytes", json!({}));
+    let bytes = cadcraft_engine::cmd::file::base64_decode(reply["data"].as_str().unwrap()).unwrap();
+    let copy = cadcraft_io::read(&bytes, "copy.dxf").unwrap();
+    assert_eq!(shown_in(&copy, None, t), UNKNOWN);
+    assert!(reply["warnings"].as_array().is_some_and(|notes| !notes.is_empty()));
+    assert!(Arc::ptr_eq(&live, &s.state().unwrap().doc), "export leaves the routine's drawing alone");
 }
 
 /// A heading BSAVE put in the block, with the editor still open and a later edit BSAVE refuses: the

@@ -427,7 +427,12 @@ mod tests {
     }
 
     fn frame(app: &mut CadApp, ctx: &egui::Context, events: Vec<egui::Event>) {
-        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0))), events, ..Default::default() };
+        frame_in(app, ctx, 900.0, events);
+    }
+
+    /// A frame in a window 1400 wide and `height` tall.
+    fn frame_in(app: &mut CadApp, ctx: &egui::Context, height: f32, events: Vec<egui::Event>) {
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, height))), events, ..Default::default() };
         let mut out = ctx.run_ui(raw, |ui| {
             app.logic(ui.ctx());
             app.ui(ui);
@@ -483,6 +488,32 @@ mod tests {
         assert_eq!(l.part_at(l.center + vec2(l.ring + 3.0, 0.0)), Some(Part::Ring), "E");
         assert_eq!(l.part_at(l.center + vec2(30.0, 30.0)), None, "between the face and the ring");
         assert!(l.bounds.contains_rect(l.home) && l.bounds.contains_rect(l.face));
+    }
+
+    /// A fit made for a canvas that has another size by the next paint is made again, once, and
+    /// a view that has been moved meanwhile is left alone.
+    #[test]
+    fn a_fit_follows_a_canvas_that_changes_size_right_after_it() {
+        let (mut app, ctx) = app_and_ctx();
+        app.canvas.zoom_pending = true;
+        frame(&mut app, &ctx, Vec::new());
+        let before = view(&app);
+        let history = app.session.state().unwrap().view_history.clone();
+        frame_in(&mut app, &ctx, 700.0, Vec::new());
+        let followed = view(&app);
+        assert_ne!(followed, before);
+        assert_eq!(app.session.state().unwrap().view_history, history, "nothing new for ZOOM Previous");
+        app.session.zoom_extents().unwrap();
+        assert_eq!(followed, view(&app), "the fit of the canvas as it is now");
+        // Only once: a later resize leaves the view as it is.
+        frame(&mut app, &ctx, Vec::new());
+        assert_eq!(view(&app), followed);
+        app.canvas.zoom_pending = true;
+        frame(&mut app, &ctx, Vec::new());
+        app.run("zoom.in", json!({})).unwrap();
+        let zoomed = view(&app);
+        frame_in(&mut app, &ctx, 700.0, Vec::new());
+        assert_eq!(view(&app), zoomed);
     }
 
     #[test]

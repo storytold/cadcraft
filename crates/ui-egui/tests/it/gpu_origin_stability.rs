@@ -191,6 +191,30 @@ fn step_and_render(h: &mut Harness<'static, CadApp>, rs: &egui_wgpu::RenderState
     FrameRender { draw, hl }
 }
 
+#[test]
+fn changing_the_layout_surround_recolors_off_sheet_adaptive_geometry() {
+    let rs = create_render_state();
+    let mut session = Session::new();
+    session.new_drawing(true);
+    session.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    session.execute("line", &json!({"points": [[-80, 90], [-20, 90]]})).unwrap();
+    session.execute("view.set", &json!({"center": [0, 100], "height": 320})).unwrap();
+    session.set_selection(session.doc().unwrap().space(&Space::Paper("Layout1".into())).unwrap().handles());
+    let mut app = CadApp::new(session, Services::default());
+    app.canvas.zoom_pending = false;
+    app.set_wgpu(&rs, None);
+    let mut h = harness(app);
+
+    // Only the drawing callback is measured. Black ink is unlit even when a selection highlight is present.
+    let before = step_and_render(&mut h, &rs, 0);
+    h.state_mut().run("options", json!({"layoutBackground": "#000000"})).unwrap();
+    let after = step_and_render(&mut h, &rs, 0);
+    assert!(after.draw.lit > before.draw.lit, "the line gains white ink over the black surround");
+    h.state_mut().run("options", json!({"layoutBackground": null})).unwrap();
+    let restored = step_and_render(&mut h, &rs, 0);
+    assert!(restored.draw.lit < after.draw.lit, "the default surround restores the original ink");
+}
+
 /// Attempts at the reuse checks before the tests give up on a font set that keeps changing (see
 /// [`font_stamp`]).
 pub(crate) const SETTLE_ATTEMPTS: usize = 40;

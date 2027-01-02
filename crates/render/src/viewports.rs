@@ -520,6 +520,7 @@ impl Mark {
     fn restore(&self, list: &mut DisplayList) {
         list.prims.truncate(self.prims);
         list.verts.truncate(self.verts);
+        list.truncate_curves(self.verts);
         list.tris.truncate(self.tris);
         list.images.truncate(self.images);
         list.bounds = self.bounds;
@@ -670,7 +671,13 @@ fn clip_prim(dst: &mut DisplayList, src: &DisplayList, p: &DPrim, clip: &Clip, l
     let pts = src.points(p);
     let cap = limits.left(dst);
     let pieces = |dst: &mut DisplayList, (cut, all): (Vec<Vec<Vec2>>, bool)| {
-        cut.iter().all(|piece| push_raw(dst, p, Kind::Polyline, piece, limits)) && whole(dst, all)
+        let at = dst.verts.len();
+        let fits = cut.iter().all(|piece| push_raw(dst, p, Kind::Polyline, piece, limits)) && whole(dst, all);
+        // A run that comes through the clip whole keeps its true shape.
+        if fits && cut.len() == 1 {
+            dst.carry_curve(src, p, at);
+        }
+        fits
     };
     // A fill clip stops where the room `dst` has left ends, or with room left at an outline
     // clip's own ceilings ([`clip::MAX_OUTLINE_FILL_POINTS`] points, or the triangle pairs it may
