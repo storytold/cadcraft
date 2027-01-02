@@ -2,7 +2,7 @@
 //! Block Editor.
 
 pub(crate) mod bedit;
-pub(in crate::cmd) mod purge;
+pub(crate) mod purge;
 
 use std::sync::Arc;
 

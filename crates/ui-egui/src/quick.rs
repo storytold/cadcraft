@@ -306,7 +306,7 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
     if let Some((field, then)) = st.focused.take()
         && (!active || st.sel != sel)
         && Some(then) == drawing_now(app)
-        && !crate::framework::escape_pressed(ctx)
+        && !crate::framework::edit_escape_pressed(ctx)
     {
         ctx.memory_mut(|m| m.surrender_focus(field));
         ctx.request_repaint();
