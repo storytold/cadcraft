@@ -110,10 +110,10 @@ pub(crate) fn hit_polylines_in<'a>(d: &'a Drawing, e: &Entity, view: &mut Viewpo
 }
 
 /// The edges of the triangles a wide polyline's band is drawn with (its sides, ends, joints and
-/// diagonals), which picking and selection hit besides its centre line (#1176); empty for any
-/// other object. Not part of [`hit_polylines`]: the commands that trace or cut along a polyline
-/// follow its centre line. The dashes of a linetype are not laid out: every pick would pay for
-/// them.
+/// diagonals), which picking and selection hit besides its centre line (#1176); with FILLMODE 0,
+/// where the band is drawn as its outline, that outline. Empty for any other object. Not part of
+/// [`hit_polylines`]: the commands that trace or cut along a polyline follow its centre line. The
+/// dashes of a linetype are not laid out: every pick would pay for them.
 fn band_edges(d: &Drawing, e: &Entity, tol: f64) -> Vec<Vec<Vec2>> {
     let EntityKind::LwPolyline(p) = &e.kind else { return Vec::new() };
     if p.const_width <= 0.0 && !p.vertices.iter().any(|v| v.start_width > 0.0 || v.end_width > 0.0) {
@@ -124,11 +124,17 @@ fn band_edges(d: &Drawing, e: &Entity, tol: f64) -> Vec<Vec<Vec2>> {
         std::iter::once(e),
         &cadcraft_render::Options { tolerance: tol, text: false, linetypes: false, ..Default::default() },
     );
-    list.prims
-        .iter()
-        .filter(|p| p.kind == cadcraft_render::Kind::Tris)
-        .flat_map(|p| list.points(p).as_chunks::<3>().0.iter().map(|&[a, b, c]| vec![a, b, c, a]))
-        .collect()
+    // With FILLMODE 0 the renderer draws the band as polylines around it, not as triangles.
+    let outlined = d.header.i64("FILLMODE", 1) == 0;
+    let mut edges = Vec::new();
+    for p in &list.prims {
+        match p.kind {
+            cadcraft_render::Kind::Tris => edges.extend(list.points(p).as_chunks::<3>().0.iter().map(|&[a, b, c]| vec![a, b, c, a])),
+            cadcraft_render::Kind::Polyline if outlined => edges.push(list.points(p).to_vec()),
+            _ => {}
+        }
+    }
+    edges
 }
 
 /// Whether the hit geometry of `e` is kept ([`drawn_geometry`]): a dimension, a multileader or
@@ -5595,6 +5601,24 @@ mod wide_polyline_pick_tests {
             assert!(at(x, y).is_none(), "outside the band at {x},{y}");
         }
         // A crossing box touching only the edge of the band selects it; one just above does not.
+        let touch = Bounds2::new(Vec2::new(20.0, 4.9), Vec2::new(30.0, 6.0));
+        assert_eq!(select_window(&d, &Space::Model, touch, true).len(), 1);
+        let above = Bounds2::new(Vec2::new(20.0, 5.5), Vec2::new(30.0, 6.0));
+        assert!(select_window(&d, &Space::Model, above, true).is_empty());
+    }
+
+    #[test]
+    fn wide_polyline_is_picked_on_the_outline_of_its_band_with_fill_off() {
+        // FILLMODE 0 draws the band as its outline.
+        let mut d = pline(&[(0.0, 0.0, 0.0, 0.0), (50.0, 0.0, 0.0, 0.0), (50.0, 50.0, 0.0, 0.0)], 10.0);
+        d.header.set_i64("FILLMODE", 0);
+        let at = |x: f64, y: f64| pick(&d, &Space::Model, Vec2::new(x, y), 0.25);
+        for (x, y) in [(25.0, 5.0), (25.0, -5.0), (45.0, 25.0), (55.0, 25.0)] {
+            assert!(at(x, y).is_some(), "outline of the band at {x},{y}");
+        }
+        for (x, y) in [(25.0, 5.5), (25.0, -5.5), (44.5, 25.0), (55.5, 25.0)] {
+            assert!(at(x, y).is_none(), "outside the band at {x},{y}");
+        }
         let touch = Bounds2::new(Vec2::new(20.0, 4.9), Vec2::new(30.0, 6.0));
         assert_eq!(select_window(&d, &Space::Model, touch, true).len(), 1);
         let above = Bounds2::new(Vec2::new(20.0, 5.5), Vec2::new(30.0, 6.0));
