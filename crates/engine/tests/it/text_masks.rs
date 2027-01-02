@@ -182,6 +182,17 @@ fn a_mask_made_during_refedit_leaves_the_texts_outside_it_alone() {
     assert!(d.refedit.is_some() && covers(d, new, working[0]));
     let rest = |o: &[Handle]| o.iter().copied().filter(|h| *h != new && !working.contains(h)).collect::<Vec<_>>();
     assert_eq!(rest(&order(d)), rest(&before));
+
+    // Saved, the block has the text and its mask, and the two are as apart as the message says.
+    s.execute("refclose", &json!({"save": true})).unwrap();
+    assert_eq!(doc(&s).block("TAG").unwrap().entities.len(), 2);
+    let again = s.execute("refedit", &json!({"handle": tag.hex()})).unwrap();
+    let again: Vec<Handle> = again["working"].as_array().unwrap().iter().map(|h| Handle::parse_hex(h.as_str().unwrap()).unwrap()).collect();
+    let is_text = |h: &Handle| matches!(doc(&s).entity(*h).unwrap().kind, EntityKind::Text(_));
+    let (words, masks): (Vec<Handle>, Vec<Handle>) = again.iter().partition(|h| is_text(h));
+    assert!(covers(doc(&s), masks[0], words[0]));
+    assert_eq!(s.execute("textunmask", &with(&words, json!({}))).unwrap()["removed"], 0, "the text does not lead to it");
+    assert_eq!(s.execute("textunmask", &with(&masks, json!({}))).unwrap()["removed"], 1, "selected itself, it goes");
 }
 
 /// Picking one object of a group picks the mask with the text.
