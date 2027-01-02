@@ -78,9 +78,15 @@ a shell. In a new session, make a 5000 x 4000 mm room outline and a dimension:
 2. `execute {"command":"layer.new","params":{"name":"Walls","current":true}}`
 3. `execute {"command":"rectang","params":{"p1":[0,0],"p2":[5000,4000]}}`
 4. `execute {"command":"layer.new","params":{"name":"Dimensions","current":true}}`
-5. `execute {"command":"dimlinear","params":{"p1":[0,0],"p2":[5000,0],"at":[2500,-350]}}`
-6. `inspect_drawing {"entities":true,"layers":true}`
-7. `render {"fit":true}`
+5. `execute {"command":"setvar","params":{"name":"DIMSCALE","value":50}}`
+6. `execute {"command":"dimlinear","params":{"p1":[0,0],"p2":[5000,0],"at":[2500,-350]}}`
+7. `inspect_drawing {"entities":true,"layers":true}`
+8. `render {"fit":true}`
+
+Choose the overall dimension scale to suit the drawing size. The new metric
+room's ISO-25 style has 2.5 mm text and arrows at scale 1, which are too small
+in a fitted room preview. `DIMSCALE` 50 enlarges them without changing the
+measured length; the 120 x 80 mm plate above needs no such increase.
 
 This is a room boundary, not a finished architectural plan. Wall thickness,
 openings and other details need specified dimensions before adding them.
