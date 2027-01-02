@@ -24,6 +24,10 @@ pub struct Options {
     /// sees it: a dashed line is hit across its gaps, and a small pattern on a long line makes
     /// millions of dashes.
     pub linetypes: bool,
+    /// Keep the true shape of circles, arcs, ellipses, splines and polyline arcs beside their
+    /// points ([`DisplayList::curve`]), for output with curves of its own (SVG). Off by default.
+    /// An incremental update of a list ([`crate::rebuild_changed`]) carries none over.
+    pub curves: bool,
     /// Highlighted (selected) handles are not special here; the canvas overlays them.
     pub fill: bool,
     pub lineweights: bool,
@@ -87,6 +91,7 @@ impl Default for Options {
             min_dash: 0.0,
             text: true,
             linetypes: true,
+            curves: false,
             fill: true,
             lineweights: false,
             view_height: 0.0,
@@ -276,6 +281,8 @@ fn twist_view(list: &mut DisplayList, opts: &Options) {
         return;
     }
     let c = opts.view_center;
+    // The kept curves are not turned: the turned points say the shape.
+    list.curves.clear();
     // An infinite line keeps two entries: its base point and its unit direction. The direction
     // turns as a vector, and neither entry is in the bounds (the builder never adds them).
     let mut role = vec![VertRole::Point; list.verts.len()];
