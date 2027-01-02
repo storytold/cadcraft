@@ -798,7 +798,10 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing, records_of: &HashMa
     f.appids = appids.take(MAX_OBJECTS).collect();
     f.handles = file_roles(secs, (&tables, &objects), ids, &ents);
     f.keep_handles = true;
-    if !f.is_empty() || !f.handles.is_empty() || !f.kept.is_empty() {
+    if all_entities(d).any(|e| matches!(e.kind, EntityKind::MLeader(_))) {
+        f.mleaders = file_version(secs);
+    }
+    if !f.is_empty() || !f.handles.is_empty() || !f.kept.is_empty() || f.mleaders.is_some() {
         d.foreign = Arc::new(f);
     }
 }

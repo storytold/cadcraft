@@ -142,6 +142,7 @@ impl Foreign {
             complete_class_table: self.complete_class_table,
             class_order: self.class_order.clone(),
             version: self.version.clone(),
+            mleaders: self.mleaders.clone(),
             older_styles: self.older_styles,
             ..Foreign::default()
         };
