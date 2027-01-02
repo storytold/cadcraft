@@ -288,6 +288,215 @@ fn a_height_and_margin_changed_since_come_from_the_groups() {
     }
 }
 
+/// A TABLESTYLE from another writer has Data, Title and Header in that order (#5231).
+#[test]
+fn title_and_header_from_the_file_keep_their_own_settings() {
+    let dxf = "0\nSECTION\n2\nOBJECTS\n0\nDICTIONARY\n3\nParts\n350\nA\n\
+               0\nTABLESTYLE\n5\nA\n100\nAcDbTableStyle\n7\nStandard\n140\n2.5\n\
+               7\nStandard\n140\n5\n170\n4\n7\nStandard\n140\n3\n170\n6\n0\nENDSEC\n0\nEOF\n";
+    let d = cadcraft_io::read_dxf(dxf.as_bytes()).unwrap();
+    let st = d.table_styles.iter().find(|s| s.name == "Parts").unwrap();
+    let title = st.cell_style(CellStyle::TITLE);
+    let header = st.cell_style(CellStyle::HEADER);
+    assert_eq!((title.text_height, title.align), (5.0, 4));
+    assert_eq!((header.text_height, header.align), (3.0, 6));
+}
+
+/// Inspect what another reader sees. Our own named cell styles would hide a swap on reopening.
+#[test]
+fn title_precedes_header_in_the_saved_table_style() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let (d, _) = sample();
+    let st = d.table_styles.iter().find(|s| s.name == "Costs").unwrap();
+    let mut files = vec![cadcraft_io::write(&d, "t.dxf").unwrap()];
+    if cfg!(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))) {
+        let dwg = cadcraft_io::write(&d, "t.dwg").unwrap();
+        files.push(craft_dwg::dwg_to_dxf(&dwg).unwrap());
+    }
+    for bytes in files {
+        let tags = craft_dxf::parse(&bytes).unwrap();
+        let style = tags.split(|t| t.code == 0).find(|r| r.iter().any(|t| t.code == 1000 && t.str() == "CELLSTYLES")).unwrap();
+        let heights: Vec<_> = style.iter().filter(|t| t.code == 140).map(|t| t.f64()).collect();
+        assert_eq!(heights, [CellStyle::DATA, CellStyle::TITLE, CellStyle::HEADER].map(|kind| st.cell_style(kind).text_height));
+    }
+}
+
+/// Older CADCraft files had no CELLSTYLES data for plain styles. Only our files used the
+/// reverse order, even when a foreign file happens to have exactly the same heights.
+#[test]
+fn plain_title_and_header_in_older_cadcraft_files_remain_implicit() {
+    let d = Drawing::new_metric();
+    let st = d.table_styles.iter().find(|s| s.name == "Standard").unwrap();
+    let mut tags = older_dxf(&d, "Standard");
+    strip_last_style_xdata(&mut tags);
+    let text = craft_dxf::write_ascii(&tags);
+    let back = cadcraft_io::read_dxf(text.as_bytes()).unwrap();
+    assert_eq!(back.table_styles.iter().find(|s| s.name == st.name).unwrap(), st);
+
+    let foreign = text.replace("CADCRAFT_HANDSEED", "OTHER_HANDSEED");
+    let back = cadcraft_io::read_dxf(foreign.as_bytes()).unwrap();
+    let read = back.table_styles.iter().find(|s| s.name == st.name).unwrap();
+    assert_eq!(read.cell_style(CellStyle::HEADER).text_height, st.cell_style(CellStyle::TITLE).text_height);
+    check_saved_rows(&foreign, read);
+}
+
+/// The groups of the table style `name` in the file of `d`, whose styles are written in order.
+fn style_tags<'a>(tags: &'a mut [craft_dxf::Tag], d: &Drawing, name: &str) -> &'a mut [craft_dxf::Tag] {
+    let at = d.table_styles.iter().position(|s| s.name == name).unwrap();
+    let mut styles = tags.split_mut(|t| t.code == 0).filter(|r| r.iter().any(|t| t.code == 100 && t.str() == "AcDbTableStyle"));
+    styles.nth(at).unwrap()
+}
+
+/// The file of `d` with its table style `name` as older CADCraft versions wrote it: the header's
+/// groups before the title's, and no mark of the order.
+fn older_dxf(d: &Drawing, name: &str) -> Vec<craft_dxf::Tag> {
+    let mut tags = craft_dxf::parse(&cadcraft_io::write(d, "t.dxf").unwrap()).unwrap();
+    let style = style_tags(&mut tags, d, name);
+    let starts: Vec<usize> = (0..style.len()).filter(|i| style[*i].code == 7).collect();
+    let [_, title, header] = starts[..] else { panic!("{} cell types", starts.len()) };
+    style[title..header + (header - title)].rotate_left(header - title);
+    tags.retain(|t| !(t.code == 1000 && t.str() == "TITLEFIRST"));
+    tags
+}
+
+/// Strip the last TABLESTYLE's xdata to model a lost payload or a style from another writer.
+fn strip_last_style_xdata(tags: &mut Vec<craft_dxf::Tag>) {
+    let start = tags.iter().rposition(|t| t.code == 0 && t.str() == "TABLESTYLE").unwrap() + 1;
+    let end = start + tags[start..].iter().position(|t| t.code == 0).unwrap();
+    if let Some(i) = tags[start..end].iter().position(|t| t.code == 1001) {
+        tags.drain(start + i..end);
+    }
+}
+
+/// Read each generated input, save it in the same format, and reopen it.
+fn check_saved_rows(dxf: &str, expected: &TableStyle) {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut files = vec![("t.dxf", dxf.as_bytes().to_vec())];
+    if cfg!(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))) {
+        files.push(("t.dwg", craft_dwg::dxf_to_dwg(dxf.as_bytes()).unwrap()));
+    }
+    let mut mismatches = Vec::new();
+    for (file, bytes) in files {
+        let opened = cadcraft_io::read(&bytes, file).unwrap();
+        let saved = cadcraft_io::write(&opened, file).unwrap();
+        let reopened = cadcraft_io::read(&saved, file).unwrap();
+        for (stage, drawing) in [("open", &opened), ("reopen", &reopened)] {
+            let style = drawing.table_styles.iter().find(|s| s.name == expected.name).unwrap();
+            for kind in [CellStyle::TITLE, CellStyle::HEADER] {
+                let row = style.cell_style(kind);
+                if row != expected.cell_style(kind) {
+                    mismatches.push((file, stage, kind, row));
+                }
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:?}, expected {expected:?}");
+}
+
+/// Older DWG saves lost the style's xdata even for user-defined heights (#3132, #5231).
+#[test]
+fn older_custom_rows_survive_without_cell_styles() {
+    let mut d = Drawing::new_metric();
+    let st = &mut d.table_styles[0];
+    st.set_cell_style(CellStyle { text_height: 5.0, align: 4, ..st.cell_style(CellStyle::TITLE) });
+    let mut header = st.cell_style(CellStyle::HEADER);
+    header.text_height = 3.0;
+    header.fill = Some(Color::Index(2));
+    header.borders.bottom.visible = false;
+    st.set_cell_style(header);
+    let expected = st.clone();
+    let mut tags = older_dxf(&d, "Standard");
+    strip_last_style_xdata(&mut tags);
+    check_saved_rows(&craft_dxf::write_ascii(&tags), &expected);
+}
+
+#[test]
+fn an_unnamed_table_style_cannot_change_the_order_of_legacy_rows() {
+    use craft_dxf::Tag;
+    let mut d = Drawing::new_metric();
+    let st = &mut d.table_styles[0];
+    for (kind, height) in [(CellStyle::TITLE, 5.0), (CellStyle::HEADER, 3.0)] {
+        st.set_cell_style(CellStyle { text_height: height, ..st.cell_style(kind) });
+    }
+    let mut tags = older_dxf(&d, "Standard");
+    strip_last_style_xdata(&mut tags);
+    let at = tags.iter().position(|t| t.code == 0 && t.str() == "TABLESTYLE").unwrap();
+    // A record in OBJECTS without a dictionary entry.
+    tags.splice(
+        at..at,
+        [Tag::s(0, "TABLESTYLE"), Tag::s(5, "ABCDEF"), Tag::s(100, "AcDbTableStyle"), Tag::s(1001, "CADCRAFT"), Tag::s(1000, "TITLEFIRST")],
+    );
+    let back = cadcraft_io::read_dxf(craft_dxf::write_ascii(&tags).as_bytes()).unwrap();
+    for kind in [CellStyle::TITLE, CellStyle::HEADER] {
+        assert_eq!(back.table_styles[0].cell_style(kind).text_height, d.table_styles[0].cell_style(kind).text_height, "{kind}");
+    }
+}
+
+/// An edit can give a new style exactly the heights of the old defaults in reverse.
+/// A style another writer added to the same file has no CADCraft markers of its own.
+#[test]
+fn edited_plain_and_added_styles_keep_the_new_row_order() {
+    let mut d = Drawing::new_metric();
+    for name in ["Standard", "Added"] {
+        if name == "Added" {
+            d.table_styles.push(TableStyle { name: name.into(), ..TableStyle::metric() });
+        }
+        let mut tags = craft_dxf::parse(&cadcraft_io::write(&d, "t.dxf").unwrap()).unwrap();
+        if name == "Added" {
+            strip_last_style_xdata(&mut tags);
+        }
+        let style = style_tags(&mut tags, &d, name);
+        let mut expected = TableStyle { name: name.into(), ..TableStyle::metric() };
+        let mut heights = style.iter_mut().filter(|t| t.code == 140).skip(1);
+        std::mem::swap(heights.next().unwrap(), heights.next().unwrap());
+        *style.iter_mut().filter(|t| t.code == 170).nth(1).unwrap() = craft_dxf::Tag::i(170, 4);
+        let title = expected.cell_style(CellStyle::TITLE);
+        let header = expected.cell_style(CellStyle::HEADER);
+        expected.set_cell_style(CellStyle { text_height: header.text_height, align: 4, ..title });
+        expected.set_cell_style(CellStyle { text_height: title.text_height, ..header });
+        check_saved_rows(&craft_dxf::write_ascii(&tags), &expected);
+    }
+}
+
+/// The groups of an older file are read in its order when its cell styles can't be (#5231).
+#[test]
+fn an_older_file_with_damaged_cell_styles_keeps_its_title_and_header() {
+    let (mut d, _) = sample();
+    let st = d.table_styles.iter_mut().find(|s| s.name == "Costs").unwrap();
+    st.set_cell_style(CellStyle { text_height: 0.5, align: 4, ..st.cell_style(CellStyle::TITLE) });
+    let st = st.clone();
+    let current = craft_dxf::parse(&cadcraft_io::write(&d, "t.dxf").unwrap()).unwrap();
+    for (tags, file) in [(older_dxf(&d, "Costs"), "older"), (current, "current")] {
+        let damaged = craft_dxf::write_ascii(&tags).replace("{\"v\":1,", "{\"v\":1;");
+        let back = cadcraft_io::read_dxf(damaged.as_bytes()).unwrap();
+        let read = back.table_styles.iter().find(|s| s.name == "Costs").unwrap();
+        assert!(!read.has_cell_style("Totals"), "{file}: the cell styles were still read");
+        for kind in [CellStyle::TITLE, CellStyle::HEADER] {
+            let look = |s: &TableStyle| {
+                let c = s.cell_style(kind);
+                (c.text_height, c.align, c.fill, c.text_color, c.borders)
+            };
+            assert_eq!(look(read), look(&st), "{file}: {kind}");
+        }
+    }
+}
+
+/// A plain style of an older file that another program changed since still has its rows in the
+/// older order: the change stays on its row, and the other row stays implicit (#5231).
+#[test]
+fn a_plain_style_of_an_older_file_keeps_a_later_change_on_its_row() {
+    let mut d = Drawing::new_metric();
+    d.text_styles.push(cadcraft_doc::TextStyle { name: "NOTES".into(), ..Default::default() });
+    let st = d.table_styles.iter().find(|s| s.name == "Standard").unwrap();
+    let mut tags = older_dxf(&d, "Standard");
+    let style = style_tags(&mut tags, &d, "Standard");
+    *style.iter_mut().filter(|t| t.code == 7).nth(2).unwrap() = craft_dxf::Tag::s(7, "NOTES");
+    let back = cadcraft_io::read_dxf(craft_dxf::write_ascii(&tags).as_bytes()).unwrap();
+    let read = back.table_styles.iter().find(|s| s.name == "Standard").unwrap();
+    let title = CellStyle { text_style: "NOTES".into(), ..st.cell_style(CellStyle::TITLE) };
+    assert_eq!(read.cell_styles, [title]);
+}
+
 #[test]
 fn documented_groups_carry_the_builtin_styles() {
     let (d, _) = sample();
@@ -513,5 +722,27 @@ fn a_dwg_note_counts_in_the_code_page_of_the_dwg() {
         let back = cadcraft_io::read(&cadcraft_io::write_with(&d, "t.dwg", &options).unwrap(), "t.dwg").unwrap();
         assert_eq!(first_table(&back).cells == table.cells, kept, "{page}");
         assert_eq!(cadcraft_io::dwg_notes(&d, Version::R2004).is_empty(), kept, "{page}");
+    }
+}
+
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn dwg_2004_shortens_the_layer_description_but_keeps_table_formulas() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let version = Version::R2004;
+    let (mut d, mut table) = sample();
+    let description = "墙".repeat(50);
+    d.layers.push(Layer { description: description.clone(), ..Layer::new("WALLS") });
+    let h = d.model.iter().next().unwrap().handle;
+    for text in ["Uși și ferestre".repeat(10), "2^3".repeat(85)] {
+        table.cells[1][0].formula = Some(format!("=CONCAT(\"{text}\", 1)"));
+        d.modify_entity(h, |e| e.kind = EntityKind::Table(table.clone())).unwrap();
+        let data = cadcraft_io::write_with(&d, "t.dwg", &SaveOptions { version: Some(version), binary: false }).unwrap();
+        let back = cadcraft_io::read(&data, "t.dwg").unwrap();
+        let kept = &back.layer("WALLS").unwrap().description;
+        assert!(!kept.is_empty() && kept.len() < description.len() && description.starts_with(kept));
+        assert_eq!(first_table(&back).cells[1][0].formula, table.cells[1][0].formula);
+        let notes = cadcraft_io::dwg_notes(&d, version);
+        assert!(matches!(notes.as_slice(), [note] if note.contains("description of LAYER \"WALLS\"") && !note.contains("ACAD_TABLE")), "{notes:?}");
     }
 }

@@ -31,12 +31,14 @@ impl Spline {
     /// more than `tol`. If refinement reaches its point or round limit, it can return a fit
     /// outside `tol` whose sampled errors are all smaller than `d.abs()`.
     ///
-    /// Where a spline turns at an inner knot (the direction changes by more than a rounding error,
-    /// as at the joins of a chain of Béziers) it is cut there and each piece is fitted with half
-    /// the tolerance as its target, subject to the same refinement limits. The copies are joined
-    /// where their ends are no more than `tol` apart. A turn that leaves a wider gap is a corner.
-    /// For a closed spline the same gap limit applies at the seam. If the seam is the only turn,
-    /// the copy is fitted closed through the midpoint of the two offsets there.
+    /// Where a chain of Béziers ([`Spline::is_bezier_chain`], an imported SVG path) turns at a
+    /// join (the direction changes by more than a rounding error, as when the file's numbers are
+    /// rounded) it is cut there and each piece is fitted with half the tolerance as its target,
+    /// subject to the same refinement limits. The copies are joined where their ends are no more
+    /// than `tol` apart. A turn that leaves a wider gap is a corner, and so, on any other spline,
+    /// is every turn at an inner knot. For a closed chain cut at its joins the same gap limit
+    /// applies at the seam. If the seam of a closed spline is its only turn, the copy is fitted
+    /// closed through the midpoint of the two offsets there.
     ///
     /// `None` where no smooth spline follows the parallel curve: this one has a corner or stops,
     /// or bends more sharply than `d` on that side, so that the parallel curve turns back. Also with more knots than a fit takes points.
@@ -44,6 +46,9 @@ impl Spline {
         let (lo, hi) = self.domain();
         if !(self.is_valid() && hi > lo && (hi - lo).is_finite() && d.is_finite() && tol > 0.0 && tol.is_finite()) {
             return None;
+        }
+        if !self.is_bezier_chain() {
+            return self.offset_smooth(d, tol);
         }
         let ts = self.span_knots(lo, hi)?;
         let inner = ts.get(1..ts.len() - 1).unwrap_or(&[]);

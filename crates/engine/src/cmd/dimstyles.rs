@@ -96,7 +96,7 @@ impl Interactive for SaveAsM {
     fn prompt(&self, _s: &Session) -> Prompt {
         match self.dim {
             None => Prompt::new("Select a dimension", Accept::POINT),
-            Some(_) => Prompt::new("Enter name of new dimension style", Accept::TEXT),
+            Some(_) => Prompt::new("Enter name of new dimension style", Accept::TEXT).quoted_name(),
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {

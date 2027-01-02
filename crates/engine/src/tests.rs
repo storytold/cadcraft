@@ -2618,6 +2618,7 @@ fn additional_tools_keeps_compatible_command_ids() {
         "torient",
         "textfit",
         "alignspace",
+        "vpsync",
     ] {
         let command = crate::cmd::find_command(id).expect("existing command id");
         assert!(command.menu.contains(&"Additional Tools"), "{id}: {:?}", command.menu);

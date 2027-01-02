@@ -256,6 +256,12 @@ fn snapshot(cur: &Drawing, other: &Drawing, c: &Comparison, folders: &Folders) -
     let (compared, compared_members) = add_group(&mut d, "COMPARE_COMPARED", &there, Some((other, &renames)), folders.there.as_deref(), &mut tinted);
     let (current, current_members) = add_group(&mut d, "COMPARE_CURRENT", &here, None, folders.here.as_deref(), &mut tinted);
     remap_xdata(&mut d, &compared_members, &current_members, &tinted);
+    // The layers XDATA names, on the objects, in the blocks copied with them and in what the
+    // drawings kept: the copy is a new drawing, so all of it is read. A layer neither drawing has
+    // is made, after every object's own layer so none is made beside one spelled in letters of
+    // another case, and a layer one drawing spells otherwise than the other gives the references
+    // the name it has here. A damaged drawing's XDATA can name a layer no drawing can have.
+    crate::cmd::layer::ensure_drawing_xdata_layers(&mut d);
     let uncolored = tinted.uncolored;
     Ok(Snapshot { drawing: d, current, compared, counts: (here.len(), there.len()), truncated: diff.truncated, blocks_left_out, uncolored })
 }
@@ -376,6 +382,7 @@ fn block_refs(k: &EntityKind) -> Vec<String> {
         EntityKind::Insert(i) => vec![i.block.clone()],
         EntityKind::Dimension(dm) => dm.block.iter().cloned().collect(),
         EntityKind::MLeader(m) => m.block.iter().map(|b| b.block.clone()).collect(),
+        EntityKind::Unknown(u) => u.drawn_block().map(str::to_string).into_iter().collect(),
         _ => Vec::new(),
     }
 }
@@ -392,6 +399,15 @@ fn each_ref(k: &mut EntityKind, mut f: impl FnMut(&mut String)) {
         EntityKind::MLeader(m) => {
             if let Some(b) = m.block.as_mut() {
                 f(&mut b.block);
+            }
+        }
+        EntityKind::Unknown(u) => {
+            if let Some(old) = u.drawn_block().map(str::to_string) {
+                let mut name = old.clone();
+                f(&mut name);
+                if name != old {
+                    u.set_drawn_block(&name);
+                }
             }
         }
         _ => {}

@@ -25,11 +25,12 @@ pub(crate) struct PendingInput {
     /// Where the points below were given ([`Session::pick_space`]).
     space: Option<(u64, u64, Space, Option<Handle>, u64)>,
     point_mods: Vec<pointmod::Frame>,
+    point_mod_fallbacks: Vec<Option<pointmod::Frame>>,
     window: Option<PendingWindow>,
     select_mode: Option<select::SelectMode>,
     select_single: bool,
     /// LASTPOINT and its Z, unless the transparent command is there to set it.
-    last_point: Option<(Vec2, (Vec2, f64))>,
+    last_point: Option<(Vec2, (Vec2, crate::PointHeight))>,
 }
 
 impl PendingInput {

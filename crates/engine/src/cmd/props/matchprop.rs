@@ -202,6 +202,7 @@ fn copy_props(src: &Entity, dst: &mut Entity, m: &MatchProps) {
             b.angle = a.angle;
             b.gradient.clone_from(&a.gradient);
             b.pattern_lines.clone_from(&a.pattern_lines);
+            crate::cmd::hatch::copy_changed_mark(&src.common.xdata, &mut dst.common.xdata);
         }
         (EntityKind::LwPolyline(a), EntityKind::LwPolyline(b)) if m.polyline => {
             b.const_width = a.const_width;

@@ -1054,7 +1054,7 @@ mod tests {
         h.run_steps(2);
         h.get_by_role_and_label(egui::accesskit::Role::Button, "Delete Layer").click();
         h.run_steps(3);
-        let alert = "Layer \"Walls\" was not deleted: it has objects on it.";
+        let alert = "Layer \"Walls\" was not deleted: it has objects on it or is named by xdata.";
         assert!(h.query_by_label(alert).is_some(), "the alert says why");
         assert!(h.state().session.state().unwrap().doc.layer("Walls").is_some());
         h.get_by_label("OK").click();

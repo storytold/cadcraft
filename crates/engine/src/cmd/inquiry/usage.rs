@@ -193,6 +193,11 @@ impl Scan {
                         bump(&mut sc.styles, &a.text.style, in_block);
                     }
                 }
+                EntityKind::Unknown(u) => {
+                    if let Some(b) = u.drawn_block() {
+                        bump(&mut sc.blocks, b, in_block);
+                    }
+                }
                 EntityKind::Dimension(dm) => {
                     if let Some(b) = &dm.block {
                         bump(&mut sc.blocks, b, in_block);
