@@ -97,6 +97,10 @@ pub struct RefEdit {
     pub space: Space,
     /// Block coordinates to drawing coordinates, through the picked reference.
     pub to_world: Mat3,
+    /// The same for heights: drawing Z = `.0 + .1 * z`. `None` when the reference leaves its
+    /// block's heights alone (it is in a tilted or mirrored plane) or its Z scale is 0 or next
+    /// to it (under 1e-12), which can't be undone: the working copies then keep the heights they have in the block.
+    pub heights: Option<(f64, f64)>,
     /// The working set.
     pub items: Vec<WorkItem>,
     /// The objects made by a command during this edit. REFCLOSE Discard removes those in the
@@ -166,6 +170,7 @@ impl RefEdit {
             insert_was_visible: d.entity(insert).is_some_and(|e| e.common.visible),
             space,
             to_world,
+            heights: None,
             items: Vec::new(),
             created: HashSet::new(),
             originals: Originals::of(d),

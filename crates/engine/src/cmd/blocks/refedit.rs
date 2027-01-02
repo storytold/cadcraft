@@ -15,6 +15,8 @@
 //! level [OK/Next]" at the command line): its own block is edited, the parents' other objects
 //! stand faded around it.
 //!
+//! Heights go through the reference as the rest does, there and back ([`RefEdit::heights`]).
+//!
 //! An xref (or a block that came with one) is edited the same way, and REFCLOSE Save writes the
 //! change into its source drawing the way SAVE writes a drawing: when ISAVEBAK is on, the previous
 //! file is kept as its `.bak` (with it off, no backup is kept); the new one replaces it
@@ -30,10 +32,11 @@
 //! Not yet: annotative scale contexts, attribute synchronisation and xrefs nested in xrefs (open
 //! those with XOPEN).
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, Handle, RefEdit, WorkItem, XrefSource, XrefStatus};
+use cadcraft_doc::{Block, BlockBoundsCache, Drawing, Entity, EntityKind, EntityStore, Handle, RefEdit, WorkItem, XrefSource, XrefStatus};
 use cadcraft_geom::Mat3;
 use serde_json::{Value, json};
 
@@ -43,6 +46,7 @@ use super::references_block;
 use super::xref::load::{self, Sym};
 use crate::blockedit::copies::follow_links;
 use crate::cmd::file::Version;
+use crate::cmd::modify::{heights_run_down, place_at};
 use crate::cmd::{CommandSpec, bad, bool_or, has_doc, str_param, targets};
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -92,31 +96,121 @@ fn active(s: &Session, cmd: &str) -> Result<RefEdit> {
 /// A block object as the drawing shows it through the edited reference. The copy keeps the
 /// object's own transparency: the renderer fades what is outside the working set by the current
 /// XFADECTL, so changing XFADECTL during the edit shows at once.
-fn to_host(to_world: &Mat3, e: &Entity, h: Handle) -> Entity {
+fn to_host(to_world: &Mat3, heights: Option<(f64, f64)>, e: &Entity, h: Handle) -> Entity {
     let mut c = e.clone();
     c.handle = h;
     c.kind.transform(to_world);
+    if let Some((z0, zs)) = heights {
+        place_at((z0, zs), 0.0, &e.kind, &mut c);
+        tilt(to_world, zs, &e.kind, &mut c.kind);
+    }
     c
 }
 
-/// A drawing object as it belongs in the block, with the block object's handle `h`.
-fn to_block(inv: &Mat3, e: &Entity, h: Handle) -> Entity {
+/// A drawing object as it belongs in the block, with the block object's handle `h`. `inv` is the
+/// inverse of the edit's `to_world`, `heights` the edit's own.
+fn to_block(inv: &Mat3, heights: Option<(f64, f64)>, e: &Entity, h: Handle) -> Entity {
     let mut c = e.clone();
     c.handle = h;
     c.kind.transform(inv);
+    if let Some((z0, zs)) = heights {
+        place_at((0.0, 1.0 / zs), z0, &e.kind, &mut c);
+        tilt(inv, 1.0 / zs, &e.kind, &mut c.kind);
+    }
     c
 }
 
-/// Map an edited object back once, preserving original locked placement when only its display
+/// Give a ray or construction line, placed in plan by `m`, the slope it has when heights are
+/// times `f`: the plan transform scales the Z of its direction by its own scale, and leaves no
+/// direction at all of one that gets very short.
+fn tilt(m: &Mat3, f: f64, from: &EntityKind, piece: &mut EntityKind) {
+    if let (EntityKind::Ray(l) | EntityKind::XLine(l), EntityKind::Ray(p) | EntityKind::XLine(p)) = (from, piece)
+        && f != m.scale_factor()
+    {
+        let dir = m.apply_vec(l.dir.xy()).to3(l.dir.z * f);
+        let len = dir.len();
+        if len > 0.0 && len.is_finite() {
+            p.dir = dir * (1.0 / len);
+        }
+    }
+}
+
+/// Refuse `cmd` when `saved`, what the block would get for the drawing's object `shown`, has
+/// infinite or undefined coordinates: dividing by a small scale can overflow though every number
+/// in the drawing is finite. Checked before anything is replaced or written to an xref's file.
+fn refuse_overflow<'a>(d: &'a Drawing, cmd: &str, saved: &Entity, shown: Handle, blocks: &mut BlockBoundsCache<'a>) -> Result<()> {
+    if crate::finite::entity_is_finite(d, saved, blocks) {
+        return Ok(());
+    }
+    Err(bad(cmd, format!("{}; the edit stays open (REFCLOSE Discard ends it)", crate::finite::too_large(shown))))
+}
+
+/// The size along Z that [`place_at`] scales with the heights, for the kinds that store one.
+fn z_size(k: &mut EntityKind) -> Option<&mut f64> {
+    match k {
+        EntityKind::Helix(h) => Some(&mut h.height),
+        EntityKind::Insert(i) => Some(&mut i.scale.z),
+        EntityKind::MLeader(m) => m.block.as_mut().map(|b| &mut b.scale.z),
+        _ => None,
+    }
+}
+
+/// Give `saved` the heights and Z sizes of `original` where the edit left them as `shown`: up to
+/// the reference and back they can lose their last digits. Not the heights of an object the edit
+/// made store them the other way round (another kind, or turned over): the same number is another
+/// height there.
+fn keep_unedited_heights(saved: &mut Entity, original: &Entity, shown: &Entity, edited: &Entity) {
+    let heights = |e: &Entity| {
+        let out = RefCell::new(Vec::new());
+        e.kind.clone().each_height(|h| out.borrow_mut().push(*h));
+        out.into_inner()
+    };
+    let (was, seen, now) = (heights(original), heights(shown), heights(edited));
+    if was.len() == now.len() && seen.len() == now.len() && heights_run_down(shown) == heights_run_down(edited) {
+        let kept = RefCell::new(was.iter().zip(seen.iter().zip(&now)).map(|(was, (seen, now))| (seen == now).then_some(*was)));
+        saved.kind.each_height(|h| {
+            if let Some(Some(was)) = kept.borrow_mut().next() {
+                *h = was;
+            }
+        });
+    }
+    let size = |e: &Entity| z_size(&mut e.kind.clone()).copied();
+    if size(edited) == size(shown)
+        && let (Some(was), Some(saved)) = (size(original), z_size(&mut saved.kind))
+    {
+        *saved = was;
+    }
+    if edited.common.thickness == shown.common.thickness {
+        saved.common.thickness = original.common.thickness;
+    }
+    let dir = |k: &EntityKind| if let EntityKind::Ray(l) | EntityKind::XLine(l) = k { Some(l.dir) } else { None };
+    if dir(&edited.kind) == dir(&shown.kind)
+        && let (Some(was), EntityKind::Ray(l) | EntityKind::XLine(l)) = (dir(&original.kind), &mut saved.kind)
+    {
+        l.dir = was;
+    }
+}
+
+/// Map an edited object back once; one the edit left alone goes back as it was. Preserve original
+/// heights nobody changed ([`keep_unedited_heights`]) and original locked placement when only its display
 /// values changed. Compare the forward mapping in editor coordinates: an inverse translation
 /// can lose low bits of a small insertion near a large reference. An explicit unlock permits
 /// every representable placement change, including one smaller than the roundoff allowance.
-fn saved_object(inv: &Mat3, r: &RefEdit, original: &Entity, edited: &Entity) -> Entity {
+/// `links` are the edit's [`sources`].
+fn saved_object(inv: &Mat3, r: &RefEdit, links: &BTreeMap<Handle, Handle>, original: &Entity, edited: &Entity) -> Entity {
     let original = r.released.iter().find(|e| e.handle == original.handle).unwrap_or(original);
-    let mut saved = to_block(inv, edited, original.handle);
+    let shown = to_host(&r.to_world, r.heights, original, edited.handle);
+    // The copy's links name the copies of what the original's name.
+    let mut edited = edited.clone();
+    follow_links(&mut edited.kind, links);
+    let edited = &edited;
+    if shown == *edited {
+        return original.clone();
+    }
+    let mut saved = to_block(inv, r.heights, edited, original.handle);
+    keep_unedited_heights(&mut saved, original, &shown, edited);
     let was_locked = crate::image_lock::is_locked(original);
     if was_locked || crate::image_lock::is_locked(edited) {
-        let shown = to_host(&r.to_world, original, edited.handle);
         let unchanged = match (&shown.kind, &edited.kind) {
             (EntityKind::Image(was), EntityKind::Image(now)) if !was_locked || r.unlocked_images.contains(&original.handle) => {
                 crate::image_lock::same_placement_exactly(was, now)
@@ -161,16 +255,16 @@ fn relink_working(doc: &mut Drawing, r: &RefEdit, from: Handle, to: Handle) -> R
 /// have parted are traced: `blk` has the objects as they were.
 fn detach_parted_hatches(nd: &Drawing, r: &RefEdit, blk: &Block, inv: &Mat3, ents: &mut [Entity]) {
     let working: HashSet<Handle> = r.items.iter().filter_map(|i| i.source).collect();
-    // An object left alone can still have been to the drawing and back.
-    let edited: HashSet<Handle> = ents
-        .iter()
-        .filter(|e| {
-            blk.entities
-                .get(e.handle)
-                .is_none_or(|was| e.kind != was.kind && e.kind != to_block(inv, &to_host(&r.to_world, was, was.handle), was.handle).kind)
-        })
-        .map(|e| e.handle)
-        .collect();
+    // One left alone went back as the block's own object ([`saved_object`]). One of which the edit
+    // changed another property (its color) can have lost its last digits on the way.
+    let unmoved = |was: &Entity| {
+        let shown = to_host(&r.to_world, r.heights, was, was.handle);
+        let mut back = to_block(inv, r.heights, &shown, was.handle);
+        keep_unedited_heights(&mut back, was, &shown, &shown);
+        back.kind
+    };
+    let changed = |e: &Entity| blk.entities.get(e.handle).is_none_or(|was| e.kind != was.kind && e.kind != unmoved(was));
+    let edited: HashSet<Handle> = ents.iter().filter(|e| changed(e)).map(|e| e.handle).collect();
     let parted = |e: &Entity| match &e.kind {
         EntityKind::Hatch(h) if h.associative && blk.entities.get(e.handle).is_some() && !working.contains(&e.handle) => {
             edited.contains(&e.handle) || h.loops.iter().flat_map(|l| &l.sources).any(|s| edited.contains(s))
@@ -208,6 +302,8 @@ struct Level {
     key: String,
     block: Arc<Block>,
     to_world: Mat3,
+    /// See [`RefEdit::heights`].
+    heights: Option<(f64, f64)>,
     next: Option<Handle>,
 }
 
@@ -237,8 +333,18 @@ fn unequal_scale() -> crate::EngineError {
     bad("refedit", "the reference must be scaled equally in X and Y (and not flat) to be edited in place")
 }
 
-/// The levels from top reference `ins` down `path` (references inside the block definitions).
-fn levels(d: &Drawing, ins: &cadcraft_doc::Insert, path: &[Handle]) -> Result<Vec<Level>> {
+/// How the reference `ins` (with properties `common`) places the heights of block `b`, given how
+/// the coordinates it is in are placed ([`RefEdit::heights`]).
+fn heights_through(common: &cadcraft_doc::Common, ins: &cadcraft_doc::Insert, b: &Block, outer: Option<(f64, f64)>) -> Option<(f64, f64)> {
+    let (at, zs) = crate::snap::plan_z(common, ins, outer?)?;
+    let z0 = at - zs * b.base.z;
+    // As small as [`editable_transform`] refuses in plan: heights scaled by less are lost among the
+    // last digits of the reference's own Z.
+    (z0.is_finite() && zs.abs() >= 1e-12).then_some((z0, zs))
+}
+
+/// The levels from top reference `ins` (with properties `common`) down `path` (references inside the block definitions).
+fn levels(d: &Drawing, common: &cadcraft_doc::Common, ins: &cadcraft_doc::Insert, path: &[Handle]) -> Result<Vec<Level>> {
     let entry = |name: &str| super::block_entry(d, name).map(|(key, block)| (key.clone(), block.clone()));
     let (mut key, mut block) = entry(&ins.block).ok_or_else(|| bad("refedit", format!("block \"{}\" not found", ins.block)))?;
     if several(ins) {
@@ -248,6 +354,7 @@ fn levels(d: &Drawing, ins: &cadcraft_doc::Insert, path: &[Handle]) -> Result<Ve
     if !editable_transform(&m, ins.scale.x, ins.scale.y) {
         return Err(unequal_scale());
     }
+    let mut z = heights_through(common, ins, &block, Some((0.0, 1.0)));
     if path.len() >= cadcraft_doc::MAX_BLOCK_DEPTH {
         return Err(bad("refedit", "the reference is nested too deeply"));
     }
@@ -263,11 +370,12 @@ fn levels(d: &Drawing, ins: &cadcraft_doc::Insert, path: &[Handle]) -> Result<Ve
         if !editable_transform(&cm, child.scale.x, child.scale.y) {
             return Err(bad("refedit", format!("the nested reference to \"{}\" must be scaled equally in X and Y", cb.name)));
         }
-        out.push(Level { key, block, to_world: m, next: Some(*h) });
+        let cz = heights_through(&e.common, child, &cb, z);
+        out.push(Level { key, block, to_world: m, heights: z, next: Some(*h) });
         (key, block) = (child_key, cb);
-        m = cm;
+        (m, z) = (cm, cz);
     }
-    out.push(Level { key, block, to_world: m, next: None });
+    out.push(Level { key, block, to_world: m, heights: z, next: None });
     Ok(out)
 }
 
@@ -463,8 +571,8 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
         None => targets(s, p)?.into_iter().find(|h| d.entity(*h).is_some_and(|e| matches!(e.kind, EntityKind::Insert(_)))),
     };
     let ih = picked.ok_or_else(|| bad("refedit", "select a block reference"))?;
-    let (ins, space) = match d.entity(ih).map(|e| &e.kind) {
-        Some(EntityKind::Insert(i)) => (i.clone(), d.space_of(ih).ok_or_else(|| bad("refedit", "the reference is in no space"))?),
+    let (common, ins, space) = match d.entity(ih).map(|e| (&e.common, &e.kind)) {
+        Some((c, EntityKind::Insert(i))) => (c.clone(), i.clone(), d.space_of(ih).ok_or_else(|| bad("refedit", "the reference is in no space"))?),
         _ => return Err(bad("refedit", "select a block reference")),
     };
     // A dynamic block reference shows an anonymous copy (`*U12`) made for its values.
@@ -491,10 +599,10 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
         (Some(Value::Null) | None, None) => Vec::new(),
         (Some(v), _) => return Err(bad("refedit", format!("`path` must be an array of object handles, got {v}"))),
     };
-    let levels = levels(d, &ins, &path)?;
+    let levels = levels(d, &common, &ins, &path)?;
     let Some(edit) = levels.last() else { return Err(bad("refedit", "select a block reference")) };
     let blk = edit.block.clone();
-    let to_world = edit.to_world;
+    let (to_world, heights) = (edit.to_world, edit.heights);
     if blk.name.starts_with('*') || blk.array.is_some() {
         return Err(bad("refedit", format!("\"{}\" is generated geometry and can't be edited in place", blk.name)));
     }
@@ -545,13 +653,14 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => return Err(bad("refedit", format!("`objects` must be \"all\" or an array of handles, got {v}"))),
     };
     let mut r = RefEdit::begin(d, s.refedit_instances + 1, edit.key.clone(), ih, space, to_world);
+    r.heights = heights;
     r.path = path.clone();
     r.xref = xref;
     s.refedit_instances += 1;
     let doc = s.doc_mut()?;
     // Associative dimensions and hatches of the working set follow the copies of their objects.
     let copies: BTreeMap<Handle, Handle> = blk.entities.iter().map(|e| (e.handle, doc.new_handle())).collect();
-    let mut linked: Vec<Entity> = blk.entities.iter().filter_map(|e| Some(to_host(&to_world, e, *copies.get(&e.handle)?))).collect();
+    let mut linked: Vec<Entity> = blk.entities.iter().filter_map(|e| Some(to_host(&to_world, heights, e, *copies.get(&e.handle)?))).collect();
     super::wblock::relink(&mut linked, &copies);
     crate::assoc::resnap(doc, &mut linked);
     for (e, copy) in blk.entities.iter().zip(linked) {
@@ -561,7 +670,7 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
             r.items.push(WorkItem { copy: h, source: Some(e.handle), imported: false, attached: false });
         } else {
             // A faded one stays as the block has it, whatever its objects do.
-            put(doc, &r, to_host(&to_world, e, h))?;
+            put(doc, &r, to_host(&to_world, heights, e, h))?;
             r.ghosts.push((h, e.handle));
         }
     }
@@ -569,7 +678,7 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
     for level in levels.iter().filter(|l| l.next.is_some()) {
         for e in level.block.entities.iter().filter(|e| Some(e.handle) != level.next && !matches!(e.kind, EntityKind::AttDef(_))) {
             let h = doc.new_handle();
-            put(doc, &r, to_host(&level.to_world, e, h))?;
+            put(doc, &r, to_host(&level.to_world, level.heights, e, h))?;
             r.ghosts.push((h, e.handle));
         }
     }
@@ -659,6 +768,23 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
         return Err(crate::image_lock::refusal(&locked));
     }
     let blk = d.block(&r.block).cloned().ok_or_else(|| bad("refset", format!("block \"{}\" is gone; REFCLOSE Discard", r.block)))?;
+    // What goes back to the block, worked out before anything changes: it can be refused.
+    let links = sources(&r);
+    let mut back: HashMap<Handle, Entity> = HashMap::new();
+    let mut blocks = BlockBoundsCache::default();
+    for h in remove {
+        let source = r.items.iter().find(|i| i.copy == *h).and_then(|i| i.source);
+        let (Some(src), Some(e)) = (source, d.entity(*h)) else { continue };
+        let mut kept = match blk.entities.get(src) {
+            Some(original) => saved_object(&inv, &r, &links, original, e),
+            None => to_block(&inv, r.heights, e, src),
+        };
+        // An object drawn during the edit has no handle in the block yet: a link to it keeps
+        // naming its copy until REFCLOSE.
+        follow_links(&mut kept.kind, &links);
+        refuse_overflow(d, "refset", &kept, *h, &mut blocks)?;
+        back.insert(*h, kept);
+    }
     let (mut added, mut removed) = (0usize, 0usize);
     let doc = s.doc_mut()?;
     for h in add {
@@ -675,7 +801,7 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
             let cur = r.released.iter().find(|e| e.handle == src).or_else(|| blk.entities.get(src).map(AsRef::as_ref));
             if let Some(cur) = cur {
                 let c = doc.new_handle();
-                let mut joined = to_host(&r.to_world, cur, c);
+                let mut joined = to_host(&r.to_world, r.heights, cur, c);
                 follow_links(&mut joined.kind, &sources(&r).into_iter().map(|(copy, src)| (src, copy)).collect());
                 // With the objects it measures, to drop a link to one that moved meanwhile.
                 let measured: Vec<Entity> = match &joined.kind {
@@ -702,19 +828,12 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
         let Some(pos) = r.items.iter().position(|i| i.copy == *h) else { continue };
         let item = r.items.remove(pos);
         if let Some(src) = item.source
-            && let Some(e) = doc.entity(*h).map(|e| (**e).clone())
+            && let Some(kept) = back.remove(h)
         {
             // Back to the block, edits kept, shown faded.
-            let mut kept = match blk.entities.get(src) {
-                Some(original) => saved_object(&inv, &r, original, &e),
-                None => to_block(&inv, &e, src),
-            };
-            // An object drawn during the edit has no handle in the block yet: a link to it keeps
-            // naming its copy until REFCLOSE.
-            follow_links(&mut kept.kind, &sources(&r));
             doc.remove_entity(*h);
             let g = doc.new_handle();
-            put(doc, &r, to_host(&r.to_world, &kept, g))?;
+            put(doc, &r, to_host(&r.to_world, r.heights, &kept, g))?;
             relink_working(doc, &r, *h, g)?;
             r.ghosts.push((g, src));
             if let Some(previous) = r.released.iter_mut().find(|e| e.handle == src) {
@@ -939,13 +1058,29 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<Committed> {
         .map(|(key, blk)| (key.clone(), blk.clone()))
         .ok_or_else(|| bad("refclose", format!("block \"{}\" is gone; use REFCLOSE Discard", r.block)))?;
     let inv = r.to_world.inverse().ok_or_else(|| bad("refclose", "the reference can't be inverted; use REFCLOSE Discard"))?;
+    let mut links = sources(r);
+    // The handles of the objects new to the block first: `blocks` borrows the drawing.
+    // Viewports stay on their layout, and so do the objects that clip them.
+    let clips = clip_boundaries(nd, &r.space);
+    let mut fresh = Vec::new();
+    for i in r.items.iter().filter(|i| i.source.is_none()) {
+        if clips.contains_key(&i.copy) || nd.space_of(i.copy).as_ref() != Some(&r.space) {
+            continue;
+        }
+        if nd.entity(i.copy).is_some_and(|c| !matches!(c.kind, EntityKind::Viewport(_))) {
+            fresh.push((i, nd.new_handle()));
+        }
+    }
     let mut ents: Vec<Entity> = Vec::new();
+    let mut blocks = BlockBoundsCache::default();
     for e in blk.entities.iter() {
         match r.items.iter().find(|i| i.source == Some(e.handle)) {
             // A working object the user erased leaves the block.
             Some(i) => {
                 if let Some(c) = nd.entity(i.copy) {
-                    ents.push(saved_object(&inv, r, e, c));
+                    let saved = saved_object(&inv, r, &links, e, c);
+                    refuse_overflow(nd, "refclose", &saved, i.copy, &mut blocks)?;
+                    ents.push(saved);
                 }
             }
             None => match r.released.iter().find(|x| x.handle == e.handle) {
@@ -956,19 +1091,11 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<Committed> {
     }
     let mut moved = Vec::new();
     let mut added = HashSet::new();
-    let mut links = sources(r);
-    // Viewports stay on their layout, and so do the objects that clip them.
-    let clips = clip_boundaries(nd, &r.space);
-    for i in r.items.iter().filter(|i| i.source.is_none()) {
-        if clips.contains_key(&i.copy)
-            || nd.space_of(i.copy).as_ref() != Some(&r.space)
-            || matches!(nd.entity(i.copy).map(|e| &e.kind), Some(EntityKind::Viewport(_)))
-        {
-            continue;
-        }
-        if let Some(c) = nd.entity(i.copy).map(|c| (**c).clone()) {
-            let h = nd.new_handle();
-            ents.push(to_block(&inv, &c, h));
+    for (i, h) in fresh {
+        if let Some(c) = nd.entity(i.copy) {
+            let saved = to_block(&inv, r.heights, c, h);
+            refuse_overflow(nd, "refclose", &saved, i.copy, &mut blocks)?;
+            ents.push(saved);
             links.insert(i.copy, h);
             moved.push(i.copy);
             if i.imported || i.attached {
@@ -1164,13 +1291,8 @@ fn unchanged(file: &std::path::Path, x: &XrefSource, now: Option<load::Stamp>) -
 /// found it) is carried through as it is.
 fn working_handles(r: &RefEdit, x: &XrefSource, before: Option<&Block>) -> HashSet<Handle> {
     let map: HashMap<Handle, Handle> = x.sources.iter().copied().collect();
-    let inv = r.to_world.inverse();
-    // A released object went to the drawing and back: one left alone is the block's own object
-    // through the same two transforms.
-    let changed = |e: &Entity| match (before.and_then(|b| b.entities.get(e.handle)), &inv) {
-        (Some(orig), Some(inv)) => *e != to_block(inv, &to_host(&r.to_world, orig, e.handle), e.handle),
-        _ => true,
-    };
+    // One left alone went back as the block's own object ([`saved_object`]).
+    let changed = |e: &Entity| before.and_then(|b| b.entities.get(e.handle)).is_none_or(|orig| *e != **orig);
     let released = r.released.iter().filter(|e| changed(e)).map(|e| e.handle);
     r.items.iter().filter_map(|i| i.source).chain(released).filter_map(|h| map.get(&h).copied()).collect()
 }

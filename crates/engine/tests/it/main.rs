@@ -289,6 +289,7 @@ mod rectang_ortho;
 mod rectang_polygon_order;
 mod rectang_unknown_params;
 mod refedit;
+mod refedit_keeps_z;
 mod refedit_links;
 mod refedit_xref;
 mod region;

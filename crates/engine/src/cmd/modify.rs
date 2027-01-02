@@ -35,7 +35,8 @@ pub(crate) use break_join::check_join_space;
 use break_join::{BreakAtPointM, BreakM, run_break, run_breakat, run_join};
 use explode::run_explode;
 pub(crate) use explode::{
-    ProxyAs, arc_splits_when_stretched, explode_kind, explode_proxies, explode_with, keep_skewed, place_at, place_in_z, push_pieces, stretched_pieces,
+    ProxyAs, arc_splits_when_stretched, explode_kind, explode_proxies, explode_with, heights_run_down, keep_skewed, place_at, place_in_z,
+    push_pieces, stretched_pieces,
 };
 use fillet::{FilletM, run_chamfer, run_fillet};
 use offset::{OffsetM, run_offset};
