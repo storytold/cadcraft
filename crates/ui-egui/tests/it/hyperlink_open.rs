@@ -89,10 +89,11 @@ fn a_question_that_is_open_stays_the_one_that_is_answered() {
 }
 
 /// An address too long to be shown whole is not one to agree to: here its encoded form is.
+/// The letter is one the embedded interface font has: a glyph no font has is a panic in tests.
 #[test]
 fn an_address_that_is_shown_cut_can_only_be_copied() {
     let mut h = window("https://example.com");
-    let long = Hyperlink { url: format!("https://example.com/{}", "門".repeat(400)), ..Default::default() };
+    let long = Hyperlink { url: format!("https://example.com/{}", "é".repeat(600)), ..Default::default() };
     let line = h.state().session.selection()[0];
     h.state_mut().session.doc_mut().unwrap().modify_entity(line, |e| set_hyperlink_in(&mut e.common.xdata, Some(&long))).unwrap();
     menus::activate(h.state_mut(), "hyperlink.open");
