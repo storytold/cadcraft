@@ -28,16 +28,113 @@ pub(crate) fn place_proxy_text_entity(d: &Drawing, t: &cadcraft_doc::Text, value
     cadcraft_fonts::place_leaning(&font, value, &params)
 }
 
-/// The box of what TEXT `t` draws, its letters measured: the document's
-/// box is an estimate that other fonts, fitted and oblique text reach past. Text that leans past the
-/// shapers' limit draws in one place by itself and in another in proxy graphics; the box holds both.
+/// The box of the points `sh` draws.
+fn ink_box(sh: &cadcraft_fonts::Shaped) -> Bounds2 {
+    let points = sh.strokes.iter().chain(sh.glyphs.iter().flatten()).flatten();
+    Bounds2::from_points(points.copied().filter(|p| p.is_finite()))
+}
+
+/// The letters of a text style, each measured once: where text draws is known from them without
+/// shaping it, which for each of thousands of texts takes as long as to draw them.
+struct Letters {
+    font: cadcraft_fonts::TextFont,
+    vertical: bool,
+    width_factor: f64,
+    oblique: f64,
+    /// How far below the baseline a bottom-justified text is placed, at height 1.
+    depth: f64,
+    /// Of each letter at height 1, how far it takes the line along and how far from its own start it draws.
+    sizes: std::collections::HashMap<char, (f64, f64)>,
+}
+
+impl Letters {
+    fn new(d: &Drawing, style: &str) -> Self {
+        let ts = text_style(d, style);
+        let font = style_font(&ts);
+        let (_, line) = cadcraft_fonts::place(&font, "", &cadcraft_fonts::TextParams::new(cadcraft_geom::Vec2::ZERO, 1.0));
+        Letters { font, vertical: ts.vertical, width_factor: ts.width_factor, oblique: ts.oblique, depth: -line.min.y, sizes: Default::default() }
+    }
+
+    /// How far along the line, and how far past that, the letters of `value` draw at most, at height 1 and
+    /// width factor 1. Underlines and overlines are no further from the line than one height and a half.
+    fn reach(&mut self, value: &str) -> (f64, f64) {
+        let mut buffer = [0; 4];
+        cadcraft_fonts::decode_controls(value).into_iter().fold((0.0, 1.5), |(along, past), (c, _, _)| {
+            let (advance, ink) = *self.sizes.entry(c).or_insert_with(|| {
+                let sh = cadcraft_fonts::shape_line(&self.font, c.encode_utf8(&mut buffer), 1.0, 1.0, 0.0);
+                let ink = ink_box(&sh).corners().into_iter().filter(|p| p.is_finite()).map(|p| p.len()).fold(0.0, f64::max);
+                (sh.width.abs(), ink)
+            });
+            (along + advance, f64::max(past, ink))
+        })
+    }
+}
+
+/// Boxes that hold what texts draw, from the letters of their styles ([`Letters`]).
+#[derive(Default)]
+pub(crate) struct TextBoxes {
+    styles: std::collections::HashMap<String, Letters>,
+}
+
+impl TextBoxes {
+    fn letters(&mut self, d: &Drawing, style: &str) -> &mut Letters {
+        self.styles.entry(style.to_string()).or_insert_with(|| Letters::new(d, style))
+    }
+
+    /// A box that holds what TEXT `t`, or an attribute, draws, whichever way it runs. One that is stretched
+    /// between two points, leans, runs down or has letters that join is shaped to measure it.
+    pub(crate) fn text(&mut self, d: &Drawing, t: &cadcraft_doc::Text) -> Bounds2 {
+        use cadcraft_doc::HAlign;
+        let letters = self.letters(d, &t.style);
+        if t.oblique != 0.0 || matches!(t.halign, HAlign::Aligned | HAlign::Fit) || letters.vertical || !cadcraft_fonts::letter_by_letter(&t.value) {
+            return text_ink_box(d, t);
+        }
+        let (along, past) = letters.reach(&t.value);
+        // Justified, it starts within its own length and height of its point.
+        let r = height(d.text_height(t)) * (along * stretch(t.width_factor) + past * stretch(t.width_factor) + past + letters.depth.max(1.0));
+        Bounds2::from_points(std::iter::once(t.insert).chain(t.align_pt).map(|p| p.xy())).expand(r)
+    }
+
+    /// The same for MTEXT `t` if its contents have no formatting but the alignment of a dimension's text;
+    /// `None` otherwise.
+    pub(crate) fn mtext(&mut self, d: &Drawing, t: &cadcraft_doc::MText) -> Option<Bounds2> {
+        let plain = ["\\A0;", "\\A1;", "\\A2;"].iter().find_map(|a| t.contents.strip_prefix(a)).unwrap_or(&t.contents);
+        let letters = self.letters(d, &t.style);
+        if t.background.is_some()
+            || t.columns.is_some()
+            || letters.vertical
+            || plain.contains(|c: char| c.is_control() || matches!(c, '\\' | '{' | '}' | '^'))
+            || !cadcraft_fonts::letter_by_letter(plain)
+        {
+            return None;
+        }
+        let (along, past) = letters.reach(plain);
+        let wide = stretch(letters.width_factor);
+        let lean = letters.oblique.tan().abs().min(10.0);
+        // Each word can have a line of its own, in a column of the width given.
+        let lines = 1.0 + plain.chars().filter(|c| c.is_whitespace()).count() as f64;
+        let spacing = if t.line_spacing.is_finite() { t.line_spacing.clamp(1.0, 4.0) } else { 1.0 };
+        let r = height(d.mtext_height(t)) * ((along + past) * wide + past * (1.0 + lean) + lines * 5.0 / 3.0 * spacing);
+        let column = if t.width.is_finite() { t.width.max(0.0) } else { 0.0 };
+        Some(Bounds2::from_points([t.insert.xy()]).expand(r + column))
+    }
+}
+
+/// The height text is drawn at when it is given as `h`.
+fn height(h: f64) -> f64 {
+    if h.is_finite() && h > 0.0 { h } else { 1.0 }
+}
+
+/// How much wider than by themselves the width factor `f` makes letters at most; one that is no factor is not used.
+fn stretch(f: f64) -> f64 {
+    if f.is_finite() { f.abs().max(1.0) } else { 1.0 }
+}
+
+/// The box of what TEXT `t` draws, shaped to measure it. Text that leans past the shapers' limit draws
+/// in one place by itself and in another in proxy graphics; the box holds both.
 pub(crate) fn text_ink_box(d: &Drawing, t: &cadcraft_doc::Text) -> Bounds2 {
-    let ink = |sh: &cadcraft_fonts::Shaped| {
-        let points = sh.strokes.iter().chain(sh.glyphs.iter().flatten()).flatten();
-        Bounds2::from_points(points.copied().filter(|p| p.is_finite()))
-    };
-    let own = ink(&place_text_entity(d, t, &t.value).0);
-    if t.oblique.tan().abs() < 10.0 { own } else { own.union(&ink(&place_proxy_text_entity(d, t, &t.value).0)) }
+    let own = ink_box(&place_text_entity(d, t, &t.value).0);
+    if t.oblique.tan().abs() < 10.0 { own } else { own.union(&ink_box(&place_proxy_text_entity(d, t, &t.value).0)) }
 }
 
 /// The dimensions used to display a two-point TEXT, ATTRIB or ATTDEF, for file writers.
