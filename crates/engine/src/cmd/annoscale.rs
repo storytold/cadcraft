@@ -264,10 +264,9 @@ fn run_annoupdate(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn set_all_visible(s: &mut Session, on: Option<bool>) -> Result<Value> {
-    let d = s.doc_mut()?;
-    let on = on.unwrap_or(!d.anno_all_visible());
-    d.header.set_i64("ANNOALLVISIBLE", i64::from(on));
-    Ok(json!({ "annoallvisible": i64::from(on) }))
+    let value = i64::from(on.unwrap_or(!s.doc()?.anno_all_visible()));
+    crate::sysvars::set(s, "ANNOALLVISIBLE", &json!(value))?;
+    Ok(json!({ "annoallvisible": value }))
 }
 
 // ---------------- the scale list ----------------

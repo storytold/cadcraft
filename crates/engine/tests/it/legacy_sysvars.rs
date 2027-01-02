@@ -363,7 +363,7 @@ fn the_dollar_forms_are_the_same_variables() {
 
 #[test]
 fn other_dollar_names_keep_their_own_handling() {
-    // Only those four take a `$`: LISP's angle variables convert radians for the plain name, and
+    // Only selected names take a `$`: LISP's angle variables convert radians for the plain name, and
     // `$OSMODE` stays a name of its own rather than becoming the session's OSMODE.
     let mut s = Session::new();
     assert!(eval(&mut s, "(setvar \"$ANGBASE\" (/ pi 2))").is_ok());
@@ -421,4 +421,37 @@ fn the_remembered_mode_is_not_a_variable_and_is_not_reported_lost() {
     let after = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&before).as_bytes()).unwrap();
     let cmp = cadcraft_io::roundtrip::compare(&before, &after, &cadcraft_io::roundtrip::Options::default());
     assert!(!cmp.differences.iter().any(|d| d.place.contains("DIMASO")), "{:?}", cmp.differences.iter().map(|d| &d.place).collect::<Vec<_>>());
+}
+
+#[test]
+fn annoallvisible_checks_both_names_on_a_layout() {
+    let mut s = Session::new();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    assert!(setvar(&mut s, "ANNOALLVISIBLE", json!(0)));
+    assert!(!s.doc().unwrap().anno_all_visible());
+    for name in ["ANNOALLVISIBLE", "$annoallvisible", "$$ANNOALLVISIBLE"] {
+        assert!(!setvar(&mut s, name, json!(2)), "{name} accepted 2");
+        assert!(!lisp_setvar(&mut s, name, "-1"), "{name} accepted -1");
+        assert_eq!(getvar(&mut s, name), json!(0));
+    }
+    // Repeating the current setting through the menu command must leave the SETVAR undo on top.
+    s.execute("annovisible.current", &json!({})).unwrap();
+    s.execute("u", &json!({})).unwrap();
+    assert_eq!(lisp_getvar(&mut s, "ANNOALLVISIBLE"), 1);
+    s.execute("annovisible.current", &json!({})).unwrap();
+    assert_eq!(lisp_getvar(&mut s, "$ANNOALLVISIBLE"), 0);
+    assert!(lisp_setvar(&mut s, "$ANNOALLVISIBLE", "1"));
+    assert!(s.doc().unwrap().anno_all_visible());
+}
+
+#[test]
+fn annoallvisible_is_listed_even_without_a_header_value() {
+    let mut s = Session::new();
+    s.doc_mut().unwrap().header.vars.remove("ANNOALLVISIBLE");
+    assert_eq!(s.execute("sysvars", &json!({})).unwrap()["ANNOALLVISIBLE"], json!(1));
+    assert_eq!(getvar(&mut s, "$ANNOALLVISIBLE"), json!(1));
+    for line in ["setvar", "annoallvisible", "0"] {
+        s.cmdline(line).unwrap();
+    }
+    assert!(!s.doc().unwrap().anno_all_visible());
 }
