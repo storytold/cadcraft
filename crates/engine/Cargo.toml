@@ -29,6 +29,10 @@ log = { workspace = true }
 # R-tree spatial index for picking, window selection and object snaps (MIT OR Apache-2.0).
 rstar = { version = "0.14", default-features = false }
 
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# A web instance has no process id to distinguish its document.list selections.
+js-sys = "0.3"
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

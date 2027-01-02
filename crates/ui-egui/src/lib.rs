@@ -581,6 +581,7 @@ impl CadApp {
         // The window draws frames, and `logic` ticks the session in each: an expression typed at
         // a prompt runs a slice per frame, so Esc reaches it.
         session.lisp_by_frames(true);
+        session.save_origin = cadcraft_engine::Origin::Person;
         session.no_file_system = services.no_file_system;
         CadApp {
             system_languages: Vec::new(),
@@ -1824,8 +1825,28 @@ impl CadApp {
         self.synthetic_injected = true;
     }
 
+    /// Control commands and the input they queue have the same save policy, even when
+    /// the client runs without folder restrictions and the input arrives a frame later.
+    fn with_control_input<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        let origin = std::mem::replace(&mut self.session.save_origin, cadcraft_engine::Origin::Program);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(self)));
+        self.session.save_origin = origin;
+        match result {
+            Ok(value) => value,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    }
+
     /// Lay out the whole window. This is the only place with a real UI pass.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        if self.synthetic_injected {
+            self.with_control_input(|app| app.ui_pass(ui));
+        } else {
+            self.ui_pass(ui);
+        }
+    }
+
+    fn ui_pass(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let first_pass = ctx.current_pass_index() == 0;
         if first_pass {
@@ -2144,6 +2165,47 @@ mod tests {
 
     fn app() -> CadApp {
         CadApp::new(Session::empty(), Services::default())
+    }
+
+    #[test]
+    fn a_panicking_control_pass_returns_saves_to_the_person_at_the_window() {
+        let mut a = app();
+        a.guarded(&egui::Context::default(), |app| {
+            app.with_control_input(|_| panic!("injected input failed"));
+        });
+        assert_eq!(a.fault.strikes, 1, "the window's panic guard still sees the failure");
+        assert_eq!(a.session.save_origin, cadcraft_engine::Origin::Person);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn confined_frames_keep_the_windows_lock_alive_but_cannot_claim_another() {
+        use cadcraft_engine::autosave::Autosaver;
+        use cadcraft_engine::drawlock::{Locks, lock_path};
+        use cadcraft_engine::file_access::AutomationRoots;
+        use std::time::{Duration, SystemTime};
+
+        let path = std::env::temp_dir().join(format!("cadcraft-heartbeat-{}.dxf", std::process::id()));
+        let other = path.with_extension("dwg");
+        let ctx = egui::Context::default();
+        let mut a = app();
+        a.session.new_drawing(false);
+        a.session.state_mut().unwrap().path = Some(path.to_string_lossy().into_owned());
+        a.autosave = Some(Autosaver::new("window").with_locks(Locks::with_heartbeat(Duration::ZERO)));
+        a.guarded_logic(&ctx);
+        let lock = lock_path(&path);
+        let before = SystemTime::now() - Duration::from_secs(30);
+        std::fs::OpenOptions::new().write(true).open(&lock).unwrap().set_modified(before).unwrap();
+
+        a.session.new_drawing(false);
+        a.session.state_mut().unwrap().path = Some(other.to_string_lossy().into_owned());
+        a.agent_input_roots = Some(AutomationRoots::none());
+        a.guarded_logic(&ctx);
+        let refreshed = std::fs::metadata(&lock).unwrap().modified().unwrap();
+        let claimed = lock_path(&other).exists();
+        a.autosave.as_mut().unwrap().shutdown();
+        assert!(refreshed > before, "the running window must keep its own lock fresh");
+        assert!(!claimed, "agent input cannot take a new lock outside its folders");
     }
 
     /// One real UI frame, with the OS reporting `system` as its appearance.

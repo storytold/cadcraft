@@ -36,8 +36,9 @@ pub fn tool_definitions(has_ui: bool) -> Value {
                 "limit": {"type": "integer", "minimum": 0}, "offset": {"type": "integer", "minimum": 0}}}}),
         json!({"name": "new_drawing", "description": "Create a new drawing (imperial by default, or metric).",
             "inputSchema": {"type": "object", "properties": {"metric": {"type": "boolean"}}}}),
-        json!({"name": "open", "description": "Open a DXF or DWG file.", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}),
-        json!({"name": "save", "description": "Save the drawing (DXF or DWG by extension). A .svg, .png, .jpg or .pdf path exports instead: the drawing keeps its name and unsaved changes.", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}}}),
+        json!({"name": "open", "description": "Open a DXF or DWG file. Warns about another open copy or a fresh lock held by another instance.", "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}),
+        json!({"name": "save", "description": "Save the drawing (DXF or DWG by extension). Omit path to save in place. A null or empty path is refused. With a path, saves there (Save As) and takes version (2000, 2004, 2007, 2010, 2013 or 2018), binary and portableFonts as saveas does, returning its result (version, bytes, nonPortableFonts, notSaved). A .svg, .png, .jpg or .pdf path exports and keeps the drawing's name and unsaved changes. If another instance holds a fresh drawing lock or the file changed on disk, save to a new path or explicitly pass overwrite: true to replace it.",
+            "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}, "version": {"type": ["integer", "string"], "enum": [2000, 2004, 2007, 2010, 2013, 2018, "2000", "2004", "2007", "2010", "2013", "2018"]}, "binary": {"type": "boolean"}, "portableFonts": {"type": "boolean"}, "overwrite": {"type": "boolean"}}}}),
         json!({"name": "cancel", "description": "Press Escape: cancel the running command (or clear the selection).", "inputSchema": {"type": "object", "properties": {}}}),
         craft_control::agents::folders_tool(),
     ];
@@ -59,21 +60,27 @@ fn err_text(e: &str) -> Value {
     json!({"content": [{"type": "text", "text": e}], "isError": true})
 }
 
-/// Whether `v` fits the subset of JSON Schema the tool definitions use: `type`, `items`,
-/// `minItems`, `maxItems` and `minimum`.
+/// Whether `v` fits the subset of JSON Schema the tool definitions use: a type or union,
+/// `enum`, `items`, `minItems`, `maxItems` and `minimum`.
 fn fits(v: &Value, schema: &Value) -> bool {
-    let typed = match schema["type"].as_str() {
-        Some("string") => v.is_string(),
+    let matches_type = |kind: &str| match kind {
+        "string" => v.is_string(),
         // JSON Schema integers include numbers such as 2.0.
-        Some("integer") => v.as_f64().is_some_and(|f| f.fract() == 0.0),
-        Some("number") => v.is_number(),
-        Some("boolean") => v.is_boolean(),
-        Some("array") => v.is_array(),
-        Some("object") => v.is_object(),
+        "integer" => v.as_f64().is_some_and(|f| f.fract() == 0.0),
+        "number" => v.is_number(),
+        "boolean" => v.is_boolean(),
+        "array" => v.is_array(),
+        "object" => v.is_object(),
+        _ => false,
+    };
+    let typed = match &schema["type"] {
+        Value::String(kind) => matches_type(kind),
+        Value::Array(types) => types.iter().filter_map(Value::as_str).any(matches_type),
         _ => true,
     };
     let len = v.as_array().map(Vec::len);
     typed
+        && schema["enum"].as_array().is_none_or(|allowed| allowed.contains(v))
         && schema["minimum"].as_f64().is_none_or(|m| v.as_f64().is_none_or(|f| f >= m))
         && schema["minItems"].as_u64().is_none_or(|m| len.is_none_or(|n| n as u64 >= m))
         && schema["maxItems"].as_u64().is_none_or(|m| len.is_none_or(|n| n as u64 <= m))
@@ -137,6 +144,7 @@ pub fn call_tool(b: &mut dyn Backend, name: &str, args: &Value) -> Result<Value,
         "find_text" => b.call("engine.execute", json!({"command": "texts", "params": a})),
         "new_drawing" => b.call("engine.execute", json!({"command": "new", "params": a})),
         "open" => b.call("app.open", a),
+        // app.save itself refuses Save As options without a string path (#4579), on every route.
         "save" => b.call("app.save", a),
         "cancel" => b.call("cmdline.key", json!({"key": "escape"})),
         craft_control::agents::FOLDERS_TOOL => b.agent_folders(),
