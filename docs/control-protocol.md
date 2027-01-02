@@ -363,7 +363,8 @@ returned by the control channel retain their English source text. See [localizat
 The 3D Mouse settings (Tools ▸ 3D Mouse…) are read and changed with the UI command `ui.spacemouse`,
 through `engine.execute`. Without parameters it opens the dialog; either way it replies with the
 settings, the device `status`, `device` and `detail`, and `highestButton` (the highest button number
-the device has reported this session, 0 before any press).
+the device has reported this session, 0 before any press). While `enabled` is off the app does not
+look for a device and `status` is `disabled`; a device already in use stays connected.
 
 ```json
 {"id":1,"method":"engine.execute","params":{"command":"ui.spacemouse","params":{"settings":{

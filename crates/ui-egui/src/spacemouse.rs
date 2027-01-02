@@ -55,6 +55,8 @@ impl Default for Settings {
 pub enum Status {
     #[default]
     Unavailable,
+    /// Navigation is off and no device is in use, so none is looked for.
+    Disabled,
     Searching,
     Calibrating,
     Connected,
@@ -67,6 +69,7 @@ impl Status {
     pub fn message(self) -> &'static str {
         match self {
             Self::Unavailable => "3D mouse input is unavailable on this platform",
+            Self::Disabled => "3D mouse navigation is off",
             Self::Searching => "No supported 3D mouse found",
             Self::Calibrating => "Release the 3D mouse to calibrate its resting position",
             Self::Connected => "3D mouse connected",
