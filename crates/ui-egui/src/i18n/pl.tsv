@@ -2265,10 +2265,10 @@ menu	Dimension	Wymiarowanie
 	Base radius	Promień podstawy
 	Top radius	Promień górnej podstawy
 	Turns	Zwoje
-	Edit Reference	Edytuj odniesienie
+	Edit Reference	Edytuj odnośnik
 	Saving writes {file}	Zapis wprowadza zmiany w pliku {file}
-	{n} in the working set	Liczba elementów w zbiorze roboczym: {n}
-	Remove from Working Set	Usuń ze zbioru roboczego
+	{n} in the working set	Liczba elementów w zestawie roboczym: {n}
+	Remove from Working Set	Usuń z zestawu roboczego
 	Show Menu Bar	Pokaż pasek menu
 	Layout Mode	Tryb arkuszy
 	Show, move, resize and add the model area of every layout	Pokaż, przenieś, zmień rozmiar i dodaj obszar modelu każdego arkusza
@@ -2345,7 +2345,7 @@ menu	Dimension	Wymiarowanie
 	Objects	Obiekty
 	No matching layers	Brak pasujących warstw
 	Select objects on the layers to show, then press Enter	Wybierz obiekty na warstwach do wyświetlenia, a następnie naciśnij Enter
-	Showing {shown} of {total} layers	Wyświetlanie {shown} z {total} warstw
+	Showing {shown} of {total} layers	Widoczne warstwy: {shown}/{total}
 	Pick Objects	Wskaż obiekty
 	Show the layers of the objects you select	Pokaż warstwy wybranych obiektów
 	Show every layer, also those off or frozen	Pokaż wszystkie warstwy, także wyłączone lub zamrożone
@@ -2353,7 +2353,7 @@ menu	Dimension	Wymiarowanie
 	Leave these layers on, turn the others off, and close	Pozostaw te warstwy włączone, wyłącz pozostałe i zamknij
 	Close and show the layers as they were	Zamknij i przywróć poprzednią widoczność warstw
 	Pick two opposite corners for the tile	Wskaż dwa przeciwległe narożniki segmentu wzoru
-	A segment is too small for the tile capture precision.	Segment jest za mały w stosunku do dokładności przechwytywania wzoru.
+	A segment is too small for the tile capture precision.	Odcinek linii jest za krótki w stosunku do dokładności przechwytywania wzoru.
 	No complete line segments in the selected tile.	Brak pełnych odcinków linii w wybranym segmencie wzoru.
 	{command} is not defined in this drawing. Load its LISP file first.	Polecenie {command} nie jest zdefiniowane w tym rysunku. Najpierw wczytaj jego plik LISP.
 	There is no file system here to open {file} from; choose the file instead.	Nie ma tutaj systemu plików, z którego można otworzyć {file}; zamiast tego wybierz plik.
@@ -2644,7 +2644,7 @@ menu	Dimension	Wymiarowanie
 	Reverse up/down pan	Odwróć panoramowanie w górę i w dół
 	Press a device button to find its row. Calibrate always stays available here.	Naciśnij przycisk urządzenia, aby znaleźć jego wiersz. Polecenie Kalibruj jest zawsze dostępne tutaj.
 	Buttons	Przyciski
-	Reset all bindings	Przywróć wszystkie przypisania
+	Reset all bindings	Przywróć domyślne przypisania wszystkich przycisków
 	Button {n}	Przycisk {n}
 	Restore this button's default	Przywróć domyślne przypisanie tego przycisku
 	Parameters, set through the ui.spacemouse control method	Parametry ustawiane przez metodę sterowania ui.spacemouse
