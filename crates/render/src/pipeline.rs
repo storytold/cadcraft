@@ -229,7 +229,7 @@ pub(crate) fn build_space_within(
             let window = view.expand(view.width().max(view.height()) * PLOT_MARGIN);
             Cull::with(d, window, &Mat3::IDENTITY, d.linetypes.iter().any(crate::decorated))
         });
-        let mut viewports = 0usize;
+        let (mut viewports, mut clip_checks) = (0usize, 0usize);
         for e in store.iter() {
             if paper && let EntityKind::Viewport(vp) = &e.kind {
                 if viewports < MAX_VIEWPORTS {
@@ -238,11 +238,19 @@ pub(crate) fn build_space_within(
                     if plotting {
                         take_viewport_layers(&mut b.list);
                     }
-                } else if viewport_shown(d, e, vp) {
+                } else if !b.list.left_out && viewport_shown(d, e, vp) {
                     // Past the limit neither its model space nor its border is drawn. A clipped
                     // viewport has no border of its own: the clip boundary draws itself.
                     let border = top_ctx(d, Mat3::IDENTITY, e.handle, &[], &[]);
-                    let lost = (vp.on && views_model(vp)) || (viewport_clip(d, e.handle, vp).is_none() && would_draw(&border, e, &b));
+                    // Checking that builds the clip, so only the first MAX_VIEWPORTS clips are
+                    // checked (hostile files); a border after them counts as left out.
+                    let mut clipped = || {
+                        vp.clip.is_some() && clip_checks < MAX_VIEWPORTS && {
+                            clip_checks += 1;
+                            viewport_clip(d, e.handle, vp).is_some()
+                        }
+                    };
+                    let lost = (vp.on && views_model(vp)) || (would_draw(&border, e, &b) && !clipped());
                     b.list.truncated |= lost;
                     b.list.left_out |= lost;
                 }

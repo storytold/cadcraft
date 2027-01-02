@@ -9,7 +9,8 @@ use super::{
 };
 
 /// Upper bound on viewports drawn per layout (hostile files). One past it that would have drawn
-/// something marks the list ([`DisplayList::left_out`]).
+/// something marks the list ([`DisplayList::left_out`]). At most as many clips again are built to
+/// tell; a clipped viewport after those marks it even when only its clip boundary would show.
 pub const MAX_VIEWPORTS: usize = 256;
 
 /// A paper-space viewport: its border (as an ordinary entity) and model space seen through it.
@@ -533,12 +534,20 @@ impl Mark {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The viewport clips built on this thread, for tests that count work.
+    pub(crate) static CLIPS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The clip region of a clipped viewport: the outline of its clip boundary entity, when that
 /// is a closed shape in the drawing. `None` for a rectangular viewport (or a dangling,
 /// unusable or self-referencing boundary, which falls back to the rectangle).
 pub fn viewport_clip(d: &Drawing, handle: Handle, vp: &cadcraft_doc::Viewport) -> Option<clip::PolyClip> {
     let h = vp.clip.filter(|h| *h != handle)?;
     let be = d.entity(h)?;
+    #[cfg(test)]
+    CLIPS_BUILT.with(|n| n.set(n.get() + 1));
     clip::PolyClip::new(&clip::boundary_polygon(&be.kind)?)
 }
 
