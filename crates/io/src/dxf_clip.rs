@@ -49,7 +49,8 @@ impl Free {
         let kept = f.objects.iter().map(|o| o.handle.0).chain(f.targets.keys().map(|h| h.0));
         // So do the numbers kept references name that no object holds: a new object with one would
         // take such a reference over, where saving it otherwise writes it as null or as read.
-        let used = kept.chain(crate::dxf_write::entity_handles(d)).chain(named_handles(d, f)).collect();
+        let held = kept.chain(crate::dxf_write::entity_handles(d)).chain(named_handles(d, f));
+        let used = held.chain(crate::dxf_write::file_handles(d)).collect();
         Self { next, used }
     }
     pub(crate) fn take(&mut self) -> Handle {
@@ -472,6 +473,29 @@ fn named_handles(d: &Drawing, f: &Foreign) -> Vec<u64> {
     refs.chain(tags).chain(f.dictionary.iter().map(|(_, h)| h.0)).collect()
 }
 
+/// The extension-dictionary roles of a drawing that keeps the handles of its file, by key path,
+/// with the handle each has (`None`: several do).
+fn file_handles_by_path(f: &Foreign) -> HashMap<&str, Option<Handle>> {
+    let mut out: HashMap<&str, Option<Handle>> = HashMap::new();
+    if f.keep_handles {
+        for (h, (kind, path)) in &f.handles {
+            if kind == cadcraft_doc::foreign::XDICT_ROLE {
+                out.entry(path.as_str()).and_modify(|v| *v = None).or_insert(Some(*h));
+            }
+        }
+    }
+    out
+}
+
+/// The handle the file had for the object at key `path`, when no other object of the drawing has
+/// it (`idx`), none made here took it before (`given`), and the writer may keep it (not in the band
+/// reserved from [`HANDLE_LIMIT`] up). The writer gives it to the object again unless a written
+/// record has it by then, and then follows the references to it to the new number.
+fn had_handle(had: &HashMap<&str, Option<Handle>>, given: &mut HashSet<Handle>, idx: &Index, path: &str) -> Option<Handle> {
+    let h = (*had.get(path)?).filter(|h| h.0 != 0 && h.0 < HANDLE_LIMIT && !idx.contains_key(h))?;
+    given.insert(h).then_some(h)
+}
+
 /// A copy of `d` whose foreign data holds the SPATIAL_FILTER of every clipped reference (any
 /// filter kept from the file for it is replaced). `None` when no reference is clipped.
 pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
@@ -494,6 +518,11 @@ pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
         return None;
     }
     let mut out = d.clone();
+    // The handles the file had for the dictionaries and the filter of a reference, by their role
+    // ([`cadcraft_doc::foreign::XDICT_ROLE`]): the objects made below take them again, so that what
+    // another program's objects hold of them still names them, and none that is not theirs.
+    let had = file_handles_by_path(&d.foreign);
+    let mut given: HashSet<Handle> = HashSet::new();
     let f = Arc::make_mut(&mut out.foreign);
     let mut free = Free::new(d);
     let mut idx = index(f);
@@ -507,14 +536,16 @@ pub(crate) fn prepare(d: &Drawing) -> Option<Drawing> {
         let xd = match f.entities.get(&insert).and_then(|x| x.xdict).filter(|h| idx.contains_key(h) && !gone.contains(h)) {
             Some(h) => h,
             None => {
-                let h = free.take();
+                let h = had_handle(&had, &mut given, &idx, &insert.hex()).unwrap_or_else(|| free.take());
                 idx.insert(h, f.objects.len());
                 f.objects.push(dictionary(h, insert));
                 f.entities.entry(insert).or_default().xdict = Some(h);
                 h
             }
         };
-        let (fd, sf) = (free.take(), free.take());
+        let path = format!("{}/ACAD_FILTER", insert.hex());
+        let fd = had_handle(&had, &mut given, &idx, &path).unwrap_or_else(|| free.take());
+        let sf = had_handle(&had, &mut given, &idx, &format!("{path}/SPATIAL")).unwrap_or_else(|| free.take());
         // An inverted clip's filter has an extension dictionary and the record in it.
         let marks = clip.inverted.then(|| (free.take(), free.take()));
         if let Some(o) = idx.get(&xd).copied().and_then(|i| f.objects.get_mut(i)) {

@@ -1921,3 +1921,26 @@ fn a_block_renamed_during_an_xref_edit_leaves_the_xrefs_arrowheads() {
     });
     assert_eq!(arrow, Some(json!("PIN")));
 }
+
+/// A dimension of this drawing added to an xref edit with REFSET names this drawing's block: it
+/// follows a rename of that block, and still names it when the dimension comes back.
+#[test]
+fn a_block_renamed_during_an_xref_edit_is_followed_by_the_dimension_refset_added() {
+    for back in ["discard", "remove"] {
+        let (mut s, _dir, _, insert) = attached(&format!("rename-added-{back}"));
+        let c = hx(s.execute("circle", &json!({ "center": [0, 0], "radius": 1 })).unwrap());
+        s.execute("-block", &json!({ "name": "PIN", "base": [0, 0], "handles": [c], "keep": "delete" })).unwrap();
+        let dim = hx(s.execute("dimlinear", &json!({ "p1": [200, 0], "p2": [250, 0], "at": [200, 10] })).unwrap());
+        s.execute("dimoverride", &json!({ "handles": [dim], "DIMBLK": "PIN" })).unwrap();
+        s.execute("refedit", &json!({ "handle": insert })).unwrap();
+        s.execute("refset", &json!({ "add": [dim] })).unwrap();
+        s.execute("rename", &json!({ "table": "block", "from": "PIN", "to": "MARK" })).unwrap();
+        if back == "remove" {
+            s.execute("refset", &json!({ "remove": [dim] })).unwrap();
+        }
+        s.execute("refclose", &json!({ "option": "discard" })).unwrap();
+        let d = s.doc().unwrap();
+        let EntityKind::Dimension(dm) = &d.entity(Handle::parse_hex(&dim).unwrap()).unwrap().kind else { panic!("a dimension") };
+        assert_eq!(dm.overrides.get("arrowBlock"), Some(&json!("MARK")), "{back}");
+    }
+}

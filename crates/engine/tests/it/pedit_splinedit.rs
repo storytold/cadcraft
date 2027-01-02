@@ -1206,10 +1206,20 @@ fn pedit_decurve_keeps_vertex_edits_and_reverse_in_the_same_session() {
     assert_eq!(pts(&polys(&s)[0]), vec![(10.0, 0.0), (5.0, 3.0), (0.0, 0.0)]);
 
     // PEDIT Multiple: Fit, Reverse, then Decurve keeps reversed order; Fit, Decurve, Reverse,
-    // Decurve does not re-apply the stale pre-Fit frame; Undo after Decurve still restores it.
+    // Decurve does not re-apply the stale pre-Fit frame; Undo after Decurve still restores both
+    // the fitted polyline and the saved pre-Fit frame.
     let mut s = Session::new();
     pline(&mut s, json!([[0, 0], [5, 3], [10, 0]]), false);
-    for t in ["PEDIT M", "ALL", "", "F", "R", "D", ""] {
+    for t in ["PEDIT M", "ALL", "", "F", "R"] {
+        s.cmdline(t).unwrap();
+    }
+    let fitted_reversed = polys(&s)[0].clone();
+    assert!(fitted_reversed.vertices.len() > 3, "Fit adds curve vertices");
+    s.cmdline("D").unwrap();
+    assert_eq!(pts(&polys(&s)[0]), vec![(10.0, 0.0), (5.0, 3.0), (0.0, 0.0)]);
+    s.cmdline("U").unwrap();
+    assert_eq!(polys(&s)[0], fitted_reversed, "Undo restores the fitted, reversed polyline");
+    for t in ["D", ""] {
         s.cmdline(t).unwrap();
     }
     assert_eq!(pts(&polys(&s)[0]), vec![(10.0, 0.0), (5.0, 3.0), (0.0, 0.0)]);
@@ -1220,4 +1230,55 @@ fn pedit_decurve_keeps_vertex_edits_and_reverse_in_the_same_session() {
         s.cmdline(t).unwrap();
     }
     assert_eq!(pts(&polys(&s)[0]), vec![(10.0, 0.0), (5.0, 3.0), (0.0, 0.0)]);
+}
+
+/// #5626: a Join refused for a closed polyline goes back to the options, not to its selection
+/// where every Enter repeats the refusal.
+#[test]
+fn a_join_refused_for_a_closed_polyline_returns_to_the_options() {
+    let mut s = Session::new();
+    let square = pline(&mut s, json!([[0, 0], [10, 0], [10, 10]]), true);
+    let line = h(&s.execute("line", &json!({ "points": [[0, 0], [-5, 0]] })).unwrap());
+    let handle = |hex: &str| Handle::parse_hex(hex).unwrap();
+    let before = polys(&s);
+
+    s.set_selection(vec![handle(&square)]);
+    s.cmdline("PEDIT").unwrap();
+    let options = s.prompt_text();
+    s.cmdline("J").unwrap();
+    s.input(Input::Pick(vec![handle(&line)])).unwrap();
+    let mark = s.log_mark();
+    s.input(Input::Enter).unwrap();
+    assert!(s.log_since(mark).iter().any(|m| m.contains("closed polyline")), "{:?}", s.log_since(mark));
+    assert_eq!(s.prompt_text(), options);
+    assert_eq!(polys(&s), before);
+    // Another Join works once the polyline is open, with nothing kept from the refused one.
+    s.cmdline("O").unwrap();
+    s.cmdline("J").unwrap();
+    s.input(Input::Pick(vec![handle(&line)])).unwrap();
+    s.cmdline("").unwrap();
+    assert_eq!(s.doc().unwrap().model.len(), 1, "the line is joined in");
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none());
+}
+
+/// #5626: after a script whose last line ran into the refusal, PEDIT waits at its options, so one
+/// more Enter ends it; the JSON form refuses too, and neither changes anything.
+#[test]
+fn a_script_join_on_a_closed_polyline_is_not_left_at_the_selection() {
+    let mut s = Session::new();
+    let square = pline(&mut s, json!([[0, 0], [10, 0], [10, 10]]), true);
+    let line = h(&s.execute("line", &json!({ "points": [[0, 0], [-5, 0]] })).unwrap());
+    let before = polys(&s);
+    assert!(s.execute("pedit", &json!({ "handle": square, "option": "join", "handles2": [line] })).is_err());
+    assert_eq!((polys(&s), s.doc().unwrap().model.len()), (before.clone(), 2));
+
+    s.set_selection(vec![Handle::parse_hex(&square).unwrap()]);
+    let mark = s.log_mark();
+    s.script("PEDIT\nJ\nALL\n\n").unwrap();
+    let refused = s.log_since(mark).iter().filter(|m| m.contains("closed polyline")).count();
+    assert_eq!(refused, 1, "{:?}", s.log_since(mark));
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!((polys(&s), s.doc().unwrap().model.len()), (before, 2));
 }

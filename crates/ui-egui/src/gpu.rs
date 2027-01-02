@@ -26,13 +26,13 @@ use egui_wgpu::wgpu::util::DeviceExt;
 use crate::switch::Switch;
 
 /// Line/triangle vertex: position (2 × f32, relative to the origin) + sRGB colour (4 × u8,
-/// premultiplied by its alpha: transparent objects blend with what is under them).
-const VERTEX_SIZE: usize = 12;
+/// premultiplied by its alpha) + which colors follow the layout surround (u32).
+const VERTEX_SIZE: usize = 16;
 /// Wide-line / point instance: a, b (2 × f32 each) + colour (4 × u8) + width in points (f32) +
 /// length along its polyline before `a`, in world units (f32; dashing). On a layout the width is
 /// in millimetres of its paper, negated ([`Weights::Paper`]), and the last field is the segment's
-/// place in its polyline ([`joint`]).
-const INSTANCE_SIZE: usize = 28;
+/// place in its polyline ([`joint`]), followed by the same layout color flag as for vertices.
+const INSTANCE_SIZE: usize = 32;
 /// Vertices (or instances) per GPU buffer; divisible by 2 and 3 so no primitive straddles two.
 const CHUNK: usize = 4_194_300;
 /// Point markers are 1.5 × 1.5 points (as on the CPU path).
@@ -152,19 +152,29 @@ fn rel(p: Vec2, origin: Vec2) -> [f32; 2] {
     [(p.x - origin.x) as f32, (p.y - origin.y) as f32]
 }
 
-fn push_vertex(out: &mut Vec<u8>, p: [f32; 2], c: [u8; 4]) {
+#[derive(Clone, Copy)]
+#[repr(u32)]
+enum SurroundColor {
+    Fixed,
+    Adaptive,
+    Mask,
+}
+
+fn push_vertex(out: &mut Vec<u8>, p: [f32; 2], c: [u8; 4], mode: SurroundColor) {
     out.extend_from_slice(&p[0].to_le_bytes());
     out.extend_from_slice(&p[1].to_le_bytes());
     out.extend_from_slice(&c);
+    out.extend_from_slice(&(mode as u32).to_le_bytes());
 }
 
-fn push_instance(out: &mut Vec<u8>, a: [f32; 2], b: [f32; 2], c: [u8; 4], width: f32, start: f32) {
+fn push_instance(out: &mut Vec<u8>, a: [f32; 2], b: [f32; 2], c: [u8; 4], width: f32, start: f32, mode: SurroundColor) {
     for v in [a[0], a[1], b[0], b[1]] {
         out.extend_from_slice(&v.to_le_bytes());
     }
     out.extend_from_slice(&c);
     out.extend_from_slice(&width.to_le_bytes());
     out.extend_from_slice(&start.to_le_bytes());
+    out.extend_from_slice(&(mode as u32).to_le_bytes());
 }
 
 /// How lineweights show on the canvas.
@@ -245,7 +255,7 @@ const PRIMS_PER_ASK: usize = 64;
 /// (wide-line segments and point markers) of a list near its budget passed 1 GiB, and their next
 /// size was more than one allocation can take on a 32-bit target (the web build), which panics
 /// with "capacity overflow" (#1603). For a list within the display budget (`MAX_DISPLAY_POINTS`,
-/// 64M points) no array here passes 1.8 GB.
+/// 64 million points) no array here passes 2.048 GB.
 ///
 /// `cancelled` is asked before each [`PRIMS_PER_ASK`] primitives, both while they are counted and
 /// while they are converted; once it answers true the part made so far is thrown away and the
@@ -276,6 +286,7 @@ pub fn build_mesh_until(list: &DisplayList, origin: Vec2, bg: Rgb, weights: Weig
             return None;
         }
         let col = premultiplied(prim.display_rgb(bg), prim.alpha());
+        let mode = if prim.aci7 { SurroundColor::Adaptive } else { SurroundColor::Fixed };
         let pts = list.points(prim);
         match prim.kind {
             Kind::Polyline => match weights.stored(prim.lw) {
@@ -283,15 +294,15 @@ pub fn build_mesh_until(list: &DisplayList, origin: Vec2, bg: Rgb, weights: Weig
                     for (i, s) in pts.windows(2).enumerate() {
                         if let [a, b] = s {
                             let start = if w < 0.0 { joint(pts, i) } else { 0.0 };
-                            push_instance(&mut m.quads, rel(*a, origin), rel(*b, origin), col, w, start);
+                            push_instance(&mut m.quads, rel(*a, origin), rel(*b, origin), col, w, start, mode);
                         }
                     }
                 }
                 None => {
                     for s in pts.windows(2) {
                         if let [a, b] = s {
-                            push_vertex(&mut m.lines, rel(*a, origin), col);
-                            push_vertex(&mut m.lines, rel(*b, origin), col);
+                            push_vertex(&mut m.lines, rel(*a, origin), col, mode);
+                            push_vertex(&mut m.lines, rel(*b, origin), col, mode);
                         }
                     }
                 }
@@ -299,7 +310,7 @@ pub fn build_mesh_until(list: &DisplayList, origin: Vec2, bg: Rgb, weights: Weig
             Kind::Tris => {
                 for t in pts.as_chunks::<3>().0 {
                     for q in t {
-                        push_vertex(&mut m.tris, rel(*q, origin), col);
+                        push_vertex(&mut m.tris, rel(*q, origin), col, mode);
                     }
                 }
             }
@@ -310,14 +321,14 @@ pub fn build_mesh_until(list: &DisplayList, origin: Vec2, bg: Rgb, weights: Weig
                 let mask = premultiplied(bg, prim.alpha());
                 for t in pts.as_chunks::<3>().0 {
                     for q in t {
-                        push_vertex(&mut m.tris, rel(*q, origin), mask);
+                        push_vertex(&mut m.tris, rel(*q, origin), mask, SurroundColor::Mask);
                     }
                 }
             }
             Kind::Point => {
                 if let Some(q) = pts.first() {
                     let p = rel(*q, origin);
-                    push_instance(&mut m.quads, p, p, col, POINT_SIZE, 0.0);
+                    push_instance(&mut m.quads, p, p, col, POINT_SIZE, 0.0, mode);
                 }
             }
             // Drawn on the CPU each frame (clipped to the view).
@@ -376,7 +387,7 @@ pub fn build_highlight_mesh(list: &DisplayList, prims: &[usize], origin: Vec2, c
                 let mut run = 0.0;
                 for s in pts.windows(2) {
                     if let [a, b] = s {
-                        push_instance(&mut m.quads, rel(*a, origin), rel(*b, origin), color, width, run as f32);
+                        push_instance(&mut m.quads, rel(*a, origin), rel(*b, origin), color, width, run as f32, SurroundColor::Fixed);
                         run += a.dist(*b);
                     }
                 }
@@ -384,14 +395,14 @@ pub fn build_highlight_mesh(list: &DisplayList, prims: &[usize], origin: Vec2, c
             Kind::Point => {
                 if let Some(q) = pts.first() {
                     let p = rel(*q, origin);
-                    push_instance(&mut m.quads, p, p, color, 3.0, 0.0);
+                    push_instance(&mut m.quads, p, p, color, 3.0, 0.0, SurroundColor::Fixed);
                 }
             }
             Kind::Tris if !dashed => {
                 let fill = translucent(color, HIGHLIGHT_FILL_ALPHA);
                 for t in pts.as_chunks::<3>().0 {
                     for q in t {
-                        push_vertex(&mut m.tris, rel(*q, origin), fill);
+                        push_vertex(&mut m.tris, rel(*q, origin), fill, SurroundColor::Fixed);
                     }
                 }
             }
@@ -400,7 +411,7 @@ pub fn build_highlight_mesh(list: &DisplayList, prims: &[usize], origin: Vec2, c
                     let mut run = 0.0;
                     for s in line.windows(2) {
                         if let [a, b] = s {
-                            push_instance(&mut m.quads, rel(*a, origin), rel(*b, origin), color, width, run as f32);
+                            push_instance(&mut m.quads, rel(*a, origin), rel(*b, origin), color, width, run as f32, SurroundColor::Fixed);
                             run += a.dist(*b);
                         }
                     }
@@ -410,7 +421,7 @@ pub fn build_highlight_mesh(list: &DisplayList, prims: &[usize], origin: Vec2, c
             Kind::Image { .. } => {
                 let mut run = 0.0;
                 for (a, b) in pts.iter().zip(pts.iter().cycle().skip(1)) {
-                    push_instance(&mut m.quads, rel(*a, origin), rel(*b, origin), color, width, run as f32);
+                    push_instance(&mut m.quads, rel(*a, origin), rel(*b, origin), color, width, run as f32, SurroundColor::Fixed);
                     run += a.dist(*b);
                 }
             }
@@ -468,6 +479,13 @@ pub fn origin_usable(origin: Vec2, bounds: &Bounds2, view_center: Vec2, view_hei
 /// Pending upload shared between the canvas (producer) and the paint callback (consumer).
 pub type MeshSlot = Arc<Mutex<Option<MeshData>>>;
 
+/// Layout geometry uses its usual paper colors inside `paper` and reads the selected surround outside it.
+#[derive(Clone, Copy)]
+pub(crate) struct LayoutSurround {
+    pub paper: egui::Rect,
+    pub color: egui::Color32,
+}
+
 /// Per-frame parameters for the paint callback.
 pub struct CanvasCallback {
     /// Identifies the mesh in `slot`; the GPU buffers are rebuilt when it changes.
@@ -492,6 +510,12 @@ pub struct CanvasCallback {
     pub points_per_mm: f32,
     /// How the draw uses the stencil buffer.
     pub stencil: Stencil,
+}
+
+/// The per-frame callback for geometry that adapts to a custom layout surround.
+struct LayoutCallback {
+    canvas: CanvasCallback,
+    surround: LayoutSurround,
 }
 
 /// How a [`CanvasCallback`] uses the stencil buffer ([`GpuTarget::stencil`]): a clipped
@@ -566,7 +590,7 @@ struct ClipPipelines {
     quad: wgpu::RenderPipeline,
 }
 
-const UNIFORM_SIZE: u64 = 80;
+const UNIFORM_SIZE: u64 = 112;
 
 const SHADER: &str = r#"
 struct View {
@@ -575,6 +599,8 @@ struct View {
     c: vec4<f32>, // pixels per point, dash period in points (0 = solid), points per mm of paper
     d: vec4<f32>, // transform linear part: a, b, c, d (x' = a x + c y, y' = b x + d y)
     e: vec4<f32>, // transform translation x, y (world, origin-relative)
+    paper: vec4<f32>, // sheet bounds in device pixels
+    surround: vec4<f32>, // sRGB surround and its adaptive ink (-1 = standard layout colors)
 };
 @group(0) @binding(0) var<uniform> view: View;
 
@@ -588,6 +614,7 @@ struct VOut {
     @location(2) cap: vec4<f32>,
     // The ends of a transparent line that another segment draws: 0 none, 1 its start, 2 both.
     @location(3) joint: f32,
+    @location(4) @interpolate(flat) surround_color: u32,
 };
 
 fn to_px(p: vec2<f32>) -> vec2<f32> {
@@ -612,13 +639,14 @@ fn out_color(c: vec4<f32>) -> vec4<f32> {
 }
 
 @vertex
-fn vs_line(@location(0) pos: vec2<f32>, @location(1) color: vec4<f32>) -> VOut {
+fn vs_line(@location(0) pos: vec2<f32>, @location(1) color: vec4<f32>, @location(2) surround_color: u32) -> VOut {
     var o: VOut;
     o.pos = px_to_clip(to_px(pos));
     o.color = out_color(color);
     o.along = 0.0;
     o.cap = vec4<f32>(0.0);
     o.joint = 0.0;
+    o.surround_color = surround_color;
     return o;
 }
 
@@ -630,6 +658,7 @@ fn vs_quad(
     @location(2) color: vec4<f32>,
     @location(3) width: f32,
     @location(4) start: f32,
+    @location(5) surround_color: u32,
 ) -> VOut {
     let pa = to_px(a);
     let pb = to_px(b);
@@ -662,6 +691,7 @@ fn vs_quad(
     }
     o.cap = vec4<f32>(mix(-hw, len + hw, t), hw * s, len, select(0.0, hw, capped));
     o.joint = joint;
+    o.surround_color = surround_color;
     return o;
 }
 
@@ -682,17 +712,23 @@ fn fs_main(v: VOut) -> @location(0) vec4<f32> {
             discard;
         }
     }
+    if (v.surround_color != 0u && view.surround.w >= 0.0 && (any(v.pos.xy < view.paper.xy) || any(v.pos.xy >= view.paper.zw))) {
+        // Adaptive geometry uses the contrasting ink. A wipeout uses the background itself.
+        let rgb = select(vec3<f32>(view.surround.w), view.surround.rgb, v.surround_color == 2u);
+        return out_color(vec4<f32>(rgb * v.color.a, v.color.a));
+    }
     return v.color;
 }
 "#;
 
 fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
-    const ATTRS: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x2, 1 => Unorm8x4];
+    const ATTRS: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![0 => Float32x2, 1 => Unorm8x4, 2 => Uint32];
     wgpu::VertexBufferLayout { array_stride: VERTEX_SIZE as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &ATTRS }
 }
 
 fn instance_layout() -> wgpu::VertexBufferLayout<'static> {
-    const ATTRS: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Unorm8x4, 3 => Float32, 4 => Float32];
+    const ATTRS: [wgpu::VertexAttribute; 6] =
+        wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Unorm8x4, 3 => Float32, 4 => Float32, 5 => Uint32];
     wgpu::VertexBufferLayout { array_stride: INSTANCE_SIZE as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &ATTRS }
 }
 
@@ -909,18 +945,25 @@ pub fn layer_uploads(rs: &egui_wgpu::RenderState, layer: usize) -> u64 {
     rs.renderer.read().callback_resources.get::<Resources>().and_then(|r| r.layers.get(layer)).map_or(0, |l| l.uploads)
 }
 
-impl egui_wgpu::CallbackTrait for CanvasCallback {
-    fn prepare(
+impl CanvasCallback {
+    pub(crate) fn paint_callback(self, rect: egui::Rect, surround: Option<LayoutSurround>) -> egui::epaint::PaintCallback {
+        match surround {
+            Some(surround) => egui_wgpu::Callback::new_paint_callback(rect, LayoutCallback { canvas: self, surround }),
+            None => egui_wgpu::Callback::new_paint_callback(rect, self),
+        }
+    }
+
+    fn prepare_with(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         screen: &egui_wgpu::ScreenDescriptor,
-        _encoder: &mut wgpu::CommandEncoder,
         resources: &mut egui_wgpu::CallbackResources,
-    ) -> Vec<wgpu::CommandBuffer> {
-        let Some(res) = resources.get_mut::<Resources>() else { return Vec::new() };
+        layout: Option<LayoutSurround>,
+    ) {
+        let Some(res) = resources.get_mut::<Resources>() else { return };
         let linear_out = res.linear_out;
-        let Some(res) = res.layers.get_mut(self.layer) else { return Vec::new() };
+        let Some(res) = res.layers.get_mut(self.layer) else { return };
         if res.key != Some(self.key) {
             let pending = self.slot.lock().ok().and_then(|mut s| s.take());
             if let Some(mut m) = pending {
@@ -943,12 +986,16 @@ impl egui_wgpu::CallbackTrait for CanvasCallback {
         let [ma, mb, mc, md, tx, ty] = self.xform;
         let d = [ma, mb, mc, md];
         let e = [tx, ty, 0.0, 0.0];
-        let bytes: Vec<u8> = a.iter().chain(&b).chain(&c).chain(&d).chain(&e).flat_map(|v| v.to_le_bytes()).collect();
+        let (paper, surround) = layout.map_or(([0.0; 4], [0.0, 0.0, 0.0, -1.0]), |s| {
+            let ink = crate::theme::contrasting_ink(s.color);
+            let paper = [s.paper.min.x, s.paper.min.y, s.paper.max.x, s.paper.max.y].map(|v| v * ppp);
+            (paper, [s.color.r(), s.color.g(), s.color.b(), ink.r()].map(|v| f32::from(v) / 255.0))
+        });
+        let bytes: Vec<u8> = [a, b, c, d, e, paper, surround].into_iter().flatten().flat_map(f32::to_le_bytes).collect();
         queue.write_buffer(&res.uniform, 0, &bytes);
-        Vec::new()
     }
 
-    fn paint(&self, info: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, resources: &egui_wgpu::CallbackResources) {
+    fn paint_layers(&self, info: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, resources: &egui_wgpu::CallbackResources) {
         let Some(shared) = resources.get::<Resources>() else { return };
         let Some(res) = shared.layers.get(self.layer) else { return };
         if res.key != Some(self.key) {
@@ -993,6 +1040,42 @@ impl egui_wgpu::CallbackTrait for CanvasCallback {
             }
             from = to;
         }
+    }
+}
+
+impl egui_wgpu::CallbackTrait for CanvasCallback {
+    fn prepare(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        screen: &egui_wgpu::ScreenDescriptor,
+        _encoder: &mut wgpu::CommandEncoder,
+        resources: &mut egui_wgpu::CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        self.prepare_with(device, queue, screen, resources, None);
+        Vec::new()
+    }
+
+    fn paint(&self, info: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, resources: &egui_wgpu::CallbackResources) {
+        self.paint_layers(info, pass, resources);
+    }
+}
+
+impl egui_wgpu::CallbackTrait for LayoutCallback {
+    fn prepare(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        screen: &egui_wgpu::ScreenDescriptor,
+        _encoder: &mut wgpu::CommandEncoder,
+        resources: &mut egui_wgpu::CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        self.canvas.prepare_with(device, queue, screen, resources, Some(self.surround));
+        Vec::new()
+    }
+
+    fn paint(&self, info: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, resources: &egui_wgpu::CallbackResources) {
+        self.canvas.paint_layers(info, pass, resources);
     }
 }
 
@@ -1119,7 +1202,7 @@ mod tests {
         assert_eq!(&m.lines[0..8], &[0u8; 8]);
         // Colour 7 on a white background inverts to black (display_rgb).
         assert_eq!(&m.lines[8..12], &[0, 0, 0, 255]);
-        let x = f32::from_le_bytes([m.lines[12], m.lines[13], m.lines[14], m.lines[15]]);
+        let x = f32::from_le_bytes(m.lines[VERTEX_SIZE..VERTEX_SIZE + 4].try_into().unwrap());
         assert_eq!(x, 1.0);
     }
 

@@ -945,7 +945,7 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
             if cx.bridge || cx.target >= Version::R2004 {
                 gradient_groups(w, g);
             }
-            gradient_xdata(w, g);
+            gradient_xdata(w, g, cx.bridge);
         }
         hatch_xdata(w, h);
     }
@@ -1151,12 +1151,10 @@ fn gradient_groups(w: &mut W, g: &Gradient) {
 
 /// The same gradient as `CADCRAFT` xdata, for the files without [`gradient_groups`]: DXF and DWG
 /// before 2004.
-fn gradient_xdata(w: &mut W, g: &Gradient) {
+fn gradient_xdata(w: &mut W, g: &Gradient, bridge: bool) {
     w.s(1001, dxf_ext::APP);
     w.s(1000, "GRADIENT");
-    // A 1000 group holds at most 255 bytes; cut at a character boundary.
-    let cut = g.name.char_indices().map(|(i, c)| i + c.len_utf8()).take_while(|end| *end <= 255).last().unwrap_or(0);
-    w.s(1000, g.name.get(..cut).unwrap_or_default());
+    w.s(1000, dxf_ext::xdata_str(&g.name, bridge));
     w.f(1040, g.angle);
     w.i(1070, i64::from(g.centered));
     w.s(1000, g.color1.name());

@@ -1384,6 +1384,23 @@ menu	Modify	Edita
 	Check for Updates…	Verifica aggiornamenti…
 	CADCraft is up to date.	CADCraft è aggiornato.
 	Could not check for updates.	Impossibile verificare gli aggiornamenti.
+	Colors...	Colori...
+	Drawing Window Colors	Colori finestra di disegno
+	Context:	Contesto:
+	Interface element:	Elemento dell'interfaccia:
+	2D model space	Spazio modello 2D
+	Sheet / layout	Foglio / layout
+	Uniform background	Sfondo uniforme
+	Crosshairs	Puntatore a croce
+	Grid major lines	Linee principali griglia
+	Grid minor lines	Linee secondarie griglia
+	Object snap marker	Marcatore snap ad oggetto
+	Tracking line	Linea di puntamento
+	Paper	Carta
+	Color:	Colore:
+	Restore Element	Ripristina elemento
+	Restore all contexts	Ripristina tutti i contesti
+	Preview:	Anteprima:
 	Check for Updates	Verifica aggiornamenti
 	Release updates are disabled for this development build.	Gli aggiornamenti di rilascio sono disattivati per questa build di sviluppo.
 	Edit Reference	Modifica riferimento

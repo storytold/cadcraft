@@ -142,3 +142,17 @@ fn malformed_design_center_units_are_unitless() {
         assert_eq!(units(&d), 0, "{values:?}");
     }
 }
+
+#[test]
+fn group_70_past_the_units_codes_is_read_like_none() {
+    for group70 in ["70\n25\n", "70\n255\n"] {
+        // The DesignCenter list stands in, as when there is no group 70.
+        let d = read_dxf(source(group70, &[1, 4]).as_bytes()).unwrap();
+        assert_eq!(units(&d), 4, "{group70:?}");
+        let d = read_dxf(source(group70, &[]).as_bytes()).unwrap();
+        assert_eq!(units(&d), 0, "{group70:?}");
+    }
+    // The last code is still a unit.
+    let d = read_dxf(source("70\n24\n", &[1, 4]).as_bytes()).unwrap();
+    assert_eq!(units(&d), 24);
+}

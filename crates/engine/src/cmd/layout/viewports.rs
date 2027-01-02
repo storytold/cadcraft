@@ -355,7 +355,7 @@ pub(super) fn viewport_at(s: &Session, at: Vec2) -> Option<Handle> {
 }
 
 /// Like [`viewport_at`], also finding viewports that are turned off (MVIEW ON picks them).
-fn any_viewport_at(s: &Session, at: Vec2) -> Option<Handle> {
+pub(super) fn any_viewport_at(s: &Session, at: Vec2) -> Option<Handle> {
     let d = s.try_doc()?;
     let st = d.space(&s.layout_space())?;
     st.iter().filter(|e| matches!(&e.kind, EntityKind::Viewport(v) if v.id != 1 && contains(d, e.handle, v, at))).last().map(|e| e.handle)

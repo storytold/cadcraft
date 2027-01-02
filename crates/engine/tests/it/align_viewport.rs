@@ -310,6 +310,96 @@ fn a_locked_viewport_keeps_its_view_and_another_can_be_chosen() {
     assert_eq!(s.state().unwrap().active_viewport().map(|(h, _)| h), Some(right));
 }
 
+/// A viewport that is off shows nothing to pick in: it says so, and another one can be chosen.
+#[test]
+fn a_viewport_turned_off_is_refused_by_name() {
+    let (mut s, [left, right]) = session();
+    s.execute("mview", &json!({ "option": "off", "handles": [left.hex()] })).unwrap();
+    assert!(!viewport(&s, left).on);
+    s.execute("select", &json!({ "handles": [left.hex()] })).unwrap();
+    let off = format!("Viewport {} is turned off", left.hex());
+    let (was, revision) = (viewport(&s, left), s.state().unwrap().revision);
+
+    let mark = s.log_mark();
+    starts(&mut s);
+    assert!(s.log_since(mark).iter().any(|m| m.starts_with(&off)), "{:?}", s.log_since(mark));
+    assert!(asked(&s).contains("Select viewport"), "{}", asked(&s));
+    // Picked as a point and as an object.
+    for input in [Input::Point(p(50.0, 50.0)), Input::Pick(vec![left])] {
+        let mark = s.log_mark();
+        s.input(input).unwrap();
+        assert!(s.log_since(mark).iter().any(|m| m.starts_with(&off)), "{:?}", s.log_since(mark));
+        assert!(asked(&s).contains("Select viewport"), "{}", asked(&s));
+    }
+    assert_eq!((viewport(&s, left), s.state().unwrap().revision), (was, revision));
+    point(&mut s, 150.0, 50.0);
+    assert_eq!(s.state().unwrap().active_viewport().map(|(h, _)| h), Some(right));
+    s.cancel();
+
+    // With none left that can be entered there is nothing to ask for: the other one is locked,
+    // shows the model from below, or is off too.
+    let blocks: [fn(&mut Viewport); 3] =
+        [|v| v.locked = true, |v| (v.locked, v.from_below) = (false, true), |v| (v.from_below, v.on) = (false, false)];
+    for block in blocks {
+        change(&mut s, right, block);
+        s.execute("select", &json!({ "handles": [left.hex()] })).unwrap();
+        let mark = s.log_mark();
+        starts(&mut s);
+        assert!(s.log_since(mark).iter().any(|m| m.starts_with(&off)), "{:?}", s.log_since(mark));
+        assert!(s.running.is_none(), "{:?}", viewport(&s, right));
+    }
+}
+
+/// Two lines that run the same way, through points whose coordinates are rounded.
+#[test]
+fn rounded_coordinates_do_not_turn_the_view() {
+    let (mut s, [h, _]) = session();
+    for (x, y, step) in [(2_500_000.1, 6_700_000.7, 0.3), (512_345.678, 5_123_456.789, 0.01), (-7e7 + 0.1, 3e8 + 0.3, 30.7)] {
+        let (a, b) = (p(x, y), p(x + 4.0 * step, y + 3.0 * step));
+        s.execute("alignspace", &json!({ "handle": h.hex(), "model": [[a.x, a.y], [b.x, b.y]], "paper": [[20, 30], [60, 60]] })).unwrap();
+        let v = viewport(&s, h);
+        assert_eq!(v.twist, 0.0, "{a:?} {b:?}");
+        assert!(v.model_to_paper(a).near(p(20.0, 30.0), 1e-4) && v.model_to_paper(b).near(p(60.0, 60.0), 1e-4), "{v:?}");
+    }
+    // A small turn that was meant is kept.
+    s.execute("alignspace", &json!({ "handle": h.hex(), "model": [[0, 0], [1000, 0]], "paper": [[20, 50], [60, 50.0001]] })).unwrap();
+    assert!(viewport(&s, h).twist > 0.0);
+}
+
+/// A turn that is meant is kept when leaving it out would put the points off their places.
+#[test]
+fn a_meant_turn_is_kept_when_dropping_it_would_miss_the_sheet_points() {
+    let (mut s, [h, _]) = session();
+    change(&mut s, h, |v| {
+        (v.center.x, v.center.y) = (55.0, 50.0);
+        v.height = 60.0;
+    });
+    let params = json!({ "handle": h.hex(), "model": [[1e9, 0], [1e9 + 0.01, 0]], "paper": [[55, 50], [95, 50.001]] });
+    s.execute("alignspace", &params).unwrap();
+    let v = viewport(&s, h);
+    assert!(v.twist > 0.0, "{v:?}");
+    assert!(v.model_to_paper(p(1e9 + 0.01, 0.0)).near(p(95.0, 50.001), 1e-4), "{v:?}");
+}
+
+#[test]
+fn a_turn_too_small_to_read_is_not_reported() {
+    let (mut s, [_, right]) = session();
+    for (rise, reported) in [(1e-6, false), (-1e-6, false), (1.0, true)] {
+        starts(&mut s);
+        point(&mut s, 150.0, 50.0);
+        point(&mut s, 1200.0, 180.0);
+        point(&mut s, 1400.0, 180.0);
+        point(&mut s, 120.0, 30.0);
+        let mark = s.log_mark();
+        point(&mut s, 160.0, 30.0 + rise);
+        assert!(s.running.is_none());
+        assert_ne!(viewport(&s, right).twist, 0.0, "the turn itself is kept");
+        let said = s.log_since(mark).join(" ");
+        assert!(said.contains("Viewport scale"), "{said}");
+        assert_eq!(said.contains("turned"), reported, "{said}");
+    }
+}
+
 #[test]
 fn points_that_give_no_view_are_refused_and_asked_for_again() {
     let (mut s, both) = session();
