@@ -18,4 +18,7 @@ jobs:
   sonarcloud:
     # Tracked at @main so org-wide CI improvements propagate without PR churn.
     uses: storytold/craft-common-actions/.github/workflows/sonarcloud.yml@main
+    with:
+      # Match the embedded fonts used by CI and release for tests that render Japanese text.
+      fonts-ref: c1db6d1a8ed772191241c3d185e2104be84d8691
     secrets: inherit
