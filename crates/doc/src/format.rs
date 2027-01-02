@@ -13,11 +13,13 @@ pub enum Format {
     Png,
     Jpg,
     Pdf,
+    /// LandXML: TIN surfaces, read only.
+    LandXml,
 }
 
 impl Format {
     /// The formats a drawing can be read from by name. DXF and DWG are also recognised by content.
-    pub const READ: &'static [Format] = &[Format::Dxf, Format::Dwg, Format::Svg, Format::Svgz];
+    pub const READ: &'static [Format] = &[Format::Dxf, Format::Dwg, Format::Svg, Format::Svgz, Format::LandXml];
     /// The formats a drawing can be written to.
     pub const WRITE: &'static [Format] = &[Format::Dxf, Format::Dwg, Format::Dwt, Format::Svg, Format::Png, Format::Jpg, Format::Pdf];
 
@@ -34,6 +36,7 @@ impl Format {
             "png" => Format::Png,
             "jpg" | "jpeg" => Format::Jpg,
             "pdf" => Format::Pdf,
+            "xml" => Format::LandXml,
             _ => return None,
         })
     }
@@ -49,6 +52,7 @@ impl Format {
             Format::Png => "png",
             Format::Jpg => "jpg",
             Format::Pdf => "pdf",
+            Format::LandXml => "xml",
         }
     }
 
@@ -73,13 +77,21 @@ impl Format {
     }
 }
 
+/// Whether `bytes` start as XML does: with a `<`, after any byte-order mark and white space, in
+/// UTF-8 or UTF-16. A DXF never does.
+pub fn is_xml(bytes: &[u8]) -> bool {
+    let marks: [&[u8]; 3] = [&[0xEF, 0xBB, 0xBF], &[0xFF, 0xFE], &[0xFE, 0xFF]];
+    let body = marks.iter().find_map(|m| bytes.strip_prefix(*m)).unwrap_or(bytes);
+    body.iter().find(|b| **b != 0 && !b.is_ascii_whitespace()) == Some(&b'<')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn from_path_by_extension() {
-        for f in [Format::Dxf, Format::Dwg, Format::Dwt, Format::Svg, Format::Svgz, Format::Png, Format::Jpg, Format::Pdf] {
+        for f in [Format::Dxf, Format::Dwg, Format::Dwt, Format::Svg, Format::Svgz, Format::Png, Format::Jpg, Format::Pdf, Format::LandXml] {
             assert_eq!(Format::from_path(format!("a/b.{}", f.extension())), Some(f));
             assert_eq!(Format::from_path(format!("B.{}", f.extension().to_ascii_uppercase())), Some(f));
         }
@@ -99,6 +111,7 @@ mod tests {
         assert!(Format::WRITE.iter().filter(|f| f.is_image()).count() == 4 && !Format::Svgz.is_image());
         assert!(Format::Dwt.drops_unknown() && Format::Dwg.drops_unknown() && !Format::Dxf.drops_unknown());
         assert!(Format::Dwt.is_drawing() && !Format::Pdf.is_drawing());
-        assert_eq!(Format::list(Format::READ), "dxf, dwg, svg, svgz");
+        assert_eq!(Format::list(Format::READ), "dxf, dwg, svg, svgz, xml");
+        assert!(Format::READ.contains(&Format::LandXml) && !Format::WRITE.contains(&Format::LandXml) && !Format::LandXml.is_drawing());
     }
 }

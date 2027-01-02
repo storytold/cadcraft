@@ -77,6 +77,7 @@ mod hatch_pattern_def;
 mod helix_roundtrip;
 mod imageframe;
 mod kept_data_all_modelled;
+mod landxml_surfaces;
 mod large_radial_dimension;
 mod layer_states_acad;
 mod layout_flags;

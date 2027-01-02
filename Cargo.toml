@@ -40,6 +40,8 @@ craft-control = { git = "https://github.com/storytold/craft-libs", rev = "858561
 craft-automation = { git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c" }
 # SVG/SVGZ import and export geometry (craft-libs#778).
 craft-svg = { git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c" }
+# Bounded XML for LandXML surface import.
+craft-xml = { git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c" }
 # Which paths stored in a drawing (xrefs, data links) may be opened.
 craft-docpath = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c" }
 # PDF writing (krilla) for plots, and reading them back in tests. The root patches below pin

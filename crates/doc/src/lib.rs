@@ -39,7 +39,7 @@ pub use extents::{
     extent_bounds_cached, frame_bounds, has_ole_picture, ole_data, ole_frame, ole_frame_accepts, ole_frame_transform, ole_frame_z, ole_key,
     point_on_defpoints,
 };
-pub use format::Format;
+pub use format::{Format, is_xml};
 pub use gdt::*;
 pub use header::{HVal, Header};
 pub use names::{Named, NamedList, NamedMap, name_key};

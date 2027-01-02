@@ -282,8 +282,12 @@ fn run_import(s: &mut Session, p: &Value) -> Result<Value> {
     let hooks = io().ok_or_else(|| bad("import", "file formats are not available in this build"))?;
     let mut src = (hooks.read)(&bytes, &name).map_err(|e| bad("import", e))?;
     let notes = super::blocks::roomtag::receive(&mut src).notes();
-    let imported = import_drawing(s, &src, at, scale, &source_name(&name))?;
-    notes.into_iter().for_each(|n| s.echo(n));
+    let mut imported = import_drawing(s, &src, at, scale, &source_name(&name))?;
+    // What the reader left out, as OPEN reports it.
+    if let Some(object) = imported.as_object_mut().filter(|_| !src.read_notes.is_empty()) {
+        object.insert("warnings".into(), json!(src.read_notes));
+    }
+    src.read_notes.iter().cloned().chain(notes).for_each(|n| s.echo(n));
     Ok(imported)
 }
 

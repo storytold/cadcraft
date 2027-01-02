@@ -824,10 +824,10 @@ fn naming(e: EngineError, name: &str) -> EngineError {
 }
 
 /// Whether a drawing read from `bytes` has the file `path` as its own, which QSAVE writes again. A
-/// file that isn't a drawing (an SVG, or a PDF whatever its name) was imported: the drawing has no
+/// file that isn't a drawing (an SVG, or a PDF or XML whatever its name) was imported: the drawing has no
 /// file yet, and QSAVE asks where to save instead of writing over the original.
 pub fn keeps_file(path: &str, bytes: &[u8]) -> bool {
-    is_drawing_file(path) && !super::exchange::is_pdf(bytes)
+    is_drawing_file(path) && !super::exchange::is_pdf(bytes) && !cadcraft_doc::is_xml(bytes)
 }
 
 /// Parse a drawing's bytes, and search its folder for fonts where the automation roots allow.
