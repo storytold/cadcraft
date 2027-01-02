@@ -257,7 +257,7 @@ pub fn svg_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             Checkbox::new(Bind::bound(&mut state.true_size)).label(crate::tl!("True size for a laser cutter or CAM")).show(ui);
             ui.indent("cc_svg_true_size", |ui| {
                 ui.weak(crate::tl!("In millimetres, without a margin, and only the layers that plot."));
-                ui.add_enabled_ui(state.true_size, |ui| ui.checkbox(&mut state.layer_groups, crate::tl!("One group for each layer")));
+                Checkbox::new(Bind::bound(&mut state.layer_groups)).label(crate::tl!("One group for each layer")).enabled(state.true_size).show(ui);
             });
             Checkbox::new(Bind::bound(&mut state.transparent)).label(crate::tl!("Transparent background")).show(ui);
             if let Some(error) = &state.error {
