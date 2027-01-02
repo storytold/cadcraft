@@ -26,6 +26,7 @@ pub(crate) fn transform_entities_quiet(s: &mut Session, hs: &[Handle], m: &Mat3,
     edit_entities(s, hs, copy, &pairs, |e| {
         // Of the callers, only grip MIRROR reflects.
         transform_reading_forward(&mut e.kind, m, sizes.get(&e.handle));
+        crate::cmd::hatch::mark_changed_lines(e, m);
         e.common.transform_moves(m);
     })
 }

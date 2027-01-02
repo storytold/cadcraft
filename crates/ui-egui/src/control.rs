@@ -20,7 +20,7 @@
 //!   unless `fit` is false or a `window` is given; on the dark canvas unless `background` is
 //!   `white`, `paper` or `#rrggbb`; `plot_style` names a plot style table, which plots on white
 //!   unless `background` is given, or is `none`; replies `pngBase64`)
-//! - `app.open {path}`, `app.save {path?}`, `app.quit`
+//! - `app.open {path}`, `app.save {path?, version?, binary?, portableFonts?, overwrite?}`, `app.quit`
 //! - `control.methods`: this list, with params and a description; `ping`: replies `"pong"`
 
 use std::sync::Arc;
@@ -245,7 +245,11 @@ const METHODS: &[(&str, &str, &str)] = &[
     ("ui.screenshot", "{path?}", "PNG of the window (needs a presented frame)."),
     ("ui.render", "{path?, width?, height?, fit?, window?, background?, plot_style?}", "Headless render of the drawing; replies pngBase64."),
     ("app.open", "{path}", "Open a drawing."),
-    ("app.save", "{path?}", "Save the drawing (Save As with a path)."),
+    (
+        "app.save",
+        "{path?, version?, binary?, portableFonts?, overwrite?}",
+        "Omit path to save in place. version, binary and portableFonts require a file path. A changed or locked drawing requires overwrite: true.",
+    ),
     ("app.quit", "", "Quit without the unsaved-changes prompt."),
     ("control.methods", "", "This list."),
     ("ping", "", "Replies \"pong\"."),
@@ -285,11 +289,12 @@ pub fn cmdline_state(app: &CadApp) -> Value {
     })
 }
 
-/// Build the `ui.inspect` snapshot: UI state and theme, animations, focus, canvas/window rects, view, cursor, snap, session summary, close prompt and performance counters.
+/// Build the `ui.inspect` snapshot: UI state, effective language, theme, animations, focus,
+/// canvas/window rects, view, cursor, snap, session summary, close prompt and performance counters.
 pub fn inspect(app: &CadApp, ctx: &egui::Context) -> Value {
     let r = ctx.content_rect();
     let view = app.session.state().map(|s| s.view()).ok();
-    json!({
+    let mut report = json!({
         "ui": serde_json::to_value(&app.ui).unwrap_or_default(),
         "theme": if app.shown_theme() == egui::Theme::Light { "light" } else { "dark" },
         "animations": app.shows_animations(),
@@ -303,7 +308,9 @@ pub fn inspect(app: &CadApp, ctx: &egui::Context) -> Value {
         "closePrompt": app.close_prompt(),
         "agents": agents_json(app),
         "perf": {"frameMs": app.frame_ms, "buildMs": app.canvas.build_ms, "drawMs": app.canvas.draw_ms, "meshMs": app.canvas.mesh_ms, "building": app.canvas.building(), "renderer": if app.canvas.gpu.is_some() { "gpu" } else { "cpu" }, "prims": app.canvas.list.as_ref().map(|l| l.prims.len()), "truncated": app.canvas.list.as_ref().map(|l| l.truncated), "uiFrames": app.ui_frames, "passIndex": ctx.current_pass_index()},
-    })
+    });
+    app.report_interface_language(&mut report);
+    report
 }
 
 /// The agent link's state for `ui.inspect` (`port`, `launchFlags`, `error`, `mcpFlag`, `allowed`).
@@ -337,7 +344,8 @@ fn key_from(name: &str) -> Option<egui::Key> {
 pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Outcome {
     // An open that fails for an agent queues no alert: the window may be unattended.
     app.opening.unattended = true;
-    let out = handle_request(app, ctx, req);
+    // Cover app.save, engine.execute and commands entered through the command line alike.
+    let out = app.with_control_input(|app| handle_request(app, ctx, req));
     app.opening.unattended = false;
     // A command the request ran may have asked for a bar (MENUBAR, TOOLBAR, RESTOREINTERFACE): apply it before
     // the next request, so a later query or `ui.set` sees the bars as they are now.
@@ -453,7 +461,7 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
             app.session.lisp_settle_answer();
             let r = match s("button").unwrap_or("left") {
                 "right" => app.session.input(Input::Enter),
-                _ if app.session.prompting() => app.session.input(Input::Point(wp)),
+                _ if app.session.prompting() => app.session.check_click().and_then(|()| app.session.input(Input::Point(wp))),
                 _ => app.session.idle_click(wp, p.get("shift").and_then(Value::as_bool).unwrap_or(false)),
             };
             match r {
@@ -522,13 +530,16 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
             app.synthetic.push(egui::Event::Text(s("text").unwrap_or("").to_string()));
             ok(Value::Null)
         }
-        "ui.set" => match p.as_object() {
-            Some(src) => match app.set_ui_state(src) {
-                Ok(()) => ok(serde_json::to_value(&app.ui).unwrap_or_default()),
-                Err(e) => err(e),
-            },
-            None => ok(serde_json::to_value(&app.ui).unwrap_or_default()),
-        },
+        "ui.set" => {
+            if let Some(src) = p.as_object()
+                && let Err(e) = app.set_ui_state(src)
+            {
+                return err(e);
+            }
+            let mut report = serde_json::to_value(&app.ui).unwrap_or_default();
+            app.report_interface_language(&mut report);
+            ok(report)
+        }
         "ui.resize" => {
             let (Some(w), Some(h)) = (f("width"), f("height")) else { return err("missing width/height") };
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(w as f32, h as f32)));
@@ -593,7 +604,10 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
             wrap(app.run("open", json!({"path": path})))
         }
         // Never `null` params: those mean a user's Save, which may pick a file or ask.
-        "app.save" => wrap(app.run(if s("path").is_some() { "saveas" } else { "qsave" }, if p.is_null() { json!({}) } else { p.clone() })),
+        "app.save" => match cadcraft_engine::cmd::file::app_save_command(p) {
+            Ok(id) => wrap(app.run(id, if p.is_null() { json!({}) } else { p.clone() })),
+            Err(e) => err(e),
+        },
         "app.quit" => {
             // Programmatic calls never open dialogs: quit without the unsaved-changes prompt.
             app.quit_confirmed = true;

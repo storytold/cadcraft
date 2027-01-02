@@ -14,6 +14,7 @@ use serde_json::{Map, Value, json};
 
 use super::super::plotters::{
     custom_paper, device_names, device_paper, find_device, landscape_margins, named_device, path_refusal, plot_options, portrait_margins,
+    screen_twist, sheet_area,
 };
 use super::prompts::current_layout;
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
@@ -111,7 +112,7 @@ enum Area {
     /// A layout's sheet.
     Layout,
     /// A rectangle of model space, by two corners, square to a view turned by this twist
-    /// (degrees).
+    /// (degrees); or one of a layout's sheet, unturned.
     Window(Vec2, Vec2, f64),
 }
 
@@ -229,12 +230,13 @@ fn yes_no_text(v: bool) -> &'static str {
     if v { "Yes" } else { "No" }
 }
 
-/// A point answer: a point, or Enter for 0,0.
-fn point(i: &Input) -> Result<Vec2> {
-    match i {
-        Input::Point(p) if p.is_finite() => Ok(*p),
-        Input::Enter => Ok(Vec2::ZERO),
-        _ => Err(refuse("Requires a point.")),
+/// The `plotArea` and `window` parameters of an area answered for a layout.
+fn layout_area_params(area: Option<Area>) -> Vec<(&'static str, Value)> {
+    match area {
+        Some(Area::Layout) => vec![("plotArea", json!("layout"))],
+        Some(Area::Extents) => vec![("plotArea", json!("extents"))],
+        Some(Area::Window(a, b, _)) => vec![("plotArea", json!("window")), ("window", json!([[a.x, a.y], [b.x, b.y]]))],
+        _ => Vec::new(),
     }
 }
 
@@ -471,12 +473,15 @@ impl PlotM {
         !self.on_layout(s) && self.device(s).is_some_and(|d| d.output == PlotOutput::Svg)
     }
 
-    /// Whether the plot is of a layout's stored window or extents, which sit on the sheet by the
-    /// page setup's centring and plot offset (#3821).
-    fn places_stored_area(&self, s: &Session) -> bool {
-        // Choosing Layout replaces the stored window or extents.
-        if !self.on_layout(s) || self.a.area == Some(Area::Layout) {
+    /// Whether the plot is of a window or the extents of a layout, answered or stored, which sit
+    /// on the sheet by the page setup's centring and plot offset (#3821).
+    fn places_area(&self, s: &Session) -> bool {
+        if !self.on_layout(s) {
             return false;
+        }
+        // An answered area replaces the stored one.
+        if let Some(area) = self.a.area {
+            return area != Area::Layout;
         }
         if self.form == Form::PageSetup {
             // The stored placement is edited whatever device the page is set for.
@@ -490,7 +495,7 @@ impl PlotM {
 
     /// Only -PAGESETUP can change a whole sheet's offset, including when switching to Layout.
     fn edits_layout_offset(&self, s: &Session) -> bool {
-        self.form == Form::PageSetup && (self.a.area == Some(Area::Layout) || self.stored_area(s) == "layout")
+        self.form == Form::PageSetup && self.a.area.map_or_else(|| self.stored_area(s) == "layout", |a| a == Area::Layout)
     }
 
     /// The offset to store or print, in the units shown at the prompt.
@@ -501,9 +506,11 @@ impl PlotM {
         if self.center_only(s) {
             return Offset::Center;
         }
-        let placed = self.places_stored_area(s);
+        let placed = self.places_area(s);
         if let Some(p) = self.page(s) {
-            let sheet = p.plot_area.eq_ignore_ascii_case("layout") && self.scale(s) != Scale::Fit && self.extension(s) != "svg";
+            // A sheet sits at the offset when the page setup stores Layout or Layout is answered.
+            let whole = p.plot_area.eq_ignore_ascii_case("layout") || self.a.area == Some(Area::Layout);
+            let sheet = whole && self.scale(s) != Scale::Fit && self.extension(s) != "svg";
             if !placed && !sheet && !self.edits_layout_offset(s) {
                 return Offset::At(0.0, 0.0);
             }
@@ -516,10 +523,10 @@ impl PlotM {
         Offset::At(0.0, 0.0)
     }
 
-    /// The `plot` / `pagesetup` parameters of an answered offset on a layout's stored area: its
+    /// The `plot` / `pagesetup` parameters of an answered offset on a layout's window or extents: its
     /// centring, and its plot offset in millimetres when not centred. Empty when not answered.
     fn placement_params(&self, s: &Session, offset_key: &str) -> Vec<(&'static str, Value)> {
-        if !self.places_stored_area(s) {
+        if !self.places_area(s) {
             return Vec::new();
         }
         match self.a.offset {
@@ -547,6 +554,35 @@ impl PlotM {
             "Extents"
         } else {
             "Layout"
+        }
+    }
+
+    /// Whether the sheet of the layout the questions are about is on screen, with no viewport
+    /// active: its points are then the sheet's.
+    fn sheet_shown(&self, s: &Session) -> bool {
+        self.tab(s).is_some_and(|tab| s.space().layout() == Some(tab.as_str()))
+    }
+
+    /// The window corners Enter takes: the plot window a layout stores, else 0,0.
+    fn default_corners(&self, s: &Session) -> [Vec2; 2] {
+        match self.page(s).and_then(|p| cadcraft_render::paper::saved_plot(&p).window) {
+            Some(w) => [w.min, w.max],
+            None => [Vec2::ZERO; 2],
+        }
+    }
+
+    /// A window corner as its question shows it, in the coordinates it is typed in.
+    fn corner_text(&self, s: &Session, p: Vec2) -> String {
+        let p = if self.sheet_shown(s) { s.input_ucs().to_ucs(p) } else { p };
+        format!("{},{}", number_text(p.x), number_text(p.y))
+    }
+
+    /// The answer to a window corner question, Enter giving `default`.
+    fn corner(i: &Input, default: Vec2) -> Result<Vec2> {
+        match i {
+            Input::Point(p) if p.is_finite() => Ok(*p),
+            Input::Enter => Ok(default),
+            _ => Err(refuse("Requires a point.")),
         }
     }
 
@@ -702,8 +738,8 @@ impl PlotM {
         if self.a.millimeters.is_some() || page.as_ref().is_some_and(|p| self.implicit_millimeters(s, p) != mm) {
             o.insert("paperUnits".into(), json!(if mm { "mm" } else { "inches" }));
         }
-        if self.a.area == Some(Area::Layout) {
-            o.insert("plotArea".into(), json!("layout"));
+        for (k, v) in layout_area_params(self.a.area) {
+            o.insert(k.into(), v);
         }
         // A sheet keeps its centre flag. Only Window and Extents use it.
         if self.edits_layout_offset(s)
@@ -780,6 +816,9 @@ impl PlotM {
                 }
             }
         } else {
+            for (k, v) in layout_area_params(self.a.area) {
+                o.insert(k.into(), v);
+            }
             // Only Window and Extents accept a one-off placement.
             for (k, v) in self.placement_params(s, "offset") {
                 o.insert(k.into(), v);
@@ -909,8 +948,14 @@ impl Interactive for PlotM {
                 Prompt::new("Which plot area?", KW).kw(&["Display", "Extents", "Layout", "View", "Window"]).default(shown)
             }
             Ask::Area => Prompt::new("Which plot area?", KW).kw(&["Display", "Extents", "Limits", "View", "Window"]).default("Display"),
-            Ask::WindowFirst => Prompt::new("Specify lower left corner of window", Accept::POINT).default("0,0"),
-            Ask::WindowSecond(_) => Prompt::new("Specify upper right corner of window", Accept::POINT).default("0,0"),
+            Ask::WindowFirst => {
+                let text = self.corner_text(s, self.default_corners(s)[0]);
+                Prompt::new("Specify lower left corner of window", Accept::POINT).default(text).off_screen(self.on_layout(s) && !self.sheet_shown(s))
+            }
+            Ask::WindowSecond(_) => {
+                let text = self.corner_text(s, self.default_corners(s)[1]);
+                Prompt::new("Specify upper right corner of window", Accept::POINT).default(text).off_screen(self.on_layout(s) && !self.sheet_shown(s))
+            }
             Ask::View => Prompt::new("Enter view name", Accept::TEXT).quoted_name(),
             Ask::Scale => {
                 let default = match self.scale(s) {
@@ -926,7 +971,7 @@ impl Interactive for PlotM {
                 };
                 let p = Prompt::new(format!("Enter plot offset in {units} (x,y)"), VALUE).default(default);
                 // Only a window or extents can be centred on a layout.
-                if layout && !self.places_stored_area(s) { p } else { p.kw(&["Center"]) }
+                if layout && !self.places_area(s) { p } else { p.kw(&["Center"]) }
             }
             Ask::Styles => yes_no_q("Plot with plot styles?", true),
             Ask::Table => {
@@ -1016,36 +1061,22 @@ impl Interactive for PlotM {
                     return Err(refuse("Plotting upside down is not available yet."));
                 }
             }
-            Ask::Area if self.on_layout(s) && self.form == Form::Plot => {
-                // A layout plots its sheet, or the plot window its page setup stores: only that
-                // is an answer. Layout, when answered, is also what a save stores.
-                if let Some(k) = keyword(&i)? {
-                    let plotted = self.plotted_area(s);
-                    if k != plotted {
-                        let what = match plotted {
-                            "Window" => "stored plot window",
-                            "Extents" => "stored plot extents",
-                            _ => "sheet",
-                        };
-                        return Err(refuse(format!("This layout plots its {what}: no other plot area is available for a layout yet.")));
-                    }
-                    if k == "Layout" {
-                        self.a.area = Some(Area::Layout);
-                    }
+            Ask::Area if self.on_layout(s) => match keyword(&i)? {
+                // Enter keeps the area shown, with the stored window's corners.
+                None => {}
+                Some("Layout") => self.a.area = Some(Area::Layout),
+                Some("Window") => {
+                    self.ask = Ask::WindowFirst;
+                    return Ok(Step::Continue);
                 }
-            }
-            Ask::Area if self.on_layout(s) => {
-                // A page setup keeps the area it stores (the sheet, unless a file said otherwise)
-                // and can be set back to the sheet.
-                if let Some(k) = keyword(&i)? {
-                    let stored = self.stored_area(s);
-                    if k == "Layout" {
-                        self.a.area = Some(Area::Layout);
-                    } else if !k.eq_ignore_ascii_case(&stored) {
-                        return Err(refuse(format!("This layout plots its {stored} area: no other plot area is available for a layout yet.")));
-                    }
+                Some("Extents") if self.form == Form::Plot && self.extension(s) == "svg" => {
+                    return Err(refuse("An SVG plot of a layout shows its whole sheet or a window, not its extents."));
                 }
-            }
+                Some("Extents") => self.a.area = Some(Area::Extents),
+                // A page setup from a file can store another area, and keeps it.
+                Some(k) if self.form == Form::PageSetup && k.eq_ignore_ascii_case(&self.stored_area(s)) => {}
+                Some(k) => return Err(refuse(format!("{k} is not available for a layout yet: answer Layout, Extents or Window."))),
+            },
             Ask::Area => match keyword(&i)? {
                 Some("Window") => {
                     self.ask = Ask::WindowFirst;
@@ -1067,13 +1098,24 @@ impl Interactive for PlotM {
                 }
             },
             Ask::WindowFirst => {
-                self.ask = Ask::WindowSecond(point(&i)?);
+                let a = Self::corner(&i, self.default_corners(s)[0])?;
+                if matches!(i, Input::Enter) {
+                    // A relative second corner starts from the one Enter took, as from a typed one.
+                    s.set_last_point(a);
+                }
+                self.ask = Ask::WindowSecond(a);
                 return Ok(Step::Continue);
+            }
+            Ask::WindowSecond(a) if self.on_layout(s) => {
+                let b = Self::corner(&i, self.default_corners(s)[1])?;
+                let twist = if self.sheet_shown(s) { screen_twist(s) } else { 0.0 };
+                let w = sheet_area(a, b, twist).ok_or_else(|| refuse("The window needs a width and a height."))?;
+                self.a.area = Some(Area::Window(w.min, w.max, 0.0));
             }
             Ask::WindowSecond(a) => {
                 // The picked corners and the twist of the view they were picked in, kept as they
                 // are: the window is square to that view, and `plot` rules on its area (#3401).
-                let (b, twist) = (point(&i)?, crate::cmd::plotters::screen_twist(s).to_degrees());
+                let (b, twist) = (Self::corner(&i, Vec2::ZERO)?, screen_twist(s).to_degrees());
                 let window = json!({ "plotArea": "window", "window": [[a.x, a.y], [b.x, b.y]], "twist": twist });
                 super::plot_window(s, &window, "plot", &Space::Model).map_err(|_| refuse("The window needs a width and a height."))?;
                 self.a.area = Some(Area::Window(a, b, twist));
@@ -1101,7 +1143,7 @@ impl Interactive for PlotM {
                     }
                     let unit = self.unit_mm(s);
                     if self.on_layout(s)
-                        && !self.places_stored_area(s)
+                        && !self.places_area(s)
                         && !self.edits_layout_offset(s)
                         && let Offset::At(a, b) = self.offset(s)
                     {

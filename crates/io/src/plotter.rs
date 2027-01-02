@@ -32,7 +32,8 @@ pub fn plot(d: &Drawing, space: &Space, opts: &Value) -> Result<Vec<u8>> {
 
 /// [`plot`], also returning what the plot draws short of what was asked because of a limit, one
 /// note each: an image's lower resolution ([`resolution_note`]), and what a render limit left
-/// out or drew continuous ([`crate::PlotLoss::notes`]).
+/// out or drew continuous ([`crate::PlotLoss::notes`]). An SVG asked for a layout's extents, which it does not place, says so
+/// too.
 pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, Vec<String>)> {
     pdf::validate_plot_offset_json(opts)?;
     let output = opts.get("output").and_then(Value::as_str).map(str::to_ascii_lowercase);
@@ -59,6 +60,11 @@ pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, 
         }
         _ => d,
     };
+    // An SVG of a layout is its whole sheet or a window: extents asked for are told, not dropped silently.
+    let sheet_only = (space.is_paper()
+        && output.as_deref() == Some("svg")
+        && opts.get("layoutArea").and_then(Value::as_str).is_some_and(|a| a.eq_ignore_ascii_case("extents")))
+    .then(|| "an SVG plot of a layout shows its whole sheet, not its extents".to_string());
     let mut resolution = None;
     let (bytes, loss) = match output.as_deref() {
         None | Some("pdf") => pdf::plot_noted(d, space, opts)?,
@@ -70,7 +76,7 @@ pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, 
         Some("svg") => svg(d, space, opts, background)?,
         Some(other) => return Err(IoError::Unsupported(other.to_string())),
     };
-    Ok((bytes, resolution.into_iter().chain(loss.notes()).collect()))
+    Ok((bytes, sheet_only.into_iter().chain(resolution).chain(loss.notes()).collect()))
 }
 
 /// The note for a PNG or JPEG plot (`format`) of `width` x `height` pixels drawn at `used` dpi because
@@ -484,6 +490,22 @@ mod tests {
             let off = png.iter().zip(&jpeg).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
             assert!(off < 64, "a pixel is off by {off}");
         }
+    }
+
+    /// SVG draws a layout's whole sheet when its extents are asked for, and the plot says so.
+    #[test]
+    fn an_svg_plot_of_a_layouts_extents_says_it_shows_the_sheet() {
+        let d = layout_drawing(false);
+        let notes = |space: &Space, output: &str, area: Value| {
+            plot_noted(&d, space, &json!({"output": output, "resolution": 50, "layoutArea": area})).unwrap().1
+        };
+        let sheet = Space::Paper("L1".into());
+        let n = notes(&sheet, "svg", json!("extents"));
+        assert!(n.len() == 1 && n[0].contains("whole sheet"), "{n:?}");
+        for (output, area) in [("svg", json!("layout")), ("svg", json!([[0, 0], [50, 50]])), ("png", json!("extents")), ("pdf", json!("extents"))] {
+            assert!(notes(&sheet, output, area.clone()).is_empty(), "{output} {area}");
+        }
+        assert!(notes(&Space::Model, "svg", json!("extents")).is_empty());
     }
 
     /// A sheet past the size limits is drawn at a lower resolution, and the plot says so.

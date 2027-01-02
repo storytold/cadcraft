@@ -417,8 +417,8 @@ pub(crate) fn rename_object_blocks(e: &mut Entity, renames: &Renames) {
         EntityKind::Leader(l) => rename_override_arrows(&mut l.overrides, renames),
         EntityKind::MLeader(m) => m.block.iter_mut().for_each(|b| rename(&mut b.block)),
         EntityKind::Unknown(u) => {
-            if let Some(n) = u.dimension_block().and_then(|b| renames.get(b)) {
-                u.set_dimension_block(n);
+            if let Some(n) = u.drawn_block().and_then(|b| renames.get(b)) {
+                u.set_drawn_block(n);
             }
         }
         _ => {}

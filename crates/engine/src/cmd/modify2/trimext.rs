@@ -516,7 +516,7 @@ fn ellipse_samples(ge: &Ellipse) -> Vec<f64> {
 
 /// Trim objects that modify.rs does not handle itself (ellipses, splines, rays and xlines).
 pub(crate) fn trim_other(k: &EntityKind, cut: &[Segment], pick: Vec2) -> Result<Vec<EntityKind>> {
-    let none = || other("Object does not intersect a cutting edge.");
+    let none = || other(crate::cmd::modify::NO_CUT);
     match k {
         EntityKind::Ellipse(e) => {
             let ge = ellipse_of(e);
@@ -527,6 +527,13 @@ pub(crate) fn trim_other(k: &EntityKind, cut: &[Segment], pick: Vec2) -> Result<
                 let mut ps = params;
                 ps.sort_by(f64::total_cmp);
                 ps.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+                // One place at the end of the major axis can be found on both sides of it.
+                if ps.len() > 1 && ps.first().zip(ps.last()).is_some_and(|(a, b)| a + TAU - b < 1e-9) {
+                    ps.pop();
+                }
+                if ps.is_empty() {
+                    return Err(none());
+                }
                 if ps.len() < 2 {
                     return Err(other("Ellipse must intersect cutting edges at two or more points."));
                 }
@@ -573,11 +580,25 @@ pub(crate) fn trim_other(k: &EntityKind, cut: &[Segment], pick: Vec2) -> Result<
             let tol = 1e-7 * sp.control.iter().fold(0.0_f64, |m, p| m.max(p.dist(start)));
             let same = |a: f64, b: f64| curve.eval(a).dist(curve.eval(b)) <= tol;
             if sp.closed {
+                // JOIN closes a spline whose ends are up to 1e-6 apart, however small the spline is
+                // (half as much again here, for rounding).
+                let gap = curve.eval(hi_d).dist(start);
+                let reach = if gap <= 1.5e-6 { tol.max(2.0 * gap) } else { tol };
                 // Both ends of the domain are the one place where the spline closes, unless an arc
                 // almost closes there: its ends stay on either side.
-                let seam: Vec<Cut> = cuts.iter().copied().filter(|(t, _)| !inside(*t) && same(*t, lo_d)).collect();
+                let seam: Vec<Cut> = cuts.iter().copied().filter(|(t, _)| !inside(*t) && curve.eval(*t).dist(start) <= reach).collect();
                 for cut in cuts.iter_mut().filter(|cut| seam.contains(cut) && !seam.iter().any(|other| at_both_ends(cut, other))) {
                     cut.0 = lo_d;
+                }
+                // The end can pass the start by a hair, and an edge there cuts both the bit before the
+                // end and the bit after the start: that is one cut.
+                let hair = if gap <= reach { 2.0 * gap } else { 0.0 };
+                let bit = |a: f64, b: f64| sp.clamped().and_then(|c| c.sub_between(a, b));
+                let beside = |t: f64| [bit(lo_d, t), bit(t, hi_d)].iter().flatten().any(|b| b.control.iter().all(|p| p.dist(start) <= hair));
+                let mut there: Vec<&mut Cut> =
+                    cuts.iter_mut().filter(|(t, end)| end.is_none() && inside(*t) && curve.eval(*t).dist(start) <= hair && beside(*t)).collect();
+                if !seam.is_empty() || there.len() > 1 {
+                    there.iter_mut().for_each(|cut| cut.0 = lo_d);
                 }
             } else {
                 cuts.retain(|(t, _)| inside(*t));

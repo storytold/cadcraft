@@ -30,6 +30,7 @@ struct TableWritePlan<'a> {
 fn write_tables(w: &mut W, plan: TableWritePlan<'_>) -> (HashMap<String, String>, usize) {
     let d = plan.d;
     let version = plan.version;
+    let bridge = plan.cx.bridge;
     let cx = plan.cx;
     let ext = plan.ext;
     // ---------------- TABLES ----------------
@@ -82,7 +83,7 @@ fn write_tables(w: &mut W, plan: TableWritePlan<'_>) -> (HashMap<String, String>
         }
     }
     w.s(0, "ENDTAB");
-    write_layer_table(w, d, &mut cx.layer_states);
+    write_layer_table(w, d, &mut cx.layer_states, bridge);
     // STYLE. Linetype shapes from a shape file that isn't a text style get an unnamed shape
     // style record (70 bit 1) naming the file.
     let mut shape_files: Vec<String> = Vec::new();
@@ -116,7 +117,7 @@ fn write_tables(w: &mut W, plan: TableWritePlan<'_>) -> (HashMap<String, String>
         if file != s.font {
             w.s(1001, dxf_ext::APP);
             w.s(1000, "FONT");
-            w.s(1000, dxf_ext::xdata_str(&s.font));
+            w.s(1000, dxf_ext::xdata_str(&s.font, bridge));
         }
     }
     let mut shape_handles: HashMap<String, String> = HashMap::new();
@@ -178,7 +179,7 @@ fn write_tables(w: &mut W, plan: TableWritePlan<'_>) -> (HashMap<String, String>
             for (key, value) in xdata {
                 if let Some(value) = value {
                     w.s(1000, key);
-                    w.s(1000, dxf_ext::xdata_str(value));
+                    w.s(1000, dxf_ext::xdata_str(value, bridge));
                 }
             }
         }
@@ -219,7 +220,7 @@ fn write_tables(w: &mut W, plan: TableWritePlan<'_>) -> (HashMap<String, String>
 
 /// The LAYER table; when the drawing has layer states AutoCAD can hold, the table's extension
 /// dictionary holds them (written with the objects, [`crate::dxf_layer_states`]).
-fn write_layer_table(w: &mut W, d: &Drawing, states: &mut crate::dxf_layer_states::Plan) {
+fn write_layer_table(w: &mut W, d: &Drawing, states: &mut crate::dxf_layer_states::Plan, bridge: bool) {
     let xdict = (!states.is_empty()).then(|| states.xdict.clone());
     let th = table_head_x(w, "LAYER", d.layers.len(), xdict.as_deref());
     states.table.clone_from(&th);
@@ -256,7 +257,7 @@ fn write_layer_table(w: &mut W, d: &Drawing, states: &mut crate::dxf_layer_state
             // The first string is the layer standard's name, unused here.
             w.s(1001, dxf_ext::LAYER_DESCRIPTION_APP);
             w.s(1000, "");
-            w.s(1000, dxf_ext::xdata_str(&l.description));
+            w.s(1000, dxf_ext::xdata_str(&l.description, bridge));
         }
     }
     w.s(0, "ENDTAB");
@@ -1219,8 +1220,9 @@ pub(crate) fn page_setups_foreign(d: &Drawing) -> Option<Foreign> {
     }
     let mut out = f.clone();
     // Handles for new objects: free ones, above every handle the drawing and its kept data hold
-    // where there is room (the kept objects get new handles on save anyway).
-    let used: HashSet<u64> = f.objects.iter().map(|o| o.handle.0).chain(f.targets.keys().map(|h| h.0)).chain(super::entity_handles(d)).collect();
+    // where there is room.
+    let held = f.objects.iter().map(|o| o.handle.0).chain(f.targets.keys().map(|h| h.0)).chain(super::entity_handles(d));
+    let used: HashSet<u64> = held.chain(super::file_handles(d)).collect();
     let mut next = used.iter().max().copied().unwrap_or(0);
     let mut fresh = || loop {
         next = next.wrapping_add(1);
@@ -1850,12 +1852,12 @@ pub(super) fn tags_kept_for(
     // So does what an edited table's content object says.
     let tables = crate::dxf_table_content::prepare(d);
     let d: &Drawing = tables.as_ref().unwrap_or(d);
-    // Structural handles start above every entity handle.
+    // Structural handles start above every entity handle, and skip what the file read has.
     let mut w = W {
         dwg_text,
         t: Vec::new(),
         next: structural_start(d),
-        used: entity_handles(d).collect(),
+        used: entity_handles(d).chain(super::file_handles(d)).collect(),
         pstyles: HashMap::new(),
         layers: HashMap::new(),
         ucss: HashMap::new(),
@@ -1880,16 +1882,20 @@ pub(super) fn tags_kept_for(
     // Layouts the writer emits under a different name than the one they
     // stored (the active layout takes `*Paper_Space`, a collision gets a
     // numbered fallback) map the written name back to their source name for
-    // foreign BLOCK/BLOCK_RECORD extras and retained-pointer roles. A source
-    // name another layout writes under, or the reserved `*Model_Space`, is
-    // not remapped.
+    // foreign BLOCK/BLOCK_RECORD extras and retained-pointer roles, also when
+    // another layout writes under that source name (the layouts that exchange
+    // `*Paper_Space` names). The reserved `*Model_Space` is not remapped.
     let layout_sources: HashMap<String, String> = ps_brs
         .iter()
         .filter_map(|(written, _, l)| {
             let source = l.block_name.as_deref().filter(|s| !s.is_empty())?;
             let (written_up, source_up) = (written.to_ascii_uppercase(), source.to_ascii_uppercase());
-            (written_up != source_up && source_up != "*MODEL_SPACE" && !layout_names.contains(&source_up)).then_some((written_up, source_up))
+            (written_up != source_up && source_up != "*MODEL_SPACE").then_some((written_up, source_up))
         })
+        .collect();
+    let paper_sources: HashMap<String, Option<String>> = ps_brs
+        .iter()
+        .map(|(written, _, l)| (written.to_ascii_uppercase(), l.block_name.as_deref().filter(|s| !s.is_empty()).map(str::to_ascii_uppercase)))
         .collect();
     let dim_plan = dim_block_plan(d);
     let block_renames = renamed_user_blocks(d, &layout_names, &dim_plan);
@@ -2269,7 +2275,12 @@ pub(super) fn tags_kept_for(
             old_visual_styles,
             bridge,
             columns_from_xdata: bridge && target >= Version::R2018,
-            renames: crate::dxf_raw::BlockRenames { user: &cx.block_renames, dim: &cx.dim_block_renames, layout: &layout_sources },
+            renames: crate::dxf_raw::BlockRenames {
+                user: &cx.block_renames,
+                dim: &cx.dim_block_renames,
+                layout: &layout_sources,
+                paper: &paper_sources,
+            },
         },
     );
     // Kept constraint groups go in the order their reader expects: a DXF's own version. The

@@ -334,17 +334,17 @@ fn view3d(t: &T) -> Option<View3d> {
     Some(View3d { direction, target, center, lens_length, front_clip, back_clip, mode })
 }
 
-/// A block record's insertion units: group 70, else (0 or none, as before R2007 and from the DWG
-/// reader) the units in its `ACAD` `DesignCenter Data` xdata, else unitless.
+/// A block record's insertion units: group 70, else (0, none or out of range, as before R2007 and
+/// from the DWG reader) the units in its `ACAD` `DesignCenter Data` xdata, else unitless.
 fn block_units(record: &T, tags: &[Tag]) -> u8 {
-    let group = record.i(70).and_then(|units| u8::try_from(units).ok()).unwrap_or(0);
-    if group != 0 {
+    // The codes of the DXF reference's insert units list.
+    let code = |units: i64| u8::try_from(units).ok().filter(|units| *units <= 24);
+    if let Some(group) = record.i(70).and_then(code).filter(|units| *units != 0) {
         return group;
     }
     let list = crate::dxf_ext::xdata_list(crate::dxf_ext::xdata(tags, "ACAD"), "DesignCenter Data");
     // The list holds a version, then the units.
-    let units = list.iter().filter(|t| t.code == 1070).nth(1).and_then(|t| u8::try_from(t.i64()).ok());
-    units.filter(|units| *units <= 24).unwrap_or(0)
+    list.iter().filter(|t| t.code == 1070).nth(1).and_then(|t| code(t.i64())).unwrap_or(0)
 }
 
 fn index_table_handles(recs: &[(String, &[Tag])], rx: &mut Rx) {

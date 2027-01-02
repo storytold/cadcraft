@@ -832,7 +832,7 @@ fn objects_shown(ui: &egui::Ui, id: egui::Id, selected: Vec<cadcraft_engine::doc
         }
         return selected;
     }
-    if typing.revision != revision || crate::framework::escape_pressed(ui.ctx()) {
+    if typing.revision != revision || crate::framework::edit_escape_pressed(ui.ctx()) {
         return selected;
     }
     ui.memory_mut(|m| m.surrender_focus(typing.field));
