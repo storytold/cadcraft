@@ -76,13 +76,14 @@ impl Spline {
     }
 
     /// A chain of cubic Béziers, each starting where the one before it ends, as the SVG importer
-    /// builds it from a path: a valid cubic without weights, clamped at both ends, with at least
-    /// one join and every join a knot exactly three times over. Knots count as equal within
-    /// [`crate::EPS`] of the range, so a chain whose knots a file rescaled still is one. Closing
-    /// a chain with a straight span (`Spline::joined`) keeps it one. A single Bézier, with no
-    /// join, is not.
+    /// builds it from a path: a valid cubic without weights or fit points, clamped at both ends,
+    /// with at least one join and every join a knot exactly three times over. Knots count as
+    /// equal within [`crate::EPS`] of the range, so a chain whose knots a file rescaled still is
+    /// one. Closing a chain with a straight span (`Spline::joined`) keeps it one. A single
+    /// Bézier, with no join, is not, and neither is a fit-point spline with kinks, whose pieces
+    /// can have the same knots.
     pub fn is_bezier_chain(&self) -> bool {
-        if !(self.degree == 3 && self.weights.is_empty() && self.is_valid()) {
+        if !(self.degree == 3 && self.weights.is_empty() && self.fit.is_empty() && self.is_valid()) {
             return false;
         }
         let (lo, hi) = self.domain();
