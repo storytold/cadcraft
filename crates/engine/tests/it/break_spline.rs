@@ -663,3 +663,25 @@ fn a_fit_point_near_an_uncut_end_stays_on_the_piece_whatever_the_size_of_the_spl
     assert_eq!(pieces[0].fit.len(), 3, "{pieces:?}");
     assert!(pieces[0].fit.iter().any(|p| p.near(fit[1], 1e-9)), "{pieces:?}");
 }
+
+#[test]
+fn a_two_point_piece_with_a_tangent_at_one_end_only_gives_its_curve_after_a_save() {
+    // Cut in the first span, the first piece has a free start and the cut's tangent; cut in the
+    // last, the last piece has the cut's tangent and a free end. Chord-length spacing, which a
+    // reader takes a two-point spline for, so the reopened piece is the same curve.
+    let fit = FIT.map(|[x, y]| Vec2::new(f64::from(x), f64::from(y)));
+    let sp = Spline::fit_with(&fit, false, FitOptions::default());
+    for (span, piece) in [(0, 0), (sp.control.len() - 4, 1)] {
+        let mut s = Session::new();
+        let h = s.add_entity(EntityKind::Spline(sp.clone())).unwrap();
+        let at = sp.eval(0.4 * sp.knots[span + 3] + 0.6 * sp.knots[span + 4]);
+        let (_, pieces) = split_at(&mut s, h, at);
+        assert_eq!(pieces[piece].fit.len(), 2, "span {span}: {pieces:?}");
+        assert_fit_gives_the_piece(&pieces[piece]);
+        for (how, back) in reopened(&s) {
+            assert_split_keeps_the_curve(&sp, &back, at);
+            assert_eq!(back[piece].fit.len(), 2, "span {span} {how}: {back:?}");
+            assert_fit_gives_the_piece(&back[piece]);
+        }
+    }
+}
