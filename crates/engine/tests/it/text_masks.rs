@@ -119,6 +119,7 @@ fn text_and_mask_go_together_and_a_changed_text_gets_a_new_mask() {
     assert_eq!(doc(&s).groups.len(), 2, "the copy is a pair too");
     let copy = doc(&s).groups[1].members.clone();
     let copied = *copy.iter().find(|h| matches!(doc(&s).entity(**h).unwrap().kind, EntityKind::Text(_))).unwrap();
+    assert_eq!(order(doc(&s)).last(), Some(&copied), "the copied text is over its mask");
 
     set_text(&mut s, copied, "a much longer text");
     let new = mask(&mut s, &copy, json!({}))[0];
@@ -127,6 +128,81 @@ fn text_and_mask_go_together_and_a_changed_text_gets_a_new_mask() {
     assert!(d.entity(first).is_some(), "the mask of the first text is left alone");
     assert_eq!((d.model.len(), d.groups.len()), (4, 2));
     assert!(d.groups[1].members.contains(&copied) && d.groups[1].members.contains(&new));
+}
+
+/// What `entities` are, from the bottom up.
+fn kinds<'a>(entities: impl Iterator<Item = &'a std::sync::Arc<Entity>>) -> Vec<&'a str> {
+    entities.map(|e| e.kind.dxf_name()).collect()
+}
+
+/// A click on the text picks it before its mask.
+#[test]
+fn a_label_is_over_its_mask_wherever_it_is_put() {
+    let labelled = || {
+        let mut s = session();
+        let t = text(&mut s, 0.0, "A");
+        let m = mask(&mut s, &[t], json!({}))[0];
+        (s, [t, m])
+    };
+    for (cmd, p) in
+        [("mirror", json!({"p1": [50, 0], "p2": [50, 1]})), ("arrayrect", json!({"rows": 1, "cols": 2, "colSpacing": 50, "associative": false}))]
+    {
+        let (mut s, pair) = labelled();
+        s.execute(cmd, &with(&pair, p)).unwrap();
+        assert_eq!(kinds(doc(&s).model.iter()), ["WIPEOUT", "TEXT", "WIPEOUT", "TEXT"], "{cmd}");
+    }
+    let (mut s, pair) = labelled();
+    s.execute("cutclip", &with(&pair, json!({}))).unwrap();
+    s.execute("pasteclip", &json!({"at": [50, 0]})).unwrap();
+    assert_eq!(kinds(doc(&s).model.iter()), ["WIPEOUT", "TEXT"]);
+    let (mut s, pair) = labelled();
+    s.execute("block", &with(&pair, json!({"name": "LABEL", "base": [0, 0]}))).unwrap();
+    assert_eq!(kinds(doc(&s).block("LABEL").unwrap().entities.iter()), ["WIPEOUT", "TEXT"]);
+}
+
+/// A block has no groups: what the Block Editor saves parts mask and text, and the command says so.
+#[test]
+fn a_mask_made_in_the_block_editor_is_parted_from_its_text_as_the_command_says() {
+    let mut s = session();
+    let inner = text(&mut s, 0.0, "A");
+    s.execute("block", &with(&[inner], json!({"name": "TAG", "base": [0, 0], "mode": "convert"}))).unwrap();
+    s.execute("bedit", &json!({"name": "TAG"})).unwrap();
+    let t = order(doc(&s));
+    let v = s.execute("textmask", &with(&t, json!({}))).unwrap();
+    assert!(v["message"].as_str().is_some_and(|m| m.contains("no longer tied")), "{v}");
+    s.execute("bclose", &json!({"save": true})).unwrap();
+    assert_eq!(kinds(doc(&s).block("TAG").unwrap().entities.iter()), ["WIPEOUT", "TEXT"]);
+    s.execute("bedit", &json!({"name": "TAG"})).unwrap();
+    let (m, t) = (order(doc(&s))[0], order(doc(&s))[1]);
+    assert_eq!(s.execute("textunmask", &with(&[t], json!({}))).unwrap()["removed"], 0);
+    assert_eq!(s.execute("textunmask", &with(&[m], json!({}))).unwrap()["removed"], 1);
+}
+
+/// The mask reaches past the frames TCIRCLE draws with the same gap.
+#[test]
+fn a_frame_round_the_text_stays_over_its_mask() {
+    for shape in ["circle", "slot", "rectangle"] {
+        let mut s = session();
+        let t = text(&mut s, 0.0, "A-101");
+        let frame = made(&mut s, "tcircle", with(&[t], json!({"shape": shape})));
+        let other = made(&mut s, "circle", json!({"center": [1, 1], "radius": 3}));
+        let m = mask(&mut s, &[t], json!({}))[0];
+        assert_eq!(order(doc(&s)), [other, m, frame, t], "{shape}");
+    }
+}
+
+/// The drawing area does not hide the lines yet, so the answer does not pass it off as done.
+#[test]
+fn a_solid_mask_says_that_the_screen_can_show_lines_over_it() {
+    let mut s = session();
+    let t = text(&mut s, 0.0, "A");
+    let message = |s: &mut Session, p: Value| s.execute("textmask", &with(&[t], p)).unwrap()["message"].as_str().map(str::to_string);
+    assert!(message(&mut s, json!({"type": "solid"})).is_some_and(|m| m.contains("solid mask")));
+    assert_eq!(message(&mut s, json!({})), None);
+    let mark = s.log_mark();
+    s.set_selection(Vec::new());
+    s.script("TEXTMASK\nT\nS\n\nALL\n\n").unwrap();
+    assert!(s.log_since(mark).iter().any(|l| l.contains("solid mask")), "typed, too: {:?}", s.log_since(mark));
 }
 
 #[test]
@@ -183,9 +259,9 @@ fn a_mask_made_during_refedit_leaves_the_texts_outside_it_alone() {
     let rest = |o: &[Handle]| o.iter().copied().filter(|h| *h != new && !working.contains(h)).collect::<Vec<_>>();
     assert_eq!(rest(&order(d)), rest(&before));
 
-    // Saved, the block has the text and its mask, and the two are as apart as the message says.
+    // Saved, the block has the text over its mask, and the two are as apart as the message says.
     s.execute("refclose", &json!({"save": true})).unwrap();
-    assert_eq!(doc(&s).block("TAG").unwrap().entities.len(), 2);
+    assert_eq!(kinds(doc(&s).block("TAG").unwrap().entities.iter()), ["WIPEOUT", "TEXT"]);
     let again = s.execute("refedit", &json!({"handle": tag.hex()})).unwrap();
     let again: Vec<Handle> = again["working"].as_array().unwrap().iter().map(|h| Handle::parse_hex(h.as_str().unwrap()).unwrap()).collect();
     let is_text = |h: &Handle| matches!(doc(&s).entity(*h).unwrap().kind, EntityKind::Text(_));

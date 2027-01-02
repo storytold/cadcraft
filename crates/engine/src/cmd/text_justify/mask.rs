@@ -3,8 +3,8 @@
 //!
 //! A mask is an object of its own, a wipeout or a solid, on the layer of its text. It carries the
 //! mark [`APP`] as extended data and is in a group with its text: so they are picked, moved and
-//! copied together, and a saved drawing keeps the pair. A text and the marked objects it is alone
-//! in a group with are what these commands replace and take away.
+//! copied together, the copied text over the copied mask, and a saved drawing keeps the pair. A text
+//! and the marked objects it is alone in a group with are what these commands replace and take away.
 
 use std::collections::{HashMap, HashSet};
 
@@ -30,8 +30,8 @@ pub(super) fn specs() -> [CommandSpec; 2] {
                 "{handles? (default the selection; TEXT and MTEXT of the current space), \
                  type?: \"wipeout\" (default: the background colour) | \"solid\", color? (of a solid: name, number 1-255 or \"r,g,b\"; default 8), \
                  offset? (how far the mask reaches past the text, as a factor of the text height; default 0.35)} \
-                 → {handles (the masks, in draw order), ignored, locked}. The masks come to the front of the draw order, their texts and the \
-                 masked texts they touch above them. Mask and text are on the text's layer and in one group, and the mask joins the other groups of the text; \
+                 → {handles (the masks, in draw order), ignored, locked, message?}. The masks come to the front of the draw order, their texts and the \
+                 masked texts they touch above them, and so do circles, slots and rectangles about the middle of a text, as TCIRCLE draws them. Mask and text are on the text's layer and in one group, and the mask joins the other groups of the text; \
                  a text that has a mask gets a new one in its place",
             )
             .interactive(|s| Ok(Box::new(MaskM::new(s)))),
@@ -150,6 +150,17 @@ fn touching(mut boxes: Vec<Bounds2>, all: impl Iterator<Item = (Handle, Bounds2)
     .collect()
 }
 
+/// The middle of `e` when it can be a frame of TCIRCLE: a circle, a slot or a rectangle.
+fn frame_middle(e: &Entity) -> Option<Vec2> {
+    match &e.kind {
+        EntityKind::Circle(c) => Some(c.center.xy()),
+        EntityKind::LwPolyline(p) if p.closed && matches!(p.vertices.len(), 2 | 4) => {
+            Some(p.vertices.iter().fold(Vec2::ZERO, |sum, v| sum + v.p) / p.vertices.len() as f64)
+        }
+        _ => None,
+    }
+}
+
 /// The most boxes [`shown_at`] works out at other scales for one command.
 const MAX_OTHER_SCALES: usize = 20_000;
 
@@ -167,13 +178,23 @@ struct Done {
     masks: Vec<Handle>,
     ignored: usize,
     left_out: LeftOut,
-    /// Made while a reference is edited in place: a block definition has no groups, so saving it
-    /// parts the masks from their texts.
+    /// Made while a block is open in the Block Editor or edited in place: a block definition has no
+    /// groups, so saving it parts the masks from their texts.
     in_block: bool,
 }
 
 /// Said then.
 const PARTED: &str = "Saved back to its block, a mask is no longer tied to its text: to change or remove it, select the mask itself.";
+
+/// Said of solid masks: the drawing area draws the fills of the objects before their lines (#3064).
+const LINES_SHOW: &str = "On the screen, lines can still show over a solid mask; exported images hide them. A wipeout hides them in both.";
+
+impl Done {
+    /// What the user should know about the masks made with `o`.
+    fn notes(&self, o: &MaskOptions) -> impl Iterator<Item = &'static str> {
+        [(self.in_block, PARTED), (o.solid, LINES_SHOW)].into_iter().filter(|(said, _)| *said).map(|(_, note)| note)
+    }
+}
 
 /// A text to mask.
 struct Item {
@@ -198,7 +219,7 @@ fn apply(s: &mut Session, hs: Vec<Handle>, o: &MaskOptions) -> Result<Done> {
     // A mask that can't be taken away would stay beside the new one.
     let stuck = |h: &Handle| had.get(h).is_some_and(|m| m.handles.iter().any(|m| !gone.contains(m)));
     let wanted: HashSet<Handle> = free.iter().copied().filter(|h| !stuck(h)).collect();
-    let (mut items, mut covered) = (Vec::new(), Vec::new());
+    let (mut items, mut covered, mut middles) = (Vec::new(), Vec::new(), Vec::new());
     for e in d.space(&space).into_iter().flat_map(|st| st.iter()).filter(|e| wanted.contains(&e.handle) && is_text(e)) {
         let Some(b) = TextBox::of(d, s.anno_view(), e) else { continue };
         let reach = corners(&b, o.offset);
@@ -206,6 +227,8 @@ fn apply(s: &mut Session, hs: Vec<Handle>, o: &MaskOptions) -> Result<Done> {
             return Err(EngineError::Other("The masks would be too large.".into()));
         }
         covered.push(Bounds2::from_points(reach));
+        let near = Vec2::new(1.0, 1.0) * (1e-3 * b.text_height);
+        middles.push(Bounds2::from_points([b.center - near, b.center + near]));
         items.push(Item { text: e.handle, layer: e.common.layer.clone(), visible: e.common.visible, mask: mask(&b, o) });
     }
     let ignored = wanted.len() - items.len();
@@ -228,6 +251,9 @@ fn apply(s: &mut Session, hs: Vec<Handle>, o: &MaskOptions) -> Result<Done> {
     let mut hidden = touching(covered, boxes.into_iter());
     // Rather moved than lost behind a mask.
     hidden.extend(unknown);
+    // A mask reaches past the frame round its text, which would be cut.
+    let round = d.space(&space).into_iter().flat_map(|st| st.iter()).filter(|e| can_move(&e.handle));
+    let frames = touching(middles, round.filter_map(|e| Some((e.handle, Bounds2::from_points([frame_middle(e)?])))));
     groups::room_for(d, items.iter().filter(|i| !had.contains_key(&i.text)).count(), "textmask")?;
 
     let d = s.doc_mut()?;
@@ -252,8 +278,9 @@ fn apply(s: &mut Session, hs: Vec<Handle>, o: &MaskOptions) -> Result<Done> {
     }
     // The texts above all the new masks: the mask of one does not cover the one beside it.
     if let Some(st) = d.space_mut(&space) {
-        let texts: Vec<Handle> = st.iter().map(|e| e.handle).filter(|h| now.contains(h) || hidden.contains(h)).collect();
-        for h in texts {
+        let raised = |set: &dyn Fn(&Handle) -> bool| st.iter().map(|e| e.handle).filter(|h| set(h)).collect::<Vec<Handle>>();
+        let (frames, texts) = (raised(&|h| frames.contains(h)), raised(&|h| now.contains(h) || hidden.contains(h)));
+        for h in frames.into_iter().chain(texts) {
             st.bring_to_front(h);
         }
     }
@@ -261,7 +288,8 @@ fn apply(s: &mut Session, hs: Vec<Handle>, o: &MaskOptions) -> Result<Done> {
     let texts = masks.iter().zip(order).filter(|(_, t)| !had.contains_key(t));
     let new = texts.map(|(mask, text)| vec![text, *mask]).collect();
     groups::add_unnamed(s, new, PAIR)?;
-    Ok(Done { masks, ignored, left_out, in_block: working.is_some() })
+    let in_block = working.is_some() || s.state()?.edited_key().is_some();
+    Ok(Done { masks, ignored, left_out, in_block })
 }
 
 fn run_mask(s: &mut Session, p: &Value) -> Result<Value> {
@@ -286,8 +314,9 @@ fn run_mask(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
     let done = apply(s, hs, &o)?;
     let mut r = json!({ "handles": done.masks.iter().map(|h| h.hex()).collect::<Vec<_>>(), "ignored": done.ignored });
-    if done.in_block {
-        r["message"] = json!(PARTED);
+    let notes: Vec<&str> = done.notes(&o).collect();
+    if !notes.is_empty() {
+        r["message"] = json!(notes.join(" "));
     }
     done.left_out.add_to(&mut r, done.masks.len());
     Ok(r)
@@ -392,8 +421,8 @@ impl MaskM {
         if let Some(note) = done.left_out.note(n) {
             s.echo(note);
         }
-        if done.in_block {
-            s.echo(PARTED);
+        for note in done.notes(&self.opts) {
+            s.echo(note);
         }
         if !self.opts.solid && s.doc()?.header.i64("WIPEOUTFRAME", 1) != 0 {
             s.echo("The masks show their outlines; set WIPEOUTFRAME to 0 to hide them.");
