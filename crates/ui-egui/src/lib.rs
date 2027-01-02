@@ -293,6 +293,12 @@ pub struct Services {
     /// The host has no file system to read a path from (the browser): a dropped file's contents
     /// are what it loads, and APPLOAD says so instead of asking for a name it cannot read.
     pub no_file_system: bool,
+    /// Choose a file to read: (file type description, extensions without the dot). Options ▸
+    /// Profiles ▸ Import... shows only with one.
+    pub pick_file: Option<Box<dyn Fn(&str, &[&str]) -> Option<String>>>,
+    /// Choose a file to write: (suggested name, file type description, extensions). Options ▸
+    /// Profiles ▸ Export... shows only with one.
+    pub pick_save_file: Option<Box<dyn Fn(&str, &str, &[&str]) -> Option<String>>>,
     /// Pick a `.pgp` alias file, starting in the folder given (the last import's).
     pub pick_pgp: Option<Box<dyn Fn(Option<&str>) -> Option<String>>>,
     /// Show a folder in the system's file manager, creating it first if needed. `None` where
@@ -312,7 +318,8 @@ pub type AtExitFn = Box<dyn FnOnce()>;
 
 /// The file dialog to show: Open, PDFIMPORT's PDF picker, Save with the suggested file name,
 /// APPLOAD's `.lsp` picker or ALIASEDIT's `.pgp` picker, starting in the given folder (empty
-/// for the default one), or IMAGEATTACH's raster image picker.
+/// for the default one), IMAGEATTACH's raster image picker, or a profile file to import or (with
+/// the suggested name) export.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pick {
     Open,
@@ -325,6 +332,8 @@ pub enum Pick {
     Lisp(String),
     Pgp(String),
     Image,
+    ProfileOpen,
+    ProfileSave(String),
 }
 
 /// Shows a file dialog without waiting for it and calls the callback (from any thread) with the
@@ -383,6 +392,8 @@ pub struct CadApp {
     last_restore_shortcut_notices: Vec<(egui::KeyboardShortcut, String)>,
     /// The interface's own preferences from the Options dialog ([`options`]).
     pub options: options::UiOptions,
+    /// The named profiles (Options ▸ Profiles, `options.profile`).
+    pub profiles: options::Profiles,
     pub services: Services,
     /// Disabled until an explicit same-origin web host registers a provider.
     pub file_providers: file_providers::Host,
@@ -593,6 +604,7 @@ impl CadApp {
             ui: UiState::default(),
             last_restore_shortcut_notices: Vec::new(),
             options: options::UiOptions::default(),
+            profiles: options::Profiles::default(),
             services,
             file_providers: file_providers::Host::default(),
             canvas: canvas::CanvasState::default(),
@@ -714,6 +726,8 @@ impl CadApp {
             Pick::Lisp(_) => self.services.pick_lisp.is_some(),
             Pick::Pgp(_) => self.services.pick_pgp.is_some(),
             Pick::Image => self.services.pick_image.is_some(),
+            Pick::ProfileOpen => self.services.pick_file.is_some(),
+            Pick::ProfileSave(_) => self.services.pick_save_file.is_some(),
         };
         if !available {
             return None;
@@ -750,6 +764,8 @@ impl CadApp {
             Pick::Lisp(dir) => self.services.pick_lisp.as_ref().and_then(|f| f(dir)),
             Pick::Pgp(dir) => self.services.pick_pgp.as_ref().and_then(|f| f(Some(dir.as_str()).filter(|d| !d.is_empty()))),
             Pick::Image => self.services.pick_image.as_ref().and_then(|f| f()),
+            Pick::ProfileOpen => self.services.pick_file.as_ref().and_then(|f| f(crate::tl!("CADCraft profile"), &["json"])),
+            Pick::ProfileSave(name) => self.services.pick_save_file.as_ref().and_then(|f| f(name, crate::tl!("CADCraft profile"), &["json"])),
         };
         // The person at the window answered the dialog, whoever asked for it.
         self.opening.unattended = false;

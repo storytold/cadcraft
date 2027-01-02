@@ -55,6 +55,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
     let mut ui_edits = Map::new();
     let mut next_tab = None;
     let mut start = None;
+    let mut profile = None;
     let mut close = false;
     // Asked to close from outside (⌘W): the tab's own window, in front, goes first.
     let closed_colors = !*open && tab == "display" && std::mem::take(&mut app.window_colors_open);
@@ -76,6 +77,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
         "preferences" => 418.0,
         "dimensions" => 494.0,
         "advanced" => 614.0,
+        "profiles" => 470.0,
         _ => 334.0,
     };
     let height = ctx.data(|d| d.get_temp::<f32>(page_height)).unwrap_or(initial_height);
@@ -119,7 +121,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
             "advanced" => super::advanced::advanced(app, ui, &mut edits, &mut ui_edits),
             "selection" => selection(app, ui, &mut changes),
             "preferences" => preferences(app, ui, &mut changes),
-            "profiles" => profiles(app, ui, &mut changes),
+            "profiles" => super::profiles_tab::profiles(app, ui, &mut profile),
             "agents" => agents(app, ui),
             _ => display(app, ui, &mut changes),
         }
@@ -203,6 +205,9 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
         });
     }
     super::advanced::finish_apply(ctx, settings_ok, interface_ok);
+    if let Some(action) = profile {
+        super::profiles_tab::run(app, ctx, action);
+    }
     if let Some(id) = start {
         app.start(id);
     }
@@ -1307,25 +1312,6 @@ fn right_click_window(o: &super::UiOptions, ctx: &egui::Context, open: &mut bool
     if close {
         *open = false;
     }
-}
-
-/// Profiles tab: where the preferences are kept, Reset to Defaults and Copy as JSON; edits
-/// accumulate in `changes`.
-fn profiles(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
-    Text::new(crate::tl!(
-        "CADCraft keeps these preferences, object snap modes and drafting toggles for your user account and restores them when it starts."
-    ))
-    .show(ui);
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        if Button::new(crate::tl!("Reset to Defaults")).show(ui).clicked() {
-            changes.insert("reset".into(), json!(true));
-        }
-        if Button::new(crate::tl!("Copy as JSON")).show(ui).clicked() {
-            ui.ctx().copy_text(serde_json::to_string_pretty(&super::report(app)).unwrap_or_default());
-        }
-    });
-    hint(ui, crate::tl!("Reset keeps the interface language."));
 }
 
 #[cfg(test)]

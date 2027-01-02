@@ -71,6 +71,7 @@ mod offset_clicks;
 mod options_button;
 mod options_dialog;
 mod options_dimensions;
+mod options_profiles;
 mod options_right_click;
 mod options_window_colors;
 mod page_setup_custom_size;

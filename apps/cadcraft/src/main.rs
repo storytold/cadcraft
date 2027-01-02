@@ -263,6 +263,12 @@ fn services(dialogs: &dialogs::FileDialogs) -> Services {
         // IMAGEATTACH: raster images.
         pick_image: Some(Box::new(|| file_dialog(&Pick::Image).pick_file().map(|p| p.to_string_lossy().to_string()))),
         no_file_system: false,
+        pick_file: Some(Box::new(|label: &str, exts: &[&str]| {
+            rfd::FileDialog::new().add_filter(label, exts).pick_file().map(|p| p.to_string_lossy().to_string())
+        })),
+        pick_save_file: Some(Box::new(|name: &str, label: &str, exts: &[&str]| {
+            rfd::FileDialog::new().set_file_name(name).add_filter(label, exts).save_file().map(|p| p.to_string_lossy().to_string())
+        })),
         pick_pgp: Some(Box::new(|dir: Option<&str>| {
             file_dialog(&Pick::Pgp(dir.unwrap_or_default().into())).pick_file().map(|p| p.to_string_lossy().to_string())
         })),
@@ -320,6 +326,7 @@ fn filters(pick: &Pick) -> Vec<(&'static str, Vec<&'static str>)> {
             (i18n::t("Raster images (PNG, JPEG, BMP, TIFF)"), vec!["png", "jpg", "jpeg", "bmp", "tif", "tiff"]),
             (i18n::t("All files"), vec!["*"]),
         ],
+        Pick::ProfileOpen | Pick::ProfileSave(_) => vec![(i18n::t("CADCraft profile"), vec!["json"])],
     }
 }
 
@@ -336,8 +343,8 @@ fn start_pick(ui: egui::Context) -> cadcraft_ui_egui::StartPick {
         let filters = filters(&pick);
         let spawned = std::thread::Builder::new().name("file-dialog".into()).spawn(move || {
             let dialog = file_dialog_with(&pick, &filters);
-            let picked =
-                if matches!(pick, Pick::Save(_) | Pick::SaveAs(_) | Pick::PlotStyleSave(_)) { dialog.save_file() } else { dialog.pick_file() };
+            let save = matches!(pick, Pick::Save(_) | Pick::SaveAs(_) | Pick::PlotStyleSave(_) | Pick::ProfileSave(_));
+            let picked = if save { dialog.save_file() } else { dialog.pick_file() };
             done(picked.map(|p| p.to_string_lossy().to_string()));
             ui.request_repaint();
         });
@@ -357,7 +364,7 @@ fn file_dialog(pick: &Pick) -> rfd::FileDialog {
 fn file_dialog_with(pick: &Pick, filters: &[(&'static str, Vec<&'static str>)]) -> rfd::FileDialog {
     let dialog = filters.iter().fold(rfd::FileDialog::new(), |d, (label, exts)| d.add_filter(*label, exts));
     match pick {
-        Pick::Save(name) | Pick::SaveAs(name) | Pick::PlotStyleSave(name) => dialog.set_file_name(name),
+        Pick::Save(name) | Pick::SaveAs(name) | Pick::PlotStyleSave(name) | Pick::ProfileSave(name) => dialog.set_file_name(name),
         Pick::Lisp(dir) | Pick::Pgp(dir) if !dir.is_empty() => dialog.set_directory(dir),
         _ => dialog,
     }

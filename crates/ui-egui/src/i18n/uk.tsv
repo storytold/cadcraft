@@ -1415,6 +1415,14 @@
 	Preview:	Попередній перегляд:
 	Check for Updates	Перевірити оновлення
 	Release updates are disabled for this development build.	Оновлення релізів вимкнено для цієї збірки розробки.
+	Current profile:	Поточний профіль:
+	Profiles:	Профілі:
+	Save as New Profile...	Зберегти як новий профіль...
+	New profile name:	Ім'я нового профілю:
+	New name:	Нове ім'я:
+	CADCraft profile	Профіль CADCraft
+	Exported to {path}	Експортовано до {path}
+	Imported as "{name}"	Імпортовано як «{name}»
 	Edit Reference	Редагування посилання
 	Saving writes {file}	Збереження записує {file}
 	{n} in the working set	{n} у робочому наборі

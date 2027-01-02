@@ -47,15 +47,19 @@
 //!
 //! The profile variables, the user's ALIASEDIT aliases and the interface preferences survive
 //! restarts: the host saves [`CadApp::profile_json`] under [`PROFILE_KEY`] next to the interface
-//! prefs and restores it with [`CadApp::load_profile`].
+//! prefs and restores it with [`CadApp::load_profile`]. It also keeps the named
+//! profiles ([`profiles`]: `options.profile`).
 
 mod advanced;
 mod dialog;
 mod dimensions;
 mod locations;
+mod profiles;
+mod profiles_tab;
 
 pub use dialog::dialog;
 pub(crate) use dialog::shows_display;
+pub use profiles::{FIRST, MAX_PROFILES, Profiles};
 
 use egui::Color32;
 use serde_json::{Map, Value, json};
@@ -70,10 +74,11 @@ use crate::theme::{self, ThemePref};
 pub const PROFILE_KEY: &str = "cadcraft.profile";
 
 /// The largest saved profile [`CadApp::load_profile`] reads: everything [`CadApp::profile_json`]
-/// writes — a full ALIASEDIT alias set (up to [`MAX_ALIAS_PROFILE_BYTES`]) and the profile
-/// variables, colours and interface preferences — plus the JSON around them. A valid profile is
-/// never refused; anything larger is corrupt or hostile.
-pub const MAX_PROFILE_BYTES: usize = MAX_ALIAS_PROFILE_BYTES + PROFILE_OVERHEAD_BYTES;
+/// writes — a full ALIASEDIT alias set (up to [`MAX_ALIAS_PROFILE_BYTES`]), the named profiles (up
+/// to [`profiles::MAX_SAVED_BYTES`]) and the profile variables, colours and interface preferences —
+/// plus the JSON around them. A valid profile is never refused; anything larger is corrupt or
+/// hostile.
+pub const MAX_PROFILE_BYTES: usize = MAX_ALIAS_PROFILE_BYTES + profiles::MAX_SAVED_BYTES + PROFILE_OVERHEAD_BYTES;
 
 /// Room for the profile variables, the interface preferences and the JSON around them.
 const PROFILE_OVERHEAD_BYTES: usize = 64 * 1024;
@@ -319,8 +324,11 @@ fn color_json(c: Option<Color32>) -> Value {
 }
 
 /// Open the dialog for a typed or menu-invoked OPTIONS; run the JSON form for a call with
-/// parameters. `None` if `id` isn't OPTIONS.
+/// parameters; `options.profile` manages the named profiles. `None` if `id` isn't one of them.
 pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    if id == profiles::COMMAND {
+        return Some(profiles::run(app, params));
+    }
     if !matches!(id, "options" | "op" | "preferences") {
         return None;
     }
@@ -774,6 +782,38 @@ fn reset_ui(app: &mut CadApp) {
         ..Default::default()
     };
     restore_layout(app);
+    reset_interface_settings(app);
+}
+
+/// Automatic saves and backups on, as they are at first. OPTIONS' own reset leaves them alone.
+fn reset_safety() {
+    cadcraft_engine::autosave::set_savetime(cadcraft_engine::autosave::DEFAULT_SAVETIME);
+    cadcraft_engine::autosave::set_isavebak(true);
+}
+
+/// Every preference a profile holds back to its default. The bars, the panels and the rest of the
+/// interface's state stay, and so does the folder for automatic saves, which the host chooses.
+fn reset_preferences(app: &mut CadApp) {
+    let before = app.session.settings.clone();
+    cadcraft_engine::cmd::options::reset(&mut app.session);
+    if app.session.settings != before {
+        app.session.touch();
+    }
+    reset_safety();
+    let d = crate::UiState::default();
+    let ui = &mut app.ui;
+    ui.theme = d.theme;
+    ui.animations = d.animations;
+    ui.save_format = d.save_format;
+    ui.save_version = d.save_version;
+    ui.system_title_bar = d.system_title_bar;
+    ui.history_lines = d.history_lines;
+    reset_interface_settings(app);
+}
+
+/// The interface's settings kept outside [`crate::UiState`], and the system cursor, back to their
+/// defaults.
+fn reset_interface_settings(app: &mut CadApp) {
     // The Dimensions and Files tabs' settings go back to theirs: no saved dimension defaults
     // for new drawings, no alternate or fallback font (the engine's reset clears the template).
     app.session.set_dim_defaults(Map::new());
@@ -787,7 +827,8 @@ impl CadApp {
     /// The user profile kept across restarts, as JSON for the host's storage ([`PROFILE_KEY`]):
     /// the engine's profile variables, the user's aliases (ALIASEDIT, not drawing data) and the
     /// interface preferences the interface prefs ([`CadApp::prefs_json`]) and the desktop
-    /// workspace file (panels, command line) do not already keep.
+    /// workspace file (panels, command line) do not already keep, the current profile's name and
+    /// the other named profiles ([`profiles`]).
     pub fn profile_json(&self) -> String {
         let mut v = json!({
             "version": 1,
@@ -811,6 +852,8 @@ impl CadApp {
             "FONTALT": cadcraft_fonts::ttf::font_alt(),
             "FONTFALLBACK": cadcraft_fonts::ttf::fallback_fonts(),
             "checkUpdatesAtStart": self.options.check_updates_at_start,
+            "profileName": self.profiles.current,
+            "profiles": self.profiles.saved_json(),
         });
         if let Some(m) = v.as_object_mut() {
             for key in WINDOW_COLORS {
@@ -912,6 +955,7 @@ impl CadApp {
         if let Some(defaults) = c.dim_defaults {
             self.session.restore_dim_defaults(defaults);
         }
+        self.profiles.load(&v);
     }
 
     /// The Files tab's settings (process-wide): the default template and the font substitutes. A

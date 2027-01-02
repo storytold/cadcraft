@@ -80,14 +80,14 @@ impl FileDialogs {
 /// suggested file name, starting folder, and translated labels.
 pub(crate) fn file_dialog(pick: &Pick) -> FileDialog {
     let mut dialog = match pick {
-        Pick::Save(name) | Pick::SaveAs(name) | Pick::PlotStyleSave(name) => {
+        Pick::Save(name) | Pick::SaveAs(name) | Pick::PlotStyleSave(name) | Pick::ProfileSave(name) => {
             FileDialog::save().file_name(name).format_label(i18n::t(craft_dialogs::FORMAT_LABEL))
         }
         Pick::Lisp(dir) | Pick::Pgp(dir) => {
             let dialog = FileDialog::open();
             if dir.is_empty() { dialog } else { dialog.directory(dir) }
         }
-        Pick::Open | Pick::Pdf | Pick::PlotStyleOpen | Pick::Image => FileDialog::open(),
+        Pick::Open | Pick::Pdf | Pick::PlotStyleOpen | Pick::ProfileOpen | Pick::Image => FileDialog::open(),
     };
     for (label, exts) in crate::filters(pick) {
         dialog = dialog.filter(label, &exts);
@@ -166,6 +166,13 @@ mod tests {
         assert_eq!(plot_save.kind, Kind::Save);
         assert_eq!(plot_save.file_name.as_deref(), Some("mono.json"));
         assert_eq!(plot_save.filters.len(), 2);
+
+        let profile_save = file_dialog(&Pick::ProfileSave("Site profile.json".into()));
+        assert_eq!(profile_save.kind, Kind::Save);
+        assert_eq!(profile_save.file_name.as_deref(), Some("Site profile.json"));
+        let profile_open = file_dialog(&Pick::ProfileOpen);
+        assert_eq!(profile_open.kind, Kind::Open { multiple: false });
+        assert_eq!(profile_open.filters, profile_save.filters);
 
         let lisp_with_dir = file_dialog(&Pick::Lisp("/support".into()));
         assert_eq!(lisp_with_dir.kind, Kind::Open { multiple: false });

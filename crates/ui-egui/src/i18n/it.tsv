@@ -1403,6 +1403,14 @@ menu	Modify	Edita
 	Preview:	Anteprima:
 	Check for Updates	Verifica aggiornamenti
 	Release updates are disabled for this development build.	Gli aggiornamenti di rilascio sono disattivati per questa build di sviluppo.
+	Current profile:	Profilo corrente:
+	Profiles:	Profili:
+	Save as New Profile...	Salva come nuovo profilo...
+	New profile name:	Nome del nuovo profilo:
+	New name:	Nuovo nome:
+	CADCraft profile	Profilo CADCraft
+	Exported to {path}	Esportato in {path}
+	Imported as "{name}"	Importato come "{name}"
 	Edit Reference	Modifica riferimento
 	Saving writes {file}	Il salvataggio scrive {file}
 	{n} in the working set	{n} nel gruppo di lavoro
