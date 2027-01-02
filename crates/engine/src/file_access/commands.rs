@@ -414,6 +414,7 @@ pub const NO_FILES: &[&str] = &[
     "vports.4",
     "viewport.set",
     "vplayer",
+    "vpsync",
     "mspace",
     "pspace",
     "plotwindow",
