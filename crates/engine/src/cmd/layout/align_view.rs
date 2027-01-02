@@ -13,9 +13,14 @@ use super::new_viewport::{decimal, scale_name};
 use super::viewports::{any_viewport_at, viewport_at, viewports_in};
 use super::{MIN_VIEW, run_mspace, run_pspace, space_viewports, target_layout, try_layout_viewports, viewport_json};
 use crate::cmd::helpers::line;
-use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
+use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step, View};
 
 const CMD: &str = "alignspace";
+
+/// The model view `v` shows.
+fn view_of(v: &Viewport) -> View {
+    View { center: v.view_center, height: v.view_height, twist: v.twist }
+}
 
 fn other(m: impl Into<String>) -> EngineError {
     EngineError::Other(m.into())
@@ -186,6 +191,9 @@ pub(super) struct AlignSpaceM {
     stage: Stage,
     /// The viewport that was being worked in when the command started: entered again after it.
     from: Option<Handle>,
+    /// The view each viewport had when it was first entered. The points in the model can be looked
+    /// for with a pan or a zoom, which leaving the command takes back.
+    views: Vec<(Handle, View)>,
     /// The stay in the space the next point is for ([`Session::pick_space`]).
     shown: Option<(u64, u64, Space, Option<Handle>, u64)>,
 }
@@ -196,6 +204,9 @@ impl AlignSpaceM {
         pickable(s, h)?;
         if s.state()?.active_viewport().is_none_or(|(a, _)| a != h) {
             run_mspace(s, &json!({ "handle": h.hex() }))?;
+        }
+        if !self.views.iter().any(|(v, _)| *v == h) {
+            self.views.push((h, view_of(&unlocked(s, h)?)));
         }
         self.stage = Stage::Model(h);
         self.shown = s.pick_space();
@@ -219,6 +230,23 @@ impl AlignSpaceM {
         self.stage = next;
         self.shown = s.pick_space();
         Ok(())
+    }
+
+    /// Puts back the views the viewports had before they were entered. One locked since keeps the
+    /// view it was locked with.
+    fn restore_views(&mut self, s: &mut Session) {
+        let views = std::mem::take(&mut self.views);
+        let (Some((drawing, epoch, space, ..)), Some(now)) = (&self.shown, s.pick_space()) else { return };
+        if (*drawing, *epoch) != (now.0, now.1) {
+            return;
+        }
+        for (h, view) in views {
+            if unlocked(s, h).is_ok_and(|v| view_of(&v) != view)
+                && let Ok(st) = s.state_mut()
+            {
+                st.put_viewport_view(space, h, view);
+            }
+        }
     }
 
     /// Puts back the space the command started in.
@@ -297,10 +325,12 @@ impl Interactive for AlignSpaceM {
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         // Another tab or viewport shown meanwhile is left alone: a point there means something else.
         if s.pick_space() != self.shown {
+            self.restore_views(s);
             return Ok(Step::Cancel);
         }
         match (self.stage, i) {
             (Stage::Viewport, Input::Enter) => {
+                self.restore_views(s);
                 self.back(s);
                 return Ok(Step::Done);
             }
@@ -332,6 +362,7 @@ impl Interactive for AlignSpaceM {
         Ok(Step::Continue)
     }
     fn cancelled(&mut self, s: &mut Session) {
+        self.restore_views(s);
         if s.pick_space() == self.shown {
             self.back(s);
         }

@@ -472,25 +472,8 @@ impl DocState {
                 if let Some(r) = Refused::of(&View { center, height, twist }) {
                     return Err(r);
                 }
-                // A view change moves no objects. Release the matching weak reference while writing
-                // so Arc::make_mut doesn't move the drawing and invalidate canvas caches on every step.
-                let windows_apply = self.windows_apply();
-                if windows_apply {
-                    self.selection_windows_doc = std::sync::Weak::new();
-                }
-                let doc = Arc::make_mut(&mut self.doc);
-                if let Some(store) = doc.space_mut(&self.space.clone()) {
-                    store.modify(h, |e| {
-                        if let cadcraft_doc::EntityKind::Viewport(x) = &mut e.kind {
-                            x.view_center = center;
-                            x.view_height = height;
-                            x.twist = twist;
-                        }
-                    });
-                }
-                if windows_apply {
-                    self.selection_windows_doc = Arc::downgrade(&self.doc);
-                }
+                let space = self.space.clone();
+                self.put_viewport_view(&space, h, View { center, height, twist });
                 // An explicit view set before the first paint supersedes the provisional fit here too,
                 // or the fit would move the sheet under the view just set.
                 self.first_frame_fits.retain(|space| *space != self.space);
@@ -499,6 +482,28 @@ impl DocState {
         }
         self.put_paper_view(v);
         Ok(())
+    }
+    /// Sets the model view that viewport `h` of layout `space` shows, as a pan or a zoom in it does.
+    pub(crate) fn put_viewport_view(&mut self, space: &Space, h: Handle, v: View) {
+        // A view change moves no objects. Release the matching weak reference while writing
+        // so Arc::make_mut doesn't move the drawing and invalidate canvas caches on every step.
+        let windows_apply = self.windows_apply();
+        if windows_apply {
+            self.selection_windows_doc = std::sync::Weak::new();
+        }
+        let doc = Arc::make_mut(&mut self.doc);
+        if let Some(store) = doc.space_mut(space) {
+            store.modify(h, |e| {
+                if let cadcraft_doc::EntityKind::Viewport(x) = &mut e.kind {
+                    x.view_center = v.center;
+                    x.view_height = v.height;
+                    x.twist = v.twist;
+                }
+            });
+        }
+        if windows_apply {
+            self.selection_windows_doc = Arc::downgrade(&self.doc);
+        }
     }
     fn put_paper_view(&mut self, v: View) {
         // A pan or zoom before the first paint supersedes the provisional fit.

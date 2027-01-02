@@ -283,6 +283,95 @@ fn a_command_started_in_a_viewport_ends_in_it() {
     assert_eq!(viewport(&s, left), v);
 }
 
+/// The points in the model can be looked for with a zoom and a pan. Leaving without an answer takes
+/// those back, in every viewport that was entered.
+#[test]
+fn leaving_the_command_puts_back_the_views() {
+    let (mut s, [left, right]) = session();
+    change(&mut s, left, |v| v.twist = 0.4);
+    s.execute("mspace", &json!({ "handle": left.hex() })).unwrap();
+    let was = [viewport(&s, left), viewport(&s, right)];
+    let views = |s: &Session| [viewport(s, left), viewport(s, right)];
+    let look = |s: &mut Session, h: Handle| {
+        let before = viewport(s, h);
+        s.cmdline("'zoom").unwrap();
+        s.cmdline("3x").unwrap();
+        s.execute("pan", &json!({ "from": [0, 0], "to": [40, -25] })).unwrap();
+        let v = viewport(s, h);
+        assert!(v.view_height < before.view_height && v.view_center != before.view_center, "{v:?}");
+    };
+
+    // Esc at the first point in the model, at the second, and on the sheet.
+    for points in 0..3 {
+        starts(&mut s);
+        look(&mut s, left);
+        if points > 0 {
+            point(&mut s, 120.0, 210.0);
+        }
+        if points > 1 {
+            s.input(Input::Enter).unwrap();
+        }
+        s.cancel();
+        assert!(s.running.is_none());
+        assert_eq!(views(&s), was, "{points}");
+        assert_eq!(s.state().unwrap().active_viewport().map(|(h, _)| h), Some(left));
+    }
+
+    // Both were entered; Esc, and Enter when asked for a viewport.
+    for enter in [false, true] {
+        starts(&mut s);
+        look(&mut s, left);
+        s.cmdline("v").unwrap();
+        point(&mut s, 150.0, 50.0);
+        look(&mut s, right);
+        if enter {
+            s.cmdline("v").unwrap();
+            s.input(Input::Enter).unwrap();
+        } else {
+            s.cancel();
+        }
+        assert!(s.running.is_none());
+        assert_eq!(views(&s), was, "{enter}");
+    }
+
+    // Another tab shown meanwhile: Esc there, and a point there, which ends the command. At the
+    // prompt for a viewport, for a point in the model, and for its place.
+    for point_there in [false, true] {
+        for stage in 0..3 {
+            s.execute("mspace", &json!({ "handle": left.hex() })).unwrap();
+            starts(&mut s);
+            look(&mut s, left);
+            match stage {
+                0 => s.cmdline("v").unwrap(),
+                1 => {}
+                _ => {
+                    point(&mut s, 120.0, 210.0);
+                    s.input(Input::Enter).unwrap();
+                }
+            }
+            s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
+            if point_there {
+                point(&mut s, 3.0, 3.0);
+            } else {
+                s.cancel();
+            }
+            assert!(s.running.is_none());
+            assert_eq!(s.layout_space(), Space::Model, "the tab chosen since stays");
+            assert_eq!(views(&s), was, "{point_there} {stage}");
+            s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+        }
+    }
+
+    // One locked since keeps the view it was locked with.
+    s.execute("mspace", &json!({ "handle": left.hex() })).unwrap();
+    starts(&mut s);
+    look(&mut s, left);
+    s.execute("viewport.set", &json!({ "handle": left.hex(), "locked": true })).unwrap();
+    let locked = viewport(&s, left);
+    s.cancel();
+    assert_eq!(viewport(&s, left), locked);
+}
+
 #[test]
 fn a_locked_viewport_keeps_its_view_and_another_can_be_chosen() {
     let (mut s, [left, right]) = session();
