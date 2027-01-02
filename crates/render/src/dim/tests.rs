@@ -1285,6 +1285,21 @@ fn radial_dimpost_replaces_only_automatic_radius_and_diameter_prefixes() {
 }
 
 #[test]
+fn limits_keep_the_radius_diameter_and_arc_symbols() {
+    let linear = lin((0.0, 0.0), (5.0, 0.0), (0.0, 4.0), 0.0);
+    let radius = Dimension { kind: DimKind::Radius, defpt: Vec3::ZERO, p15: Vec3::new(5.0, 0.0, 0.0), ..linear.clone() };
+    let diameter = Dimension { kind: DimKind::Diameter, defpt: Vec3::new(-5.0, 0.0, 0.0), ..radius.clone() };
+    let arc = Dimension { kind: DimKind::ArcLength, p13: Vec3::new(5.0, 0.0, 0.0), p14: Vec3::new(0.0, 5.0, 0.0), ..linear.clone() };
+    let st = DimStyle { limits: true, tol_plus: 0.1, tol_minus: 0.2, decimals: 1, arc_symbol: 0, ..DimStyle::default() };
+    let value = |d: &Dimension, st: &DimStyle| dimension_geometry(d, st, 1.0).value;
+    assert_eq!(value(&radius, &st), "R5.1/4.8");
+    assert_eq!(value(&diameter, &st), "⌀10.1/9.8");
+    assert!(value(&arc, &st).starts_with('⌒'));
+    // As without limits, a DIMPOST prefix stands in for the automatic symbol.
+    assert_eq!(value(&diameter, &DimStyle { post: "PAIR <>".into(), ..st }), "PAIR 10.1/9.8");
+}
+
+#[test]
 fn radial_dimpost_keeps_jogged_radius_tolerances_and_alternate_units() {
     let mut d = lin((0.0, 0.0), (0.0, 0.0), (0.0, 0.0), 0.0);
     d.kind = DimKind::Radius;
