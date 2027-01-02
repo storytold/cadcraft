@@ -1289,6 +1289,347 @@ fn symbols_of_an_xref_are_not_renamed_while_it_is_edited_in_place() {
     assert!(saved.layer("New").is_none() && saved.entity(wall).unwrap().common.layer == "Walls");
 }
 
+/// The symbols of an attached xref keep their names without an edit in place too: the objects of the
+/// xref would name the new one, and REFCLOSE Save write it into the file. The xref itself can be
+/// renamed, and so can a symbol once it is bound.
+#[test]
+fn symbols_of_an_attached_xref_are_not_renamed() {
+    let (mut s, dir, _, insert) = attached("rename-attached");
+    let file = dir.join("site.dxf");
+    let mut d = read(&file);
+    let lt = cadcraft_doc::Linetype { name: "Fence".into(), ..d.linetype("Continuous").unwrap().clone() };
+    d.linetypes.push(lt);
+    let style = cadcraft_doc::TextStyle { name: "Notes".into(), ..d.text_style("Standard").unwrap().clone() };
+    d.text_styles.push(style);
+    let dim = cadcraft_doc::DimStyle { name: "Plan".into(), ..d.dim_style("Standard").unwrap().clone() };
+    d.dim_styles.push(dim);
+    save(&d, &file);
+    s.execute("-xref", &json!({ "option": "reload", "names": "site" })).unwrap();
+    let renames = [
+        ("rename", json!({ "table": "linetype", "from": "site|Fence", "to": "New" })),
+        ("rename", json!({ "table": "linetype", "from": "SITE|fence", "to": "New" })),
+        ("rename", json!({ "table": "layer", "from": "site|Walls", "to": "New" })),
+        ("layer.set", json!({ "name": "site|Walls", "newName": "New" })),
+        ("rename", json!({ "table": "style", "from": "site|Notes", "to": "New" })),
+        ("style.rename", json!({ "from": "site|Notes", "to": "New" })),
+        ("rename", json!({ "table": "dimstyle", "from": "site|Plan", "to": "New" })),
+        ("dimstyle.rename", json!({ "from": "site|Plan", "to": "New" })),
+        ("rename", json!({ "table": "block", "from": "site|Tree", "to": "New" })),
+    ];
+    for (id, p) in &renames {
+        let err = s.execute(id, p).unwrap_err().to_string();
+        assert!(err.contains("belongs to xref \"site\"") && !err.contains("REFCLOSE"), "{id} {p}: {err}");
+    }
+    s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    let saved = read(&file);
+    assert!(saved.linetype("Fence").is_some() && saved.linetype("New").is_none());
+
+    s.execute("xbind", &json!({ "type": "linetype", "names": ["site|Fence"] })).unwrap();
+    s.execute("rename", &json!({ "table": "linetype", "from": "site$0$Fence", "to": "New" })).unwrap();
+    s.execute("rename", &json!({ "table": "block", "from": "site", "to": "Plot" })).unwrap();
+}
+
+/// Renaming an xref renames its symbols with it, so they stay its own: what names them follows,
+/// they are still not renamed, the file keeps its names, and Detach takes them.
+#[test]
+fn renaming_an_xref_renames_its_symbols() {
+    let (mut s, dir, _, insert) = attached("rename-xref-symbols");
+    s.execute("layer.set", &json!({ "name": "site|Walls", "color": 1 })).unwrap();
+    s.execute("layer.current", &json!({ "name": "site|Walls" })).unwrap();
+    let drawn = hx(s.execute("line", &json!({ "points": [[0, 0], [10, 10]] })).unwrap());
+    s.execute("layerstate.save", &json!({ "name": "Plan" })).unwrap();
+    s.execute("rename", &json!({ "table": "block", "from": "site", "to": "Plot" })).unwrap();
+
+    let named_alike = |d: &Drawing, prefix: &str| {
+        let layers = d.layers.iter().chain(d.layer_states.iter().flat_map(|st| st.layers.iter())).map(|l| &l.name);
+        layers.chain(d.blocks.keys()).filter(|n| n.starts_with(prefix)).count()
+    };
+    let d = s.doc().unwrap();
+    assert_eq!(named_alike(d, "site|"), 0);
+    assert!(d.block("Plot|Tree").is_some());
+    assert_eq!(d.entity(Handle::parse_hex(&drawn).unwrap()).unwrap().common.layer, "Plot|Walls");
+    assert_eq!(d.header.str("CLAYER", "0"), "Plot|Walls");
+    let err = s.execute("rename", &json!({ "table": "layer", "from": "Plot|Walls", "to": "New" })).unwrap_err().to_string();
+    assert!(err.contains("belongs to xref \"Plot\""), "{err}");
+
+    // A save of the file after an edit writes its own names, before and after a reload.
+    for reload in [false, true] {
+        if reload {
+            s.execute("-xref", &json!({ "option": "reload", "names": "Plot" })).unwrap();
+        }
+        s.execute("refedit", &json!({ "handle": insert })).unwrap();
+        s.execute("refclose", &json!({ "option": "save" })).unwrap();
+        let saved = read(&dir.join("site.dxf"));
+        assert!(saved.layer("Walls").is_some() && saved.block("Tree").is_some(), "{reload}");
+        assert!(saved.layers.iter().all(|l| !l.name.contains('|')), "{reload}");
+    }
+    let d = s.doc().unwrap();
+    assert_eq!((named_alike(d, "site|"), d.layer("Plot|Walls").unwrap().color), (0, cadcraft_color::Color::Index(1)));
+
+    s.execute("-xref", &json!({ "option": "detach", "names": "Plot" })).unwrap();
+    assert!(s.doc().unwrap().layers.iter().all(|l| !l.name.contains('|')));
+}
+
+#[test]
+fn renaming_an_xref_preserves_kept_table_data() {
+    use cadcraft_engine::doc::{CellStyle, KeptTable, MText, RawTag, Table, TableCell, TableStyle, TextStyle};
+
+    let (mut s, _, _, _) = attached("rename-xref-kept-table");
+    let d = s.doc_mut().unwrap();
+    d.text_styles.push(TextStyle { name: "site|Notes".into(), ..TextStyle::default() });
+    let style = TableStyle {
+        name: "Schedule".into(),
+        cell_styles: vec![CellStyle { text_style: "site|Notes".into(), ..CellStyle::default() }],
+        ..TableStyle::default()
+    };
+    d.table_styles.push(style.clone());
+    let model = Table {
+        col_widths: vec![4.0],
+        row_heights: vec![2.0],
+        cells: vec![vec![TableCell { text: "Schedule".into(), ..Default::default() }]],
+        style: style.name.clone(),
+        ..Table::default()
+    };
+    let mut display = Entity::new(
+        Handle(0),
+        EntityKind::MText(MText {
+            insert: Vec3::ZERO,
+            height: 1.0,
+            width: 3.0,
+            attach: 4,
+            rotation: 0.0,
+            style: "Standard".into(),
+            contents: "Schedule".into(),
+            line_spacing: 1.0,
+            line_spacing_exact: false,
+            columns: None,
+            background: None,
+        }),
+    );
+    display.common.layer = "site|Walls".into();
+    let kept = KeptTable {
+        layer: "site|Walls".into(),
+        model: model.clone(),
+        style: Some(style),
+        block: vec![display],
+        groups: [
+            (90, "22"),
+            (91, "1"),
+            (92, "1"),
+            (171, "1"),
+            (170, "4"),
+            (102, "{APP"),
+            (7, "site|literal"),
+            (102, "}"),
+            (7, "sItE|Notes"),
+            (301, "site|Notes"),
+        ]
+        .into_iter()
+        .map(|(code, value)| RawTag { code, value: value.into() })
+        .collect(),
+        modern: true,
+        rows_in_xdict: false,
+    };
+    let standard = d.table_styles.by_name("Standard").unwrap().clone();
+    let mut add = |kept: KeptTable, layer: &str| {
+        let h = d.new_handle();
+        let mut table = kept.model.clone();
+        table.kept = Some(Arc::new(kept));
+        let mut e = Entity::new(h, EntityKind::Table(table));
+        e.common.layer = layer.into();
+        d.model.push(e);
+        h
+    };
+    let intact = add(kept.clone(), "site|Walls");
+    let kept = KeptTable { model: Table { style: standard.name.clone(), ..model }, style: Some(standard), ..kept };
+    let display_only = add(KeptTable { layer: "0".into(), ..kept.clone() }, "0");
+    let mut groups_only = KeptTable { layer: "0".into(), ..kept.clone() };
+    groups_only.block[0].common.layer = "0".into();
+    let groups_only = add(groups_only, "0");
+    // The table had been moved away from this layer since it was read. Renaming its current
+    // layer to the saved name must not let it use that display block again.
+    let stale = add(KeptTable { layer: "Plot|Walls".into(), ..kept }, "site|Walls");
+    let assert_groups = |d: &Drawing, style| {
+        let bytes = cadcraft_io::write(d, "host.dxf").unwrap();
+        let tags = craft_dxf::parse_ascii(std::str::from_utf8(&bytes).unwrap()).unwrap();
+        let tables = craft_dxf::records(&tags);
+        let values = |code| {
+            tables
+                .iter()
+                .filter(|(kind, _)| *kind == "ACAD_TABLE")
+                .flat_map(|(_, tags)| tags.iter().filter(move |g| g.code == code).map(|g| g.str()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(values(170), ["4"; 3], "the valid tables keep their original alignment");
+        assert_eq!(values(7), ["site|literal", style].repeat(3), "the saved cell style follows the rename and application data stays literal");
+        assert_eq!(values(301).iter().filter(|s| s.as_str() == "site|Notes").count(), 3, "cell values are literal text");
+    };
+    assert_groups(d, "sItE|Notes");
+
+    s.execute("rename", &json!({ "table": "block", "from": "site", "to": "Plot" })).unwrap();
+    let d = s.doc().unwrap();
+    for (h, eligible) in [(intact, true), (display_only, true), (groups_only, true), (stale, false)] {
+        let e = d.entity(h).unwrap();
+        let EntityKind::Table(t) = &e.kind else { panic!("expected a table") };
+        let kept = t.kept_for(&e.common.layer, d.table_styles.by_name(&t.style));
+        assert_eq!(kept.is_some(), eligible);
+        if let Some(k) = kept {
+            if h == intact {
+                assert_eq!(k.style.as_ref().unwrap().cell_styles[0].text_style, "Plot|Notes");
+            }
+            assert_eq!(k.block[0].common.layer, if h == groups_only { "0" } else { "Plot|Walls" });
+            assert!(matches!(&k.block[0].kind, EntityKind::MText(m) if m.width == 3.0));
+        }
+    }
+    assert_groups(d, "Plot|Notes");
+}
+
+#[test]
+fn renaming_an_xref_preserves_imported_annotation_data() {
+    use cadcraft_engine::doc::{MLeaderStyle, TextStyle};
+    use craft_dxf::Tag;
+
+    let (mut s, _, _, _) = attached("rename-xref-kept-annotations");
+    let d = s.doc_mut().unwrap();
+    d.text_styles.push(TextStyle { name: "site|Notes".into(), ..TextStyle::default() });
+    d.mleader_styles.push(MLeaderStyle { name: "site|Callout".into(), text_style: "site|Notes".into(), ..MLeaderStyle::default() });
+    for value in ["Keep extents", "Edit extents"] {
+        s.execute("mtext", &json!({ "at": [0, 0], "text": value, "style": "site|Notes" })).unwrap();
+    }
+    let text = hx(s.execute("text", &json!({ "at": [0, 0], "text": "Aligned", "justify": "Align", "style": "site|Notes" })).unwrap());
+    let leader = hx(s.execute("mleader", &json!({ "points": [[0, 0], [10, 10]], "text": "Callout" })).unwrap());
+    let d = s.doc_mut().unwrap();
+    d.model.modify(Handle::parse_hex(&text).unwrap(), |e| {
+        let EntityKind::Text(t) = &mut e.kind else { panic!("expected text") };
+        t.align_pt = Some(Vec3::new(12.0, 0.0, 0.0));
+    });
+    d.model.modify(Handle::parse_hex(&leader).unwrap(), |e| {
+        let EntityKind::MLeader(m) = &mut e.kind else { panic!("expected a multileader") };
+        m.style = "site|Callout".into();
+        m.text.as_mut().unwrap().style = "site|Notes".into();
+    });
+    let save_tags = |d: &Drawing| {
+        let opts = cadcraft_io::SaveOptions { version: Some(Version::R2018), binary: false };
+        craft_dxf::parse_ascii(&String::from_utf8(cadcraft_io::write_with(d, "host.dxf", &opts).unwrap()).unwrap()).unwrap()
+    };
+    // Give the imported file measurements and a multileader attachment absent from its model.
+    let tags = save_tags(d);
+    let starts: Vec<_> = tags.iter().enumerate().filter_map(|(i, t)| (t.code == 0).then_some(i)).chain([tags.len()]).collect();
+    let mut source = Vec::new();
+    for range in starts.windows(2) {
+        let start = source.len();
+        source.extend_from_slice(&tags[range[0]..range[1]]);
+        let record = &mut source[start..];
+        match record[0].str().as_str() {
+            "MTEXT" => source.extend([Tag::f(46, 13.0), Tag::f(42, 16.0)]),
+            "TEXT" => {
+                *record.iter_mut().find(|t| t.code == 40).unwrap() = Tag::f(40, 9.0);
+            }
+            "MULTILEADER" => {
+                for t in record.iter_mut().filter(|t| t.code == 174) {
+                    *t = Tag::i(174, 6);
+                }
+            }
+            _ => {}
+        }
+    }
+    *s.doc_mut().unwrap() = cadcraft_io::read_dxf(craft_dxf::write_ascii(&source).as_bytes()).unwrap();
+    let d = s.doc_mut().unwrap();
+    let edited = d.model.iter().find(|e| matches!(&e.kind, EntityKind::MText(t) if t.contents == "Edit extents")).unwrap().handle;
+    d.model.modify(edited, |e| {
+        let EntityKind::MText(t) = &mut e.kind else { panic!("expected multiline text") };
+        t.width += 10.0;
+    });
+    let check = |d: &Drawing, style: &str| {
+        let tags = save_tags(d);
+        let records = craft_dxf::records(&tags);
+        let values = |record: &[Tag], code| record.iter().filter(|t| t.code == code).map(Tag::str).collect::<Vec<_>>();
+        let numbers = |record: &[Tag], code| record.iter().filter(|t| t.code == code).map(Tag::f64).collect::<Vec<_>>();
+        let mtext: Vec<_> = records.iter().filter(|(kind, _)| *kind == "MTEXT").collect();
+        assert_eq!(mtext.len(), 2);
+        for (_, record) in mtext {
+            assert_eq!(values(record, 7), [style]);
+            let keep = values(record, 1) == ["Keep extents"];
+            assert_eq!(numbers(record, 46), if keep { &[13.0][..] } else { &[][..] });
+            assert_eq!(numbers(record, 42), if keep { &[16.0][..] } else { &[][..] });
+        }
+        let (_, text) = records.iter().find(|(kind, _)| *kind == "TEXT").unwrap();
+        assert_eq!(values(text, 7), [style]);
+        assert_eq!(numbers(text, 40), [9.0], "the imported aligned height still applies");
+        let (_, leader) = records.iter().find(|(kind, _)| *kind == "MULTILEADER").unwrap();
+        let attachments = values(leader, 174);
+        assert!(!attachments.is_empty() && attachments.iter().all(|v| v == "6"), "the multileader keeps its imported groups: {attachments:?}");
+    };
+    check(d, "site|Notes");
+    for (from, to) in [("site", "Plot"), ("Plot", "PLOT")] {
+        s.execute("rename", &json!({ "table": "block", "from": from, "to": to })).unwrap();
+        check(s.doc().unwrap(), &format!("{to}|Notes"));
+    }
+}
+
+#[test]
+fn renaming_an_xref_updates_layer_names_in_xdata() {
+    use cadcraft_engine::doc::{RawTag, foreign::ForeignExtra};
+
+    let (mut s, _, _, _) = attached("rename-xref-xdata");
+    let h = hx(s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap());
+    let groups = json!([[1003, "site|Walls"], [1000, "site|Walls"], [1003, "0"]]);
+    s.execute("properties.set", &json!({ "handles": [h], "xdata": { "APP": groups } })).unwrap();
+    let d = s.doc_mut().unwrap();
+    let mut block = Block::new("Host");
+    let mut line = d.entity(Handle::parse_hex(&h).unwrap()).unwrap().as_ref().clone();
+    line.handle = d.new_handle();
+    block.entities.push(line);
+    d.blocks.insert("Host".into(), Arc::new(block));
+    let key = ("LAYER".to_string(), "0".to_string());
+    Arc::make_mut(&mut d.foreign).records.insert(
+        key.clone(),
+        ForeignExtra {
+            xdata: [(1001, "APP"), (1003, "site|Walls"), (1000, "site|Walls"), (1003, "0")]
+                .into_iter()
+                .map(|(code, value)| RawTag { code, value: value.into() })
+                .collect(),
+            ..ForeignExtra::default()
+        },
+    );
+
+    s.execute("rename", &json!({ "table": "block", "from": "site", "to": "Plot" })).unwrap();
+    let d = s.doc().unwrap();
+    let line = d.entity(Handle::parse_hex(&h).unwrap()).unwrap();
+    assert_eq!(line.common.layer, "0");
+    let check = |xdata: &[RawTag]| {
+        let groups: Vec<_> = xdata.iter().map(|g| (g.code, g.value.as_str())).collect();
+        assert_eq!(groups, [(1001, "APP"), (1003, "Plot|Walls"), (1000, "site|Walls"), (1003, "0")]);
+    };
+    check(&line.common.xdata);
+    check(&d.block("Host").unwrap().entities.iter().next().unwrap().common.xdata);
+    check(&d.foreign.records[&key].xdata);
+}
+
+/// An xref is not renamed during any REFEDIT, which keeps objects under the old names, nor when one
+/// of its symbols' new names is taken. A refused rename changes nothing.
+#[test]
+fn an_xref_rename_that_cannot_move_its_symbols_is_refused() {
+    let (mut s, dir, _, _) = attached("rename-xref-refused");
+    let mut other = Drawing::new_metric();
+    line(&mut other, "0", (1.0, 1.0), (2.0, 2.0));
+    save(&other, &dir.join("other.dxf"));
+    let second = hx(s.execute("xattach", &json!({ "path": "other.dxf", "at": [0, 100] })).unwrap());
+    let rename = |s: &mut Session| s.execute("rename", &json!({ "table": "block", "from": "site", "to": "Plot" }));
+
+    s.execute("refedit", &json!({ "handle": second })).unwrap();
+    let err = rename(&mut s).unwrap_err().to_string();
+    assert!(err.contains("REFCLOSE"), "{err}");
+    s.execute("refclose", &json!({ "option": "discard" })).unwrap();
+
+    s.doc_mut().unwrap().layers.push(Layer { name: "Plot|Walls".into(), ..Layer::default() });
+    let err = rename(&mut s).unwrap_err().to_string();
+    assert!(err.contains("Plot|Walls") && err.contains("already exists"), "{err}");
+    let d = s.doc().unwrap();
+    assert!(d.block("site").is_some() && d.layer("site|Walls").is_some() && d.block("site|Tree").is_some());
+}
+
 /// While a block of an xref is edited in place, the xref itself is not redefined as a block of the
 /// drawing, by BLOCK, by INSERT of a file or by LISP.
 #[test]
@@ -1601,35 +1942,115 @@ fn linetypes_named_inside_xref_objects_are_the_xrefs() {
     }
 }
 
-/// A multiline naming a linetype its file doesn't define (another program's DXF can) doesn't stop
-/// XBIND of the block it is in.
+/// A multiline and a layer naming a linetype their file doesn't define (another program's DXF can)
+/// don't stop XBIND or XREF Bind. The bound ones are Continuous, as they were drawn: neither a
+/// linetype of the host nor one of another xref attached under the same name changes them.
 #[test]
-fn xbind_takes_a_block_naming_a_linetype_its_file_lacks() {
+fn a_linetype_the_xrefs_file_lacks_is_bound_as_continuous() {
     hooks();
-    let dir = folder("xbind-undefined-linetype");
+    let dir = folder("bind-undefined-linetype");
     let mut x = Session::new();
     x.execute("linetype", &json!({ "load": "DASHED" })).unwrap();
+    x.execute("layer.new", &json!({ "name": "Fence" })).unwrap();
+    x.execute("layer.set", &json!({ "name": "Fence", "linetype": "DASHED" })).unwrap();
     x.execute("mlstyle", &json!({ "name": "WALL", "elements": [{ "offset": 0, "linetype": "DASHED" }] })).unwrap();
     x.execute("mline", &json!({ "points": [[0, 0], [50, 0]], "style": "WALL" })).unwrap();
     let mline = x.doc().unwrap().model.iter().last().unwrap().handle.hex();
     x.execute("-block", &json!({ "name": "WALL", "base": [0, 0], "handles": [mline] })).unwrap();
-    // The table record (group 2) goes by another name; the multiline style (group 6) keeps naming DASHED.
+    // The table record (group 2) goes by another name; what names DASHED (group 6) keeps naming it.
     let file = dir.join("site.dxf");
     let dxf = String::from_utf8(cadcraft_io::write(x.doc().unwrap(), &file).unwrap()).unwrap().replace("\r\n", "\n");
     std::fs::write(&file, dxf.replace("  2\nDASHED\n", "  2\nOTHER\n")).unwrap();
+    // Another drawing of the same name, which has the linetype.
+    std::fs::create_dir_all(dir.join("other")).unwrap();
+    std::fs::write(dir.join("other/site.dxf"), &dxf).unwrap();
     let host = dir.join("host.dxf");
     save(&Drawing::new_metric(), &host);
-    let mut s = Session::new();
-    s.execute("open", &json!({ "path": host.to_string_lossy() })).unwrap();
-    s.execute("xattach", &json!({ "path": "site.dxf", "at": [0, 0] })).unwrap();
-    let d = s.doc().unwrap();
-    let inside = linetypes_named_inside(d.block("site|WALL").unwrap().entities.iter().map(|e| &**e));
-    assert!(d.linetype("site|DASHED").is_none() && inside.iter().any(|n| n.contains("DASHED")), "{inside:?}");
-    s.execute("xbind", &json!({ "type": "block", "names": ["site|WALL"] })).unwrap();
-    let d = s.doc().unwrap();
-    let bound = d.blocks.values().find(|b| b.name.contains("WALL") && !b.name.contains('|')).expect("the bound block");
-    // Never the bare name, which could find a linetype of the host.
-    assert_eq!(linetypes_named_inside(bound.entities.iter().map(|e| &**e)), inside);
+
+    for option in ["xbind", "bind", "insert"] {
+        let mut s = Session::new();
+        s.execute("open", &json!({ "path": host.to_string_lossy() })).unwrap();
+        s.execute("linetype", &json!({ "load": "DASHED" })).unwrap();
+        s.execute("xattach", &json!({ "path": "site.dxf", "at": [0, 0] })).unwrap();
+        let d = s.doc().unwrap();
+        let inside = linetypes_named_inside(d.block("site|WALL").unwrap().entities.iter().map(|e| &**e));
+        assert_eq!(inside, ["site|DASHED"], "{option}: what the xref shows");
+        assert!(d.linetype("site|DASHED").is_none() && d.layer("site|Fence").unwrap().linetype == "site|DASHED", "{option}");
+        if option == "xbind" {
+            s.execute("xbind", &json!({ "type": "block", "names": ["site|WALL"] })).unwrap();
+            s.execute("xbind", &json!({ "type": "layer", "names": ["site|Fence"] })).unwrap();
+            s.execute("-xref", &json!({ "option": "detach", "names": "site" })).unwrap();
+        } else {
+            s.execute("-xref", &json!({ "option": "bind", "names": "site", "insert": option == "insert" })).unwrap();
+            // The bound block is called "site" too; the name is needed for the other drawing.
+            s.execute("rename", &json!({ "table": "block", "from": "site", "to": "bound" })).unwrap();
+        }
+        s.execute("xattach", &json!({ "path": "other/site.dxf", "at": [0, 0] })).unwrap();
+        let d = s.doc().unwrap();
+        assert!(d.linetype("site|DASHED").is_some(), "{option}: the other drawing has it");
+        let block = d.blocks.values().find(|b| b.name.contains("WALL") && !b.name.contains('|')).expect("the bound block");
+        assert_eq!(linetypes_named_inside(block.entities.iter().map(|e| &**e)), ["Continuous"], "{option}");
+        let layer = d.layers.iter().find(|l| l.name.contains("Fence") && !l.name.contains('|')).expect("the bound layer");
+        assert_eq!(layer.linetype, "Continuous", "{option}");
+    }
+}
+
+/// Bind applies the missing-linetype fallback to transferred records and their saved copies.
+#[test]
+fn bind_preserves_undefined_linetype_references_in_host_settings() {
+    hooks();
+    let dir = folder("bind-host-linetype");
+    let (mut xref, _) = site();
+    let missing = "site|Fence";
+    xref.layer_mut("Walls").unwrap().linetype = "Fence".into();
+    let style = cadcraft_doc::DimStyle { name: "Plan".into(), ..xref.dim_style("Standard").unwrap().clone() };
+    xref.dim_styles.push(style.clone());
+    std::fs::create_dir(dir.join("missing")).unwrap();
+    save(&xref, &dir.join("missing/site.dxf"));
+    let linetype = cadcraft_doc::Linetype { name: "Fence".into(), ..xref.linetype("Continuous").unwrap().clone() };
+    xref.linetypes.push(linetype);
+    save(&xref, &dir.join("site.dxf"));
+    let host = dir.join("host.dxf");
+    save(&Drawing::new_metric(), &host);
+
+    for insert in [false, true] {
+        let mut s = Session::new();
+        s.execute("open", &json!({ "path": host.to_string_lossy() })).unwrap();
+        s.execute("xattach", &json!({ "path": "site.dxf", "at": [0, 0] })).unwrap();
+        s.execute("layer.new", &json!({ "name": "Walls", "linetype": missing })).unwrap();
+        s.doc_mut().unwrap().dim_styles.push(cadcraft_doc::DimStyle { dim_linetype: missing.into(), ..style.clone() });
+        s.execute("layerstate.save", &json!({ "name": "Plan" })).unwrap();
+        s.execute("-xref", &json!({ "option": "detach", "names": "site" })).unwrap();
+        s.execute("xattach", &json!({ "path": "missing/site.dxf", "at": [0, 0] })).unwrap();
+        let d = s.doc_mut().unwrap();
+        assert!(d.linetype(missing).is_none());
+        assert_eq!(d.layer("site|Walls").unwrap().linetype, missing);
+        // Model the unresolved linetype of an imported style directly because DXF stores a handle.
+        d.dim_styles.by_name_mut("site|Plan").unwrap().dim_linetype = missing.into();
+        s.execute("point", &json!({ "at": [5, 5] })).unwrap();
+        let point = s.doc().unwrap().model.last().unwrap().handle.hex();
+        s.execute("layiso", &json!({ "handles": [point] })).unwrap();
+        s.execute("-xref", &json!({ "option": "bind", "names": "site", "insert": insert })).unwrap();
+
+        let d = s.doc().unwrap();
+        assert_eq!(d.layer("Walls").unwrap().linetype, missing);
+        assert_eq!(d.dim_style("Plan").unwrap().dim_linetype, missing);
+        for key in ["CADCRAFT_LAYERP", "CADCRAFT_LAYISO"] {
+            let layers: Vec<Layer> = serde_json::from_str(&d.header.str(key, "")).unwrap();
+            assert_eq!(layers.iter().find(|l| l.name == "Walls").unwrap().linetype, missing);
+            if !insert {
+                assert_eq!(layers.iter().find(|l| l.name == "site$0$Walls").unwrap().linetype, "Continuous");
+            }
+        }
+        if !insert {
+            assert_eq!(d.layer("site$0$Walls").unwrap().linetype, "Continuous");
+            assert_eq!(d.dim_style("site$0$Plan").unwrap().dim_linetype, "Continuous");
+        }
+        // Restoring keeps a layer's linetype when the drawing lacks the saved one, so the saved
+        // state is read directly: bind left it as it was.
+        let state = d.layer_states.iter().find(|st| st.name == "Plan").unwrap();
+        assert_eq!(state.layers.iter().find(|l| l.name == "Walls").unwrap().linetype, missing);
+    }
 }
 
 /// A dimension style saved from an xref's dimension during REFEDIT goes into the xref's file with

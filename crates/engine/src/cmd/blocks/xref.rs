@@ -8,6 +8,7 @@
 
 mod bind;
 pub(crate) mod load;
+pub(crate) mod rename;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

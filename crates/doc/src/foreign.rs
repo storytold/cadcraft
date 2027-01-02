@@ -4,15 +4,18 @@
 //! It is kept as the file's own DXF groups, with the file's handles. The file reader fills it and
 //! the writer puts it back, pointing references at whatever now has the referenced role (the
 //! named object dictionary, a table record, a block, an entity); references to objects that are
-//! gone are dropped. Commands don't edit it, apart from RENAME re-keying what a renamed record
-//! carries ([`Foreign::rename`]) and renaming a kept material ([`Foreign::rename_material`]).
+//! gone are dropped. RENAME re-keys what a renamed record carries ([`Foreign::rename`]), renames
+//! kept materials ([`Foreign::rename_material`]), and carries retained annotation data through
+//! renames of an xref's dependent symbols.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use crate::{Handle, RawTag};
 
 mod copies;
+mod kept_groups;
 pub use copies::follow_handles;
+pub use kept_groups::{carry_renamed_kept_groups, mleader_fingerprint, mtext_fingerprint};
 
 /// What a file handle stood for when the object it named is one CADCraft writes itself (under a
 /// new handle on save): a kind and an upper-case name, e.g. `("LAYER", "WALLS")`,
@@ -281,8 +284,8 @@ pub struct Foreign {
     /// them all back, whether or not any xdata still names them.
     pub appids: Vec<String>,
     /// Groups of MULTILEADER, HATCH and MTEXT entities that the model does not hold, by entity
-    /// handle (see [`KeptGroups`]). Not part of [`Foreign::is_empty`]: it is written only for
-    /// an entity that is still as read, and holds nothing for one that is not.
+    /// handle (see [`KeptGroups`]). Not part of [`Foreign::is_empty`]. Fingerprinted parts are
+    /// written while their model fields still match, including after a symbol-only xref rename.
     pub kept: BTreeMap<Handle, KeptGroups>,
     /// The `$ACADVER` of the file whose groups are in [`Foreign::kept`]: hatch and multileader
     /// ones, and an MTEXT's defined height, are written only to a version not older than it.
@@ -291,10 +294,9 @@ pub struct Foreign {
     pub kept_version: Option<String>,
 }
 
-/// The groups of one entity that the model does not hold, as the file gave them. They are
-/// written back only while the entity is as it was read (`fingerprint` is a hash of the model
-/// fields they depend on, taken when the file was read); an edited entity is written from the
-/// model, as any other.
+/// The groups of one entity that the model does not hold, as the file gave them. Groups in
+/// `parts` are written while the model fields they depend on match `fingerprint`. It is taken
+/// when the file is read and follows a symbol-only xref rename.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct KeptGroups {
     /// Hash of the model fields the groups in `parts` describe.

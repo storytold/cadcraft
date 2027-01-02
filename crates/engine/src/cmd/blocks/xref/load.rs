@@ -505,7 +505,7 @@ pub(crate) fn load_each(d: &mut Drawing, names: &[String], host: Option<&str>, c
 
 /// Another xref whose name differs from `key` only by case and that shows its objects: the blocks
 /// under the name they share are the ones it brought.
-fn shown_alike(d: &Drawing, key: &str) -> Option<String> {
+pub(super) fn shown_alike(d: &Drawing, key: &str) -> Option<String> {
     let key = d.block(key).map_or(key, |b| b.name.as_str());
     let mut alike = d.blocks.values().filter(|b| b.xref_path.is_some() && b.name != key && b.name.eq_ignore_ascii_case(key));
     alike.find(|b| !b.entities.is_empty()).map(|b| b.name.clone())

@@ -5,12 +5,14 @@
 //! The reader takes them from the file's records once the drawing is built, with a fingerprint
 //! of the model fields they describe. The writer compares the entity it is about to write with
 //! that fingerprint: equal, the kept groups stand in for what the model would have written;
-//! different (the entity was edited), the entity is written from the model.
+//! different (the entity was edited), the entity is written from the model. Renaming an xref can
+//! carry a matching fingerprint through the symbol rename.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use cadcraft_doc::foreign::KeptGroups;
+pub(crate) use cadcraft_doc::foreign::{mleader_fingerprint, mtext_fingerprint};
 use cadcraft_doc::{Drawing, Hatch, MLeader, MText, RawTag, TextStyle};
 use craft_dxf::{Tag, Version};
 
@@ -20,23 +22,6 @@ fn raw(t: &Tag) -> RawTag {
 
 fn finish(h: DefaultHasher) -> u64 {
     h.finish()
-}
-
-/// The model fields an MTEXT's defined height and extents (groups 46, 42, 43) depend on. The
-/// insertion point, rotation and attachment do not change them, so a moved or rotated text keeps
-/// them. `style` is the text style the MTEXT names, as the drawing has it: a style whose font or
-/// width factor changed lays the same text out differently.
-pub(crate) fn mtext_fingerprint(t: &MText, style: Option<&TextStyle>) -> u64 {
-    let mut h = DefaultHasher::new();
-    t.contents.hash(&mut h);
-    t.style.hash(&mut h);
-    format!("{style:?}").hash(&mut h);
-    for v in [t.height, t.width, t.line_spacing] {
-        v.to_bits().hash(&mut h);
-    }
-    t.line_spacing_exact.hash(&mut h);
-    format!("{:?}", t.columns).hash(&mut h);
-    finish(h)
 }
 
 /// The model fields a hatch's boundary loops are read into.
@@ -52,24 +37,6 @@ pub(crate) fn hatch_fingerprint(hatch: &Hatch) -> u64 {
             }
         }
     }
-    finish(h)
-}
-
-/// A multileader's whole model, the multileader style it names (its landing gap is one of the
-/// groups kept) and the text styles it lays its text out with: the one its own text names and
-/// the one its multileader style names, and the base of the block it holds as content.
-pub(crate) fn mleader_fingerprint(d: &Drawing, m: &MLeader) -> u64 {
-    let mut h = DefaultHasher::new();
-    format!("{m:?}").hash(&mut h);
-    let style = d.mleader_styles.iter().find(|s| s.name.eq_ignore_ascii_case(&m.style));
-    format!("{style:?}").hash(&mut h);
-    let own = m.text.as_ref().map(|t| t.style.as_str());
-    for name in [own, style.map(|s| s.text_style.as_str())].into_iter().flatten() {
-        format!("{:?}", d.text_styles.by_name(name)).hash(&mut h);
-    }
-    // The matrix of block content (group 47) is made from the block's base.
-    let base = m.block.as_ref().and_then(|b| d.block(&b.block)).map(|b| b.base);
-    format!("{base:?}").hash(&mut h);
     finish(h)
 }
 

@@ -293,7 +293,8 @@ pub struct KeptTable {
     /// The table style the table named, as it was when read (`None`: no such style): the block is
     /// drawn from it, so a style changed since the table was read draws the table afresh.
     pub style: Option<crate::TableStyle>,
-    /// The table's groups from its `AcDbTable` subclass on, without extended data. Groups 342 (the
+    /// The table's groups from its `AcDbTable` subclass on, without extended data. In the table's
+    /// own data, group 7 names a text style and follows an xref rename. Groups 342 (the table
     /// style) and 343 (the block record) hold handles of the file and are written afresh.
     pub groups: Vec<RawTag>,
     /// The entities of the `*T` block, in the block's own coordinates.

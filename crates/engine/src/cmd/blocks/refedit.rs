@@ -1649,16 +1649,18 @@ pub(crate) fn holds_block(d: &Drawing, name: &str) -> bool {
     d.refedit.as_ref().is_some_and(|r| r.block == name || r.xref.as_ref().is_some_and(|x| x.xref == name))
 }
 
-/// Refuse to rename `name` when it is a symbol of the xref being edited in place (`site|Walls`):
-/// REFCLOSE Save knows the file's own symbols by those names, and would write the new name into the
-/// file as another symbol, also on the objects the edit doesn't touch.
+/// Refuse to rename `name` when it is a symbol of an attached xref (`site|Walls`). Its name comes
+/// from the xref's file and returns with the next load, and REFCLOSE Save knows the file's own
+/// symbols by those names: it would write the new name into the file as another symbol, also on the
+/// objects the edit doesn't touch.
 pub(crate) fn check_rename(d: &Drawing, cmd: &str, name: &str) -> Result<()> {
-    let Some(x) = d.refedit.as_ref().and_then(|r| r.xref.as_ref()) else { return Ok(()) };
-    match name.trim().split_once('|') {
-        Some((xref, _)) if xref.eq_ignore_ascii_case(&x.xref) => {
-            Err(bad(cmd, format!("\"{name}\" belongs to xref \"{}\", which is being edited in place; finish with REFCLOSE first", x.xref)))
-        }
-        _ => Ok(()),
+    let Some((xref, _)) = name.trim().split_once('|') else { return Ok(()) };
+    if let Some(x) = d.refedit.as_ref().and_then(|r| r.xref.as_ref()).filter(|x| xref.eq_ignore_ascii_case(&x.xref)) {
+        return Err(bad(cmd, format!("\"{name}\" belongs to xref \"{}\", which is being edited in place; finish with REFCLOSE first", x.xref)));
+    }
+    match d.block(xref).filter(|b| b.xref_path.is_some()) {
+        Some(b) => Err(bad(cmd, format!("\"{name}\" belongs to xref \"{}\"; rename it in that drawing, or bind it first", b.name))),
+        None => Ok(()),
     }
 }
 
