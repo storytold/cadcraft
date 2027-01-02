@@ -114,6 +114,8 @@ fn json_polygon_and_fence() {
     assert_eq!(r["stretched"], 1);
     let (c0, c1) = ends(&s, &c);
     assert!(near(c0, 0.0, 21.0) && near(c1, 10.0, 21.0));
+    // A line crossed between its ends has nothing to move, and isn't counted.
+    assert_eq!(s.execute("stretch", &json!({ "window": [[6, -1], [4, 1]], "delta": [1, 0] })).unwrap()["stretched"], 0);
     // A locked layer is left alone.
     s.execute("layer.set", &json!({ "name": "0", "locked": true })).unwrap();
     assert_eq!(s.execute("stretch", &json!({ "polygon": [[8, -2], [30, 3], [8, 8]], "delta": [5, 0] })).unwrap()["stretched"], 0);
