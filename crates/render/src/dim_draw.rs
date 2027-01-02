@@ -66,10 +66,17 @@ pub fn dimension_past_its_box(d: &Drawing, e: &Entity, shown: impl FnOnce() -> E
 /// in model space. The document's box has room for its text and arrows, but not for all that large
 /// sizes in the style, or a long text, make of them.
 pub(crate) fn drawn_from_definition(d: &Drawing, dm: &cadcraft_doc::Dimension, style: &cadcraft_doc::DimStyle) -> cadcraft_geom::Bounds2 {
-    // The outline of a letter holds its filled inside, which takes far longer to work out.
-    let g = styled_dimension(d, dm, style.clone(), false, false);
-    let drawn = g.lines.iter().chain(&g.text).chain(g.text_glyphs.iter().flatten()).chain(&g.fills).flatten().chain(&g.text_fill);
-    cadcraft_geom::Bounds2::from_points(drawn.copied().filter(|p| p.is_finite()))
+    let measured = |fill_glyphs: bool| {
+        let g = styled_dimension(d, dm, style.clone(), false, fill_glyphs);
+        let drawn = g.lines.iter().chain(&g.text).chain(g.text_glyphs.iter().flatten()).chain(&g.fills).flatten().chain(&g.text_fill);
+        cadcraft_geom::Bounds2::from_points(drawn.copied().filter(|p| p.is_finite()))
+    };
+    // The outline of a letter holds its filled inside, which takes far longer to work out. But text the
+    // user placed on a straight dimension moves clear of its lines, and how far depends on which of the
+    // two is drawn.
+    let outlined = measured(false);
+    let straight = matches!(dm.kind, cadcraft_doc::DimKind::Linear { .. } | cadcraft_doc::DimKind::Aligned);
+    if straight && dm.user_text_pos { outlined.union(&measured(true)) } else { outlined }
 }
 
 /// The room the dimensions of block definitions take past the boxes the document gives them
