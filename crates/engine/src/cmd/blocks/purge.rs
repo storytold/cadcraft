@@ -355,6 +355,11 @@ pub(in crate::cmd) fn candidates(d: &Drawing, kind: Kind) -> Vec<String> {
                 .collect()
         }
         Kind::MlineStyles => {
+            // If the bounded entity scan is incomplete, no style can be proved unused: the table
+            // holds the only copy of a description, so a used one must not go.
+            if !scan_reads_everything(d) {
+                return Vec::new();
+            }
             // A multiline names its style as the DXF reader matched it: trimmed.
             let used =
                 lower(&mut entities(d).filter_map(|e| if let EntityKind::MLine(m) = &e.kind { Some(m.style.trim().to_string()) } else { None }));

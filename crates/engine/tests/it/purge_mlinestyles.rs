@@ -166,3 +166,25 @@ fn a_padded_style_reference_keeps_the_style() {
     let r = s.execute("purge", &json!({ "type": "mlinestyles" })).unwrap();
     assert!(styles(&s).iter().any(|n| n == "Spare"), "{r}");
 }
+
+/// A drawing too big for PURGE's scan keeps every style: the multiline that uses one may lie past
+/// the limit, and the table holds the only copy of the style's description.
+#[test]
+fn a_drawing_too_big_to_scan_keeps_its_styles() {
+    let mut s = Session::new();
+    let d = s.doc_mut().unwrap();
+    d.mline_styles.push(MLineStyle { name: "Late".into(), description: "Kept".into(), ..MLineStyle::default() });
+    // One definition under many names: millions of objects for the scan, thousands in memory.
+    let mut filler = Block::new("Filler");
+    for i in 0..10_000 {
+        filler.entities.push(Entity::new(Handle(0x1000 + i), mline(&MLineStyle::default())));
+    }
+    let filler = Arc::new(filler);
+    for i in 0..501 {
+        d.blocks.insert(format!("F{i:03}"), filler.clone());
+    }
+    // Sorted after every filler, so past the limit.
+    d.blocks.insert("Z".into(), block("Z", &MLineStyle { name: "Late".into(), ..MLineStyle::default() }, 0x9000));
+    s.execute("purge", &json!({ "type": "mlinestyles" })).unwrap();
+    assert!(s.doc().unwrap().mline_styles.iter().any(|t| t.name == "Late" && t.description == "Kept"));
+}
