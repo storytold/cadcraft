@@ -184,6 +184,31 @@ fn a_text_names_the_font_its_style_is_written_with() {
     }
 }
 
+/// A font of its own that is the name the style's font is written under, while the style's font
+/// is another one, stays the text's own after a save: it names the same file when read.
+#[test]
+fn a_font_of_its_own_named_as_the_style_is_written_is_kept() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let full = text(&read(&record(FULL))).unwrap();
+    let stem = |s: &str| {
+        let s = s.trim().to_ascii_lowercase();
+        s.rsplit_once('.').map_or(s.clone(), |(stem, _)| stem.to_string())
+    };
+    for (style_font, portable, own) in [("CADCraft Stroke", false, "txt"), ("DejaVuSans.ttf", true, "verdana.ttf")] {
+        let mut d = Drawing { portable_fonts: portable, ..Drawing::new_metric() };
+        d.text_styles.push(cadcraft_doc::TextStyle { name: "Ring".into(), font: style_font.into(), ..Default::default() });
+        let t = ArcText { style: "Ring".into(), font: own.into(), big_font: String::new(), bold: false, italic: false, ..full.clone() };
+        d.add(&Space::Model, Common::default(), EntityKind::ArcText(t)).unwrap();
+        for name in ["t.dxf", "t.dwg"] {
+            let back = cadcraft_io::read(&cadcraft_io::write(&d, name).unwrap(), name).unwrap();
+            let b = text(&back).unwrap();
+            assert!(cadcraft_render::arc_text_own_font(&back, &b), "{own} {name}: drawn with its style's font");
+            assert_eq!(stem(&b.font), stem(own), "{name}");
+            assert_eq!(back.text_style("Ring").unwrap().font, style_font, "{name}");
+        }
+    }
+}
+
 /// Two styles whose names differ by the case of a letter outside ASCII are two styles: a font of
 /// the one is a font of its own for a text in the other.
 #[test]

@@ -163,6 +163,16 @@ pub(crate) fn follow_styles(secs: &[SectionRef<'_>], d: &mut Drawing) {
     }
 }
 
+/// Another name of the font file `name`: without its extension, or as an SHX file when it has none
+/// (`txt` and `txt.shx`, `verdana.ttf` and `verdana`).
+fn other_spelling(name: &str) -> String {
+    let name = name.trim();
+    match name.rsplit_once('.') {
+        Some((stem, _)) if !stem.is_empty() => stem.to_string(),
+        _ => format!("{name}.shx"),
+    }
+}
+
 /// The groups after the subclass marker, for a text with these common properties. `linked`: it names
 /// its arc.
 pub(crate) fn groups(d: &Drawing, c: &Common, t: &ArcText, linked: bool) -> Vec<Tag> {
@@ -172,6 +182,18 @@ pub(crate) fn groups(d: &Drawing, c: &Common, t: &ArcText, linked: bool) -> Vec<
         font = crate::dxf_write::style_font_file(d, &font).to_string();
     }
     let shx = cadcraft_fonts::is_shx_name(&font);
+    // A font of its own that is the name the style's font goes out under, while the style's is
+    // another one, would be read back as the style's ([`follow_styles`]): it goes out under
+    // another name of the same file.
+    let key = |s: &str| s.trim().to_ascii_lowercase();
+    if !t.font.trim().is_empty()
+        && let Some(style) = d.text_style(&t.style)
+        && key(&big) == key(&style.big_font)
+        && key(&font) != key(&style.font)
+        && key(&font) == key(crate::dxf_write::style_font_file(d, &style.font))
+    {
+        font = other_spelling(&font);
+    }
     let flag = |on: bool| i64::from(on);
     let which = |second: bool| if second { 2 } else { 1 };
     vec![
