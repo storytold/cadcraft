@@ -545,6 +545,12 @@ pub(crate) fn decorations(spans: &[(f64, f64, bool, bool)], h: f64) -> Vec<Vec<V
     out
 }
 
+/// Whether [`shape_line`] places `s` letter by letter: each draws as it does alone, one advance after
+/// the other. Not so a line with right-to-left letters, or in a script whose letters join or reorder.
+pub fn letter_by_letter(s: &str) -> bool {
+    !complex::needed(s)
+}
+
 /// Shape one line in `font` (baseline at y = 0, x from 0). TrueType fonts that fail to parse
 /// fall back to the stroke font.
 pub fn shape_line(font: &TextFont, s: &str, height: f64, width_factor: f64, oblique: f64) -> Shaped {
