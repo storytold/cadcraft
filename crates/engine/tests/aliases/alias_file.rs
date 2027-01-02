@@ -295,6 +295,7 @@ fn a_built_in_alias_turned_off_starts_nothing_until_it_is_turned_on() {
     s.execute("aliasedit", &json!({ "builtin": { "clayer": false } })).unwrap();
     s.cmdline("clayer").unwrap();
     assert!(s.prompting());
+    assert!(s.prompt_text().to_ascii_uppercase().contains("CLAYER"), "{}", s.prompt_text());
     s.cancel();
     // It stays off after a restart and after an alias file, which can't turn it on.
     let saved = cadcraft_engine::cmd::file::alias_profile();
