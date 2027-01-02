@@ -122,6 +122,7 @@
 	Command History	命令行历史
 	Command Line	命令行
 	Command Line History Lines	命令行历史行数
+	Command Line Width	命令行宽度
 	Command Reference	命令参考
 	Commits	提交
 	Company	公司
@@ -207,6 +208,7 @@
 	Drawing Limits	图形界限
 	Drawing Utilities	图形实用工具
 	Drawings (DWG, DXF)	图形 (DWG, DXF)
+	Raster images (PNG, JPEG, BMP, TIFF)	光栅图像 (PNG, JPEG, BMP, TIFF)
 	Dynamic Dimensions	动态标注
 	Dynamic Input	动态输入
 	Dynamic Input (F12)	动态输入 (F12)
@@ -277,6 +279,7 @@
 	Expression	表达式
 	Extend	延伸
 	Extended Trim	扩展修剪
+	Align Viewport to Points	按点对齐视口
 	Extension	延伸线
 	Extents	范围
 	Extrude	拉伸
@@ -369,6 +372,7 @@
 	Intersection	交点
 	Isolate	隔离
 	Isolate Layer	隔离图层
+	Browse Layers...	浏览图层...
 	Isometric Drafting	等轴测制图
 	Join	合并
 	Join the ArtCraft Discord…	加入 ArtCraft Discord…
@@ -412,6 +416,7 @@
 	Lines added	添加的行数
 	Lines deleted	删除的行数
 	Linetype	线型
+	Linetype Manager	线型管理器
 	Linetype Scale	线型比例
 	Linetype scale	线型比例
 	Ltscale	Ltscale
@@ -543,6 +548,7 @@
 	Paste Image	粘贴图片
 	Paste as Block	粘贴为块
 	Paste to Original Coordinates	粘贴到原坐标
+	Paste Special...	选择性粘贴...
 	Path Array	路径阵列
 	Pattern	图案
 	Perpendicular	垂直
@@ -652,6 +658,7 @@
 	Requires a point (x,y, @dx,dy or @d<a).	需要一个点 (x,y, @dx,dy 或 @d<a)。
 	Reset Palettes	重置选项板
 	Restore	恢复
+	Restore Interface	恢复界面
 	Restore Layer State	恢复图层状态
 	Reverse	反向
 	Reverse the order	反转顺序
@@ -1070,6 +1077,7 @@
 	Dynamic	动态
 	DWG Reference...	DWG 参照...
 	Data Link...	数据链接...
+	Hyperlink	超链接
 	Multiline Style...	多线样式...
 	Scale List...	比例列表...
 	Run Script...	运行脚本...
@@ -1389,6 +1397,8 @@
 	Check for Updates…	检查更新…
 	CADCraft is up to date.	CADCraft 已是最新版本。
 	Could not check for updates.	无法检查更新。
+	Check for Updates	检查更新
+	Release updates are disabled for this development build.	此开发版本已禁用正式版更新。
 	Add a drawing file as a block library	将图形文件添加为块库
 	Add a folder of drawings or a drawing file to use its blocks.	添加包含图形的文件夹或图形文件，以使用其中的块。
 	Block Libraries	块库
@@ -1553,6 +1563,7 @@ menu	View	视图
 	Clip Xref	剪裁外部参照
 	Xref	外部参照
 	Xref Clip Frame	外部参照剪裁边框
+	Object Frames	对象边框
 	Ctrl+Enter to apply	Ctrl+Enter 应用
 	Edit Text	编辑文字
 	The drawing changed. Close the window and open it again.	图纸已切换。请关闭窗口后重新打开。
@@ -1565,6 +1576,11 @@ menu	View	视图
 	Drawing list	图形列表
 	Scroll tabs left	向左滚动标签页
 	Scroll tabs right	向右滚动标签页
+	Drawing File...	图形文件...
 	Layout from Template...	来自样板的布局...
 	Image	图像
 	Adjust...	调整...
+
+# QLEADER's Settings command.
+	Leader Settings	引线设置
+	Exit	退出

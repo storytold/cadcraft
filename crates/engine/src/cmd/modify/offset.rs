@@ -2,13 +2,21 @@ use super::{
     Accept, Arc, EngineError, Entity, EntityKind, Handle, Input, Interactive, Line, PolyVertex, Polyline, Prompt, Result, Segment, Session, Step,
     Value, Vec2, arc, bad, bool_or, ccw_sweep, circle, f64_req, intersect_ext, json, line, lwpoly, number, point_req, str_param, targets, v3,
 };
+use crate::cmd::own_undo::OwnUndo;
 
-/// How far the offset copy of a spline of this `size` may be from the exact parallel curve at
-/// `dist`: a hundredth of the distance, within what can be told apart at the size of the copy.
+/// The target error for fitting the offset of a spline of this `size` at `dist`: a hundredth of
+/// the distance, within what can be told apart at the size of the copy.
 fn spline_offset_tol(size: f64, dist: f64) -> f64 {
     let size = size + dist.abs();
     (dist.abs() * 1e-2).max(size * 1e-8).min(size * 1e-4)
 }
+
+/// Points of the smooth curve OFFSET draws through a spline's parallel curve when no spline
+/// follows it: at least [`FALLBACK_POINTS`], and [`FALLBACK_POINTS_PER_SPAN`] for each knot span
+/// of a long one, at most [`MAX_FALLBACK_POINTS`].
+const FALLBACK_POINTS: usize = 40;
+const FALLBACK_POINTS_PER_SPAN: usize = 8;
+const MAX_FALLBACK_POINTS: usize = 2000;
 
 /// Whether OFFSET can work on this kind of object at all.
 fn offsettable(k: &EntityKind) -> bool {
@@ -25,14 +33,21 @@ fn offsettable(k: &EntityKind) -> bool {
     )
 }
 
+/// `ln` moved by `dist` towards `side`. `None` for a line without a direction seen from above, an
+/// upright one: its copy would land on it.
+fn offset_line(ln: &Line, dist: f64, side: Vec2) -> Option<Line> {
+    if (ln.b - ln.a).normalized() == Vec2::ZERO {
+        return None;
+    }
+    Some(ln.offset(if ln.side(side) >= 0.0 { dist } else { -dist }))
+}
+
 /// Offset an entity by `dist` towards `side`. Returns the new geometry.
 /// `gap` is OFFSETGAPTYPE, used by polylines only.
 pub(crate) fn offset_kind(k: &EntityKind, dist: f64, side: Vec2, gap: i64) -> Option<EntityKind> {
     match k {
         EntityKind::Line(l) => {
-            let ln = Line::new(l.a.xy(), l.b.xy());
-            let sgn = if ln.side(side) >= 0.0 { 1.0 } else { -1.0 };
-            let o = ln.offset(dist * sgn);
+            let o = offset_line(&Line::new(l.a.xy(), l.b.xy()), dist, side)?;
             Some(line(o.a, o.b))
         }
         EntityKind::Circle(c) => {
@@ -80,20 +95,21 @@ pub(crate) fn offset_kind(k: &EntityKind, dist: f64, side: Vec2, gap: i64) -> Op
             let segs: Vec<Segment> = pts.windows(2).filter_map(|w| Some(Segment::Line(Line::new(*w.first()?, *w.get(1)?)))).collect();
             let left = picked_left(&segs, sp.closed, side)?;
             let d = if left { dist } else { -dist };
-            // As few fit points as keep the copy this close to the exact parallel curve.
+            // The adaptive fit adds points where the error exceeds the target.
             let size = sp.bounds();
             let tol = spline_offset_tol(size.min.dist(size.max), dist);
             // At a corner, or past the centre of a bend, the parallel curve is not smooth: a
-            // spline through evenly spread points of it smooths it over. A closed spline stays
-            // closed (periodic) both ways, smooth across its start point.
+            // spline through evenly spread points of it smooths it over, with more points the
+            // more knot spans the spline has. A closed spline stays closed (periodic) both ways,
+            // smooth across its start point.
+            let spans = sp.knots.windows(2).filter(|w| matches!(w, [a, b] if b > a)).count();
+            let most = (spans * FALLBACK_POINTS_PER_SPAN).clamp(FALLBACK_POINTS, MAX_FALLBACK_POINTS);
             Some(EntityKind::Spline(
-                sp.offset(d, tol).unwrap_or_else(|| cadcraft_geom::Spline::from_fit(&decimate(&offset_points(&pts, d, sp.closed), 40), sp.closed)),
+                sp.offset(d, tol).unwrap_or_else(|| cadcraft_geom::Spline::from_fit(&decimate(&offset_points(&pts, d, sp.closed), most), sp.closed)),
             ))
         }
         EntityKind::XLine(r) | EntityKind::Ray(r) => {
-            let ln = Line::new(r.base.xy(), r.base.xy() + r.dir.xy());
-            let sgn = if ln.side(side) >= 0.0 { 1.0 } else { -1.0 };
-            let o = ln.offset(dist * sgn);
+            let o = offset_line(&Line::new(r.base.xy(), r.base.xy() + r.dir.xy()), dist, side)?;
             let rl = cadcraft_doc::RayLine { base: v3(o.a), dir: r.dir };
             Some(if matches!(k, EntityKind::XLine(_)) { EntityKind::XLine(rl) } else { EntityKind::Ray(rl) })
         }
@@ -392,13 +408,13 @@ pub(super) struct OffsetM {
     /// Multiple mode: each side point offsets the newest copy again, until Enter.
     multiple: bool,
     /// Undo: the drawing before each offset, with the object picked then.
-    undo: Vec<(std::sync::Arc<cadcraft_doc::Drawing>, Option<Handle>)>,
+    undo: OwnUndo<Option<Handle>>,
 }
 
 impl OffsetM {
     pub(super) fn new(s: &Session) -> Self {
         let _ = s;
-        OffsetM { dist: None, distance_first: None, through: false, picked: None, ask: None, multiple: false, undo: Vec::new() }
+        OffsetM { dist: None, distance_first: None, through: false, picked: None, ask: None, multiple: false, undo: OwnUndo::default() }
     }
 
     fn set_distance(&mut self, s: &mut Session, distance: f64) -> Result<()> {
@@ -419,6 +435,12 @@ fn offset_options(s: &Session) -> (bool, bool) {
 }
 
 impl Interactive for OffsetM {
+    fn holds_object(&self) -> bool {
+        self.picked.is_some()
+    }
+    fn holds_point(&self) -> bool {
+        self.picked.is_some() || (self.distance_first.is_some() && self.dist.is_none())
+    }
     fn name(&self) -> &'static str {
         "OFFSET"
     }
@@ -490,6 +512,12 @@ impl Interactive for OffsetM {
             (true, Some(_)) => Prompt::new("Specify point on side to offset", Accept::POINT).kw(&["Exit", "Multiple", "Undo"]).default("Exit"),
         }
     }
+    fn before_input(&mut self, s: &Session) {
+        self.undo.enter(s);
+    }
+    fn after_input(&mut self, s: &Session) {
+        self.undo.leave(s);
+    }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if let Some(ask) = self.ask {
             let word = match &i {
@@ -557,19 +585,15 @@ impl Interactive for OffsetM {
             }
             (_, Input::Keyword(k)) if k == "Undo" => {
                 match self.undo.pop() {
-                    Some((doc, picked)) => {
-                        // Settings changed meanwhile stay. The drawing put back is an earlier
-                        // one: names of INSERT records end with it.
-                        let header = s.doc()?.header.clone();
-                        s.state_mut()?.restore_drawing(doc);
-                        s.doc_mut()?.header = header;
+                    Ok((doc, picked)) => {
+                        crate::cmd::own_undo::put_back(s, doc)?;
                         self.picked = if self.multiple { picked } else { None };
                         if self.picked.is_none() {
                             self.multiple = false;
                         }
                         s.set_selection(self.picked.into_iter().collect());
                     }
-                    None => s.echo("Nothing to undo."),
+                    Err(why) => s.echo(why),
                 }
                 Ok(Step::Continue)
             }
@@ -619,7 +643,7 @@ impl Interactive for OffsetM {
                             let before = s.state()?.doc.clone();
                             let (erase, current) = offset_options(s);
                             made = Some(add_offset(s, &e, k, current, erase)?);
-                            self.undo.push((before, Some(h)));
+                            self.undo.push(before, Some(h));
                         }
                         None => s.echo("Cannot offset that object."),
                     }

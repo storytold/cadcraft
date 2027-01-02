@@ -462,7 +462,7 @@ impl Interactive for AttdefM {
             Ask::Point => Prompt::new(self.point_prompt(), Accept::POINT),
             Ask::End => Prompt::new("Specify second endpoint of text baseline", Accept::POINT).base(self.at),
             Ask::Justify => crate::cmd::draw::justify_prompt(),
-            Ask::Style => Prompt::new("Enter style name", Accept::TEXT).kw(&["?"]).default(self.style.clone()),
+            Ask::Style => Prompt::new("Enter style name", Accept::TEXT).quoted_name().kw(&["?"]).default(self.style.clone()),
             Ask::Height => {
                 let th = s.doc().map(|d| d.header.f64("TEXTSIZE", 0.2)).unwrap_or(0.2);
                 Prompt::new("Specify height", Accept::POINT_OR_NUMBER).default(format!("{th:.4}")).base(self.at)

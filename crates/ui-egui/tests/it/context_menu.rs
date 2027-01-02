@@ -38,6 +38,7 @@ fn context_menu_offers_the_clipboard() {
         "Clipboard/Paste",
         "Clipboard/Paste as Block",
         "Clipboard/Paste to Original Coordinates",
+        "Clipboard/Paste Special...",
         "Undo",
         "Redo",
         "Pan",
@@ -155,15 +156,12 @@ fn snap_menu_types_point_modifiers_and_snap_overrides() {
     assert!(app.session.prompt_text().ends_with("Specify temporary OTRACK point:"), "{}", app.session.prompt_text());
 }
 
-/// The text painted in one frame.
-fn painted(app: &mut CadApp, ctx: &egui::Context, mut events: Vec<egui::Event>, modifiers: egui::Modifiers) -> String {
-    fn collect(shape: &egui::Shape, text: &mut String) {
+/// The texts painted in one frame and where each was painted, so a test can click one.
+fn painted_texts(app: &mut CadApp, ctx: &egui::Context, mut events: Vec<egui::Event>, modifiers: egui::Modifiers) -> Vec<(String, egui::Rect)> {
+    fn collect(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
         match shape {
-            egui::Shape::Text(s) => {
-                text.push_str(s.galley.text());
-                text.push('\n');
-            }
-            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, text)),
+            egui::Shape::Text(s) => out.push((s.galley.text().to_string(), s.visual_bounding_rect())),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, out)),
             _ => {}
         }
     }
@@ -172,11 +170,16 @@ fn painted(app: &mut CadApp, ctx: &egui::Context, mut events: Vec<egui::Event>, 
         egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))), events, ..Default::default() };
     let mut output = ctx.run_ui(input, |ui| app.ui(ui));
     output.textures_delta.clear();
-    let mut text = String::new();
+    let mut texts = Vec::new();
     for s in &output.shapes {
-        collect(&s.shape, &mut text);
+        collect(&s.shape, &mut texts);
     }
-    text
+    texts
+}
+
+/// The text painted in one frame, one painted text per line.
+fn painted(app: &mut CadApp, ctx: &egui::Context, events: Vec<egui::Event>, modifiers: egui::Modifiers) -> String {
+    painted_texts(app, ctx, events, modifiers).into_iter().map(|(text, _)| text + "\n").collect()
 }
 
 /// Shift+right-click on the canvas during a command opens the snap menu instead of acting as Enter.
@@ -409,12 +412,12 @@ fn a_held_paste_is_cancelled_by_escape_and_runs_once() {
     assert_eq!(running(&app).as_deref(), Some("pasteblock"), "its own deadline runs it");
 }
 
-/// Where the window answers in the next frame or not at all, a request stops being answerable
-/// after that frame: the paste falls back at once and a later plain-text `Paste` is ordinary
+/// Where the window answers within two frames or not at all, a request stops being answerable
+/// after those: the paste falls back at once and a later plain-text `Paste` is ordinary
 /// command-line text, not a drawing paste or an answer.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn without_late_answers_a_paste_after_the_next_frame_is_ordinary() {
+fn without_late_answers_a_paste_after_the_answer_frames_is_ordinary() {
     let mut app = CadApp::new(Session::new(), Services::default());
     app.set_clipboard_late_answers(false);
     app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
@@ -436,6 +439,8 @@ fn without_late_answers_a_paste_after_the_next_frame_is_ordinary() {
     frame(&mut app, vec![]);
     assert_eq!(running(&app), None, "the answer may still come in the next frame");
     frame(&mut app, vec![]);
+    assert_eq!(running(&app), None, "or in the one after");
+    frame(&mut app, vec![]);
     assert_eq!(running(&app), None);
     frame(&mut app, vec![]);
     assert_eq!(running(&app).as_deref(), Some("pasteclip"), "no answer: pasted without waiting for the deadline");
@@ -452,12 +457,56 @@ fn without_late_answers_a_paste_after_the_next_frame_is_ordinary() {
     app.session.cancel();
     frame(&mut app, vec![]);
     frame(&mut app, vec![]);
+    frame(&mut app, vec![]);
     assert_eq!(running(&app), None);
 
     // A plain-text Ctrl+V in the frame the request goes out is not its answer.
     app.start("pasteblock");
     frame(&mut app, paste());
     assert_eq!(running(&app), None, "the Ctrl+V is not its answer and stays command-line text");
+}
+
+/// The window reads the clipboard once the frame after the request is painted, so its answer is in the input of the frame
+/// after that. It completes the command that asked, however long the frames take: Paste as Block stays that, and text the
+/// drawing cannot take is not typed on the command line.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn without_late_answers_the_answer_two_frames_later_completes_the_paste_that_asked() {
+    for dt in [0.01, 0.6] {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.set_clipboard_late_answers(false);
+        app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        let h = app.session.doc().unwrap().model.handles();
+        app.session.set_selection(h);
+        app.run("copyclip", json!({})).unwrap();
+        let ctx = egui::Context::default();
+        let mut now = 0.0;
+        let mut frame = |app: &mut CadApp, events: Vec<egui::Event>| {
+            now += dt;
+            ctx.begin_pass(egui::RawInput { events, time: Some(now), ..Default::default() });
+            cadcraft_ui_egui::menus::shortcuts(app, &ctx);
+            cadcraft_ui_egui::cmdline::keyboard(app, &ctx);
+            let mut out = ctx.end_pass();
+            out.textures_delta.clear();
+            out.platform_output.commands.into_iter().find_map(|c| match c {
+                egui::OutputCommand::CopyText(text) => Some(text),
+                _ => None,
+            })
+        };
+        let running = |app: &CadApp| app.session.running.as_ref().map(|r| r.id.clone());
+        let copied = frame(&mut app, vec![]).expect("the copy is on the system clipboard as text");
+
+        for text in [copied, "text from another program".to_string()] {
+            app.start("pasteblock");
+            frame(&mut app, vec![]);
+            frame(&mut app, vec![]);
+            assert_eq!(running(&app), None, "frames of {dt} s: the answer can still come");
+            frame(&mut app, vec![egui::Event::Paste(text)]);
+            assert_eq!(running(&app).as_deref(), Some("pasteblock"), "frames of {dt} s");
+            assert_eq!(app.cmd.buffer, "", "frames of {dt} s");
+            app.session.cancel();
+        }
+    }
 }
 
 /// A paste command the user bound to a key of its own reads the system clipboard first, like a
@@ -762,6 +811,7 @@ fn unsolicited_paste_text_cancels_the_waiting_paste_it_does_not_answer() {
     assert_eq!(app.cmd.buffer, "10,20");
     frame(&mut app, vec![], 0.01);
     frame(&mut app, vec![], 0.01);
+    frame(&mut app, vec![], 0.01);
     assert_eq!(app.cmd.buffer, "10,20", "the old paste's fallback must not clear the pasted text");
     assert_eq!(running(&app), None);
 }
@@ -790,4 +840,108 @@ fn rejected_paste_marker_still_suppresses_its_keyboard_chord() {
     frame(&mut app, vec![key, egui::Event::Paste("CADCraft clipboard (local drawing objects): foreign".into())], 0.01);
     assert!(!frame(&mut app, vec![], 0.01), "the rejected paste's chord must not start another paste");
     assert!(app.session.running.is_none());
+}
+
+/// MBUTTONPAN 0 (#2720): a middle click opens the snap menu, and dragging with the middle button
+/// no longer pans. Choosing an item from that menu sets the snap override for the next point.
+/// With MBUTTONPAN 1 (the default) the same drag pans and no menu opens.
+#[test]
+fn middle_button_pans_or_opens_the_snap_menu_by_mbuttonpan() {
+    let none = egui::Modifiers::NONE;
+    let button = |button, at, pressed| egui::Event::PointerButton { pos: at, button, pressed, modifiers: none };
+    let middle = |at, pressed| button(egui::PointerButton::Middle, at, pressed);
+    let (at, to) = (egui::pos2(800.0, 500.0), egui::pos2(900.0, 560.0));
+    // A middle drag from `at` to `to` during LINE. Returns the app and its context, so the menu
+    // can be clicked, the texts painted on the frame after the press (the pointer still at `at`)
+    // and after the drag, and whether the view's centre moved.
+    let drag = |mbuttonpan: &str| {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let ctx = egui::Context::default();
+        cadcraft_ui_egui::framework::install_headless(&ctx);
+        app.logic(&ctx);
+        painted(&mut app, &ctx, Vec::new(), none);
+        app.cmdline(&format!("MBUTTONPAN {mbuttonpan}"));
+        app.cmdline("LINE 0,0");
+        let before = app.session.state().unwrap().view().center;
+        painted(&mut app, &ctx, vec![egui::Event::PointerMoved(at)], none);
+        painted(&mut app, &ctx, vec![middle(at, true)], none);
+        let pressed = painted_texts(&mut app, &ctx, Vec::new(), none);
+        painted(&mut app, &ctx, vec![egui::Event::PointerMoved(to)], none);
+        painted(&mut app, &ctx, vec![middle(to, false)], none);
+        let texts = painted_texts(&mut app, &ctx, Vec::new(), none);
+        let moved = app.session.state().unwrap().view().center.dist(before) > 1e-9;
+        (app, ctx, pressed, texts, moved)
+    };
+    let has = |texts: &[(String, egui::Rect)], label: &str| texts.iter().any(|(text, _)| text == label);
+
+    let (mut app, ctx, pressed, texts, moved) = drag("0");
+    for l in ["From", "Mid Between 2 Points", "Endpoint", "Osnap Settings..."] {
+        assert!(has(&texts, l), "{l} missing from the painted menu:\n{texts:?}");
+    }
+    assert!(!moved, "MBUTTONPAN 0: the middle button doesn't pan");
+    // The menu opens at the press, as #2720 asks, and stays there while the pointer moves on to
+    // `to` (100 px right). Only its left edge is checked against `at`: a menu this tall opens
+    // above the pointer when it doesn't fit below, as egui places it.
+    let from = |texts: &[(String, egui::Rect)]| texts.iter().find(|(text, _)| text == "From").map(|(_, rect)| rect.min);
+    let (opened, kept) = (from(&pressed).unwrap(), from(&texts).unwrap());
+    assert!((0.0..=24.0).contains(&(opened.x - at.x)), "the menu opens at the press {at:?}, not at {opened:?}");
+    assert!(opened.distance(kept) < 0.5, "the menu stays where it opened ({opened:?}), not following the pointer ({kept:?})");
+    assert!(app.session.prompt_text().contains("Specify next point"), "the command keeps its prompt: {}", app.session.prompt_text());
+
+    // Clicking Endpoint in the menu sets the override; the click doesn't reach LINE as a point.
+    let endpoint = texts.iter().find(|(text, _)| text == "Endpoint").map(|(_, rect)| rect.center()).unwrap();
+    painted(&mut app, &ctx, vec![egui::Event::PointerMoved(endpoint)], none);
+    painted(&mut app, &ctx, vec![button(egui::PointerButton::Primary, endpoint, true)], none);
+    painted(&mut app, &ctx, vec![button(egui::PointerButton::Primary, endpoint, false)], none);
+    let after = painted_texts(&mut app, &ctx, Vec::new(), none);
+    assert_eq!(app.session.snap_override(), Some(cadcraft_engine::snap::mode::END));
+    assert!(app.session.prompt_text().ends_with("Endpoint of:"), "{}", app.session.prompt_text());
+    assert!(!has(&after, "Mid Between 2 Points"), "choosing an item closes the menu:\n{after:?}");
+
+    let (_, _, _, texts, moved) = drag("1");
+    assert!(!has(&texts, "Mid Between 2 Points"), "MBUTTONPAN 1 opens no menu:\n{texts:?}");
+    assert!(moved, "MBUTTONPAN 1: the middle button pans");
+}
+
+/// A double middle click zooms to the extents with MBUTTONPAN 1 only; with 0 the middle button
+/// belongs to the snap menu and leaves the view alone.
+#[test]
+fn double_middle_click_zooms_to_the_extents_only_with_mbuttonpan() {
+    let none = egui::Modifiers::NONE;
+    let at = egui::pos2(800.0, 500.0);
+    let middle = |at, pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Middle, pressed, modifiers: none };
+    // Returns the view's centre and height before and after the double click.
+    let double_click = |mbuttonpan: &str| {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let ctx = egui::Context::default();
+        cadcraft_ui_egui::framework::install_headless(&ctx);
+        app.logic(&ctx);
+        painted(&mut app, &ctx, Vec::new(), none);
+        app.cmdline(&format!("MBUTTONPAN {mbuttonpan}"));
+        // An object far from the view, so Zoom Extents has to move it.
+        app.session.execute("line", &json!({ "points": [[1000, 1000], [1100, 1000]] })).unwrap();
+        painted(&mut app, &ctx, vec![egui::Event::PointerMoved(at)], none);
+        let view = |app: &CadApp| {
+            let view = app.session.state().unwrap().view();
+            (view.center, view.height)
+        };
+        let before = view(&app);
+        painted(&mut app, &ctx, vec![middle(at, true)], none);
+        painted(&mut app, &ctx, vec![middle(at, false)], none);
+        // The second click drifts left, within egui's click distance: with MBUTTONPAN 0 the first
+        // press opened the snap menu at `at`, and it lands beside that menu, on the canvas.
+        let (pressed, released) = (at - egui::vec2(3.0, 0.0), at - egui::vec2(5.0, 0.0));
+        painted(&mut app, &ctx, vec![egui::Event::PointerMoved(pressed), middle(pressed, true)], none);
+        painted(&mut app, &ctx, vec![egui::Event::PointerMoved(released), middle(released, false)], none);
+        // A few more frames, in case the UI runtime holds events back (it passes on one press per frame).
+        for _ in 0..3 {
+            painted(&mut app, &ctx, Vec::new(), none);
+        }
+        (before, view(&app))
+    };
+    let (_, (after, _)) = double_click("1");
+    let line = cadcraft_geom::Vec2::new(1050.0, 1000.0);
+    assert!(after.dist(line) < 100.0, "MBUTTONPAN 1: a double middle click zooms to the extents, not to {after:?}");
+    let (before, after) = double_click("0");
+    assert!(after.0.dist(before.0) < 1e-9 && (after.1 - before.1).abs() < 1e-9, "MBUTTONPAN 0: the view stays {before:?}, not {after:?}");
 }

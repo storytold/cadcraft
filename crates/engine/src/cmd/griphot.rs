@@ -6,6 +6,7 @@
 //! The UI starts it with [`Session::start_grip_edit`]; typed, `GRIP` asks for the grips first.
 //! The whole grip edit, copies included, is one undo step.
 
+use crate::cmd::own_undo::OwnUndo;
 use std::sync::Arc;
 
 use cadcraft_doc::{Drawing, EntityKind, Handle};
@@ -15,14 +16,21 @@ use super::gripcmds::stretch_grips;
 use super::helpers::line;
 use super::machines::number;
 use super::modify::{
-    at_elevation, extents_size, mtext_span, scale_drag_factor, scale_entities, scale_point_unit, scale_preview_factor, selection_extents,
-    transform_entities, transform_reading_forward,
+    at_elevation, extents_size, mirror_size, previewed_kind, scale_drag_factor, scale_entities, scale_point_unit, scale_preview_factor,
+    selection_extents, transform_entities, transform_reading_forward,
 };
 use crate::grips::{GripAction, GripMode, grip_action, grip_action_hint, grip_actions, mode_matrix};
-use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Running, Session, Step};
+use crate::{Accept, EngineError, Input, Interactive, PointHeight, Prompt, Result, Running, Session, Step};
 
 /// At most this many grips are hot at once (input-derived: a cap on the work per edit).
 const MAX_HOT: usize = 1000;
+
+/// A point with its height: what the next `@` is measured from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Base {
+    at: Vec2,
+    height: PointHeight,
+}
 
 /// What the prompt asks for besides the mode's own point.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -34,7 +42,7 @@ enum Ask {
     /// Reference: the reference angle/length, typed or as a first point.
     RefFirst,
     /// Reference: the second point of the reference angle/length.
-    RefSecond(Vec3),
+    RefSecond(Base),
     /// Reference: the new angle/length (the reference value is known).
     RefNew(f64),
     /// A multifunctional grip option that takes a point or value (Add Vertex, Lengthen…).
@@ -51,13 +59,13 @@ pub(crate) struct GripEdit {
     targets: Vec<Handle>,
     base: Vec2,
     base_z: Option<f64>,
-    /// `base` with its Z: what `@` is measured from.
-    origin: Vec3,
+    /// `base` with its height: what `@` is measured from.
+    origin: Base,
     mode: GripMode,
     copy: bool,
     ask: Ask,
     /// The drawing before each edit made in Copy mode (Undo).
-    undo: Vec<Arc<Drawing>>,
+    undo: OwnUndo<()>,
     /// SCALE: the extents of what the scale changes ([`Self::measure`]), measured when the mode
     /// becomes SCALE and again when Copy is chosen there.
     extents: Option<cadcraft_geom::Bounds2>,
@@ -97,11 +105,11 @@ impl GripEdit {
             targets: Vec::new(),
             base: Vec2::ZERO,
             base_z: None,
-            origin: Vec3::ZERO,
+            origin: Base { at: Vec2::ZERO, height: PointHeight::default() },
             mode: GripMode::Stretch,
             copy: false,
             ask: Ask::Mode,
-            undo: Vec::new(),
+            undo: OwnUndo::default(),
             extents: None,
             relative: false,
         };
@@ -128,7 +136,8 @@ impl GripEdit {
         if self.hot.is_empty() {
             self.base = p;
             self.base_z = z;
-            self.origin = p.to3(z.filter(|z| z.is_finite()).unwrap_or(0.0));
+            let height = z.filter(|z| z.is_finite()).map_or_else(|| s.entered_height(), PointHeight::supplied);
+            self.origin = Base { at: p, height };
             self.targets.push(h);
             self.targets.extend(s.selection().into_iter().filter(|x| *x != h && shown(s, *x)));
         } else if !self.targets.contains(&h) {
@@ -273,7 +282,7 @@ impl GripEdit {
         }
         self.ask = Ask::Mode;
         if self.copy {
-            self.undo.push(before);
+            self.undo.push(before, ());
             Ok(Step::Continue)
         } else {
             Ok(Step::Done)
@@ -331,15 +340,11 @@ impl GripEdit {
                     Ok(Step::Continue)
                 }
                 "Undo" => match self.undo.pop() {
-                    Some(doc) => {
-                        // Settings changed meanwhile stay. The drawing put back is an earlier
-                        // one: names of INSERT records end with it.
-                        let header = s.doc()?.header.clone();
-                        s.state_mut()?.restore_drawing(doc);
-                        s.doc_mut()?.header = header;
+                    Ok((doc, ())) => {
+                        crate::cmd::own_undo::put_back(s, doc)?;
                         Ok(Step::Continue)
                     }
-                    None => Err(other("Nothing to undo.")),
+                    Err(why) => Err(other(why)),
                 },
                 "Reference" if matches!(self.mode, GripMode::Rotate | GripMode::Scale) => {
                     self.ask = Ask::RefFirst;
@@ -358,7 +363,7 @@ impl GripEdit {
             },
             // Enter cycles the modes; after copies it ends the edit.
             Input::Enter => {
-                if !self.undo.is_empty() {
+                if self.undo.made_steps() {
                     return Ok(Step::Done);
                 }
                 self.next_mode(s);
@@ -403,10 +408,10 @@ impl GripEdit {
             Ok(if rotate { a.angle_to(b) } else { a.dist(b) })
         };
         match (self.ask, i) {
-            (Ask::RefFirst, Input::Point(p)) => self.ask = Ask::RefSecond(p.to3(s.point_z)),
+            (Ask::RefFirst, Input::Point(p)) => self.ask = Ask::RefSecond(Base { at: p, height: s.entered_height() }),
             (Ask::RefFirst, Input::Text(t)) => self.ask = Ask::RefNew(value(&t)?),
             (Ask::RefFirst, Input::Enter) => self.ask = Ask::RefNew(if rotate { 0.0 } else { 1.0 }),
-            (Ask::RefSecond(a), Input::Point(p)) => self.ask = Ask::RefNew(between(a.xy(), p)?),
+            (Ask::RefSecond(a), Input::Point(p)) => self.ask = Ask::RefNew(between(a.at, p)?),
             (Ask::RefNew(r), Input::Point(p)) => {
                 if rotate {
                     let m = self.matrix(p).ok_or_else(|| other("Requires a positive length."))?;
@@ -458,7 +463,7 @@ impl GripEdit {
                 Input::Point(p) if p.is_finite() => {
                     self.base = p;
                     self.base_z = None;
-                    self.origin = p.to3(s.point_z);
+                    self.origin = Base { at: p, height: s.entered_height() };
                     self.ask = Ask::Mode;
                     Ok(Step::Continue)
                 }
@@ -493,7 +498,7 @@ impl Interactive for GripEdit {
             Ask::Base => Prompt::new("Specify base point", Accept::POINT),
             Ask::RefFirst if self.mode == GripMode::Rotate => Prompt::new("Specify reference angle", Accept::POINT_OR_NUMBER).default("0"),
             Ask::RefFirst => Prompt::new("Specify reference length", Accept::POINT_OR_NUMBER).default("1"),
-            Ask::RefSecond(a) => Prompt::new("Specify second point", Accept::POINT).base(a.xy()),
+            Ask::RefSecond(a) => Prompt::new("Specify second point", Accept::POINT).base(a.at),
             Ask::RefNew(_) if self.mode == GripMode::Rotate => Prompt::new("Specify new angle", Accept::POINT_OR_NUMBER).base(base),
             Ask::RefNew(_) => Prompt::new("Specify new length", Accept::POINT_OR_NUMBER).base(base),
             Ask::Action(a) => {
@@ -538,13 +543,19 @@ impl Interactive for GripEdit {
         }
     }
 
+    fn before_input(&mut self, s: &Session) {
+        self.undo.enter(s);
+    }
+    fn after_input(&mut self, s: &Session) {
+        self.undo.leave(s);
+    }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         let step = self.answer(s, i);
         // The next point is measured from the base again, not from the one just given (a copy, a
         // reference point, the pick of a grip, a point that was refused). The second reference
         // point is measured from the first.
         if !matches!(step, Ok(Step::Done | Step::Cancel)) && !self.picking {
-            s.set_last_point3(if let Ask::RefSecond(first) = self.ask { first } else { self.origin });
+            s.measure_from(if let Ask::RefSecond(first) = self.ask { first } else { self.origin });
         }
         step
     }
@@ -560,7 +571,7 @@ impl Interactive for GripEdit {
                 return out;
             }
             Ask::Mode | Ask::RefNew(_) => self.base,
-            Ask::RefSecond(a) => return vec![line(a.xy(), c)],
+            Ask::RefSecond(a) => return vec![line(a.at, c)],
             Ask::Base | Ask::RefFirst => return Vec::new(),
         };
         let Ok(d) = s.doc() else { return Vec::new() };
@@ -578,10 +589,10 @@ impl Interactive for GripEdit {
                     .take(500)
                     .filter_map(|h| d.entity(*h))
                     .map(|e| {
-                        let mut k = e.kind.clone();
-                        // Only a reflection reads the span: MOVE, ROTATE and SCALE skip the MTEXT layout.
-                        let span = if m.is_mirroring() { mtext_span(d, &e.kind) } else { None };
-                        transform_reading_forward(&mut k, &m, span);
+                        // Only a reflection lays text out, and previews it as it shows: MOVE, ROTATE and SCALE
+                        // skip both and transform the object as stored.
+                        let mut k = if m.is_mirroring() { previewed_kind(d, e, s.anno_view()) } else { e.kind.clone() };
+                        transform_reading_forward(&mut k, &m, mirror_size(d, e, &m).as_ref());
                         k
                     })
                     .collect(),
@@ -604,6 +615,13 @@ impl Interactive for GripEdit {
 }
 
 impl Session {
+    /// Make `base` LASTPOINT. A point that is not finite is left out, as in [`Session::feed`].
+    fn measure_from(&mut self, base: Base) {
+        if base.at.is_finite() {
+            self.set_last_point_with_height(base.at, base.height);
+        }
+    }
+
     /// Make grips hot and start editing them (the UI's click on a grip; Shift+click collects
     /// several first). `hot` lists (object, grip index); the first is the base grip. The grip
     /// modes and their options then run at the command line like any prompt. Grips of objects the
@@ -629,10 +647,21 @@ impl Session {
         let st = self.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
         let started = before.clone();
-        self.running = Some(Running { id: "grip".into(), machine, before, started, selection_before, doc_uid: st.uid });
+        let points_in = Some((st.uid, st.shown_drawing_id, st.edit_space()));
+        self.running = Some(Running {
+            id: "grip".into(),
+            machine,
+            before,
+            started,
+            selection_before,
+            doc_uid: st.uid,
+            drawing: st.shown_drawing_id,
+            points_in,
+            mods_in: None,
+        });
         self.pending_window = None;
-        self.point_mods.clear();
-        self.set_last_point3(origin);
+        self.clear_point_modifiers();
+        self.measure_from(origin);
         self.echo(label);
         Ok(())
     }

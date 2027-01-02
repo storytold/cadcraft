@@ -79,7 +79,7 @@ pub(super) fn std_assoc_refs(d: &Drawing, dm: &Dimension) -> (i64, Vec<OsnapRef>
         if !whole_object_ref(&ent.kind) {
             continue;
         }
-        // An arc facing down is written from the end it is held with (`write_arc`).
+        // An arc facing down is written from the end it is held with (`write_arc` and `write_tilted_arc`).
         let from_end = matches!(ent.kind, EntityKind::Arc(_)) && ent.common.extrusion.z < 0.0;
         let (osnap, param, other) = match &a.snap {
             // Only polylines have these, and they are left out above.

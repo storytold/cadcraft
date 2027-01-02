@@ -32,6 +32,16 @@ fn near(a: f64, b: f64) -> bool {
 }
 
 #[test]
+fn getvar_gives_the_view_twist_in_radians() {
+    let mut s = session();
+    s.execute("dview", &json!({ "twist": 90 })).unwrap();
+    let result = s.execute("lisp", &json!({ "code": r#"(getvar "VIEWTWIST")"# })).unwrap();
+    let angle = result["value"].as_str().unwrap().parse::<f64>().unwrap();
+    // Lisp prints the result with six significant digits.
+    assert!((angle - view(&s).twist).abs() < 1e-5, "getvar gave {angle}, view twist is {}", view(&s).twist);
+}
+
+#[test]
 fn dview_twist_sets_viewtwist_and_zoom_previous_turns_it_back() {
     let mut s = session();
     assert_eq!(view(&s).twist, 0.0);

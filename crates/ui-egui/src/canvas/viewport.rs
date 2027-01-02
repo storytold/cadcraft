@@ -1,4 +1,4 @@
-use super::draw::draw_list;
+use super::draw::{Background, draw_list_on_background};
 use super::{Bounds2, CadApp, DisplayList, Handle, Kind, Mat3, Rect, Rgb, Vec2, Weights, Xf};
 
 /// The active MSPACE viewport when its contents are drawn apart from the layout's list (see
@@ -95,8 +95,9 @@ pub(super) struct VpFrame {
 
 /// Build or reuse the active viewport's [`VpContent`] for this frame.
 pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Context) -> Option<VpFrame> {
-    let (lwdisplay, transparency) = (app.session.settings.lwdisplay, app.session.settings.transparency_display);
+    let (lwdisplay, transparency) = (app.session.lwdisplay(), app.session.settings.transparency_display);
     let stencil = stencil_clip(app);
+    let doc = app.session.shown_doc().ok()?;
     let c = &mut app.canvas.vp;
     let Some((st, (h, vp, clip))) = app.session.state().ok().and_then(|st| Some((st, split_viewport(st, stencil)?))) else {
         // Not working in a viewport drawn apart: let the geometry go.
@@ -112,7 +113,7 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
     };
     let px = 1.0 / xf_paper.scale.max(1e-300);
     let band = px.max(1e-300).log2().floor() as i32;
-    let key = (st.uid, st.revision, std::sync::Arc::as_ptr(&st.doc) as usize, h, band, lwdisplay, transparency);
+    let key = (st.uid, st.revision, std::sync::Arc::as_ptr(&doc) as usize, h, band, lwdisplay, transparency);
     let now = crate::now_ms();
     let view = (vp.view_center, vp.view_height);
     if view != c.last_view {
@@ -143,6 +144,7 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
             min_dash: 2f64.powi(band) * 2.0,
             text: true,
             linetypes: true,
+            curves: false,
             fill: true,
             lineweights: lwdisplay,
             view_height: st.paper_view().height,
@@ -156,8 +158,9 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
             clip_frames: false,
             view_twist: 0.0,
             view_center: cadcraft_geom::Vec2::ZERO,
+            thin_text: None,
         };
-        c.list = cadcraft_render::viewport_content(&st.doc, &st.space, h, area, &opts);
+        c.list = cadcraft_render::viewport_content(&doc, &st.space, h, area, &opts);
         c.key = Some(key);
         c.view = view;
         c.twist = vp.view_twist();
@@ -177,10 +180,10 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
 /// Draw the active viewport's contents (see [`VpContent`]) as [`ensure_vp_content`] set out;
 /// `p` clips them to the viewport's rectangle, and a clipped viewport's outline is masked with
 /// the stencil buffer first.
-pub(super) fn draw_vp_content(c: &mut VpContent, gpu: bool, p: &egui::Painter, f: &VpFrame, xf_paper: &Xf, bg: Rgb, weights: Weights) {
+pub(super) fn draw_vp_content(c: &mut VpContent, gpu: bool, p: &egui::Painter, f: &VpFrame, xf_paper: &Xf, bg: Background, weights: Weights) {
     let xf = &f.xf;
     if !gpu {
-        draw_list(p, xf, &c.list, bg, weights);
+        draw_list_on_background(p, xf, &c.list, bg, weights);
         return;
     }
     // Images first, under the lines, as in `draw_list_gpu` (`p` clips them to the viewport's
@@ -194,7 +197,7 @@ pub(super) fn draw_vp_content(c: &mut VpContent, gpu: bool, p: &egui::Painter, f
     let mesh_hash = |o: Vec2| {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (c.builds, o.x.to_bits(), o.y.to_bits(), bg.0, bg.1, bg.2, weights.mesh_key()).hash(&mut h);
+        (c.builds, o.x.to_bits(), o.y.to_bits(), bg.base.0, bg.base.1, bg.base.2, weights.mesh_key()).hash(&mut h);
         h.finish()
     };
     let view_height = f64::from(xf.rect.height()) / xf.scale.max(1e-300);
@@ -202,7 +205,7 @@ pub(super) fn draw_vp_content(c: &mut VpContent, gpu: bool, p: &egui::Painter, f
     let origin = if reuse { c.mesh_origin } else { crate::gpu::choose_origin(&c.list.bounds, xf.center, view_height) };
     let key = mesh_hash(origin);
     if c.mesh_key != Some(key) {
-        let mesh = crate::gpu::build_mesh(&c.list, origin, bg, weights);
+        let mesh = crate::gpu::build_mesh(&c.list, origin, bg.base, weights);
         if let Ok(mut slot) = c.mesh_slot.lock() {
             *slot = Some(mesh);
         }
@@ -210,8 +213,7 @@ pub(super) fn draw_vp_content(c: &mut VpContent, gpu: bool, p: &egui::Painter, f
         c.mesh_origin = origin;
     }
     let center = xf.rect.center();
-    p.add(egui_wgpu::Callback::new_paint_callback(
-        xf.rect,
+    p.add(
         crate::gpu::CanvasCallback {
             key,
             slot: c.mesh_slot.clone(),
@@ -223,8 +225,9 @@ pub(super) fn draw_vp_content(c: &mut VpContent, gpu: bool, p: &egui::Painter, f
             dash: 0.0,
             points_per_mm: weights.points_per_mm(),
             stencil,
-        },
-    ));
+        }
+        .paint_callback(xf.rect, bg.surround),
+    );
 }
 
 /// Mask a clipped viewport's `outline` (paper units) in the stencil buffer: a triangle fan from
@@ -313,21 +316,23 @@ impl VpHighlight {
         self.key = None;
         self.list = DisplayList::default();
     }
-    pub(super) fn update(&mut self, st: &cadcraft_engine::DocState, handles: &[Handle], scale: f64) {
+
+    /// The objects are drawn as `doc` has them: the drawing on show, which a running command may
+    /// put in place of the one being edited ([`cadcraft_engine::Session::shown_doc`]).
+    pub(super) fn update(&mut self, st: &cadcraft_engine::DocState, doc: &std::sync::Arc<cadcraft_doc::Drawing>, handles: &[Handle], scale: f64) {
         let tolerance = viewport_highlight_tolerance(scale);
         // Entering another viewport changes what is drawn without changing the drawing.
         let frozen = st.viewport_frozen();
         let key = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            (st.uid, st.revision, std::sync::Arc::as_ptr(&st.doc) as usize, tolerance.to_bits(), handles, frozen, super::list::font_generation())
+            (st.uid, st.revision, std::sync::Arc::as_ptr(doc) as usize, tolerance.to_bits(), handles, frozen, super::list::font_generation())
                 .hash(&mut h);
             h.finish()
         };
         if self.key != Some(key) {
-            let ents = handles.iter().filter_map(|h| st.doc.model.get(*h)).filter(|e| !st.hidden_in_viewport(e)).map(|e| e.as_ref());
-            self.list =
-                cadcraft_render::build_entities_in_viewport(&st.doc, ents, &cadcraft_render::Options { tolerance, ..Default::default() }, frozen);
+            let ents = handles.iter().filter_map(|h| doc.model.get(*h)).filter(|e| !st.hidden_in_viewport(e)).map(|e| e.as_ref());
+            self.list = cadcraft_render::build_entities_in_viewport(doc, ents, &cadcraft_render::Options { tolerance, ..Default::default() }, frozen);
             self.key = Some(key);
             self.list_gen = self.list_gen.wrapping_add(1);
         }

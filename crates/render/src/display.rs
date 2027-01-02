@@ -1,4 +1,4 @@
-use super::{Bounds2, Handle, Pen, Rgb, Sheet, Vec2, outline};
+use super::{Bounds2, Handle, KeptCurve, Pen, Rgb, Sheet, Vec2, outline};
 
 /// Handle carried by model-space geometry drawn inside a paper-space viewport (it belongs to no
 /// single paper-space entity, so selection highlighting never matches it).
@@ -178,23 +178,40 @@ pub struct DisplayList {
     pub expanded: usize,
     /// The block-expansion budget, the point budget ([`crate::MAX_DISPLAY_POINTS`]) or the
     /// primitive budget ([`crate::MAX_DISPLAY_PRIMS`]) was spent: block contents or objects past it
-    /// are not in the list; or a dashed run was drawn continuous past a dash limit
+    /// are not in the list; or a viewport past [`crate::MAX_VIEWPORTS`] on a layout is not drawn;
+    /// or a dashed run was drawn continuous past a dash limit
     /// ([`DisplayList::undashed`]); or plot style ends, joins or fill patterns were left out past
-    /// the point budget ([`pen::apply`]). The screen,
+    /// the point budget or the pattern cell budget ([`pen::apply`]). The screen,
     /// plots and exports draw what is here; the control channel and the MCP render report this,
     /// so an output that leaves contents out is never silent (#1070).
     pub truncated: bool,
+    /// Objects, block contents or plot style details are missing from the list because a budget
+    /// ran out (block expansion, points, primitives, viewports on a layout, a fill or clip cap, plot
+    /// style geometry).
+    /// It implies [`DisplayList::truncated`], but not the other way round: dashed runs drawn
+    /// continuous ([`DisplayList::undashed`] counts them) set `truncated` alone. A top-level
+    /// object past a spent budget that would not have been drawn (hidden, on an off or frozen
+    /// layer, or annotative and hidden at the view's scale) sets neither. Contents of a block
+    /// reference past the block budget, or past a point or primitive budget in a list already
+    /// truncated, set it whether or not they would have been drawn.
+    /// Plots and exports tell the user when it is set (#4110).
+    pub left_out: bool,
     /// Dashed runs drawn continuous because of a dash limit: one run repeating its pattern past
     /// [`crate::MAX_RUN_DASH_ELEMENTS`], or the build past [`crate::MAX_DASH_ELEMENTS`] (#1069). Runs drawn
     /// continuous by rule (shorter than one period, a pattern under two pixels or, on screen, past
     /// 50,000 periods) are not counted.
     pub undashed: usize,
+    /// Plots: the list has stroke-font text drawn with the points [`crate::Options::thin_text`] needs.
+    pub thinned: bool,
     /// Dash pattern elements a build for the screen of model space visited, of
     /// [`crate::MAX_DASH_ELEMENTS`]; 0 for other lists.
     pub dash_elements: usize,
     /// Plot style end, join and fill style per primitive (parallel to `prims`; missing entries
     /// are "use object"), turned into geometry by [`pen::apply`].
     pub pens: Vec<Pen>,
+    /// The true shapes of polyline primitives that have one ([`DisplayList::curve`]), in the
+    /// order of their points. Empty unless the build asked ([`crate::Options::curves`]).
+    pub curves: Vec<KeptCurve>,
 }
 
 /// A glyph of plotted text: the font glyph and, in world coordinates, where it sits. It is
@@ -315,6 +332,7 @@ pub(crate) fn append(dst: &mut DisplayList, src: DisplayList) {
         p
     }));
     dst.images.extend(src.images);
+    dst.append_curves(src.curves, verts);
     dst.verts.extend(src.verts);
     dst.tris.extend(src.tris);
     dst.prim_layers.extend(src.prim_layers);
@@ -328,5 +346,6 @@ pub(crate) fn append(dst: &mut DisplayList, src: DisplayList) {
     dst.bounds = dst.bounds.union(&src.bounds);
     dst.expanded = dst.expanded.saturating_add(src.expanded);
     dst.truncated |= src.truncated;
+    dst.left_out |= src.left_out;
     dst.undashed = dst.undashed.saturating_add(src.undashed);
 }

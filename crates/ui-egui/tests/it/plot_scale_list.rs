@@ -98,6 +98,61 @@ fn page_setup_picks_a_scale_or_takes_paper_and_drawing_units() {
     assert_eq!((saved_scale(&h), value(&h, "Scale: drawing units").as_str()), (0.02, "50"));
 }
 
+/// Plot opened in a second app leaves this app's Plot dialog, and what was typed in it, alone.
+/// Plot opened again in this app starts afresh.
+#[test]
+fn plot_opened_in_another_app_keeps_this_apps_plot_dialog() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.start("plot");
+    let mut h = harness(app);
+    h.get_by_label("Fit to paper").click();
+    h.run_steps(5);
+    type_in(&mut h, "Scale: in on paper", "0.25");
+    type_in(&mut h, "Scale: drawing units", "12");
+    assert_eq!(listed(&h), "1/4\" = 1'-0\"");
+    let mut other = CadApp::new(Session::new(), Services::default());
+    other.start("plot");
+    h.run_steps(5);
+    assert_eq!(listed(&h), "1/4\" = 1'-0\"");
+    h.state_mut().start("plot");
+    h.run_steps(5);
+    assert_ne!(listed(&h), "1/4\" = 1'-0\"");
+}
+
+/// Use Close beside Print, independently of the title bar's close action.
+fn close_preview(h: &Harness<'_, CadApp>) {
+    let preview = h.get_by_role_and_label(Role::Dialog, "Plot Preview");
+    let print = preview.get_by_role_and_label(Role::Button, "Print...").rect();
+    let close =
+        preview.get_all_by_role_and_label(Role::Button, "Close").find(|b| print.y_range().contains(b.rect().center().y)).expect("Close beside Print");
+    assert!(print.is_positive() && close.rect().is_positive(), "both preview actions are visible");
+    close.click();
+}
+
+/// PREVIEW in a second app leaves the preview this app's Plot dialog opened alone: it still goes
+/// back to the dialog. PREVIEW started in this app makes it a preview of its own.
+#[test]
+fn preview_opened_in_another_app_keeps_this_apps_way_back_to_plot() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.start("plot");
+    let mut h = harness(app);
+    h.get_by_label("Preview").click();
+    h.run_steps(5);
+    let mut other = CadApp::new(Session::new(), Services::default());
+    other.start("preview");
+    h.run_steps(5);
+    close_preview(&h);
+    h.run_steps(5);
+    assert!(h.query_by_label("Fit to paper").is_some(), "back in the Plot dialog");
+    h.get_by_label("Preview").click();
+    h.run_steps(5);
+    h.state_mut().start("preview");
+    h.run_steps(5);
+    close_preview(&h);
+    h.run_steps(5);
+    assert!(h.query_by_label("Fit to paper").is_none(), "PREVIEW's own window does not open Plot");
+}
+
 /// Model has no page setup: its paper says that the scale is in inches.
 #[test]
 fn a_model_plot_on_an_inch_sheet_takes_its_scale_in_inches() {
@@ -133,7 +188,42 @@ fn a_layout_on_an_svg_device_says_that_its_scale_does_not_apply() {
         assert!(!said(dialog, "CADCraft PDF", false, 0.5, None), "{dialog}: PDF");
         assert!(!said(dialog, "CADCraft SVG", true, 1.0, Some([1.0, 1.0, 5.0, 5.0])), "{dialog}: fitted window");
     }
-    // With the fit off, a page setup keeps its window and scale; the Plot dialog plots the sheet.
-    assert!(!said("pagesetup", "CADCraft SVG", false, 0.5, Some([1.0, 1.0, 5.0, 5.0])));
-    assert!(said("plot", "CADCraft SVG", false, 0.5, Some([1.0, 1.0, 5.0, 5.0])));
+    // With the fit off, both keep the window and its scale (#5064).
+    for dialog in ["pagesetup", "plot"] {
+        assert!(!said(dialog, "CADCraft SVG", false, 0.5, Some([1.0, 1.0, 5.0, 5.0])), "{dialog}: window at a scale");
+    }
+}
+
+/// An SVG plot of a layout's extents shows the whole sheet: the dialogs say so also at 1:1, and the
+/// Plot dialog offers no centring there.
+#[test]
+fn a_layouts_extents_on_an_svg_device_say_that_the_sheet_is_drawn() {
+    for (dialog, device, said, centred) in [
+        ("plot", "CADCraft SVG", true, false),
+        ("plot", "CADCraft PDF", false, true),
+        ("pagesetup", "CADCraft SVG", true, true),
+        ("pagesetup", "CADCraft PDF", false, true),
+    ] {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.run("layout.set", json!({ "name": "Layout1" })).unwrap();
+        app.run("pagesetup", json!({ "layout": "Layout1", "device": device, "plotArea": "extents", "scaleToFit": false, "scale": 1 })).unwrap();
+        app.start(dialog);
+        let h = harness(app);
+        assert_eq!(h.query_by_label_contains("SVG draws the whole sheet").is_some(), said, "{dialog}, {device}");
+        assert_eq!(h.query_by_label("Center the plot").is_some(), centred, "{dialog}, {device}: centring");
+    }
+}
+
+/// Each field of the plot window is named by its corner and its axis.
+#[test]
+fn the_corners_of_the_plot_window_have_names_of_their_own() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.run("layout.set", json!({ "name": "Layout1" })).unwrap();
+    app.run("pagesetup", json!({ "layout": "Layout1", "plotArea": "window", "window": [[1, 2], [5, 4]] })).unwrap();
+    app.start("plot");
+    let mut h = harness(app);
+    let names = ["First corner: X", "First corner: Y", "Opposite corner: X", "Opposite corner: Y"];
+    assert_eq!(names.map(|n| value(&h, n)), ["1", "2", "5", "4"]);
+    type_in(&mut h, "Opposite corner: X", "6");
+    assert_eq!(names.map(|n| value(&h, n)), ["1", "2", "6", "4"]);
 }

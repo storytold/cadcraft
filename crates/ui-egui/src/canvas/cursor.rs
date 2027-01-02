@@ -1,9 +1,8 @@
 use super::{CadApp, Color32, Pos2, Rect, Shape, SnapCycle, SnapHit, Stroke, Tokens, Vec2, Xf, pos2, snap, vec2};
 
-pub(super) fn draw_snap_marker(p: &egui::Painter, at: Pos2, hit: &SnapHit) {
-    let t = Tokens::get();
+pub(super) fn draw_snap_marker(p: &egui::Painter, at: Pos2, hit: &SnapHit, color: Color32) {
     let s = crate::theme::snap_marker_half();
-    let st = Stroke::new(2.0, t.snap);
+    let st = Stroke::new(2.0, color);
     use snap::mode;
     match hit.mode {
         mode::END => {
@@ -79,10 +78,10 @@ pub(super) fn draw_tracking(
     track: Option<&snap::tracking::Track>,
     far: f64,
     ucs: f64,
+    color: Color32,
 ) {
     use snap::tracking::{Acquired, PathShape};
-    let t = Tokens::get();
-    let st = Stroke::new(1.0, t.snap);
+    let st = Stroke::new(1.0, color);
     for a in acquired {
         let c = xf.to_screen(a.at());
         if let Acquired::Parallel { .. } = a {
@@ -113,7 +112,7 @@ pub(super) fn draw_tracking(
                 (0..=96).map(|i| xf.to_screen(e.at_param(t0 - span + span * f64::from(i) / 48.0))).collect()
             }
         };
-        p.extend(Shape::dotted_line(&pts, t.snap, 6.0, 1.0));
+        p.extend(Shape::dotted_line(&pts, color, 6.0, 1.0));
         let (distance, angle) = (cadcraft_engine::units::format_distance(path.from.dist(tr.point), 2, 4), tooltip_angle(path.from, tr.point, ucs));
         tips.push(if path.name == "Polar" {
             crate::tf!("Polar: {distance} < {angle}°", distance = distance, angle = angle)
@@ -134,7 +133,10 @@ pub(super) fn draw_tracking(
 
 /// The rubber-band and snap-adjusted cursor point for the current prompt (the engine's
 /// `Session::snap_cursor`: object snaps, acquiring tracking points, grid, tracking paths, ortho).
-pub(super) fn effective_point(app: &mut CadApp, raw: Vec2, xf: &Xf, ctx: &egui::Context) -> Vec2 {
+/// `shift` is the Shift of the press this point is for (the live modifier when hovering): it
+/// overrides ortho, so a Shift click keeps it even when Shift was let go before the button.
+/// Returns the point and, while a TK run waits, the point before the run held it on its axis.
+pub(super) fn effective_point(app: &mut CadApp, raw: Vec2, xf: &Xf, ctx: &egui::Context, shift: bool) -> (Vec2, Option<Vec2>) {
     let prompt = app.session.current_prompt();
     let wants_point = prompt.as_ref().is_some_and(cadcraft_engine::pointmod::accepts);
     let base = prompt.as_ref().and_then(|p| p.base);
@@ -147,9 +149,9 @@ pub(super) fn effective_point(app: &mut CadApp, raw: Vec2, xf: &Xf, ctx: &egui::
         if !wants_point {
             app.session.tracking.clear();
         }
-        return raw;
+        return (raw, None);
     }
-    let (now, shift) = ctx.input(|i| (i.time, i.modifiers.shift));
+    let now = ctx.input(|i| i.time);
     let q =
         snap::tracking::CursorQuery { base, deferred, corner, aperture: app.session.settings.aperture / xf.scale, tol: 6.0 / xf.scale, now, shift };
     let r = app.session.snap_cursor(raw, &q);
@@ -159,7 +161,7 @@ pub(super) fn effective_point(app: &mut CadApp, raw: Vec2, xf: &Xf, ctx: &egui::
     app.canvas.snap = r.snap;
     app.canvas.track = r.track;
     app.canvas.grid = r.grid;
-    r.point
+    (r.point, r.before_run)
 }
 
 /// Where the crosshair is drawn for the pointer at `hover`: on the grid point snap mode holds the
@@ -173,7 +175,12 @@ pub(super) fn crosshair_at(app: &CadApp, xf: &Xf, hover: Pos2) -> Pos2 {
 /// with no sheet.
 pub(super) fn crosshair_spot(app: &CadApp, xf: &Xf, hover: Pos2, paper: Option<Rect>, t: &Tokens, surround: Color32) -> (Pos2, Color32) {
     let at = crosshair_at(app, xf, hover);
-    let ink = paper.map_or(t.crosshair, |paper| crate::theme::crosshair_color(if paper.contains(at) { t.paper } else { surround }));
+    let ink = match paper {
+        None => t.crosshair,
+        Some(paper) if paper.contains(at) => crate::theme::crosshair_color(t.paper),
+        Some(_) if surround == crate::theme::SHEET_SURROUND => crate::theme::crosshair_color(surround),
+        Some(_) => crate::theme::contrasting_ink(surround),
+    };
     (at, ink)
 }
 
@@ -198,6 +205,11 @@ fn snap_cycle(app: &mut CadApp, raw: Vec2, ap: f64) -> Option<usize> {
         *c = Some(c.map_or(SnapCycle { anchor: raw, index: 1 }, |c| SnapCycle { index: c.index + 1, ..c }));
     }
     c.map(|c| c.index)
+}
+
+/// Where a click at `p` carries the TK run that asks for its next point; `p` itself without one.
+pub(super) fn on_run(app: &CadApp, p: Vec2) -> Vec2 {
+    app.session.tracking_run(p).map_or(p, |(_, next)| next)
 }
 
 /// The cursor under a one-pick object snap override (`Session::snap_override`: END, NON…) or
@@ -229,11 +241,13 @@ pub(super) fn override_cursor(app: &mut CadApp, raw: Vec2, xf: &Xf) {
     let p = match (hit, app.canvas.snap) {
         (Some(h), _) => {
             app.canvas.snap = Some(h);
-            h.point
+            // At TK's "Next point" the snap keeps its marker, and the click carries the run along its axis.
+            on_run(app, h.point)
         }
         (None, Some(_)) => {
             app.canvas.snap = None;
-            raw
+            // A typed snap that finds nothing is looked for again where the click is.
+            if over.is_some_and(|mode| mode != 0) { raw } else { on_run(app, raw) }
         }
         (None, None) => return,
     };
