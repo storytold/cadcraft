@@ -3,6 +3,7 @@ use super::error::Result;
 use cadcraft_engine::doc::Space;
 use cadcraft_engine::geom::{Bounds2, Vec2};
 use cadcraft_engine::{Session, View};
+use cadcraft_io::Format;
 use cadcraft_io::svg::SvgBackground;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -145,7 +146,19 @@ pub(crate) fn export(s: &Session, out: &Path, background: SvgBackground, io: &mu
 }
 
 pub(crate) fn export_framed(s: &Session, out: &Path, window: Option<Bounds2>, background: SvgBackground, io: &mut Streams) -> Result {
-    let d = s.doc()?;
+    let state = s.state()?;
+    // Both flags accept drawings and images. Only images show the Block Editor's work in progress.
+    let is_drawing = Format::from_path(out).is_some_and(Format::is_drawing);
+    let (drawing, label_notes) = if is_drawing {
+        // A run has no later BSAVE or REFCLOSE to wait for: an edit in place still open would
+        // be left out of the file, so it is refused as SAVE refuses it.
+        cadcraft_engine::cmd::file::check_save_refedit(state, true).map_err(|why| cadcraft_engine::EngineError::Other(why.into()))?;
+        // As SAVE does, the room labels first: a BSAVE leaves them for BCLOSE to bring up to date.
+        cadcraft_engine::cmd::file::drawing_for_output(s)?
+    } else {
+        (state.shown_drawing(), Vec::new())
+    };
+    let d = drawing.as_ref();
     let (bytes, notes) = cadcraft_io::write_framed_noted_with_background(d, out, window, background)?;
     let folder = write_atomic(out, &bytes)?;
     report_new_folder(folder, io);
@@ -154,14 +167,21 @@ pub(crate) fn export_framed(s: &Session, out: &Path, window: Option<Bounds2>, ba
     for note in notes {
         io.errln(format_args!("{}: {note}", out.display()));
     }
+    if let Some(m) = cadcraft_engine::cmd::file::left_out_message(d, &out.to_string_lossy()) {
+        io.errln(format_args!("{m}"));
+    }
     if cadcraft_engine::cmd::file::drops_unknown(out) {
-        let lost = cadcraft_engine::cmd::file::not_saved(d);
-        if let Some(m) = cadcraft_engine::cmd::file::not_saved_message(&lost) {
-            io.errln(format_args!("{m}"));
-        }
-        for note in cadcraft_engine::cmd::file::dwg_notes(d) {
+        let version = cadcraft_engine::cmd::file::own_version(d, &out.to_string_lossy());
+        for note in cadcraft_engine::cmd::file::dwg_notes(d, version) {
             io.errln(format_args!("{note}"));
         }
+    }
+    for note in label_notes {
+        io.errln(format_args!("{note}"));
+    }
+    // The run ends with the session, so changes the file leaves out would be lost.
+    if is_drawing && state.block_unsaved() {
+        io.errln(format_args!("The Block Editor has changes that are not in this file; run BSAVE first to include them."));
     }
     Ok(())
 }

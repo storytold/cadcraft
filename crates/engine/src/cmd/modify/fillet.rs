@@ -1,5 +1,6 @@
 use crate::cmd::helpers::{arc_at, v3};
 use crate::cmd::inquiry::fmt_d;
+use crate::cmd::own_undo::OwnUndo;
 
 use super::{
     Accept, Arc, EngineError, Entity, EntityKind, Handle, Input, Interactive, Line, PolyVertex, Prompt, Result, Session, Step, Value, Vec2, bad,
@@ -287,17 +288,100 @@ pub(super) struct FilletM {
     /// Multiple: keep asking for pairs until Enter.
     multiple: bool,
     /// Undo: the drawing before each fillet/chamfer made in this command.
-    undo: Vec<std::sync::Arc<cadcraft_doc::Drawing>>,
+    undo: OwnUndo<()>,
+    /// Reuse a private drawing for the two picked objects. No copy of the user's
+    /// drawing, undo history or references is needed while moving the cursor.
+    scratch: std::cell::RefCell<Option<Box<Session>>>,
 }
 
 impl FilletM {
     pub(super) fn new(_s: &Session, chamfer: bool) -> Self {
-        FilletM { chamfer, first: None, asking: 0, polyline: false, ask: None, multiple: false, undo: Vec::new() }
+        FilletM {
+            chamfer,
+            first: None,
+            asking: 0,
+            polyline: false,
+            ask: None,
+            multiple: false,
+            undo: OwnUndo::default(),
+            scratch: Default::default(),
+        }
+    }
+
+    fn pick(s: &Session, p: Vec2) -> Result<Option<Handle>> {
+        let aperture = s.pixel_size() * s.settings.pickbox.max(1.0) * 1.5;
+        s.pick_object(&s.space(), p, aperture)
+    }
+
+    fn settings(&self, s: &Session) -> Result<(f64, Option<ChamferCut>, bool)> {
+        let radius = s.doc()?.header.f64("FILLETRAD", 0.0);
+        let cut = if self.chamfer { Some(chamfer_cut(s)?) } else { None };
+        Ok((radius, cut, trim_mode(s)))
+    }
+
+    /// Try exactly the edit a second pick would make. This also covers a pair of
+    /// segments on the same polyline and a corner that turns two objects into one.
+    fn preview_corner(&self, s: &Session, cursor: Vec2) -> Option<Vec<Entity>> {
+        let (first, p) = self.first?;
+        if self.asking != 0 || self.ask.is_some() || self.polyline || !cursor.is_finite() {
+            return None;
+        }
+        let doc = s.doc().ok()?;
+        let second = Self::pick(s, cursor).ok()??;
+        if doc.space_of(first)? != s.space() || crate::cmd::curves::is_locked(s, first) || crate::cmd::curves::is_locked(s, second) {
+            return None;
+        }
+        let (one, two) = (doc.entity(first)?, doc.entity(second)?);
+        if first == second && !matches!(one.kind, EntityKind::LwPolyline(_)) {
+            return None;
+        }
+        let (radius, cut, trim) = self.settings(s).ok()?;
+        let mut slot = self.scratch.try_borrow_mut().ok()?;
+        let work = slot.get_or_insert_with(Box::default);
+        let d = work.doc_mut().ok()?;
+        // A corner leaves at most three objects. Keep the store's indexes
+        // allocated for the next pointer move.
+        while let Some(h) = d.model.last().map(|e| e.handle) {
+            d.model.remove(h)?;
+        }
+        let mut copy = |e: &Entity| match &e.kind {
+            EntityKind::Line(_)
+            | EntityKind::XLine(_)
+            | EntityKind::Ray(_)
+            | EntityKind::LwPolyline(_)
+            | EntityKind::Arc(_)
+            | EntityKind::Circle(_)
+            | EntityKind::Ellipse(_)
+            | EntityKind::Spline(_) => {
+                // A polyline's elevation is measured along its extrusion.
+                let common = cadcraft_doc::Common { extrusion: e.common.extrusion, ..Default::default() };
+                d.add(&cadcraft_doc::Space::Model, common, e.kind.clone()).ok()
+            }
+            _ => None,
+        };
+        let a = copy(one)?;
+        let b = if first == second { a } else { copy(two)? };
+        fillet_corner(work, a, p, b, cursor, radius, cut, trim).ok()?;
+        // No trim leaves both inputs untouched. Parallel lines can also keep
+        // one of the originals. Draw just what changes and the new corner.
+        let changed = work.doc().ok()?.model.iter().filter(|e| (e.handle != a || e.kind != one.kind) && (e.handle != b || e.kind != two.kind));
+        // A trimmed polyline still measures elevation along its extrusion.
+        // Keep the current preview style, without exposing scratch handles.
+        let common = s.current_common();
+        Some(
+            changed
+                .map(|e| Entity {
+                    handle: Handle(0),
+                    common: cadcraft_doc::Common { extrusion: e.common.extrusion, ..common.clone() },
+                    kind: e.kind.clone(),
+                })
+                .collect(),
+        )
     }
 
     /// One fillet/chamfer done: carry on in Multiple mode, else finish.
     fn next(&mut self, s: &mut Session, before: std::sync::Arc<cadcraft_doc::Drawing>) -> Step {
-        self.undo.push(before);
+        self.undo.push(before, ());
         self.first = None;
         self.polyline = false;
         s.set_selection(Vec::new());
@@ -321,6 +405,9 @@ fn chamfer_cut(s: &Session) -> Result<ChamferCut> {
 }
 
 impl Interactive for FilletM {
+    fn holds_point(&self) -> bool {
+        self.first.is_some()
+    }
     fn name(&self) -> &'static str {
         if self.chamfer { "CHAMFER" } else { "FILLET" }
     }
@@ -389,6 +476,15 @@ impl Interactive for FilletM {
             (Some(_), true) => Prompt::new("Select second line or shift-select to apply corner", Accept::POINT).kw(&["Distance", "Angle", "Method"]),
         }
     }
+    fn before_input(&mut self, s: &Session) {
+        self.undo.enter(s);
+    }
+    fn after_input(&mut self, s: &Session) {
+        self.undo.leave(s);
+    }
+    fn preview_objects(&self, s: &Session, cursor: Vec2) -> Vec<Entity> {
+        self.preview_corner(s, cursor).unwrap_or_default()
+    }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if self.asking > 0 {
             // Enter keeps the default.
@@ -455,23 +551,17 @@ impl Interactive for FilletM {
             }
             Input::Keyword(k) if k == "Undo" => {
                 match self.undo.pop() {
-                    Some(doc) => {
-                        // Settings changed meanwhile stay. The drawing put back is an earlier
-                        // one: names of INSERT records end with it.
-                        let header = s.doc()?.header.clone();
-                        s.state_mut()?.restore_drawing(doc);
-                        s.doc_mut()?.header = header;
+                    Ok((doc, ())) => {
+                        crate::cmd::own_undo::put_back(s, doc)?;
                     }
-                    None => s.echo("Nothing to undo."),
+                    Err(why) => s.echo(why),
                 }
                 self.first = None;
                 s.set_selection(Vec::new());
                 Ok(Step::Continue)
             }
             Input::Point(p) => {
-                let ap = s.pixel_size() * s.settings.pickbox.max(1.0) * 1.5;
-                let space = s.space();
-                let Some(h) = s.pick_object(&space, p, ap)? else {
+                let Some(h) = Self::pick(s, p)? else {
                     s.echo("*Invalid selection*");
                     return Ok(Step::Continue);
                 };
@@ -494,10 +584,8 @@ impl Interactive for FilletM {
                         Ok(Step::Continue)
                     }
                     Some((h1, p1)) => {
-                        let r = s.doc()?.header.f64("FILLETRAD", 0.0);
-                        let cut = if self.chamfer { Some(chamfer_cut(s)?) } else { None };
+                        let (r, cut, trim) = self.settings(s)?;
                         let before = s.state()?.doc.clone();
-                        let trim = trim_mode(s);
                         match fillet_corner(s, h1, p1, h, p, r, cut, trim) {
                             Ok(_) => Ok(self.next(s, before)),
                             Err(e) => {
@@ -725,8 +813,10 @@ fn chamfer_polyline(s: &mut Session, h: Handle, cut: ChamferCut) -> Result<usize
         out.push(PolyVertex { p: t2, bulge: 0.0, ..v });
         count += 1;
     }
+    let was = std::collections::HashMap::from([(h, pl.clone())]);
     let mut npl = pl.clone();
     npl.vertices = out;
     s.doc_mut()?.modify_entity(h, |e| e.kind = EntityKind::LwPolyline(npl))?;
+    crate::assoc::follow_step(s, &was, false)?;
     Ok(count)
 }

@@ -117,7 +117,7 @@ macro_rules! named_by_field {
         }
     )*};
 }
-named_by_field!(crate::Layer, crate::Linetype, crate::TextStyle, crate::DimStyle, crate::TableStyle, crate::Layout);
+named_by_field!(crate::Layer, crate::Linetype, crate::TextStyle, crate::DimStyle, crate::MLeaderStyle, crate::TableStyle, crate::Layout);
 
 /// A list of named entries in their own order (the drawing's layers, linetypes, text styles,
 /// dimension styles, table styles and layouts). It reads and changes as a `Vec`;
@@ -161,19 +161,26 @@ impl<T: Named> NamedList<T> {
     }
 }
 
+/// The key two names share when [`NamedList::colliding`] takes them for one: for looking up many
+/// names without a scan of the table for each.
+pub fn name_key(name: &str) -> String {
+    name.chars().map(fold).collect()
+}
+
 /// Whether two names are equal without the case of their letters, in any script. An ASCII letter
 /// only ever equals its own other case, so the Turkish `İ` and `ı` stay apart from `i`. The Greek
 /// `ς` is the small `Σ` at the end of a word.
 fn differ_in_case_only(a: &str, b: &str) -> bool {
-    fn fold(c: char) -> char {
-        let mut lower = c.to_lowercase();
-        match (lower.next(), lower.next()) {
-            (Some('ς'), None) => 'σ',
-            (Some(l), None) if l.is_ascii() == c.is_ascii() => l,
-            _ => c,
-        }
-    }
     a.chars().map(fold).eq(b.chars().map(fold))
+}
+
+fn fold(c: char) -> char {
+    let mut lower = c.to_lowercase();
+    match (lower.next(), lower.next()) {
+        (Some('ς'), None) => 'σ',
+        (Some(l), None) if l.is_ascii() == c.is_ascii() => l,
+        _ => c,
+    }
 }
 
 impl<T> Deref for NamedList<T> {

@@ -1,4 +1,4 @@
-use super::{Bounds2, Handle, Pen, Rgb, Sheet, Vec2, outline};
+use super::{Bounds2, Handle, KeptCurve, Pen, Rgb, Sheet, Vec2, outline};
 
 /// Handle carried by model-space geometry drawn inside a paper-space viewport (it belongs to no
 /// single paper-space entity, so selection highlighting never matches it).
@@ -41,6 +41,75 @@ pub struct DImage {
     pub clips: Vec<Vec<Vec2>>,
     /// Fade towards the background, percent (0..=100).
     pub fade: u8,
+    /// Its brightness and contrast, applied to the pixels where they are drawn.
+    pub tone: Tone,
+    /// The image object itself, also inside a block or a viewport, where [`DPrim::handle`] is
+    /// another's or [`VIEWPORT_CONTENT`]: which one a preview of new settings applies to.
+    pub object: Handle,
+}
+
+/// An image's brightness and contrast, each 0..=100; 50 leaves the pixels as the file has them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Tone {
+    pub brightness: u8,
+    pub contrast: u8,
+}
+
+impl Default for Tone {
+    fn default() -> Self {
+        Tone { brightness: 50, contrast: 50 }
+    }
+}
+
+impl Tone {
+    /// What a value from 0 to 1 becomes, before it is held to that range: `slope` times it plus
+    /// `offset`.
+    fn line(self) -> (f64, f64) {
+        let shift = (f64::from(self.brightness.min(100)) - 50.0) / 100.0;
+        let slope = match self.contrast.min(100) {
+            100 => f64::from(u16::MAX),
+            c => (f64::from(c) / 100.0 * std::f64::consts::FRAC_PI_2).tan(),
+        };
+        (slope, (shift - 0.5) * slope + 0.5 + shift)
+    }
+
+    /// Whether it turns different values into the same darkest or lightest one. Then averaging
+    /// pixels before it is applied is not the same as after.
+    pub fn clips(self) -> bool {
+        let (slope, offset) = self.line();
+        // Within half a step of the 256 values it makes no difference.
+        const NEAR: f64 = 0.5 / 255.0;
+        offset < -NEAR || slope + offset > 1.0 + NEAR
+    }
+
+    /// The new value of each red, green or blue value; `None` when nothing changes.
+    ///
+    /// Contrast spreads the values from (or draws them to) the middle: 0 leaves one grey, 100
+    /// only the darkest and lightest value. Brightness moves them all: 0 is black, 100 white.
+    /// Half of it moves the value before the contrast is applied and half after, so a brighter
+    /// image keeps more light pixels at a high contrast and is a lighter grey at contrast 0.
+    pub fn table(self) -> Option<[u8; 256]> {
+        if self == Tone::default() {
+            return None;
+        }
+        let (slope, offset) = self.line();
+        let mut out = [0u8; 256];
+        for (v, o) in (0u8..=255).zip(out.iter_mut()) {
+            let x = f64::from(v) / 255.0 * slope + offset;
+            *o = (x.clamp(0.0, 1.0) * 255.0).round() as u8;
+        }
+        Some(out)
+    }
+
+    /// `rgba` (four bytes to the pixel) with this tone; the opacity bytes stay.
+    pub fn apply(self, rgba: &mut [u8]) {
+        let Some(table) = self.table() else { return };
+        for px in rgba.as_chunks_mut::<4>().0 {
+            for v in &mut px[..3] {
+                *v = table[usize::from(*v)];
+            }
+        }
+    }
 }
 
 impl DImage {
@@ -109,23 +178,40 @@ pub struct DisplayList {
     pub expanded: usize,
     /// The block-expansion budget, the point budget ([`crate::MAX_DISPLAY_POINTS`]) or the
     /// primitive budget ([`crate::MAX_DISPLAY_PRIMS`]) was spent: block contents or objects past it
-    /// are not in the list; or a dashed run was drawn continuous past a dash limit
+    /// are not in the list; or a viewport past [`crate::MAX_VIEWPORTS`] on a layout is not drawn;
+    /// or a dashed run was drawn continuous past a dash limit
     /// ([`DisplayList::undashed`]); or plot style ends, joins or fill patterns were left out past
-    /// the point budget ([`pen::apply`]). The screen,
+    /// the point budget or the pattern cell budget ([`pen::apply`]). The screen,
     /// plots and exports draw what is here; the control channel and the MCP render report this,
     /// so an output that leaves contents out is never silent (#1070).
     pub truncated: bool,
+    /// Objects, block contents or plot style details are missing from the list because a budget
+    /// ran out (block expansion, points, primitives, viewports on a layout, a fill or clip cap, plot
+    /// style geometry).
+    /// It implies [`DisplayList::truncated`], but not the other way round: dashed runs drawn
+    /// continuous ([`DisplayList::undashed`] counts them) set `truncated` alone. A top-level
+    /// object past a spent budget that would not have been drawn (hidden, on an off or frozen
+    /// layer, or annotative and hidden at the view's scale) sets neither. Contents of a block
+    /// reference past the block budget, or past a point or primitive budget in a list already
+    /// truncated, set it whether or not they would have been drawn.
+    /// Plots and exports tell the user when it is set (#4110).
+    pub left_out: bool,
     /// Dashed runs drawn continuous because of a dash limit: one run repeating its pattern past
     /// [`crate::MAX_RUN_DASH_ELEMENTS`], or the build past [`crate::MAX_DASH_ELEMENTS`] (#1069). Runs drawn
     /// continuous by rule (shorter than one period, a pattern under two pixels or, on screen, past
     /// 50,000 periods) are not counted.
     pub undashed: usize,
+    /// Plots: the list has stroke-font text drawn with the points [`crate::Options::thin_text`] needs.
+    pub thinned: bool,
     /// Dash pattern elements a build for the screen of model space visited, of
     /// [`crate::MAX_DASH_ELEMENTS`]; 0 for other lists.
     pub dash_elements: usize,
     /// Plot style end, join and fill style per primitive (parallel to `prims`; missing entries
     /// are "use object"), turned into geometry by [`pen::apply`].
     pub pens: Vec<Pen>,
+    /// The true shapes of polyline primitives that have one ([`DisplayList::curve`]), in the
+    /// order of their points. Empty unless the build asked ([`crate::Options::curves`]).
+    pub curves: Vec<KeptCurve>,
 }
 
 /// A glyph of plotted text: the font glyph and, in world coordinates, where it sits. It is
@@ -246,6 +332,7 @@ pub(crate) fn append(dst: &mut DisplayList, src: DisplayList) {
         p
     }));
     dst.images.extend(src.images);
+    dst.append_curves(src.curves, verts);
     dst.verts.extend(src.verts);
     dst.tris.extend(src.tris);
     dst.prim_layers.extend(src.prim_layers);
@@ -259,5 +346,6 @@ pub(crate) fn append(dst: &mut DisplayList, src: DisplayList) {
     dst.bounds = dst.bounds.union(&src.bounds);
     dst.expanded = dst.expanded.saturating_add(src.expanded);
     dst.truncated |= src.truncated;
+    dst.left_out |= src.left_out;
     dst.undashed = dst.undashed.saturating_add(src.undashed);
 }

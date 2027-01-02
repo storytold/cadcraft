@@ -32,7 +32,7 @@
 
 use std::collections::{HashSet, VecDeque};
 
-use cadcraft_doc::{Attrib, Entity, EntityKind, HAlign, Handle, Text};
+use cadcraft_doc::{Attrib, Drawing, Entity, EntityKind, HAlign, Handle, Text};
 use cadcraft_geom::{Mat3, Vec2, Vec3};
 use serde_json::{Value, json};
 
@@ -300,7 +300,7 @@ fn ask_prompt(s: &Session, h: Handle, ask: Ask) -> Prompt {
         Ask::Radius => Prompt::new("Specify new circle radius", Accept::POINT_OR_NUMBER).default("no change").base_opt(at).distance(),
         Ask::TextPoint => Prompt::new("Specify new text insertion point", Accept::POINT).default("no change"),
         Ask::BlockPoint => Prompt::new("Specify new block insertion point", Accept::POINT).default("no change"),
-        Ask::Style => Prompt::new("Enter new text style", Accept::TEXT).default(text.map(|t| t.style.clone()).unwrap_or_default()),
+        Ask::Style => Prompt::new("Enter new text style", Accept::TEXT).quoted_name().default(text.map(|t| t.style.clone()).unwrap_or_default()),
         Ask::Height => Prompt::new("Specify new height", Accept::POINT_OR_NUMBER)
             .default(format!("{:.4}", text.map_or(0.0, |t| t.height)))
             .base_opt(at)
@@ -361,6 +361,13 @@ pub(super) fn elevation_of(e: &Entity) -> Option<Option<f64>> {
         EntityKind::Insert(i) => Some(Some(i.insert.z)),
         k => text_of(k).map(|t| Some(t.insert.z)),
     }
+}
+
+/// The height all the objects `hs` lie at; `None` when they are at several, or one of them is not
+/// flat or of a kind [`elevation_of`] leaves alone.
+pub(crate) fn common_elevation(d: &Drawing, hs: impl IntoIterator<Item = Handle>) -> Option<f64> {
+    let zs = hs.into_iter().map(|h| elevation_of(d.entity(h)?).flatten()).collect::<Option<Vec<_>>>()?;
+    shared_z(zs)
 }
 
 /// Move `text` up by `dz`.

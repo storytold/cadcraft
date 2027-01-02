@@ -1,5 +1,5 @@
-//! SHX tests. Every font here is compiled from shape source written for these tests: no font
-//! file is read from disk or committed.
+//! SHX tests. Text fonts are compiled from synthetic shape source written for the tests;
+//! the original native insulation drafting shape is tested separately.
 
 use std::f64::consts::PI;
 
@@ -479,6 +479,39 @@ fn unifont_text_and_specials() {
     assert!((crate::text_width(&f, "%%c", 6.0, 1.0) - 2.0).abs() < 1e-9);
 }
 
+/// A `\f` font that isn't installed leaves the text in its style's font, a found one switches it.
+#[test]
+fn a_missing_inline_mtext_font_keeps_the_styles_font() {
+    reg("cadcraft-test-inline.shx", UNI_FONT);
+    let style = TextFont::resolve("cadcraft-test-inline.shx");
+    let width = |contents: &str| {
+        let p = crate::MTextParams { font: style.clone(), ..crate::MTextParams::new(Vec2::ZERO, 6.0) };
+        crate::layout_mtext_with(contents, &p).bounds.width()
+    };
+    let (plain, stroke) = (width("AAAA"), width(&format!("\\f{};AAAA", crate::BUILTIN_FONT)));
+    assert!((plain - stroke).abs() > 0.1, "the two fonts differ in width");
+    assert!((width("{\\fNoSuchFontAnywhere|b0|i0|c161|p34;AAAA}") - plain).abs() < 1e-9);
+    // Not the font in effect before the switch, which is another inline one here.
+    assert!((width(&format!("\\f{};\\fNoSuchFontAnywhere;AAAA", crate::BUILTIN_FONT)) - plain).abs() < 1e-9);
+}
+
+/// `\F` can name an SHX font and its big font, which both draw the text that follows.
+#[test]
+fn an_inline_mtext_font_pair_switches_both_fonts() {
+    reg("cadcraft-test-pair.shx", UNI_FONT);
+    reg("cadcraft-test-pair-big.shx", BIG_FONT);
+    let strokes = |font: TextFont, contents: &str| {
+        let p = crate::MTextParams { font, ..crate::MTextParams::new(Vec2::ZERO, 6.0) };
+        crate::layout_mtext_with(contents, &p).strokes
+    };
+    let text = "AA\u{3042}";
+    let pair = TextFont::resolve_style("cadcraft-test-pair.shx", "cadcraft-test-pair-big.shx", false);
+    let inline = strokes(TextFont::Stroke, &format!("\\Fcadcraft-test-pair,cadcraft-test-pair-big;{text}"));
+    assert_ne!(inline, strokes(TextFont::Stroke, text));
+    // The strokes, not the width: a fallback font can draw \u{3042} as wide as the big font does.
+    assert_eq!(inline, strokes(pair, text));
+}
+
 #[test]
 fn big_font_draws_double_byte_characters() {
     reg("cadcraft-test-main.shx", TEXT_FONT);
@@ -651,4 +684,39 @@ fn codes_128_to_159_draw_the_shape_of_that_number() {
     // A DOS 862 Hebrew font: code 130 is gimel's place (its shape advances 0x82 & 0x1F = 2).
     let hebrew = ShxText::new(Some(std::sync::Arc::new(hebrew_font(0x80..=0x9A))), None, "", false);
     assert_eq!((units(&hebrew, "%%130"), units(&hebrew, "\u{05D2}")), (2.0, 2.0));
+}
+
+#[test]
+fn soft_insulation_source_matches_embedded_non_intersecting_shape() {
+    let bytes = compile(include_str!("cadcraft-soft-insulation-loop.shp")).unwrap();
+    assert_eq!(bytes.as_slice(), include_bytes!("cadcraft-soft-insulation-loop.shx"));
+    let f = find("cadcraft-soft-insulation-loop.shx").unwrap();
+    assert!(!f.is_font());
+    let glyph = f.glyph(1, false).unwrap();
+    assert_eq!(glyph.strokes.len(), 1);
+    let line = &glyph.strokes[0];
+    assert!(line.len() > 2);
+    assert!(close(line[0], Vec2::ZERO));
+    assert!(close(*line.last().unwrap(), glyph.advance));
+    assert!(glyph.advance.x > 0.0 && glyph.advance.y.abs() < 1e-6);
+    let bounds = cadcraft_geom::Bounds2::from_points(line.iter().copied());
+    let pad = glyph.advance.x * cadcraft_doc::library::SOFT_INSULATION_END_PAD_RATIO;
+    assert!((bounds.min.x + pad).abs() < 1e-6 && (bounds.max.x - glyph.advance.x - pad).abs() < 1e-6);
+    assert!(bounds.min.y < 0.0 && bounds.max.y > 0.0);
+    assert!((bounds.min.y + bounds.max.y).abs() < 1e-6);
+    assert!(line.windows(2).any(|w| w[1].x < w[0].x && w[1].y < w[0].y));
+    // Repetitions overlap in x but never cross; the end and start flank have the same direction.
+    let first = (line[1] - line[0]).normalized();
+    let last = (line[line.len() - 1] - line[line.len() - 2]).normalized();
+    assert!(close(first, last));
+    let mut joined = line.clone();
+    for repeat in 1..4 {
+        joined.extend(line.iter().skip(1).map(|p| *p + glyph.advance * f64::from(repeat)));
+    }
+    let edges: Vec<_> = joined.windows(2).map(|w| cadcraft_geom::Line { a: w[0], b: w[1] }).collect();
+    for (i, edge) in edges.iter().enumerate() {
+        for other in edges.iter().skip(i + 2) {
+            assert!(cadcraft_geom::line_line(edge, other).is_none(), "self-intersecting insulation shape");
+        }
+    }
 }

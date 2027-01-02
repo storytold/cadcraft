@@ -97,7 +97,15 @@ pub struct ImageOptions {
     pub true_size: Option<f64>,
 }
 
-/// [`IoHooks::write`] and [`IoHooks::plot`] that also return what an image (PNG, SVG, PDF) draws
+/// [`ImageOptions`] and `EXPORT`'s `layerGroups` option, for the writer of [`set_layered_io`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LayeredImageOptions {
+    pub image: ImageOptions,
+    /// One named group per layer; only with `image.true_size`.
+    pub layer_groups: bool,
+}
+
+/// [`IoHooks::write`] and [`IoHooks::plot`] that also return what an image (PNG, JPEG, SVG, PDF) draws
 /// short of the drawing because of a render limit, one note each, such as dashed lines drawn
 /// continuous past the dash limit (installed by the app with the image writers, a lower layer;
 /// see `cadcraft_io::write_framed_noted` and `cadcraft_io::plotter::plot_noted`). EXPORT, QSAVE
@@ -111,18 +119,61 @@ pub struct NotedIo {
 
 static NOTED_IO: OnceLock<NotedIo> = OnceLock::new();
 
+/// [`NotedIo::write`] that also takes [`LayeredImageOptions`]; the same writer as that of
+/// [`NotedIo`] with the choice of a group for each layer (installed by the app with the image
+/// writers). An export that asks for the groups needs it.
+pub type LayeredWrite = fn(&Drawing, &str, LayeredImageOptions) -> std::result::Result<(Vec<u8>, Vec<String>), String>;
+
+static LAYERED_IO: OnceLock<LayeredWrite> = OnceLock::new();
+
+pub fn set_layered_io(write: LayeredWrite) {
+    let _ = LAYERED_IO.set(write);
+}
+
 pub fn set_noted_io(h: NotedIo) {
     let _ = NOTED_IO.set(h);
+}
+
+/// Drawing files refer to shape files even when no entity uses a loaded linetype. CADCraft
+/// embeds this shape in its executable, not in the drawing; other CAD programs need the file.
+/// Do not create or overwrite a separate file implicitly during save.
+fn drawing_support_note(d: &Drawing, name: &str) -> Option<String> {
+    let file = cadcraft_doc::library::SOFT_INSULATION_SHAPE_FILE;
+    let referenced = is_drawing_file(name)
+        && d.linetypes.iter().any(|lt| {
+            lt.pattern.iter().any(|el| {
+                el.shape.is_some()
+                    && el.style.as_deref().is_some_and(|style| {
+                        style.eq_ignore_ascii_case(file) || d.text_style(style).is_some_and(|ts| ts.font.eq_ignore_ascii_case(file))
+                    })
+            })
+        });
+    referenced.then(|| format!("This drawing references {file}. Drawing files do not embed it. When sharing with another CAD program, provide the exact SHX file from CADCraft's source tree (crates/fonts/src/shx/)."))
 }
 
 /// `d` written as `name` with the image's notes ([`NotedIo::write`]) and the `options` of an
 /// SVG, or through `hooks.write` with none when the app installed no [`NotedIo`].
 pub(crate) fn write_noted(hooks: &IoHooks, d: &Drawing, name: &str, options: ImageOptions) -> std::result::Result<(Vec<u8>, Vec<String>), String> {
-    match NOTED_IO.get() {
-        Some(n) => (n.write)(d, name, options),
-        None if options == ImageOptions::default() => (hooks.write)(d, name).map(|bytes| (bytes, Vec::new())),
-        None => Err("the SVG options are not available in this build".into()),
-    }
+    write_noted_layered(hooks, d, name, LayeredImageOptions { image: options, layer_groups: false })
+}
+
+/// [`write_noted`] with `options`' choice of a group for each layer ([`LayeredWrite`]); one that asks for
+/// the groups is refused when the app installed no such writer.
+pub(crate) fn write_noted_layered(
+    hooks: &IoHooks,
+    d: &Drawing,
+    name: &str,
+    options: LayeredImageOptions,
+) -> std::result::Result<(Vec<u8>, Vec<String>), String> {
+    let (bytes, mut notes) = match (options.layer_groups, LAYERED_IO.get(), NOTED_IO.get()) {
+        (true, Some(write), _) => write(d, name, options),
+        (true, None, _) => Err("the SVG options are not available in this build".into()),
+        (false, _, Some(n)) => (n.write)(d, name, options.image),
+        (false, _, None) if options.image == ImageOptions::default() => (hooks.write)(d, name).map(|bytes| (bytes, Vec::new())),
+        (false, _, None) => Err("the SVG options are not available in this build".into()),
+    }?;
+    notes.extend(drawing_support_note(d, name));
+    Ok((bytes, notes))
 }
 
 /// `d` plotted with the plot's notes ([`NotedIo::plot`]), or through `hook` with none when the
@@ -265,7 +316,7 @@ pub(crate) fn recovery_writer() -> Option<RecoveryWrite> {
 /// Notes on what a DWG keeps of a drawing only in part, such as a linetype with more dash
 /// elements than a DWG can count (installed by the app with the DWG writer, a lower layer; see
 /// `cadcraft_io::dwg_notes`).
-pub type DwgNotes = fn(&Drawing) -> Vec<String>;
+pub type DwgNotes = fn(&Drawing, Version) -> Vec<String>;
 
 static DWG_NOTES: OnceLock<DwgNotes> = OnceLock::new();
 
@@ -273,9 +324,9 @@ pub fn set_dwg_notes(f: DwgNotes) {
     let _ = DWG_NOTES.set(f);
 }
 
-/// The [`DwgNotes`] of `d`, the drawing a DWG save writes: none without the hook.
-pub fn dwg_notes(d: &Drawing) -> Vec<String> {
-    DWG_NOTES.get().map(|f| f(d)).unwrap_or_default()
+/// The [`DwgNotes`] of `d`, the drawing a DWG save writes at `version`: none without the hook.
+pub fn dwg_notes(d: &Drawing, version: Version) -> Vec<String> {
+    DWG_NOTES.get().map(|f| f(d, version)).unwrap_or_default()
 }
 
 /// Say on the command line what the DWG just written keeps only in part (`notes`, from
@@ -331,9 +382,35 @@ pub fn image_decoder() -> Option<ImageHook> {
     IMAGE.get().copied()
 }
 
+/// What a delivered file is to the open drawing, for a host that stores the files itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    /// The drawing's own file, written again.
+    Save,
+    /// A file the drawing keeps from now on: SAVEAS, or the first save of a drawing without one.
+    SaveAs,
+    /// A file beside the drawing, which keeps its own: exports, plots, WBLOCK, a saved image.
+    Export,
+}
+
+impl Delivery {
+    /// What saving a drawing whose own file is `own` to `path` with the command `cmd` delivers.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    fn of_save(cmd: &str, own: Option<&str>, path: &str) -> Self {
+        if !is_drawing_file(path) {
+            Self::Export
+        } else if cmd == "saveas" || own != Some(path) {
+            Self::SaveAs
+        } else {
+            Self::Save
+        }
+    }
+}
+
 /// Hand finished file bytes to the user where there is no file system (the browser: a download).
-/// Arguments: file name, MIME type, bytes. `Ok` only once the delivery was actually started.
-pub type DeliverHook = fn(&str, &str, &[u8]) -> std::result::Result<(), String>;
+/// Arguments: file name, MIME type, bytes, what the file is to the drawing. `Ok` only once the
+/// delivery was actually started.
+pub type DeliverHook = fn(&str, &str, &[u8], Delivery) -> std::result::Result<(), String>;
 
 static DELIVER: OnceLock<DeliverHook> = OnceLock::new();
 
@@ -421,9 +498,78 @@ fn write_bytes(d: &Drawing, cmd: &str, path: &str, opts: &SaveAs) -> Result<(Vec
         write_noted(hooks, d, path, ImageOptions::default())
     } else {
         let w = write_as().ok_or_else(|| bad(cmd, "saving at a chosen version or as binary DXF is not available in this build"))?;
-        w(d, path, opts).map(|bytes| (bytes, Vec::new()))
+        w(d, path, opts).map(|bytes| (bytes, drawing_support_note(d, path).into_iter().collect()))
     };
     r.map_err(|e| bad(cmd, e))
+}
+
+/// The drawing as saved from the tab `st` shows, when that differs from what it holds: `$TILEMODE`
+/// is 0 on a layout and 1 on Model, the layout shown is the one in `*Paper_Space`, and its own
+/// paper-space viewport (id 1) holds the view it is shown at, in the frame
+/// (`center`/`width`/`height`) and in the view (`view_center`/`view_height`) alike, so a reader of
+/// either gets it. That viewport is not drawn or plotted, and is left out of the
+/// extents. A layout with none gets one, in the sheet's shape. A view that cannot be shown writes
+/// nothing. Only the saved copy changes, not the open drawing; `None` when nothing does. In the
+/// Block Editor it is the drawing outside it that is saved, with the tab it shows.
+pub fn on_shown_tab(st: &crate::DocState) -> Option<Drawing> {
+    use cadcraft_doc::{Common, EntityKind, Space, Viewport};
+    // Inside the Block Editor a file is the drawing outside it: the host, with the tab it shows.
+    let st = st.block_edit.as_ref().map_or(st, |b| &*b.host);
+    let d = st.drawing();
+    let layout = st.space.layout().and_then(|n| d.layouts.iter().find(|l| l.name == n).or_else(|| d.layout(n)));
+    let tilemode = i64::from(layout.is_none());
+    if layout.is_none() && d.header.i64("TILEMODE", 1) == tilemode {
+        return None;
+    }
+    let mut c = (**d).clone();
+    c.detach_floor();
+    c.header.set_i64("TILEMODE", tilemode);
+    let Some(l) = layout else { return Some(c) };
+    c.active_layout = Some(l.name.clone());
+    // The paper view, not the model view seen through an active viewport (`DocState::view`).
+    let view = st.paper_view();
+    // A layout whose view was never set (nothing to fit) has none to write.
+    let has_view = st.views.iter().any(|(s, _)| *s == st.space);
+    if !has_view || !(view.center.is_finite() && view.height.is_finite() && view.height > 0.0) {
+        return Some(c);
+    }
+    let space = Space::Paper(l.name.clone());
+    let old = l.entities.iter().find_map(|e| match &e.kind {
+        EntityKind::Viewport(v) if v.is_sheet() => Some((e.handle, v.width, v.height)),
+        _ => None,
+    });
+    let usable = |v: f64| v.is_finite() && v > 0.0;
+    // The frame keeps its shape, or takes the sheet's.
+    let shape = old.filter(|(_, w, h)| usable(*w) && usable(*h)).map(|(_, w, h)| w / h).filter(|r| usable(*r)).or_else(|| {
+        let s = cadcraft_render::paper::sheet(d, &l.name)?;
+        usable(s.size.x / s.size.y).then_some(s.size.x / s.size.y)
+    });
+    let width = view.height * shape.unwrap_or(1.0);
+    if !usable(width) {
+        return Some(c);
+    }
+    let set = |v: &mut Viewport| {
+        v.center = cadcraft_geom::Vec3::new(view.center.x, view.center.y, v.center.z);
+        v.width = width;
+        v.height = view.height;
+        v.view_center = view.center;
+        v.view_height = view.height;
+    };
+    match old {
+        Some((h, ..)) => {
+            c.space_mut(&space)?.modify(h, |e| {
+                if let EntityKind::Viewport(v) = &mut e.kind {
+                    set(v);
+                }
+            });
+        }
+        None => {
+            let mut v = Viewport { id: 1, ..Viewport::default() };
+            set(&mut v);
+            c.add(&space, Common::default(), EntityKind::Viewport(v)).ok()?;
+        }
+    }
+    Some(c)
 }
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -438,7 +584,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("open", "Open...", run_open)
             .menu(&["File", "Open..."])
             .key("Cmd+O")
-            .params("{path} | {data: base64, name} → {index, entities?, warnings: what reading left out, view_refused: too large to fit in a view}")
+            .params("{path} | {data: base64, name} → {index, entities?, warnings: what reading left out, saved_view: kept the file's view (ZOOMONOPEN=1 fits Model when possible), view_refused: too large to fit in a view}")
             .enabled(always)
             .noundo(),
         CommandSpec::new("whohas", "Who Has", run_whohas)
@@ -469,7 +615,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .enabled(always)
             .noundo(),
         CommandSpec::new("document.bytes", "Drawing as bytes", run_bytes)
-            .params("{format?: dxf, version?: 2000…2018, binary?: bool, portableFonts?: bool} → {data: base64, warnings?: what an image draws short of the drawing}")
+            .params("{format?: dxf, version?: 2000…2018, binary?: bool, portableFonts?: bool} → {data: base64, warnings?: room label or format notes}")
             .noundo(),
         CommandSpec::new("script", "Run Script...", run_script)
             .menu(&["Tools", "Run Script..."])
@@ -478,6 +624,27 @@ pub fn specs() -> Vec<CommandSpec> {
             .noundo()
             .interactive(|_| Ok(Box::new(ScriptM))),
     ]
+}
+
+/// Keep valid UTF-8 verbatim, including any leading byte order mark. Older scripts and Lisp
+/// files go through the same decoder as linked tables, but only their lines that aren't UTF-8:
+/// one file can hold both, as when LISP appends to a Windows-1252 file.
+pub fn decode_script(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.into();
+    }
+    if [b"\xff\xfe", b"\xfe\xff"].iter().any(|bom| bytes.starts_with(*bom)) {
+        return craft_csv::decode_text(bytes).into();
+    }
+    let (bom, body) = bytes.strip_prefix(b"\xef\xbb\xbf").map_or(("", bytes), |body| ("\u{feff}", body));
+    let lines = || body.split_inclusive(|b| *b == b'\n').map(|line| std::str::from_utf8(line).map_err(|_| line));
+    // One call for all of the older lines, as the choice of code page needs all of their text. The
+    // line break before them keeps a line from being taken for a byte order mark.
+    let mut old = vec![b'\n'];
+    lines().filter_map(std::result::Result::err).for_each(|line| old.extend_from_slice(line));
+    let old = craft_csv::decode_text(&old);
+    let mut old = old.split_inclusive('\n').skip(1);
+    std::iter::once(bom).chain(lines().map(|line| line.unwrap_or_else(|_| old.next().unwrap_or_default()))).collect::<String>().into()
 }
 
 /// SCRIPT: run the lines of a `.scr` file, or the lines given as `text`, through
@@ -492,13 +659,13 @@ fn run_script(s: &mut Session, p: &Value) -> Result<Value> {
             crate::file_access::check_read(path).map_err(|e| bad("script", e))?;
             let bytes =
                 crate::capped_read::read_capped(std::path::Path::new(path), MAX_SCRIPT_BYTES).map_err(|e| bad("script", format!("{path}: {e}")))?;
-            String::from_utf8_lossy(&bytes).into_owned()
+            decode_script(&bytes).into_owned()
         }
         #[cfg(target_arch = "wasm32")]
         return Err(bad("script", "paths are not available on the web; pass `text` or `data`"));
     } else if let Some(data) = str_param(p, "data") {
         let bytes = base64_decode(data).ok_or_else(|| bad("script", "invalid base64"))?;
-        String::from_utf8_lossy(&bytes).into_owned()
+        decode_script(&bytes).into_owned()
     } else if let Some(text) = str_param(p, "text") {
         text.to_string()
     } else {
@@ -518,7 +685,7 @@ impl Interactive for ScriptM {
         "SCRIPT"
     }
     fn prompt(&self, _: &Session) -> Prompt {
-        Prompt::new("Enter name of script file", Accept::TEXT)
+        Prompt::new("Enter name of script file", Accept::TEXT).quoted_name()
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if matches!(i, Input::Cancel | Input::Enter) {
@@ -594,7 +761,12 @@ fn read_file_in(path: &std::path::Path, given: Option<&ReadControl>) -> std::res
             let bytes = crate::capped_read::read_capped_with(path, MAX_DRAWING_BYTES, control).map_err(|e| {
                 if control.cancelled() && e.kind() == std::io::ErrorKind::Interrupted { cancelled() } else { bad("open", format!("{shown}: {e}")) }
             })?;
-            read_bytes_with(&bytes, text_path, Some(text_path.to_string()), given).map_err(|e| if control.cancelled() { cancelled() } else { e })
+            read_bytes_with(&bytes, text_path, Some(text_path.to_string()), given).map_err(|e| {
+                if control.cancelled() {
+                    return cancelled();
+                }
+                naming(e, text_path)
+            })
         });
         match r {
             Ok(r) => r.map_err(|e| e.to_string()),
@@ -614,8 +786,16 @@ fn read_file_in(path: &std::path::Path, given: Option<&ReadControl>) -> std::res
 pub(super) fn load_referenced(s: &mut Session, i: usize) {
     super::blocks::xref::after_open(s, i);
     super::image::after_open(s, i);
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Some(st) = s.docs.get(i) {
+    if let Some(st) = s.docs.get_mut(i) {
+        // All OPEN routes, including the control channel, and RECOVER end here.
+        // Only now do we know which views came from the file and which were fitted.
+        if !opened_on_a_view(st) && !st.view_refused() {
+            st.request_first_frame_fit();
+        }
+        if st.zoom_on_open && st.space != cadcraft_doc::Space::Model && st.open_model_view == crate::doc_state::OpenModelView::Fit {
+            st.first_frame_fits.push(cadcraft_doc::Space::Model);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
         let _ = crate::spatial::warm(&st.doc);
     }
 }
@@ -628,9 +808,28 @@ pub fn finish_open(s: &mut Session, f: ReadFile) -> Result<Value> {
     Ok(opened(s, i, true))
 }
 
+/// `e` with the file `name` in front of its message, unless the message names it. A format
+/// reader's error ("no sections found") doesn't say which file it read: with several files opened
+/// at once (a path, or the contents of a web upload), the alert for the failures has to say which
+/// one failed.
+fn naming(e: EngineError, name: &str) -> EngineError {
+    match e {
+        EngineError::BadParams { cmd, msg } if !msg.contains(name) => bad(&cmd, format!("{name}: {msg}")),
+        e => e,
+    }
+}
+
+/// Whether a drawing read from `bytes` has the file `path` as its own, which QSAVE writes again. A
+/// file that isn't a drawing (an SVG, or a PDF whatever its name) was imported: the drawing has no
+/// file yet, and QSAVE asks where to save instead of writing over the original.
+pub fn keeps_file(path: &str, bytes: &[u8]) -> bool {
+    is_drawing_file(path) && !super::exchange::is_pdf(bytes)
+}
+
 /// Parse a drawing's bytes, and search its folder for fonts where the automation roots allow.
+/// A failure names the file `name`.
 fn read_bytes(bytes: &[u8], name: &str, path: Option<String>) -> Result<ReadFile> {
-    read_bytes_with(bytes, name, path, None)
+    read_bytes_with(bytes, name, path, None).map_err(|e| naming(e, name))
 }
 
 /// [`read_bytes`] with a [`ReadControl`] (`given`), passed to the [`ControlledRead`] when one is
@@ -654,9 +853,7 @@ fn read_bytes_with(bytes: &[u8], name: &str, path: Option<String>, given: Option
         return Err(bad("open", OPEN_CANCELLED));
     }
     control.stage(ReadStage::Finishing);
-    // A file that isn't a drawing (an imported SVG) gives the drawing no file name: QSAVE then
-    // asks where to save instead of exporting over the original.
-    let path = path.filter(|p| is_drawing_file(p) && !bytes.starts_with(b"%PDF-"));
+    let path = path.filter(|p| keeps_file(p, bytes));
     // The SHX fonts its text styles name are looked for beside the drawing too.
     if let Some(dir) = path.as_deref().and_then(|p| std::path::Path::new(p).parent()) {
         // A bare file name is in the current folder.
@@ -732,8 +929,9 @@ pub(crate) fn open_bytes(s: &mut Session, bytes: &[u8], name: &str, path: Option
 /// canvas size, which is stale before the first canvas is shown, so a viewer fits it again on
 /// its first frame, as for a Model tab with no saved view.
 pub(crate) fn opened_on_a_view(st: &crate::DocState) -> bool {
+    use crate::doc_state::OpenModelView;
     match &st.space {
-        cadcraft_doc::Space::Model => crate::view::saved_view(&st.doc).is_some(),
+        cadcraft_doc::Space::Model => matches!(st.open_model_view, OpenModelView::Saved | OpenModelView::Fallback),
         cadcraft_doc::Space::Paper(name) => st.doc.layout(name).is_some_and(|l| crate::view::sheet_view(l).is_some()),
     }
 }
@@ -927,13 +1125,23 @@ fn check_disk(s: &Session, cmd: &str, path: &str, overwrite: bool) -> Result<()>
     }
 }
 
+/// REFCLOSE in the Block Editor can finish the edit on its copy alone. A drawing
+/// file would then omit the changes still pending in the host.
+pub fn check_save_refedit(state: &crate::DocState, writing_drawing: bool) -> std::result::Result<(), &'static str> {
+    if state.doc.refedit.is_some() {
+        return Err("A block reference is being edited in place: finish with REFCLOSE (Save or Discard) before saving.");
+    }
+    if writing_drawing && state.drawing().refedit.is_some() {
+        return Err("REFCLOSE finished only in the Block Editor. Run BSAVE, then save the drawing again.");
+    }
+    Ok(())
+}
+
 /// Save to `path` with `opts`. A drawing file then keeps the version and binary choice: the
 /// version goes into the drawing's `$ACADVER`, so later saves (QSAVE) write it again. Also an
 /// image's notes ([`write_noted`]).
 fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: bool) -> Result<(usize, Vec<String>)> {
-    if s.doc()?.refedit.is_some() {
-        return Err(bad(cmd, "A block reference is being edited in place: finish with REFCLOSE (Save or Discard) before saving."));
-    }
+    check_save_refedit(s.state()?, is_drawing_file(path)).map_err(|why| bad(cmd, why))?;
     check_disk(s, cmd, path, overwrite)?;
     // A saved drawing carries the folder's plot style tables its layouts use.
     if is_drawing_file(path) {
@@ -948,9 +1156,15 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
         let d = drawing_to_save(s)?;
         write_bytes(&d, cmd, path, opts)?
     } else {
-        write_bytes(s.doc()?, cmd, path, opts)?
+        write_bytes(&s.state()?.shown_drawing(), cmd, path, opts)?
     };
+    #[cfg(not(target_arch = "wasm32"))]
     let n = commit_save(s, path, &bytes, store)?;
+    #[cfg(target_arch = "wasm32")]
+    let n = {
+        let delivery = Delivery::of_save(cmd, s.state()?.path.as_deref(), path);
+        commit_save(s, path, &bytes, |path, bytes| store(path, bytes, delivery))?
+    };
     if is_drawing_file(path) {
         let st = s.state_mut()?;
         st.binary_dxf = opts.binary;
@@ -973,6 +1187,31 @@ fn refresh_output(s: &mut Session, path: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether a drawing file can be written from the open drawing now. An edit still open in both
+/// copies is left out of it, as before; one closed in the editor (even if another edit started
+/// since) waits for BSAVE.
+fn check_output_refedit(s: &Session) -> Result<std::result::Result<(), &'static str>> {
+    let state = s.state()?;
+    if let Some(host) = &state.drawing().refedit
+        && s.doc()?.refedit.as_ref().is_none_or(|editor| editor.instance != host.instance)
+    {
+        return Ok(check_save_refedit(state, true));
+    }
+    Ok(Ok(()))
+}
+
+/// The drawing a drawing file is written from (outside the Block Editor's changes while it is
+/// open), with its room labels up to date as [`save_as`] leaves them, and what to tell the user
+/// about labels that lost their area or link. The session is left as it is: only the copy
+/// returned has the labels brought up to date.
+pub fn drawing_for_output(s: &Session) -> Result<(std::sync::Arc<Drawing>, Vec<String>)> {
+    let state = s.state()?;
+    check_output_refedit(s)?.map_err(|why| EngineError::Other(why.into()))?;
+    let mut d = state.drawing().clone();
+    let notes = super::blocks::roomtag::refresh(&mut d).notes();
+    Ok((d, notes))
+}
+
 /// Refresh room labels before a command writes or copies their shown text, even inside a LISP routine.
 pub(crate) fn update_room_labels(s: &mut Session) -> Result<()> {
     let notes = super::blocks::roomtag::refresh(&mut s.state_mut()?.doc).notes();
@@ -980,10 +1219,10 @@ pub(crate) fn update_room_labels(s: &mut Session) -> Result<()> {
     Ok(())
 }
 
-/// The active drawing as a save writes it: with the Model tab's view as it is on screen as the view
-/// it is saved at (`$VIEWCTR`/`$VIEWSIZE`, which the writer repeats in the first `*Active` VPORT
-/// record), so the file opens there again (#1602). Saving used to write the view it was opened at,
-/// or the extents.
+/// The active drawing as a save writes it: on the tab shown ([`on_shown_tab`]), with the Model
+/// tab's view as it is on screen as the view it is saved at (`$VIEWCTR`/`$VIEWSIZE`, which the
+/// writer repeats in the first `*Active` VPORT record), so the file opens there again (#1602).
+/// Saving used to write the view it was opened at, or the extents.
 ///
 /// - From a layout or the Block Editor, the Model tab's view as it was left, never the sheet's, a
 ///   viewport's or the block's.
@@ -996,7 +1235,9 @@ pub(crate) fn update_room_labels(s: &mut Session) -> Result<()> {
 /// an edit: it stays clean or not as it was, and no undo step, LISP routine or running command sees
 /// a change.
 pub fn drawing_to_save(s: &Session) -> Result<std::sync::Arc<Drawing>> {
-    let mut d = s.state()?.drawing().clone();
+    let st = s.state()?;
+    // The tab shown is recorded too, so that the file reopens on it.
+    let mut d = on_shown_tab(st).map_or_else(|| st.drawing().clone(), std::sync::Arc::new);
     let stored = d.header.saved_view();
     if let Some(v) = s.opening_view().filter(crate::view::usable_view)
         && stored != Some((v.center, v.height))
@@ -1007,32 +1248,29 @@ pub fn drawing_to_save(s: &Session) -> Result<std::sync::Arc<Drawing>> {
     Ok(d)
 }
 
-/// Put saved bytes where the user gets them: natively the file at `path`; on the web, which has
-/// no file system, a browser download named after `path` via [`deliver`].
-///
-/// Natively the file is replaced atomically ([`crate::atomic_write`]: a fresh temporary file
-/// beside it, renamed over it), so a crash leaves either the old file or the new one, never a
+/// Put saved bytes in the file at `path`. The file is replaced atomically
+/// ([`crate::atomic_write`]: a fresh temporary file beside it, renamed over it), so a crash leaves either the old file or the new one, never a
 /// truncated one. Saving over a drawing first keeps the previous file as `<name>.bak` (ISAVEBAK,
 /// #540).
+#[cfg(not(target_arch = "wasm32"))]
 fn store(path: &str, bytes: &[u8]) -> Result<()> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        crate::file_access::check_write(path).map_err(|e| bad("save", e))?;
-        // A file in a folder still to be made has nothing to back up.
-        if is_drawing_file(path) && crate::autosave::isavebak() && crate::atomic_write::missing_folder(std::path::Path::new(path)).is_none() {
-            backup(std::path::Path::new(path))
-                .map_err(|e| bad("save", format!("{path}: the backup copy could not be written ({e}); nothing was saved")))?;
-        }
-        // Exclusively create a fresh temporary file and rename it over `path`, so a planted
-        // `<path>.cadcraft-tmp` symlink cannot redirect the write onto another file (CWE-59).
-        crate::atomic_write::write_atomic_making_folders(std::path::Path::new(path), bytes).map_err(|e| bad("save", format!("{path}: {e}")))
+    crate::file_access::check_write(path).map_err(|e| bad("save", e))?;
+    // A file in a folder still to be made has nothing to back up.
+    if is_drawing_file(path) && crate::autosave::isavebak() && crate::atomic_write::missing_folder(std::path::Path::new(path)).is_none() {
+        backup(std::path::Path::new(path))
+            .map_err(|e| bad("save", format!("{path}: the backup copy could not be written ({e}); nothing was saved")))?;
     }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let name = file_name(path);
-        let deliver = deliver().ok_or_else(|| bad("save", "saving files is not available in this build; use document.bytes"))?;
-        deliver(&name, "application/octet-stream", bytes).map_err(|e| bad("save", format!("{name}: {e}")))
-    }
+    // Exclusively create a fresh temporary file and rename it over `path`, so a planted
+    // `<path>.cadcraft-tmp` symlink cannot redirect the write onto another file (CWE-59).
+    crate::atomic_write::write_atomic_making_folders(std::path::Path::new(path), bytes).map_err(|e| bad("save", format!("{path}: {e}")))
+}
+
+/// No file system on the web: hand saved bytes to the host named after `path` ([`deliver`]).
+#[cfg(target_arch = "wasm32")]
+fn store(path: &str, bytes: &[u8], delivery: Delivery) -> Result<()> {
+    let name = file_name(path);
+    let deliver = deliver().ok_or_else(|| bad("save", "saving files is not available in this build; use document.bytes"))?;
+    deliver(&name, "application/octet-stream", bytes, delivery).map_err(|e| bad("save", format!("{name}: {e}")))
 }
 
 /// The backup of the drawing file `path`, beside it. A DWG's is `<name>.bak`, as AutoCAD names it,
@@ -1265,7 +1503,7 @@ pub(crate) fn backup(path: &std::path::Path) -> std::io::Result<bool> {
 /// Store the bytes, then mark the drawing saved under `path`. If storing fails the drawing keeps
 /// its unsaved changes, file name and title. On the web a started download counts as saved: the
 /// browser owns the file from there (we can't see whether the user keeps it), and the name stays so
-/// a later QSAVE downloads the drawing again under it. An image or PDF export (SVG, PNG, PDF) only
+/// a later QSAVE downloads the drawing again under it. An image or PDF export (SVG, PNG, JPEG, PDF) only
 /// stores the file: the drawing keeps its name, title and unsaved changes, so closing still asks.
 fn commit_save(s: &mut Session, path: &str, bytes: &[u8], store: impl FnOnce(&str, &[u8]) -> Result<()>) -> Result<usize> {
     s.state()?;
@@ -1328,7 +1566,7 @@ pub fn drawing_version(s: &Session, path: &str) -> Version {
 
 /// The version `d` is saved in at `path` when none is asked for, as [`drawing_version`] says for
 /// the active drawing.
-pub(crate) fn own_version(d: &Drawing, path: &str) -> Version {
+pub fn own_version(d: &Drawing, path: &str) -> Version {
     let v = acadver(d).unwrap_or_default();
     if is_dxf(path) { v } else { v.max(Version::R2004) }
 }
@@ -1365,37 +1603,45 @@ fn run_cycle(s: &mut Session, forward: bool) -> Result<Value> {
     Ok(json!({ "index": i }))
 }
 
-fn run_bytes(s: &mut Session, p: &Value) -> Result<Value> {
-    refuse_background("document.bytes", p)?;
+fn bytes_name(p: &Value) -> String {
     let fmt = str_param(p, "format").unwrap_or("dxf");
-    let opts = save_options("document.bytes", p)?;
-    let version = opts.version.unwrap_or_else(|| drawing_version(s, &format!("drawing.{fmt}")));
-    let lost = host_dwg_lost(s, version);
-    let name = format!("drawing.{fmt}");
-    // A drawing file is the drawing outside the Block Editor; an image is what is shown.
-    refresh_output(s, &name)?;
-    let d: &Drawing = if is_drawing_file(&name) { s.state()?.drawing() } else { s.doc()? };
-    let (bytes, notes) = write_bytes(d, "document.bytes", &name, &opts)?;
-    let mut r = json!({ "data": base64_encode(&bytes), "bytes": bytes.len() });
-    report_notes(s, &mut r, notes);
-    if drops_unknown(format!("drawing.{fmt}")) {
-        report_not_saved(s, &mut r, &lost);
-        let notes = s.try_state().map(|st| dwg_notes(st.drawing())).unwrap_or_default();
-        report_dwg_notes(s, &mut r, notes);
-    } else if is_dxf_file(format!("drawing.{fmt}")) {
-        let lost = host_dxf_lost(s, version);
-        report_lost(s, &mut r, "drawing.dxf", version, &lost);
-    }
-    Ok(r)
+    format!("drawing.{fmt}")
 }
 
-/// Entities a DXF or DWG file doesn't keep: those of object types CADCraft doesn't model
-/// (3DSOLID, MULTILEADER… read from other programs' files and kept in the drawing, but
-/// not written), counted by DXF type across model space, layouts and block definitions. Saved
-/// at the drawing's own version; see [`not_saved_as`].
-pub fn not_saved(d: &Drawing) -> std::collections::BTreeMap<String, usize> {
-    let v = d.header.get("ACADVER").and_then(cadcraft_doc::HVal::as_str).and_then(Version::for_acadver).unwrap_or_default();
-    not_saved_as(d, v)
+/// Whether `document.bytes` serializes a drawing snapshot.
+pub(crate) fn bytes_for_drawing(p: &Value) -> bool {
+    is_drawing_file(bytes_name(p))
+}
+
+fn run_bytes(s: &mut Session, p: &Value) -> Result<Value> {
+    refuse_background("document.bytes", p)?;
+    let opts = save_options("document.bytes", p)?;
+    let name = bytes_name(p);
+    let version = opts.version.unwrap_or_else(|| drawing_version(s, &name));
+    // Refresh the host snapshot for a drawing file. Images still render what is shown.
+    let (d, label_notes) = if is_drawing_file(&name) {
+        // A drawing file is the drawing outside the Block Editor. It records the tab shown, as a
+        // save does.
+        check_output_refedit(s)?.map_err(|why| bad("document.bytes", why))?;
+        let state = s.state()?;
+        let mut d = on_shown_tab(state).map_or_else(|| state.drawing().clone(), std::sync::Arc::new);
+        let notes = super::blocks::roomtag::refresh(&mut d).notes();
+        (d, notes)
+    } else {
+        update_room_labels(s)?;
+        (s.state()?.shown_drawing(), Vec::new())
+    };
+    let (bytes, notes) = write_bytes(&d, "document.bytes", &name, &opts)?;
+    let mut r = json!({ "data": base64_encode(&bytes), "bytes": bytes.len() });
+    report_notes(s, &mut r, notes);
+    report_notes(s, &mut r, label_notes);
+    if drops_unknown(&name) {
+        report_not_saved(s, &mut r, &not_saved_as(&d, version));
+        report_dwg_notes(s, &mut r, dwg_notes(&d, version));
+    } else if is_dxf_file(&name) {
+        report_lost(s, &mut r, "drawing.dxf", version, &dxf_lost(&d, version));
+    }
+    Ok(r)
 }
 
 /// Solid modeler entities whose ACIS geometry a file of AutoCAD 2013 and later keeps in its data
@@ -1409,7 +1655,9 @@ const MODELER_TYPES: [&str; 3] = ["3DSOLID", "REGION", "BODY"];
 /// the bridge gets the type as stored, and acadrust knows only this spelling of it.
 const DWG_WRITES: [&str; 2] = ["OLE2FRAME", "ARCALIGNEDTEXT"];
 
-/// [`not_saved`] for a file saved as `version`. From 2013 on, a 3D solid, region or body the data
+/// Entities a DWG file saved as `version` doesn't keep: those of object types CADCraft doesn't model
+/// (3DSOLID, MULTILEADER… read from other programs' files and kept in the drawing, but
+/// not written), counted by DXF type across model space, layouts and block definitions. From 2013 on, a 3D solid, region or body the data
 /// store has a record for keeps its geometry and is not counted; neither are [`DWG_WRITES`], nor
 /// another program's proxy entity whose class the file names, from 2013 on: the DWG writes it
 /// with that class. Before 2013 the pinned bridge leaves it out, so it is counted then; when
@@ -1457,7 +1705,7 @@ pub fn not_saved_as(d: &Drawing, version: Version) -> std::collections::BTreeMap
     out
 }
 
-/// The command-line warning for [`not_saved`] entities, or `None` when the file keeps everything.
+/// The command-line warning for [`not_saved_as`] entities, or `None` when the file keeps everything.
 pub fn not_saved_message(lost: &std::collections::BTreeMap<String, usize>) -> Option<String> {
     if lost.is_empty() {
         return None;
@@ -1541,7 +1789,9 @@ fn lock_position_attribs(d: &Drawing) -> usize {
 }
 
 /// What a file at `path` leaves out of `d`, written at `version`: empty when it keeps everything.
+/// While REFEDIT is open the file is written without its working copies, so they don't count.
 pub(crate) fn lost_writing(d: &Drawing, path: &str, version: Version) -> std::collections::BTreeMap<String, usize> {
+    let d = &*d.committed();
     if !is_dxf_file(path) {
         return if drops_unknown(path) { not_saved_as(d, version) } else { Default::default() };
     }
@@ -1550,11 +1800,10 @@ pub(crate) fn lost_writing(d: &Drawing, path: &str, version: Version) -> std::co
 
 /// Report what the file `path`, just written from the active document (what EXPORT writes: the
 /// block while the Block Editor is open) at version `asked` (else its own), left out.
-pub(super) fn report_loss(s: &mut Session, r: &mut Value, path: &str, asked: Option<Version>) {
-    let Some(d) = s.try_doc() else { return };
+pub(super) fn report_loss(s: &mut Session, r: &mut Value, d: &Drawing, path: &str, asked: Option<Version>) {
     let version = asked.unwrap_or_else(|| own_version(d, path));
     let lost = lost_writing(d, path, version);
-    let notes = if drops_unknown(path) { dwg_notes(d) } else { Vec::new() };
+    let notes = if drops_unknown(path) { dwg_notes(d, version) } else { Vec::new() };
     report_lost(s, r, path, version, &lost);
     report_dwg_notes(s, r, notes);
 }
@@ -1569,6 +1818,13 @@ pub(crate) fn report_lost(s: &mut Session, r: &mut Value, path: &str, version: V
     if let Some(o) = r.as_object_mut() {
         o.insert("notSaved".into(), json!(lost));
     }
+}
+
+/// The warning for what a DXF or DWG file at `path` leaves out of `d`, written at the drawing's own
+/// version, or `None` when it keeps everything. For callers that write the file themselves (the CLI).
+pub fn left_out_message(d: &Drawing, path: &str) -> Option<String> {
+    let version = own_version(d, path);
+    lost_message(path, version, &lost_writing(d, path, version))
 }
 
 /// The command-line warning for what a file at `path` written at `version` left out, or `None`
@@ -1614,7 +1870,7 @@ pub(crate) fn lost_message(path: &str, version: Version, lost: &std::collections
     Some(parts.join(" "))
 }
 
-/// Whether saving to `path` leaves out the entities [`not_saved`] counts: DWG does (the DWG
+/// Whether saving to `path` leaves out the entities [`not_saved_as`] counts: DWG does (the DWG
 /// bridge drops types it doesn't know); DXF writes them back as read.
 pub fn drops_unknown(path: impl AsRef<std::path::Path>) -> bool {
     Format::from_path(path).is_some_and(Format::drops_unknown)
@@ -1673,7 +1929,7 @@ fn save_reporting(s: &mut Session, p: &Value, run: fn(&mut Session, &Value) -> R
     report_new_folder(s, &mut r, folder);
     if r.get("path").and_then(Value::as_str).is_some_and(drops_unknown) {
         report_not_saved(s, &mut r, &lost);
-        let notes = s.try_state().map(|st| dwg_notes(st.drawing())).unwrap_or_default();
+        let notes = s.try_state().map(|st| dwg_notes(st.drawing(), version)).unwrap_or_default();
         report_dwg_notes(s, &mut r, notes);
     } else if r.get("path").and_then(Value::as_str).is_some_and(is_dxf_file) {
         let lost = host_dxf_lost(s, version);
@@ -1741,6 +1997,75 @@ mod tests {
 
     use crate::Session;
     use crate::temp_dir::TempDir;
+
+    #[test]
+    fn zoom_on_open_fits_the_model_again_at_the_real_canvas_size_and_leaves_the_file_clean() {
+        use cadcraft_doc::{Common, Drawing, EntityKind, Line, Space};
+        use cadcraft_geom::{Vec2, Vec3};
+
+        let mut d = Drawing::new_metric();
+        let line = Line { a: Vec3::new(1e6, 20.0, 0.0), b: Vec3::new(1e6 + 900.0, 80.0, 0.0) };
+        d.add(&Space::Model, Common::default(), EntityKind::Line(line)).unwrap();
+        d.header.set_saved_view(Vec2::new(0.0, 0.0), 10.0);
+        let mut s = Session::new();
+        s.viewport_px = (1200.0, 400.0);
+        s.execute("options", &json!({"ZOOMONOPEN": 1})).unwrap();
+        let i = s.open_drawing(d.clone(), "far.dxf", None);
+        let reply = super::opened(&s, i, true);
+        assert_eq!(reply["saved_view"], false, "let the window fit the first frame");
+        let before = s.docs[i].view();
+        assert!(before.center.x > 1e6 && before.height * 3.0 >= 900.0, "{before:?}");
+
+        s.viewport_px = (400.0, 1200.0);
+        s.fit_on_first_frame().unwrap();
+        let fitted = s.docs[i].view();
+        assert!(fitted.height > before.height && fitted.height / 3.0 >= 900.0, "{fitted:?}");
+        assert!(!s.docs[i].is_dirty());
+        assert_eq!(s.docs[i].doc.header.saved_view(), d.header.saved_view());
+
+        s.execute("options", &json!({"ZOOMONOPEN": 0})).unwrap();
+        let j = s.open_drawing(d, "far.dxf", None);
+        assert_eq!(super::opened(&s, j, true)["saved_view"], true);
+        assert!(s.docs[j].view().center.x < 1e6);
+        assert_eq!(s.docs[i].view(), fitted, "the preference affects only later opens");
+    }
+
+    #[test]
+    fn zoom_on_open_keeps_a_blank_models_saved_view() {
+        let mut d = cadcraft_doc::Drawing::new_metric();
+        let center = cadcraft_geom::Vec2::new(700.0, 900.0);
+        d.header.set_saved_view(center, 20.0);
+        let mut s = Session::new();
+        s.execute("options", &json!({"ZOOMONOPEN": 1})).unwrap();
+        let i = s.open_drawing(d, "blank.dxf", None);
+        assert_eq!(s.docs[i].view().center, center);
+        assert_eq!(super::opened(&s, i, true)["saved_view"], true);
+    }
+
+    #[test]
+    fn zoom_on_open_fits_the_model_behind_a_saved_layout_without_moving_the_sheet() {
+        use cadcraft_doc::{Common, Drawing, EntityKind, Layout, Line, Space, Viewport};
+        use cadcraft_geom::{Vec2, Vec3};
+
+        let mut d = Drawing::new_metric();
+        d.layouts = vec![Layout::new("A", 1)].into();
+        d.header.set_i64("TILEMODE", 0);
+        d.header.set_saved_view(Vec2::new(0.0, 0.0), 10.0);
+        let vp = Viewport { width: 90.0, height: 60.0, id: 1, ..Viewport::default() };
+        d.add(&Space::Paper("A".into()), Common::default(), EntityKind::Viewport(vp)).unwrap();
+        let line = Line { a: Vec3::new(1e6, 20.0, 0.0), b: Vec3::new(1e6 + 900.0, 80.0, 0.0) };
+        d.add(&Space::Model, Common::default(), EntityKind::Line(line)).unwrap();
+
+        let mut s = Session::new();
+        let original = s.open_drawing(d.clone(), "original.dwg", None);
+        s.execute("options", &json!({"ZOOMONOPEN": 1})).unwrap();
+        let fit = s.open_drawing(d, "fit.dwg", None);
+        assert_eq!(s.docs[fit].space, Space::Paper("A".into()));
+        assert_eq!(s.docs[fit].view(), s.docs[original].view());
+        assert_eq!(super::opened(&s, fit, true)["saved_view"], true);
+        assert!(s.docs[fit].model_view().center.x > 1e6);
+        assert!(!s.docs[fit].is_dirty());
+    }
 
     /// A drawing opened on a layout tab reports a saved view only when it was read from the file
     /// (the layout's sheet viewport): a fit made at open time used the session's stale canvas
@@ -2046,6 +2371,17 @@ mod pr193_tests {
         assert!(!st.is_dirty());
         assert_eq!((st.path.as_deref(), st.title.as_str()), (Some("a/Owned.dxf"), "Owned.dxf"));
         assert_eq!(saved("a/Owned.dxf", n)["bytes"], 6);
+    }
+
+    /// A host that stores the files keeps the drawing's own file on Save only (#4283).
+    #[test]
+    fn only_a_save_to_the_drawings_own_file_is_delivered_as_a_save() {
+        let own = Some("Plan.dxf");
+        assert_eq!(Delivery::of_save("save", own, "Plan.dxf"), Delivery::Save);
+        assert_eq!(Delivery::of_save("saveas", own, "Plan.dxf"), Delivery::SaveAs, "Save As under the suggested name");
+        assert_eq!(Delivery::of_save("save", own, "Other.dxf"), Delivery::SaveAs);
+        assert_eq!(Delivery::of_save("save", None, "Drawing1.dxf"), Delivery::SaveAs, "the first save");
+        assert_eq!(Delivery::of_save("saveas", own, "Plan.png"), Delivery::Export, "an image is not the drawing");
     }
 }
 

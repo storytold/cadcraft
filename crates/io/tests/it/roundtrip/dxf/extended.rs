@@ -249,7 +249,6 @@ fn attribute_lock() {
     since_2007(blocks::attributes("lock"));
 }
 #[test]
-#[ignore = "Confirmed DXF read loss (#2255): multiline header changes Left to Center and synthesizes align_pt; existing fix #1942"]
 fn multiline_attributes() {
     for case in blocks::multiline_attributes() {
         super::check_version(&case.name, &case.drawing, &case.drawing, Version::R2018);

@@ -972,6 +972,36 @@ fn mirroring_a_gradient_hatch_reflects_its_angles() {
     let down = cadcraft_geom::norm_angle(-quarter);
     assert!((h.angle - down).abs() < 1e-9, "the pattern angle: {:?}", h.angle);
     assert!((g.angle - down).abs() < 1e-9, "the gradient angle: {:?}", g.angle);
+
+    // Hemispherical and off-centre spherical gradients reflect their highlight side too (EXPLODE of
+    // a mirrored block).
+    for (name, centered, axis, ocs_deg, want_deg) in [
+        ("HEMISPHERICAL", true, Vec2::Y, 0.0_f64, 0.0_f64),
+        ("INVHEMISPHERICAL", true, Vec2::Y, 45.0, 315.0),
+        ("HEMISPHERICAL", true, Vec2::X, 0.0, 180.0),
+        ("SPHERICAL", false, Vec2::Y, 0.0, 270.0),
+        ("INVSPHERICAL", false, Vec2::Y, 315.0, 315.0),
+        ("SPHERICAL", false, Vec2::X, 0.0, 90.0),
+    ] {
+        let mut k = EntityKind::Hatch(Hatch {
+            gradient: Some(Gradient {
+                name: name.into(),
+                color1: crate::color::Color::Index(5),
+                color2: crate::color::Color::Index(7),
+                angle: ocs_deg.to_radians(),
+                centered,
+            }),
+            ..match hatch(ocs_deg.to_radians()) {
+                EntityKind::Hatch(h) => h,
+                _ => panic!("a hatch"),
+            }
+        });
+        k.transform(&Mat3::mirror(Vec2::ZERO, axis));
+        let EntityKind::Hatch(h) = k else { panic!("a hatch") };
+        let g = h.gradient.expect("the gradient");
+        let off = cadcraft_geom::norm_angle(g.angle - want_deg.to_radians() + std::f64::consts::PI) - std::f64::consts::PI;
+        assert!(off.abs() < 1e-9, "{name} centered={centered} at {ocs_deg}°: got {}°, want {want_deg}°", g.angle.to_degrees());
+    }
 }
 
 #[test]

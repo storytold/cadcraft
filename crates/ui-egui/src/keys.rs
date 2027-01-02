@@ -2,16 +2,27 @@
 //! one, and a shortcut the user gives wins over CADCraft's own; the command that had it loses it,
 //! and the dialog says so. They are kept with the other preferences (`shortcuts`).
 //!
+//! A command defined in LISP (`(defun c:NAME …)`) is kept as `c:name`. It belongs to a drawing, not
+//! to the app, so its shortcut is kept whether or not the drawing open now defines it.
+//!
 //! Recording a shortcut (click, press the keys, Esc to cancel) and the conflict rules come from
 //! the storey shortcuts of #1703 (@Alex-BB44).
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 
-use egui::{Key, KeyboardShortcut, Modifiers, RichText, vec2};
+use craft::theme::variant::Tone;
+use craft::ui::style::TypeRole;
+
+use craft::ui::buttons::{Button, ToggleButton};
+use craft::ui::contract::{Bind, Props as _, Show};
+use craft::ui::dialog::Dialog;
+use craft::ui::display::{Shade, Text};
+use craft::ui::text::TextField;
+use egui::{Key, KeyboardShortcut, Modifiers, vec2};
 use serde_json::{Value, json};
 
 use crate::CadApp;
-use crate::theme::Tokens;
 
 /// The user's shortcuts: command id → registry shortcut ("Cmd+Shift+K"). Empty: the command has
 /// none (its built-in one is removed).
@@ -24,8 +35,8 @@ const MAX_LEN: usize = 64;
 
 /// Commands whose built-in key is handled outside the shortcut table and stays as it is: the
 /// clipboard keys, Shift ones included, arrive as clipboard events, Delete belongs to the command
-/// line, Cmd+Q to the macOS app menu.
-const FIXED: &[&str] = &["copyclip", "cutclip", "pasteclip", "copybase", "pasteblock", "erase.selection", "ui.quit"];
+/// line, Cmd+Q to the macOS app menu, and Cmd+Shift+F12 always restores the interface.
+const FIXED: &[&str] = &["copyclip", "cutclip", "pasteclip", "copybase", "pasteblock", "pastespec", "erase.selection", "ui.quit", "restoreinterface"];
 
 /// The dialog name in `UiState::dialog`.
 pub const DIALOG: &str = "shortcuts";
@@ -93,8 +104,13 @@ pub fn format(m: Modifiers, k: Key) -> String {
 
 /// Whether `s` can be a user shortcut: with Cmd, Ctrl or Alt, or a function or paging key alone.
 /// The keys the drawing area and the command line live on (letters as typing, Space, Enter, Tab,
-/// Esc, Delete, Backspace, the arrows), the clipboard keys and Cmd+Q never are.
+/// Esc, Delete, Backspace, the arrows), the clipboard keys, Cmd+Q and Cmd+Shift+F12 (restore the
+/// interface) never are.
 pub fn allowed(s: &KeyboardShortcut) -> bool {
+    allowed_on(s, cfg!(target_os = "macos"))
+}
+
+fn allowed_on(s: &KeyboardShortcut, mac: bool) -> bool {
     let k = s.logical_key;
     let never =
         [Key::Space, Key::Enter, Key::Tab, Key::Escape, Key::Delete, Key::Backspace, Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight];
@@ -105,9 +121,15 @@ pub fn allowed(s: &KeyboardShortcut) -> bool {
     let command = m.command || m.ctrl || m.mac_cmd;
     // Cmd+C, X and V arrive as clipboard events whatever else is held (Shift+Cmd+C is Copy with
     // Base Point, Shift+Cmd+V Paste as Block).
-    let reserved = command && ([Key::C, Key::X, Key::V].contains(&k) || k == Key::Q && !m.shift && !m.alt);
+    let reserved = command && ([Key::C, Key::X, Key::V].contains(&k) || k == Key::Q && !m.shift && !m.alt) || reserved_for_restore(s, mac);
     let alone_ok = matches!(k, Key::PageUp | Key::PageDown | Key::Home | Key::End) || k.name().starts_with('F') && k.name().len() > 1;
     !reserved && (command || m.alt || alone_ok)
+}
+
+fn reserved_for_restore(s: &KeyboardShortcut, mac: bool) -> bool {
+    // The restore chord needs the command modifier, which on macOS is Cmd and not Control.
+    let m = s.modifiers;
+    s.logical_key == crate::menus::restore_shortcut().logical_key && m.shift && !m.alt && (m.command || m.mac_cmd || m.ctrl && !mac)
 }
 
 /// Shortcuts are tried most specific first (egui lets a shortcut match with Shift or Alt held on
@@ -134,8 +156,15 @@ fn owner(id: &str) -> &str {
     id.strip_prefix("ui.").filter(|c| cadcraft_engine::find_command(c).is_some()).unwrap_or(id)
 }
 
+/// The command name in the id of a LISP command (`c:name`, lower case), if `id` is one. The name is
+/// one LISP can define; whether a drawing does is asked when the shortcut is pressed.
+pub(crate) fn lisp_name(id: &str) -> Option<&str> {
+    let bad = |c: char| c.is_whitespace() || c.is_control() || c.is_ascii_uppercase() || "()'\";".contains(c);
+    id.strip_prefix("c:").filter(|n| !n.is_empty() && id.len() <= MAX_LEN && !n.contains(bad))
+}
+
 fn known(id: &str) -> bool {
-    cadcraft_engine::find_command(id).is_some() || crate::menus::is_ui_command(id)
+    lisp_name(id).is_some() || cadcraft_engine::find_command(id).is_some() || crate::menus::is_ui_command(id)
 }
 
 /// The shortcuts in force: the user's first, then CADCraft's own unless the user gave that
@@ -206,7 +235,12 @@ pub fn assign(user: &mut UserKeys, id: &str, key: &str) -> Result<Vec<String>, S
         return Err(format!("more than {MAX_KEYS} shortcuts"));
     }
     if key.is_empty() {
-        user.insert(id.to_string(), String::new());
+        // A LISP command has no built-in shortcut to switch off, so nothing is kept for it.
+        if lisp_name(id).is_some() {
+            user.remove(id);
+        } else {
+            user.insert(id.to_string(), String::new());
+        }
         return Ok(Vec::new());
     }
     let s = parse(key).ok_or_else(|| format!("{key}: not a shortcut"))?;
@@ -220,6 +254,7 @@ pub fn assign(user: &mut UserKeys, id: &str, key: &str) -> Result<Vec<String>, S
             replaced.push(other.clone());
         }
     }
+    user.retain(|other, k| !k.is_empty() || lisp_name(other).is_none());
     // A built-in owner already lost the key to the user command that had it.
     let held = !replaced.is_empty();
     for (o, other) in defaults() {
@@ -232,11 +267,40 @@ pub fn assign(user: &mut UserKeys, id: &str, key: &str) -> Result<Vec<String>, S
     Ok(replaced)
 }
 
-/// The user's shortcuts from saved preferences: unknown commands, bad strings, a shortcut an
-/// earlier command already has (it would show on both, run one) and anything past [`MAX_KEYS`]
-/// are dropped.
+/// The user's shortcuts from saved preferences: unknown commands, bad or reserved shortcuts,
+/// a shortcut an earlier command already has, and anything past [`MAX_KEYS`] are dropped.
 pub fn from_prefs(v: &Value) -> UserKeys {
+    from_prefs_reporting(v, |_, _| {})
+}
+
+/// Check shortcuts from preferences or a UI state patch and report the first binding lost per reserved chord.
+pub(crate) fn load(app: &mut CadApp, v: &Value) -> UserKeys {
+    from_prefs_reporting(v, |id, s| {
+        if let Some((_, command)) = app.last_restore_shortcut_notices.iter_mut().find(|(previous, _)| same(previous, &s)) {
+            if command == id {
+                return;
+            }
+            id.clone_into(command);
+        } else {
+            app.last_restore_shortcut_notices.push((s, id.to_owned()));
+        }
+        // Keep the stored modifiers on the web, where the compile target cannot tell us the host OS.
+        let modifiers = if cfg!(any(target_os = "macos", target_arch = "wasm32")) { s.modifiers } else { Modifiers::CTRL | Modifiers::SHIFT };
+        let shortcut = format(modifiers, s.logical_key);
+        let message = crate::i18n::with_language(app.language(), || {
+            crate::tf!(
+                "{shortcut} is reserved for Restore Interface. Your shortcut for {command} was removed.",
+                shortcut = shortcut,
+                command = id.to_ascii_uppercase()
+            )
+        });
+        app.session.echo(message);
+    })
+}
+
+fn from_prefs_reporting(v: &Value, mut removed: impl FnMut(&str, KeyboardShortcut)) -> UserKeys {
     let Some(m) = v.as_object() else { return UserKeys::new() };
+    let mac = cfg!(target_os = "macos");
     let mut out = UserKeys::new();
     let mut taken: Vec<KeyboardShortcut> = Vec::new();
     for (id, k) in m.iter().filter_map(|(id, k)| Some((id, k.as_str()?))) {
@@ -246,12 +310,22 @@ pub fn from_prefs(v: &Value) -> UserKeys {
         if id.len() > MAX_LEN || k.len() > MAX_LEN || !known(id) || FIXED.contains(&id.as_str()) {
             continue;
         }
-        if !k.is_empty() {
-            let Some(s) = parse(k).filter(allowed) else { continue };
-            if taken.iter().any(|o| same(o, &s)) {
+        if k.is_empty() {
+            if lisp_name(id).is_some() {
                 continue;
             }
+        } else {
+            let Some(s) = parse(k) else { continue };
+            let allowed = allowed_on(&s, mac);
+            if (!allowed && !reserved_for_restore(&s, mac)) || taken.iter().any(|o| same(o, &s)) {
+                continue;
+            }
+            // A reserved chord can displace only the first command that would have kept it.
             taken.push(s);
+            if !allowed {
+                removed(id, s);
+                continue;
+            }
         }
         out.insert(id.clone(), k.to_string());
     }
@@ -260,7 +334,7 @@ pub fn from_prefs(v: &Value) -> UserKeys {
 
 /// `ui.shortcuts`: from a menu or typed, the Keyboard Shortcuts dialog; with parameters
 /// `{set?: {command: shortcut or ""}, reset?: bool}` the JSON form, which answers the user's
-/// shortcuts and the commands that lost theirs.
+/// shortcuts and the commands that lost theirs. A command defined in LISP is named `c:name`.
 pub fn command(app: &mut CadApp, params: &Value) -> Result<Value, String> {
     if params.is_null() {
         app.ui.dialog = Some(DIALOG.into());
@@ -364,25 +438,36 @@ pub(crate) fn start_recording(ctx: &egui::Context, id: &str) {
 }
 
 /// The commands the editor lists, sorted by the label shown: (id, label, what tells same labels
-/// apart: the command name to type, or the menu an interface command sits in).
-fn rows() -> Vec<(&'static str, String, String)> {
-    let mut v: Vec<(&'static str, String, String)> = Vec::new();
+/// apart: the command name to type, or the menu an interface command sits in). The commands the
+/// drawing's LISP defines are among them, and those with a shortcut that this drawing doesn't define.
+fn rows(app: &CadApp) -> Vec<(Cow<'static, str>, String, String)> {
+    let mut v: Vec<(Cow<'static, str>, String, String)> = Vec::new();
     for c in cadcraft_engine::command_specs() {
         if !c.label.is_empty() && !v.iter().any(|(id, ..)| *id == c.id) {
-            v.push((c.id, crate::i18n::t(c.label).to_string(), c.id.to_ascii_uppercase()));
+            v.push((c.id.into(), crate::i18n::t(c.label).to_string(), c.id.to_ascii_uppercase()));
         }
     }
     for (id, label, menu, _) in crate::menus::UI_COMMANDS {
         if !label.is_empty() && !menu.is_empty() && owner(id) == *id && !v.iter().any(|(i, ..)| i == id) {
             let path: Vec<&str> = menu.iter().take(menu.len().saturating_sub(1)).map(|m| crate::i18n::menu(m)).collect();
-            v.push((id, crate::i18n::t(label).to_string(), path.join(" ▸ ")));
+            v.push(((*id).into(), crate::i18n::t(label).to_string(), path.join(" ▸ ")));
         }
     }
-    v.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()).then(a.0.cmp(b.0)));
+    let defined: BTreeSet<String> = app.session.lisp_commands().iter().map(|n| format!("c:{}", n.to_ascii_lowercase())).collect();
+    for id in defined.iter().filter(|id| lisp_name(id).is_some()) {
+        v.push((id.clone().into(), label_of(id), crate::tl!("LISP command").to_string()));
+    }
+    for id in app.ui.shortcuts.keys().filter(|id| lisp_name(id).is_some() && !defined.contains(*id)) {
+        v.push((id.clone().into(), label_of(id), crate::tl!("Not in this drawing").to_string()));
+    }
+    v.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()).then(a.0.cmp(&b.0)));
     v
 }
 
 fn label_of(id: &str) -> String {
+    if let Some(name) = lisp_name(id) {
+        return name.to_ascii_uppercase();
+    }
     cadcraft_engine::find_command(id)
         .map(|c| crate::i18n::t(c.label).to_string())
         .or_else(|| crate::menus::UI_COMMANDS.iter().find(|c| c.0 == id).map(|c| crate::i18n::t(c.1).to_string()))
@@ -392,7 +477,6 @@ fn label_of(id: &str) -> String {
 /// The Keyboard Shortcuts dialog: every command with its shortcut, a filter, a click to record a
 /// new one. Changes apply at once.
 pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
-    let t = Tokens::get();
     let mac = ctx.os().is_mac();
     let rec_id = egui::Id::unique(RECORDING);
     let filter_id = egui::Id::unique("user_keys_filter");
@@ -427,75 +511,102 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         }
     }
     let mut reset_all = false;
-    egui::Window::new(crate::tl!("Keyboard Shortcuts"))
-        .id(egui::Id::unique("shortcuts_dialog"))
-        .open(open)
-        .collapsible(false)
-        .default_size(vec2(600.0, 520.0))
-        .show(ctx, |ui| {
+    // Recording must leave the drawing available for selection and in-place editing.
+    crate::dialogs::placed_tool(
+        ctx,
+        egui::Id::unique("shortcuts_dialog"),
+        Dialog::new(crate::tl!("Keyboard Shortcuts"))
+            .opened(Bind::bound(open))
+            .resizable(true)
+            .first_place(ctx.content_rect().right_top(), egui::Align2::RIGHT_TOP)
+            .overlay(|layer| layer.size(vec2(600.0, 488.0))),
+        |ui| {
             ui.horizontal(|ui| {
-                let label = ui.label(crate::tl!("Filter"));
-                ui.text_edit_singleline(&mut filter).labelled_by(label.id);
+                let label = Text::new(crate::tl!("Filter")).show(ui);
+                TextField::new(crate::tl!("Filter"), Bind::bound(&mut filter))
+                    .limit(None)
+                    .width_chars(34)
+                    .keeps_on_escape()
+                    .show(ui)
+                    .response
+                    .labelled_by(label.id);
             });
             let f = filter.trim().to_lowercase();
-            let rows: Vec<(&'static str, String, String)> = rows()
+            let rows: Vec<(Cow<'static, str>, String, String)> = rows(app)
                 .into_iter()
                 .filter(|(_, label, detail)| f.is_empty() || label.to_lowercase().contains(&f) || detail.to_lowercase().contains(&f))
                 .collect();
-            let row_h = ui.spacing().interact_size.y + 4.0;
+            let row_h = ui.spacing().interact_size.y.max(24.0) + 4.0;
             egui::ScrollArea::vertical().max_height(360.0).auto_shrink([false, true]).show_rows(ui, row_h, rows.len(), |ui, range| {
                 for (id, label, detail) in rows.get(range).unwrap_or_default() {
+                    let id = id.as_ref();
                     ui.horizontal(|ui| {
-                        let cell = |ui: &mut egui::Ui, w: f32, text: RichText| {
+                        let cell = |ui: &mut egui::Ui, w: f32, text: Text| {
                             ui.allocate_ui_with_layout(vec2(w, row_h - 4.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                                 ui.set_width(w);
-                                ui.add(egui::Label::new(text).truncate());
+                                text.elide(craft::ui::display::Elide::End).show(ui);
                             });
                         };
-                        cell(ui, 190.0, RichText::new(label.as_str()));
-                        cell(ui, 140.0, RichText::new(detail.as_str()).color(t.text_dim).small());
-                        let fixed = FIXED.contains(id);
+                        cell(ui, 190.0, Text::new(label.clone()));
+                        cell(ui, 140.0, Text::new(detail.clone()).shade(Shade::Muted).role(TypeRole::Caption));
+                        let fixed = FIXED.contains(&id);
                         let key = shown(&app.ui.shortcuts, id, default_key(id));
-                        let text = if recording.as_deref() == Some(*id) {
+                        let text = if recording.as_deref() == Some(id) {
                             crate::tl!("Press the keys").to_string()
                         } else {
                             key.as_deref().map_or_else(|| crate::tl!("None").to_string(), |k| crate::menus::shortcut_label(k, mac))
                         };
-                        let b = egui::Button::new(text).selected(recording.as_deref() == Some(*id)).min_size(vec2(120.0, 0.0));
-                        if ui.add_enabled(!fixed, b).clicked() {
+                        let (rect, _) = ui.allocate_exact_size(vec2(120.0, row_h - 4.0), egui::Sense::hover());
+                        // Keep the editable shortcut distinct from the two columns of plain text.
+                        let recorder = craft::ui::runtime::env::with_env(
+                            ui,
+                            |overrides| {
+                                overrides.values.set(craft::ui::buttons::TextToggleLook::new(craft::ui::buttons::ActiveLook::Solid));
+                            },
+                            |ui| ToggleButton::new(text, Bind::given(recording.as_deref() == Some(id))).id_salt(id).enabled(!fixed).show_at(ui, rect),
+                        );
+                        if recorder.clicks > 0 {
+                            // The next key belongs to the recorder, even if the filter was editing.
+                            ctx.memory_mut(|memory| memory.stop_text_input());
                             recording = Some(id.to_string());
                             note = None;
                         }
-                        if !fixed && key.is_some() && ui.small_button(crate::tl!("Clear")).clicked() {
+                        if !fixed && key.is_some() && Button::new(crate::tl!("Clear")).size(craft::theme::ControlSize::Sm).show(ui).clicked() {
                             let _ = assign(&mut app.ui.shortcuts, id, "");
                         }
-                        if app.ui.shortcuts.contains_key(*id)
-                            && ui.small_button(crate::tl!("Default")).on_hover_text(crate::tl!("Back to CADCraft's shortcut")).clicked()
+                        if app.ui.shortcuts.contains_key(id)
+                            && lisp_name(id).is_none()
+                            && Button::new(crate::tl!("Default"))
+                                .size(craft::theme::ControlSize::Sm)
+                                .show(ui)
+                                .response
+                                .on_hover_text(crate::tl!("Back to CADCraft's shortcut"))
+                                .clicked()
                         {
-                            app.ui.shortcuts.remove(*id);
+                            app.ui.shortcuts.remove(id);
                         }
                     });
                 }
             });
             match &note {
                 Some((n, true)) => {
-                    ui.colored_label(t.warn, n.as_str());
+                    Text::new(n.as_str().to_string()).tone(Tone::Warn).show(ui);
                 }
                 Some((n, false)) if !n.is_empty() => {
-                    ui.label(RichText::new(n.as_str()).color(t.text_dim));
+                    Text::new(n.as_str().to_string()).shade(Shade::Muted).show(ui);
                 }
                 _ => {}
             }
-            ui.separator();
+            crate::dialogs::rule(ui);
             ui.horizontal(|ui| {
-                reset_all = ui.button(crate::tl!("Reset to Defaults")).clicked();
+                reset_all = Button::new(crate::tl!("Reset to Defaults")).show(ui).clicked();
             });
-            ui.label(
-                RichText::new(crate::tl!("A shortcut you give wins over CADCraft's own. Changes apply at once and are kept for next time."))
-                    .color(t.text_dim)
-                    .small(),
-            );
-        });
+            Text::new(crate::tl!("A shortcut you give wins over CADCraft's own. Changes apply at once and are kept for next time."))
+                .shade(Shade::Muted)
+                .role(TypeRole::Caption)
+                .show(ui);
+        },
+    );
     if reset_all {
         app.ui.shortcuts.clear();
         note = None;
@@ -599,18 +710,18 @@ mod tests {
     #[test]
     fn control_and_command_control_shortcuts_keep_their_control() {
         let mut user = UserKeys::new();
-        assert_eq!(assign(&mut user, "line", "Ctrl+K"), Ok(vec![]));
+        assert_eq!(assign(&mut user, "line", "Ctrl+J"), Ok(vec![]));
         // Outside macOS both are one Ctrl press, so Circle takes it from Line.
         let lost = if cfg!(target_os = "macos") { vec![] } else { vec!["line".to_string()] };
-        assert_eq!(assign(&mut user, "circle", "Cmd+Ctrl+K"), Ok(lost));
-        assert_eq!(user.get("circle").map(String::as_str), Some("Cmd+Ctrl+K"));
+        assert_eq!(assign(&mut user, "circle", "Cmd+Ctrl+J"), Ok(lost));
+        assert_eq!(user.get("circle").map(String::as_str), Some("Cmd+Ctrl+J"));
         let eff = effective(&user);
         let of = |id: &str| eff.iter().find(|(_, i)| i == id).map(|(s, _)| s.modifiers);
         assert_eq!(of("circle"), Some(Modifiers { ctrl: true, command: true, mac_cmd: true, ..Modifiers::NONE }));
         if cfg!(target_os = "macos") {
-            assert_eq!(user.get("line").map(String::as_str), Some("Ctrl+K"));
+            assert_eq!(user.get("line").map(String::as_str), Some("Ctrl+J"));
             assert_eq!(of("line"), Some(Modifiers::CTRL));
-            // Command+Control+K is tried before Control+K, which it holds too.
+            // Command+Control+J is tried before Control+J, which it holds too.
             let at = |id: &str| eff.iter().position(|(_, i)| i == id);
             assert!(at("circle") < at("line"));
         }
@@ -672,6 +783,19 @@ mod tests {
     }
 
     #[test]
+    fn a_lisp_command_that_loses_its_key_leaves_nothing_and_bad_names_are_refused() {
+        let mut user = UserKeys::new();
+        assert_eq!(assign(&mut user, "c:grab", "F4"), Ok(vec![]));
+        assert_eq!(assign(&mut user, "line", "F4"), Ok(vec!["c:grab".to_string()]));
+        assert_eq!(user, UserKeys::from([("line".to_string(), "F4".to_string())]));
+        let long = format!("c:{}", "x".repeat(5000));
+        for id in ["c:", "c:a b", "c:(quit)", "c:a\nb", long.as_str()] {
+            assert!(assign(&mut user, id, "F6").is_err(), "{id}");
+            assert!(from_prefs(&json!({ id: "F6" })).is_empty(), "{id}");
+        }
+    }
+
+    #[test]
     fn the_json_form_sets_resets_and_never_opens_the_dialog() {
         let mut app = app();
         let v = app.run("ui.shortcuts", json!({"set": {"LINE": "Cmd+P"}})).unwrap();
@@ -706,6 +830,26 @@ mod tests {
         // One key for two commands (an edited file): the first keeps it, the other is dropped.
         c.load_prefs(r#"{"shortcuts": {"arc": "Cmd+K", "line": "Cmd+K", "circle": "Cmd+J"}}"#);
         assert_eq!(c.ui.shortcuts, UserKeys::from([("arc".to_string(), "Cmd+K".to_string()), ("circle".to_string(), "Cmd+J".to_string())]));
+    }
+
+    #[test]
+    fn the_restore_key_is_reserved() {
+        for mac in [false, true] {
+            assert!(!allowed_on(&key("Cmd+Shift+F12"), mac), "mac: {mac}");
+            assert!(!allowed_on(&key("Cmd+Ctrl+Shift+F12"), mac), "mac: {mac}");
+        }
+        // Outside macOS Ctrl is the command key; on macOS Control+Shift+F12 is another key press,
+        // which restores nothing and stays the user's.
+        assert!(!allowed_on(&key("Ctrl+Shift+F12"), false));
+        assert!(allowed_on(&key("Ctrl+Shift+F12"), true));
+        assert_eq!(allowed(&key("Ctrl+Shift+F12")), cfg!(target_os = "macos"));
+        for free in ["Cmd+F12", "Shift+Cmd+F11", "Alt+F12"] {
+            assert!(allowed(&key(free)), "{free}");
+        }
+        // No other built-in shortcut is the same key press on this platform.
+        let restore = crate::menus::restore_shortcut();
+        let same_key: Vec<_> = defaults().into_iter().filter(|(s, _)| same(s, &restore)).map(|(_, id)| id).collect();
+        assert_eq!(same_key, ["restoreinterface"]);
     }
 
     /// Window ▸ Reset Palettes puts the palettes back, not the user's shortcuts.

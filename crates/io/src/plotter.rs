@@ -1,7 +1,7 @@
-//! The plot hook the apps install ([`plot`]): PDF, PNG or SVG output of a plotter configuration (`output`), on the
-//! device's paper (`width`/`height`, `margins` in mm) at its `resolution`.
+//! The plot hook the apps install ([`plot`]): PDF, PNG, JPEG or SVG output of a plotter configuration (`output`), on
+//! the device's paper (`width`/`height`, `margins` in mm) at its `resolution`.
 //!
-//! PDF goes to [`crate::pdf`]. PNG draws the sheet on white paper at the device resolution
+//! PDF goes to [`crate::pdf`]. PNG and JPEG draw the sheet on white paper at the device resolution
 //! (capped at [`MAX_PNG_PIXELS`]), with the plot style table and lineweights as PDF uses them.
 //! SVG shows the whole layout sheet. A saved window is placed on the printable area and clipped
 //! to the window and the printable area. In model space, SVG shows the extents or the window given.
@@ -15,24 +15,25 @@ use cadcraft_geom::{Bounds2, Vec2};
 use cadcraft_render::{Sheet, paper, raster};
 use serde_json::Value;
 
-use crate::{IoError, PdfOptions, Result, pdf};
+use crate::{IoError, PdfOptions, PlotLoss, Result, pdf};
 
-/// Largest PNG plot (pixels); larger sheets are drawn at a lower resolution.
+/// Largest PNG or JPEG plot (pixels); larger sheets are drawn at a lower resolution.
 pub const MAX_PNG_PIXELS: f64 = 40.0e6;
 
-/// Longest side of a PNG plot (pixels); longer sheets are drawn at a lower resolution.
+/// Longest side of a PNG or JPEG plot (pixels); longer sheets are drawn at a lower resolution.
 const MAX_PNG_SIDE: u32 = 16384;
 
-/// Plot `space` with JSON options (the engine's `plot` hook): PDF unless `output` is `png` or
-/// `svg`. `margins: [l, b, r, t]` (mm) bound the printable area of this plot (model space or a
+/// Plot `space` with JSON options (the engine's `plot` hook): PDF unless `output` is `png`,
+/// `jpg` or `svg`. `margins: [l, b, r, t]` (mm) bound the printable area of this plot (model space or a
 /// layout).
 pub fn plot(d: &Drawing, space: &Space, opts: &Value) -> Result<Vec<u8>> {
     plot_noted(d, space, opts).map(|(bytes, _)| bytes)
 }
 
 /// [`plot`], also returning what the plot draws short of what was asked because of a limit, one
-/// note each: a PNG's lower resolution ([`resolution_note`]) and dashed runs drawn continuous
-/// ([`crate::undashed_note`]).
+/// note each: an image's lower resolution ([`resolution_note`]), and what a render limit left
+/// out or drew continuous ([`crate::PlotLoss::notes`]). An SVG asked for a layout's extents, which it does not place, says so
+/// too.
 pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, Vec<String>)> {
     pdf::validate_plot_offset_json(opts)?;
     let output = opts.get("output").and_then(Value::as_str).map(str::to_ascii_lowercase);
@@ -42,8 +43,9 @@ pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, 
         return Err(IoError::Format("`background` applies to SVG plots only".into()));
     }
     let background = svg_background(opts)?;
+    let of_svg = previews_svg(space, output.as_deref(), opts)?;
     if matches!(space, Space::Model) && output.as_deref() == Some("svg") && opts.get("center").and_then(Value::as_bool) == Some(false) {
-        return Err(IoError::Format("model-space plot offsets are not supported for SVG; choose PDF/PNG or center the plot".into()));
+        return Err(IoError::Format("model-space plot offsets are not supported for SVG; choose PDF/PNG/JPEG or center the plot".into()));
     }
     let margins = pdf::margins(opts.get("margins"));
     let with_margins;
@@ -58,32 +60,35 @@ pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, 
         }
         _ => d,
     };
+    // An SVG of a layout is its whole sheet or a window: extents asked for are told, not dropped silently.
+    let sheet_only = (space.is_paper()
+        && output.as_deref() == Some("svg")
+        && opts.get("layoutArea").and_then(Value::as_str).is_some_and(|a| a.eq_ignore_ascii_case("extents")))
+    .then(|| "an SVG plot of a layout shows its whole sheet, not its extents".to_string());
     let mut resolution = None;
-    let (bytes, undashed) = match output.as_deref() {
+    let (bytes, loss) = match output.as_deref() {
         None | Some("pdf") => pdf::plot_noted(d, space, opts)?,
-        Some("png") => {
-            let (bytes, undashed, note) = png(d, space, opts)?;
+        Some(o @ ("png" | "jpg" | "jpeg")) => {
+            let (bytes, loss, note) = image(d, space, opts, o != "png", of_svg)?;
             resolution = note;
-            (bytes, undashed)
+            (bytes, loss)
         }
         Some("svg") => svg(d, space, opts, background)?,
         Some(other) => return Err(IoError::Unsupported(other.to_string())),
     };
-    Ok((bytes, resolution.into_iter().chain(crate::undashed_note(undashed)).collect()))
+    Ok((bytes, sheet_only.into_iter().chain(resolution).chain(loss.notes()).collect()))
 }
 
-/// The note for a PNG plot of `width` x `height` pixels drawn at `used` dpi because `asked` dpi is
-/// past the size limits ([`MAX_PNG_PIXELS`], [`MAX_PNG_SIDE`]), or `None` when it was not lowered.
-fn resolution_note(asked: f64, used: f64, width: u32, height: u32) -> Option<String> {
-    (used < asked).then(|| {
-        // Rounded down, so a slightly lowered resolution never reads as the one asked for.
-        format!(
-            "PNG plotted at {} dpi instead of {} ({width} x {height} pixels): a PNG plot is limited to {} megapixels and {MAX_PNG_SIDE} pixels a side; plot to PDF for the full resolution",
-            used.floor(),
-            asked.ceil(),
-            MAX_PNG_PIXELS / 1.0e6
-        )
-    })
+/// The note for a PNG or JPEG plot (`format`) of `width` x `height` pixels drawn at `used` dpi because
+/// `asked` dpi is past the size limits ([`MAX_PNG_PIXELS`], [`MAX_PNG_SIDE`]).
+fn resolution_note(format: &str, asked: f64, used: f64, width: u32, height: u32) -> String {
+    // Rounded down, so a slightly lowered resolution never reads as the one asked for.
+    format!(
+        "{format} plotted at {} dpi instead of {} ({width} x {height} pixels): a {format} plot is limited to {} megapixels and {MAX_PNG_SIDE} pixels a side; plot to PDF for the full resolution",
+        used.floor(),
+        asked.ceil(),
+        MAX_PNG_PIXELS / 1.0e6
+    )
 }
 
 /// The `background` option of an SVG plot (`white` by default).
@@ -103,17 +108,32 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<(Sheet, cadcraft_
     Ok((Sheet::from_page(&page, paper::page_unit_mm(d, &page)), page))
 }
 
+/// Whether the options ask for the image of a layout's SVG plot (`previewOf: "svg"`), which shows
+/// the sheet where the SVG file has it.
+fn previews_svg(space: &Space, output: Option<&str>, opts: &Value) -> Result<bool> {
+    match opts.get("previewOf") {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::String(s)) if s.eq_ignore_ascii_case("svg") && space.is_paper() && output == Some("png") => Ok(true),
+        Some(_) => Err(IoError::Format("`previewOf` must be svg, for a PNG plot of a layout".into())),
+    }
+}
+
 /// Paper units per drawing unit fitting `b` into the printable area; with `fit: false`, the
 /// `scale` option or 1:1, as PDF plots it.
 fn fit_scale(b: &Bounds2, sheet: &Sheet, o: &PdfOptions) -> f64 {
     pdf::plot_scale(b, sheet, o.fit != Some(false), o.scale)
 }
 
-/// The PNG plot, the dashed runs it drew continuous because of a dash limit, and the note for a
-/// resolution lowered to fit the size limits.
-fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize, Option<String>)> {
-    let o = pdf::with_saved_setup(d, space, &PdfOptions::from_json(opts));
-    let (sheet, page) = sheet(d, space, &o)?;
+/// The PNG (or JPEG) plot, what it left out or drew continuous (a [`PlotLoss`]), and the note
+/// for a resolution lowered to fit the size limits. With `of_svg` it shows a layout as [`svg`] plots it.
+fn image(d: &Drawing, space: &Space, opts: &Value, jpeg: bool, of_svg: bool) -> Result<(Vec<u8>, PlotLoss, Option<String>)> {
+    let mut o = pdf::with_saved_setup(d, space, &PdfOptions::from_json(opts));
+    let (sheet, mut page) = sheet(d, space, &o)?;
+    if of_svg && o.window.is_none_or(|w| w.is_empty()) {
+        // Without a window, SVG draws the whole sheet in place: no scale, centring or offset.
+        (o.fit, o.scale, o.extents) = (None, None, false);
+        page.plot_offset = [0.0; 2];
+    }
     let dpi = opts.get("resolution").and_then(Value::as_f64).filter(|r| r.is_finite()).unwrap_or(300.0).clamp(50.0, 2400.0);
     // Pixels per paper unit, lowered so the image stays within the caps.
     let mut k = sheet.unit_mm / 25.4 * dpi;
@@ -123,11 +143,19 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize, Opti
         return Err(IoError::Format("the sheet is too large to plot as an image".into()));
     }
     k *= shrink;
+    let mut used = dpi * shrink;
+    if jpeg && used >= 1.0 {
+        // JPEG records whole dots per inch: at a fraction the image would not measure the paper.
+        used = (used + 1e-6).floor();
+        k = used * sheet.unit_mm / 25.4;
+    }
     let px = |v: f64| (v * k).round().clamp(1.0, f64::from(MAX_PNG_SIDE)) as u32;
     let (width, height) = (px(sheet.size.x), px(sheet.size.y));
-    let note = resolution_note(dpi, dpi * shrink, width, height);
+    let note = (shrink < 1.0).then(|| resolution_note(if jpeg { "JPEG" } else { "PNG" }, dpi, used, width, height));
     let lineweights = o.lineweights.unwrap_or(if space.is_paper() { page.lineweights } else { true });
-    let table = cadcraft_doc::plot_style_table(d, &page.plot_style_table).map(Arc::new);
+    // A layout's SVG follows "Display plot styles".
+    let styled = !of_svg || page.show_plot_styles;
+    let table = if styled { cadcraft_doc::plot_style_table(d, &page.plot_style_table).map(Arc::new) } else { None };
     // Paper units per drawing unit: the fitted scale for model space or a fitted layout, else the
     // `scale` option or 1:1, as PDF plots it.
     let fit = matches!(space, Space::Model) || o.fit == Some(true);
@@ -146,14 +174,18 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize, Opti
         pdf::plot_scale(&Bounds2::EMPTY, &sheet, false, o.scale)
     };
     // Chord tolerance: a fifth of a pixel.
-    let tolerance = (0.2 / (k * est)).max(1e-9);
+    let tolerance_at = |scale: f64| (0.2 / (k * scale)).max(1e-9);
+    let tolerance = tolerance_at(est);
     let transparency = o.plot_transparency.unwrap_or(page.plot_transparency);
     let mut ropts = cadcraft_render::Options {
         tolerance,
         lineweights,
         plot_style_table: table,
-        // Fitted to the extents, the scale is only known once the list is built: pens stay 1:1.
-        plot_scale: if fit && window.is_none() { 1.0 } else { est },
+        // Fitted to the extents, the scale is only known once the list is built: pens stay 1:1,
+        // as they do in an SVG.
+        plot_scale: if of_svg || (fit && window.is_none()) { 1.0 } else { est },
+        // Relative point sizes follow the window in an SVG.
+        view_height: window.filter(|_| of_svg).map_or(0.0, |w| w.height()),
         transparency,
         ..cadcraft_render::Options::default()
     };
@@ -161,10 +193,11 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize, Opti
         ropts.view_twist = t;
         ropts.view_center = c;
     }
-    let mut list = cadcraft_render::build_plot(d, space, &ropts);
+    let scale_of = |plotted: &Bounds2| if fit { fit_scale(&window_bounds.unwrap_or(*plotted), &sheet, &o) } else { est };
+    let mut list = pdf::build_to_scale(d, space, ropts, |plotted| tolerance_at(scale_of(plotted)));
     let half = Vec2::new(f64::from(width), f64::from(height)) / (2.0 * k);
     let b = window_bounds.unwrap_or(list.bounds);
-    let s = if fit { fit_scale(&b, &sheet, &o) } else { est };
+    let s = scale_of(&list.bounds);
     // Plot style ends, joins and fill patterns at the plot scale, as PDF draws them (a layout's
     // are already drawn).
     cadcraft_render::pen::apply(&mut list, s * sheet.unit_mm);
@@ -172,7 +205,7 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize, Opti
         // A window is placed like model space, whatever the space (as in PDF).
         pdf::placement(if window.is_some() || o.extents { &Space::Model } else { space }, &b, fit, &sheet, &o)
     } else {
-        (Vec2::ZERO, Vec2::ZERO)
+        (Vec2::ZERO, paper::layout_offset(&page, sheet.unit_mm))
     };
     // The world point at the image centre, mapped through the same paper origin as PDF.
     let center = from + (half - to) / s;
@@ -213,12 +246,12 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize, Opti
     if ss > 1 {
         pm = raster::downscale_box(&pm, width, height, ss);
     }
-    let png = raster::encode_png(&pm).ok_or_else(|| IoError::Format("render failed".into()))?;
-    Ok((png, list.undashed, note))
+    let bytes = if jpeg { raster::encode_jpeg(&pm, Some(used)) } else { raster::encode_png(&pm) };
+    Ok((bytes.ok_or_else(|| IoError::Format("render failed".into()))?, PlotLoss::of(&list), note))
 }
 
-/// The SVG plot and the dashed runs it drew continuous because of a dash limit.
-fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBackground) -> Result<(Vec<u8>, usize)> {
+/// The SVG plot and what it left out or drew continuous (a [`PlotLoss`]).
+fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBackground) -> Result<(Vec<u8>, PlotLoss)> {
     let o = pdf::with_saved_setup(d, space, &PdfOptions::from_json(opts));
     let (sheet, page) = sheet(d, space, &o)?;
     let window = o.window.filter(|w| !w.is_empty());
@@ -233,7 +266,7 @@ fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBack
         // Plot the layout with the same frame visibility as PDF and PNG.
         let list = cadcraft_render::build_plot(d, space, &ropts);
         let svg = crate::svg::export_plot_list(&list, Some(sheet.bounds()), None, background, lineweights.then_some(sheet.unit_mm));
-        return Ok((svg.into_bytes(), list.undashed));
+        return Ok((svg.into_bytes(), PlotLoss::of(&list)));
     }
     // Model space, or a layout's window, as plotted: the plot style table, lineweights, and the table's ends, joins and
     // fills at the plot scale on the device's paper (a layout's are already drawn).
@@ -296,7 +329,7 @@ fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBack
             background,
             lineweights.then_some(mm_per_unit),
         );
-        return Ok((svg.into_bytes(), list.undashed));
+        return Ok((svg.into_bytes(), PlotLoss::of(&list)));
     }
     // Under a twist a world window is a parallelogram in list coordinates: clip to
     // it with an SVG clipPath, not just the viewBox rectangle.
@@ -305,7 +338,7 @@ fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBack
         _ => None,
     };
     let svg = crate::svg::export_plot_list(&list, window_bounds, clip_poly.as_deref(), background, lineweights.then_some(mm_per_unit));
-    Ok((svg.into_bytes(), list.undashed))
+    Ok((svg.into_bytes(), PlotLoss::of(&list)))
 }
 
 #[cfg(test)]
@@ -325,6 +358,75 @@ mod tests {
         let mut d = Drawing::new_metric();
         d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(100.0, 50.0, 0.0) })).unwrap();
         d
+    }
+
+    /// A frame with round letters of the stroke font in it, too small on the sheet for all their points.
+    fn lettered() -> Drawing {
+        let mut d = Drawing::new_metric();
+        let frame = [(0.0, 0.0), (100.0, 0.0), (100.0, 60.0), (0.0, 60.0), (0.0, 0.0)].map(|(x, y)| Vec3::new(x, y, 0.0));
+        for (a, b) in frame.iter().zip(frame.iter().skip(1)) {
+            d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: *a, b: *b })).unwrap();
+        }
+        d.text_styles.push(cadcraft_doc::TextStyle { name: "STROKE".into(), font: "CADCraft Stroke".into(), ..Default::default() });
+        let text = cadcraft_doc::Text {
+            insert: Vec3::new(50.0, 30.0, 0.0),
+            align_pt: None,
+            height: 2.5,
+            value: "O8S".into(),
+            rotation: 0.0,
+            width_factor: 1.0,
+            oblique: 0.0,
+            style: "STROKE".into(),
+            halign: Default::default(),
+            valign: Default::default(),
+            backwards: false,
+            upside_down: false,
+        };
+        d.add(&Space::Model, Common::default(), EntityKind::Text(text)).unwrap();
+        d
+    }
+
+    /// Review of #5170: the drawing's extents count a layer that is off, the sheet is fitted without
+    /// it. A line far away on such a layer made the tolerance so coarse that letters became one line.
+    #[test]
+    fn a_far_object_that_does_not_plot_leaves_the_text_as_it_was() {
+        let near = lettered();
+        let mut far = near.clone();
+        far.layers.push(cadcraft_doc::Layer { name: "FAR".into(), on: false, ..Default::default() });
+        let line = Line { a: Vec3::new(1.0e6, 0.0, 0.0), b: Vec3::new(1.0e6, 1.0, 0.0) };
+        far.add(&Space::Model, Common { layer: "FAR".into(), ..Default::default() }, EntityKind::Line(line)).unwrap();
+        for device in ["pdf", "png"] {
+            let bytes = |d: &Drawing| plot(d, &Space::Model, &json!({ "output": device, "resolution": 100 })).unwrap();
+            assert!(bytes(&far) == bytes(&near), "{device}: the far line changed the plot");
+        }
+    }
+
+    /// Review of #5170: the second build gave curves more points too, so a plot that was complete
+    /// could reach the point limit and lose objects. Only the text needs the finer tolerance.
+    #[test]
+    fn the_second_build_of_a_plot_refines_its_text_and_leaves_curves_as_they_were() {
+        let text = lettered();
+        let mut both = text.clone();
+        let circle = cadcraft_doc::Circle { center: Vec3::new(20.0, 20.0, 0.0), radius: 5.0 };
+        both.add(&Space::Model, Common::default(), EntityKind::Circle(circle)).unwrap();
+        let opts = |tolerance| cadcraft_render::Options { tolerance, thin_text: Some(tolerance), ..Default::default() };
+        let points = |l: &cadcraft_render::DisplayList| l.prims.iter().map(|p| l.points(p).len()).collect::<Vec<_>>();
+        let once = |d: &Drawing, tolerance| points(&cadcraft_render::build_plot(d, &Space::Model, &opts(tolerance)));
+        let (coarse, fine) = (0.5, 0.005);
+        let twice = points(&pdf::build_to_scale(&both, &Space::Model, opts(coarse), |_| fine));
+        let (circle, letters) = twice.split_last().unwrap();
+        assert_eq!(Some(circle), once(&both, coarse).last(), "the circle took other points than in the first build");
+        assert_eq!(letters, once(&text, fine), "the letters are not drawn at the finer tolerance");
+        assert_ne!(letters, once(&text, coarse), "the finer tolerance makes no difference to these letters");
+    }
+
+    /// An SVG is drawn as large as its viewer shows it, whatever scale the plot asks for: at 1:100
+    /// its letters keep the points they have at 100:1.
+    #[test]
+    fn an_svg_plot_keeps_the_points_of_text_at_any_scale() {
+        let at =
+            |scale: f64| plot(&lettered(), &Space::Model, &json!({ "output": "svg", "lineweights": false, "fit": false, "scale": scale })).unwrap();
+        assert!(at(0.01) == at(100.0), "the scale changed the letters");
     }
 
     /// #3401: a window in a turned view (`twist`, degrees) plots the drawing turned with the view:
@@ -364,6 +466,48 @@ mod tests {
         assert!(plot(&d, &Space::Model, &json!({})).unwrap().starts_with(b"%PDF"));
     }
 
+    /// A JPEG plot is the PNG's picture, thin coloured lines included, and measures the paper to the
+    /// pixel at the resolution it records, also on a sheet drawn below the resolution asked for.
+    #[test]
+    fn a_jpeg_plot_is_the_png_picture_at_the_papers_size() {
+        let mut d = Drawing::new_metric();
+        let red = Common { color: cadcraft_color::Color::Index(1), ..Common::default() };
+        d.add(&Space::Model, red, EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(100.0, 50.0, 0.0) })).unwrap();
+        for (resolution, width, height) in [(100.0, 210.0, 297.0), (600.0, 841.0, 1189.0)] {
+            let image = |output: &str, resolution: f32| {
+                let o =
+                    json!({"output": output, "resolution": resolution, "width": width, "height": height, "landscape": false, "lineweights": false});
+                craft_image_codecs::decode(&plot(&d, &Space::Model, &o).unwrap()).unwrap()
+            };
+            let jpeg = image("jpg", resolution);
+            let (dpi, _) = jpeg.meta.dpi.expect("the resolution is recorded");
+            let across = f64::from(jpeg.width()) / f64::from(dpi) * 25.4;
+            assert!((across - width).abs() < 25.4 / f64::from(dpi), "{across} mm of {width}");
+            let png = image("png", dpi);
+            assert_eq!((jpeg.width(), jpeg.height()), (png.width(), png.height()));
+            // Every pixel keeps the PNG's colour, within what the compression loses.
+            let (png, jpeg) = (png.to_rgba8(), jpeg.to_rgba8());
+            let off = png.iter().zip(&jpeg).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            assert!(off < 64, "a pixel is off by {off}");
+        }
+    }
+
+    /// SVG draws a layout's whole sheet when its extents are asked for, and the plot says so.
+    #[test]
+    fn an_svg_plot_of_a_layouts_extents_says_it_shows_the_sheet() {
+        let d = layout_drawing(false);
+        let notes = |space: &Space, output: &str, area: Value| {
+            plot_noted(&d, space, &json!({"output": output, "resolution": 50, "layoutArea": area})).unwrap().1
+        };
+        let sheet = Space::Paper("L1".into());
+        let n = notes(&sheet, "svg", json!("extents"));
+        assert!(n.len() == 1 && n[0].contains("whole sheet"), "{n:?}");
+        for (output, area) in [("svg", json!("layout")), ("svg", json!([[0, 0], [50, 50]])), ("png", json!("extents")), ("pdf", json!("extents"))] {
+            assert!(notes(&sheet, output, area.clone()).is_empty(), "{output} {area}");
+        }
+        assert!(notes(&Space::Model, "svg", json!("extents")).is_empty());
+    }
+
     /// A sheet past the size limits is drawn at a lower resolution, and the plot says so.
     #[test]
     fn a_png_plotted_below_the_asked_resolution_says_so() {
@@ -385,6 +529,12 @@ mod tests {
         // A sheet within the limits keeps its resolution and has no note.
         let (size, n) = notes(300, 210, 297);
         assert_eq!((size, n), ((2480, 3508), Vec::new()));
+        // A JPEG has the same limits, and names the resolution it records.
+        let opts = |resolution: u32| json!({"output": "jpg", "resolution": resolution, "width": 594, "height": 841, "landscape": false});
+        let (jpeg, n) = plot_noted(&d, &Space::Model, &opts(300)).unwrap();
+        let (dpi, _) = craft_image_codecs::decode(&jpeg).unwrap().meta.dpi.expect("the resolution is recorded");
+        assert!(n.len() == 1 && n[0].starts_with(&format!("JPEG plotted at {dpi} dpi instead of 300 ")), "{n:?}");
+        assert_eq!(plot_noted(&d, &Space::Model, &opts(100)).unwrap().1, Vec::<String>::new());
     }
 
     #[test]
@@ -806,19 +956,77 @@ mod tests {
         assert!(!inked(&png, 140.0, 280.0, 55.0), "it ends at 133 mm");
     }
 
-    /// The plain 1:1 plot of the sheet (`fit: false` with no scale) and the layout plot area keep
-    /// the layout's own origin, whatever the centre flag says.
     #[test]
-    fn png_keeps_the_sheet_origin_for_the_plain_plot_and_the_layout_area() {
+    fn layout_offset_clips_the_frame_at_the_sheet_edge_without_fitting() {
+        let mut d = Drawing::new_metric();
+        let sp = Space::Paper("Layout1".into());
+        let p = &mut d.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+        p.landscape = true;
+        p.paper = "A4".into();
+        (p.width_mm, p.height_mm) = (210.0, 297.0);
+        p.file_paper = Some((297.0, 210.0, 0));
+        p.plot_offset = [17.0, 9.0];
+        let corners = [(30.0, 20.0), (290.0, 20.0), (290.0, 160.0), (30.0, 160.0), (30.0, 20.0)];
+        for pair in corners.windows(2) {
+            let point = |(x, y)| Vec3::new(x, y, 0.0);
+            d.add(&sp, Common::default(), EntityKind::Line(Line { a: point(pair[0]), b: point(pair[1]) })).unwrap();
+        }
+        let png = plot(&d, &sp, &json!({"output": "png", "resolution": 72})).unwrap();
+        // Left side x=47, right side x=307 off the page. Both rails reach the edge.
+        assert!(inked(&png, 46.0, 48.0, 90.0));
+        for y in [29.0, 169.0] {
+            assert!(inked(&png, 295.0, 296.0, y));
+            assert!(!inked(&png, 0.0, 44.0, y));
+        }
+        assert!(!inked(&png, 48.0, 296.0, 90.0));
+    }
+
+    #[test]
+    fn png_moves_the_layout_area_but_keeps_the_plain_extents_plot_at_the_origin() {
         let sp = Space::Paper("L1".into());
         let plain = plot(&extents_layout(true, [0.0; 2]), &sp, &json!({"output": "png", "resolution": 100, "fit": false})).unwrap();
         let mut by_area = extents_layout(true, [20.0, 15.0]);
         by_area.layouts.iter_mut().find(|l| l.name == "L1").unwrap().page.plot_area = "layout".into();
         let area = plot(&by_area, &sp, &serde_json::from_str(LAYOUT_PNG).unwrap()).unwrap();
-        for png in [plain, area] {
-            assert!(inked(&png, 20.0, 90.0, 30.0), "the line is at the sheet origin: {}", ink_box(&png));
-            assert!(!inked(&png, 140.0, 160.0, 105.0));
+        assert!(inked(&plain, 20.0, 90.0, 30.0), "the line is at the sheet origin: {}", ink_box(&plain));
+        assert!(!inked(&plain, 140.0, 160.0, 105.0));
+        assert!(inked(&area, 110., 114., 50.), "quarter turn moves the line by 15,20 mm");
+        assert!(!inked(&area, 20., 90., 30.));
+        assert!(!inked(&area, 140., 160., 105.));
+    }
+
+    /// The image of a layout's SVG plot shows the sheet where the SVG has it, whatever the fit,
+    /// scale and saved placement a PNG plot applies (#5063); a saved window sits in both alike.
+    #[test]
+    fn an_svg_preview_shows_the_layout_where_the_svg_has_it() {
+        let sp = Space::Paper("L1".into());
+        let shown = |d: &Drawing, more: Value| {
+            let mut o = json!({"output": "png", "resolution": 100, "previewOf": "svg"});
+            o.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            plot(d, &sp, &o).unwrap()
+        };
+        let mut moved = extents_layout(true, [20.0, 15.0]);
+        for d in [moved.clone(), {
+            moved.layouts.iter_mut().find(|l| l.name == "L1").unwrap().page.plot_area = "layout".into();
+            moved
+        }] {
+            // The same picture whatever the placement: the plain sheet, as the SVG writes it.
+            let plain = plot(&extents_layout(true, [0.0; 2]), &sp, &json!({"output": "png", "resolution": 100, "fit": false})).unwrap();
+            for more in [json!({}), json!({"fit": true}), json!({"fit": false}), json!({"scale": 0.5})] {
+                let png = shown(&d, more.clone());
+                assert!(png == plain, "{more}: {}", ink_box(&png));
+                let svg = |o: &Value| plot(&d, &sp, o).unwrap();
+                let mut o = more.clone();
+                o["output"] = json!("svg");
+                assert!(svg(&o) == svg(&json!({"output": "svg"})), "{more}: the SVG itself takes no placement");
+            }
         }
+        let window = layout_drawing(true);
+        assert!(shown(&window, json!({})) == plot(&window, &sp, &serde_json::from_str(LAYOUT_PNG).unwrap()).unwrap());
+        for bad in [json!({"output": "png", "previewOf": "pdf"}), json!({"output": "pdf", "previewOf": "svg"})] {
+            assert!(plot(&window, &sp, &bad).is_err(), "{bad}");
+        }
+        assert!(plot(&window, &Space::Model, &json!({"output": "png", "previewOf": "svg"})).is_err());
     }
 
     /// An explicit scale overrides a saved scale to fit, and the PNG uses it.

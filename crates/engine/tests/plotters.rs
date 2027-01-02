@@ -43,7 +43,7 @@ fn plotted(r: Value) -> Value {
 fn manage_devices() {
     let mut s = session();
     let n = names(&mut s);
-    assert_eq!(n[..3], ["CADCraft PDF", "CADCraft PNG", "CADCraft SVG"], "built-in devices first");
+    assert_eq!(n[..4], ["CADCraft PDF", "CADCraft PNG", "CADCraft JPEG", "CADCraft SVG"], "built-in devices first");
     let pdf = s.execute("plottermanager", &json!({"action": "get", "name": "cadcraft pdf"})).unwrap();
     assert!(pdf["builtin"].as_bool().unwrap());
     let papers = pdf["papers"].as_array().unwrap();
@@ -238,6 +238,11 @@ fn plot_uses_the_device() {
     // EXPORTPDF always writes PDF.
     let o = plotted(s.execute("exportpdf", &json!({"layout": "Model", "device": "Sketch PNG"})).unwrap());
     assert_eq!(o["output"], "pdf");
+    // ... also without a device, whatever `output` the call carries.
+    for asked in ["jpg", "png", "svg"] {
+        let o = plotted(s.execute("exportpdf", &json!({"layout": "Model", "output": asked})).unwrap());
+        assert_eq!(o["output"], "pdf", "output {asked}");
+    }
     // A layout plots with its page setup's device and paper.
     s.execute("pagesetup", &json!({"layout": "Layout1", "device": "Sketch PNG", "paper": "A4"})).unwrap();
     let o = plotted(s.execute("plot", &json!({"layout": "Layout1"})).unwrap());
@@ -514,4 +519,16 @@ fn a_custom_sheet_survives_a_change_of_device() {
     s.execute("pagesetup", &json!({"layout": "Layout1", "device": "CADCraft PDF", "paper": "A3"})).unwrap();
     let page = s.doc().unwrap().layout("Layout1").unwrap().page.clone();
     assert_eq!((page.width_mm, page.height_mm), (297.0, 420.0), "a named paper still replaces it");
+}
+
+/// The margins of the call win over those of the paper it names, as in PAGESETUP.
+#[test]
+fn margins_of_the_call_win_over_the_papers() {
+    let mut s = session();
+    let mut o = json!({"layout": "Layout1", "device": "CADCraft PDF", "paper": "A4", "landscape": false});
+    let own = plotted(s.execute("plot", &o).unwrap());
+    assert_eq!(own["margins"], json!([5.0, 5.0, 5.0, 5.0]));
+    o["margins"] = json!([20, 21, 22, 23]);
+    let got = plotted(s.execute("plot", &o).unwrap());
+    assert_eq!((&got["margins"], &got["width"], &got["height"]), (&json!([20, 21, 22, 23]), &own["width"], &own["height"]));
 }

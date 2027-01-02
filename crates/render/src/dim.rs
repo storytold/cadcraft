@@ -41,6 +41,9 @@ pub struct DimGeometry {
     pub line_roles: Vec<LineRole>,
     /// Filled triangles (three points each) in the dimension line colour.
     pub fills: Vec<Vec<Vec2>>,
+    /// The closed outlines of the filled arrowheads that have straight sides: what a selection
+    /// along a fence takes of `fills`. Not drawn.
+    pub fill_sides: Vec<Vec<Vec2>>,
     /// DIMTFILL 1 or 2: the corners of the text's background, the text box widened by DIMGAP
     /// on every side (empty without a fill or text).
     pub text_fill: Vec<Vec2>,
@@ -71,6 +74,9 @@ pub struct DimGeometry {
     /// The part of the text after `\X`, drawn below the dimension line (DXF Reference: `\X`
     /// starts the text below it), as plain text, and where its centre is (#1055).
     pub below: Option<(String, Vec2)>,
+    /// The part below the line as MTEXT contents, with its formatting codes, as it is drawn (empty
+    /// without one).
+    pub below_mtext: String,
     /// Indices into `lines` of the second extension line (DIMLTEX2); the other extension
     /// lines take DIMLTEX1.
     pub ext2_lines: Vec<usize>,
@@ -132,6 +138,13 @@ impl DimGeometry {
     pub fn mtext_contents(&self) -> String {
         Self::mtext_code(&self.mtext)
     }
+    /// The contents and centre of the MTEXT that stands for the part below the line in the `*D`
+    /// block and the EXPLODE pieces, written from the formatted text it is drawn from, as
+    /// [`Self::mtext_contents`] is for the text above. `None` when no text shows below the line.
+    pub fn below_contents(&self) -> Option<(String, Vec2)> {
+        let (_, at) = self.below.as_ref().filter(|(shown, _)| !shown.is_empty())?;
+        Some((Self::mtext_code(&self.below_mtext), *at))
+    }
     /// The contents of an MTEXT for formatted text (`mtext`, as [`Self::mtext_contents`] writes it):
     /// the diameter sign as `%%c`, and a `%` escaped wherever the text after it, with its braces
     /// and format codes dropped, would start a code.
@@ -153,34 +166,15 @@ impl DimGeometry {
         out.push_str(&trailing);
         out
     }
-    /// The contents of an MTEXT for plain text that is already decoded, as the part of a
-    /// dimension's text below the line is (`below`). Its `%%` sequences are literal text, not
-    /// codes: `%%c6` is written `%%%%c6`, which reads back as `%%c6`. The diameter sign is
-    /// written `%%c` (#1645).
+    /// The `%` and diameter signs of plain text that is already decoded, as `value` and `below`
+    /// are, for the contents of an MTEXT. Its `%%` sequences are literal text, not codes: `%%c6`
+    /// is written `%%%%c6`, which reads back as `%%c6`. The diameter sign is written `%%c`
+    /// (#1645). Braces, backslashes and line breaks are left as they are.
     pub fn plain_mtext_code(text: &str) -> String {
         let mut out = String::with_capacity(text.len() + 2);
         let mut chars = text.chars().peekable();
         while let Some(c) = chars.next() {
             match c {
-                '⌀' => out.push_str("%%c"),
-                '%' if matches!(chars.peek(), Some('%' | '⌀')) => out.push_str("%%%"),
-                c => out.push(c),
-            }
-        }
-        out
-    }
-    /// Plain text as MTEXT contents: the part below the line, which [`Self::below`] holds without
-    /// its codes. None of it is read back as a code or as formatting: a backslash and braces are
-    /// written as the characters they are, a line break as `\P`, and a `%` that would run into a
-    /// code as `%%%`, so `%%c6` stays those four characters. The diameter sign is written `%%c`,
-    /// as [`Self::mtext_code`] writes it.
-    pub fn mtext_plain(text: &str) -> String {
-        let mut out = String::with_capacity(text.len() + 2);
-        let mut chars = text.chars().peekable();
-        while let Some(c) = chars.next() {
-            match c {
-                '\\' | '{' | '}' => out.extend(['\\', c]),
-                '\n' => out.push_str("\\P"),
                 '⌀' => out.push_str("%%c"),
                 '%' if matches!(chars.peek(), Some('%' | '⌀')) => out.push_str("%%%"),
                 c => out.push(c),
@@ -236,6 +230,9 @@ impl DimGeometry {
         let hit = rows.iter().filter(|(c, (w, h))| line_in_box(a, u, *c, x, 0.999 * w, 0.999 * h).is_some());
         let spans = hit.filter_map(|(c, (w, h))| line_in_box(a, u, *c, x, w + 2.0 * gap, h + 2.0 * gap));
         let Some((t0, t1)) = spans.reduce(|p, q| (p.0.min(q.0), p.1.max(q.1))) else { return };
+        self.cut_axis(a, u, t0, t1);
+    }
+    fn cut_axis(&mut self, a: Vec2, u: Vec2, t0: f64, t1: f64) {
         // Arrowheads, ticks, the jog, the text's own marks and DIMTMOVE 1's leader aren't on the line.
         let near = 1e-3 * self.text_height;
         self.cut_lines(a + u * ((t0 + t1) / 2.0), (t1 - t0) / 2.0, |g, i| {
@@ -290,6 +287,33 @@ impl DimGeometry {
     pub fn lines_of(&self, role: LineRole) -> impl Iterator<Item = &Vec<Vec2>> {
         self.lines.iter().zip(&self.line_roles).filter(move |(_, r)| **r == role).map(|(l, _)| l)
     }
+    /// The lineweight and linetype line `i` is drawn with, for a piece saved as an object of its
+    /// own: DIMLWD and DIMLTYPE for the dimension line, DIMLWE and DIMLTEX1 or DIMLTEX2 for an
+    /// extension line. `own` is what ByBlock in one of them stands for on the piece. A linetype
+    /// the drawing does not have draws solid, so the piece takes Continuous.
+    pub fn line_pen(
+        &self,
+        d: &cadcraft_doc::Drawing,
+        style: &DimStyle,
+        i: usize,
+        own: (cadcraft_doc::Lineweight, &str),
+    ) -> (cadcraft_doc::Lineweight, String) {
+        let (lw, lt) = match self.line_roles.get(i) {
+            Some(LineRole::Ext) if self.ext2_lines.contains(&i) => (style.ext_lineweight, &style.ext_linetype2),
+            Some(LineRole::Ext) => (style.ext_lineweight, &style.ext_linetype1),
+            _ => (style.dim_lineweight, &style.dim_linetype),
+        };
+        let lw = match cadcraft_doc::Lineweight::from_dxf(lw) {
+            cadcraft_doc::Lineweight::ByBlock => own.0,
+            lw => lw,
+        };
+        let lt = match lt.trim() {
+            n if n.is_empty() || n.eq_ignore_ascii_case("ByBlock") => own.1.to_string(),
+            n if n.eq_ignore_ascii_case("ByLayer") => "ByLayer".to_string(),
+            n => d.linetype(n).map_or_else(|| "Continuous".to_string(), |t| t.name.clone()),
+        };
+        (lw, lt)
+    }
     fn add_arrow(&mut self, kind: Arrowhead, a: ArrowGeom) {
         for l in a.lines {
             if kind.has_curved_outline() {
@@ -299,6 +323,7 @@ impl DimGeometry {
             }
         }
         self.fill(a.tris);
+        self.fill_sides.extend(a.sides);
     }
 }
 
@@ -478,7 +503,18 @@ pub fn dimension_geometry_with(d: &Dimension, st: &DimStyle, dimscale: f64, font
 /// Generate the geometry of a dimension in paper space (`paper`) or model space, which decides
 /// what a negative DIMLFAC does. The dimension's own overrides are applied to `st`.
 pub fn dimension_geometry_in(d: &Dimension, st: &DimStyle, dimscale: f64, font: &DimText, paper: bool) -> DimGeometry {
-    let mut overridden = st.with_overrides(&d.overrides);
+    geometry_with_style(d, st.with_overrides(&d.overrides), dimscale, font, paper, true)
+}
+
+/// The caller has applied the dimension's overrides and resolved the drawing's text style.
+pub(super) fn geometry_with_style(
+    d: &Dimension,
+    mut overridden: DimStyle,
+    dimscale: f64,
+    font: &DimText,
+    paper: bool,
+    fill_glyphs: bool,
+) -> DimGeometry {
     overridden.linear_factor = overridden.linear_factor_in(paper);
     let config = DimConfig::new(d, &overridden, dimscale, font);
     let st = config.style;
@@ -489,13 +525,14 @@ pub fn dimension_geometry_in(d: &Dimension, st: &DimStyle, dimscale: f64, font: 
     let measure = |text: &str| config.measure(text);
     let mut text_angle = 0.0;
     let mut text_mid = d.text_mid.xy();
+    let mut placement = None;
     // Place an end marker: tick or arrowhead. Returns how far the dimension line stops short.
     match d.kind {
-        DimKind::Linear { .. } | DimKind::Aligned => linear::draw_linear(&config, &mut g, &mut text_angle, &mut text_mid),
+        DimKind::Linear { .. } | DimKind::Aligned => placement = Some(linear::draw_linear(&config, &mut g, &mut text_angle, &mut text_mid)),
         DimKind::Radius if d.marks.jogged.is_some() => variants::draw_jogged_radius(&config, &mut g, &mut text_angle, &mut text_mid),
         DimKind::Radius | DimKind::Diameter => variants::draw_radius_or_diameter(&config, &mut g, &mut text_angle, &mut text_mid),
         DimKind::Angular | DimKind::Angular3P => variants::draw_angular(&config, &mut g, &mut text_angle, &mut text_mid),
-        DimKind::Ordinate { x_type } => variants::draw_ordinate(&config, &mut g, &mut text_angle, &mut text_mid, x_type),
+        DimKind::Ordinate { x_type, rotation } => variants::draw_ordinate(&config, &mut g, &mut text_angle, &mut text_mid, x_type, rotation),
         DimKind::ArcLength => variants::draw_arc_length(&config, &mut g, &mut text_angle, &mut text_mid),
     }
     // DIMTEDIT Angle: an explicit text rotation wins.
@@ -505,6 +542,14 @@ pub fn dimension_geometry_in(d: &Dimension, st: &DimStyle, dimscale: f64, font: 
     // DIMBREAK: gaps in the dimension and extension lines.
     for b in d.marks.breaks.iter().take(MAX_BREAKS) {
         g.cut(b.at.xy(), b.size / 2.0, None);
+    }
+    if let Some(placement) = placement
+        && d.user_text_pos
+        && !g.mtext.is_empty()
+        && split_below(&g.mtext).1.is_none()
+    {
+        let layout = cadcraft_fonts::layout_mtext_with(&g.mtext, &params(Vec2::ZERO, 0.0));
+        linear::clear_placed_text(&config, &mut g, &mut text_mid, text_angle, placement, &layout, fill_glyphs);
     }
     // DIMINSPECT: a frame round the text, with separators between label, value and rate.
     if let Some(ins) = &d.marks.inspect
@@ -613,6 +658,7 @@ pub fn dimension_geometry_in(d: &Dimension, st: &DimStyle, dimscale: f64, font: 
             let l = cadcraft_fonts::layout_mtext_with(&below, &params(below_mid, text_angle));
             g.add_text(l.pieces);
             g.below = Some((decode_value(&cadcraft_fonts::plain_mtext(&below)), below_mid));
+            g.below_mtext = below;
         }
         g.mtext = above;
     }

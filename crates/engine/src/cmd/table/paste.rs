@@ -24,6 +24,22 @@ const PREVIEW_CELL_LIMIT: usize = 200;
 /// [`MAX_COLS`], and the total cell budget [`MAX_PASTE_CELLS`]. Requires at least 2 cells
 /// (`rows * cols >= 2`) and at least one non-whitespace cell.
 pub fn parse_tsv(text: &str) -> std::result::Result<Vec<Vec<String>>, String> {
+    let mut rows = read_tsv(text)?;
+    let max_cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+    if rows.len().saturating_mul(max_cols) < 2 {
+        return Err("pasted text must contain at least 2 table cells".into());
+    }
+    if rows.iter().all(|r| r.iter().all(|c| c.trim().is_empty())) {
+        return Err("pasted table contains no text".into());
+    }
+    for r in &mut rows {
+        r.resize(max_cols, String::new());
+    }
+    Ok(rows)
+}
+
+/// The records of tab-delimited text, whatever they hold. `Err` says which limit they are over.
+fn read_tsv(text: &str) -> std::result::Result<Vec<Vec<String>>, String> {
     if text.len() > MAX_TSV_BYTES {
         return Err(format!("pasted table exceeds {} MB limit", MAX_TSV_BYTES >> 20));
     }
@@ -55,33 +71,23 @@ pub fn parse_tsv(text: &str) -> std::result::Result<Vec<Vec<String>>, String> {
         true
     });
 
-    if let Some(msg) = err {
-        return Err(msg);
-    }
+    err.map_or(Ok(rows), Err)
+}
 
-    let total = rows.len().saturating_mul(max_cols);
-    if rows.is_empty() || max_cols == 0 || total < 2 {
-        return Err("pasted text must contain at least 2 table cells".into());
-    }
-    if rows.iter().all(|r| r.iter().all(|c| c.trim().is_empty())) {
-        return Err("pasted table contains no text".into());
-    }
-    for r in &mut rows {
-        r.resize(max_cols, String::new());
-    }
-    Ok(rows)
+/// Whether `text` has tabs and is not a DXF, which is how drawing objects travel as text.
+fn has_cells(text: &str) -> bool {
+    let mut lines = text.lines().map(str::trim);
+    text.contains('\t') && !(lines.next() == Some("0") && lines.next() == Some("SECTION"))
 }
 
 /// Whether `text` looks like non-DXF tab-delimited spreadsheet data containing at least 2 cells.
 pub fn is_tsv_table(text: &str) -> bool {
-    if text.is_empty() || text.len() > MAX_TSV_BYTES || !text.contains('\t') {
-        return false;
-    }
-    let mut lines = text.lines().map(str::trim);
-    if lines.next() == Some("0") && lines.next() == Some("SECTION") {
-        return false;
-    }
-    parse_tsv(text).is_ok()
+    text.len() <= MAX_TSV_BYTES && has_cells(text) && parse_tsv(text).is_ok()
+}
+
+/// Why tab-delimited `text` is no table only for its size: the limit it is over.
+pub fn tsv_over_limit(text: &str) -> Option<String> {
+    if has_cells(text) { read_tsv(text).err() } else { None }
 }
 
 /// Build an `ACAD_TABLE` entity from parsed cell strings, sizing columns and rows cleanly.
@@ -116,25 +122,20 @@ fn build_table(doc: &cadcraft_doc::Drawing, st: &TableStyle, at: Vec2, data: &[V
     let col_widths: Vec<f64> =
         col_chars.into_iter().map(|chars| (0.95 * cell_th * chars as f64 + 2.0 * margin_h + 0.5 * cell_th).max(min_col_w)).collect();
 
-    let mut row_heights = Vec::with_capacity(cells.len());
-    for row in &cells {
-        let mut max_lines = 1usize;
-        for (c, cell) in row.iter().enumerate() {
-            if cell.text.is_empty() {
-                continue;
-            }
-            // Why: share the renderer's resolved MTEXT sizing inputs (named font, width_factor,
-            // oblique) so pasted row heights match how `cadcraft_render::table::draw` wraps cells.
-            let inner_w = col_widths.get(c).copied().unwrap_or(0.0) - 2.0 * margin_h;
-            let wrap_w = if inner_w.is_finite() && inner_w > 0.0 { inner_w } else { 0.0 };
-            let mp = cadcraft_render::table_text_mtext_params(doc, &data_cs.text_style, Vec2::ZERO, cell_th, data_cs.align.clamp(1, 9), wrap_w);
-            let line_count = cadcraft_fonts::layout_mtext_with(&cell.text, &mp).lines.len().max(1);
-            max_lines = max_lines.max(line_count);
-        }
-        row_heights.push(cell_th * (max_lines as f64 * 5.0 / 3.0) + 2.0 * margin_v);
-    }
-
-    Table { insert: v3(at), col_widths, row_heights, cells, style: st.name.clone(), text_height: th, title: false, header: false, ..Table::default() }
+    let row_heights = vec![cell_th * (5.0 / 3.0) + 2.0 * margin_v; cells.len()];
+    let mut table = Table {
+        insert: v3(at),
+        col_widths,
+        row_heights,
+        cells,
+        style: st.name.clone(),
+        text_height: th,
+        title: false,
+        header: false,
+        ..Table::default()
+    };
+    super::fit_all_rows(doc, &mut table);
+    table
 }
 
 fn parse_text_height(p: &Value) -> Result<Option<f64>> {
@@ -169,7 +170,7 @@ pub(super) fn run_pastetable(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "handle": h.hex(), "rows": rows, "cols": cols }))
 }
 
-struct PasteTableM {
+pub(crate) struct PasteTableM {
     table: Table,
     rows: usize,
     cols: usize,
@@ -219,6 +220,14 @@ impl Session {
     /// Start interactive placement of a native `ACAD_TABLE` parsed from tab-delimited clipboard
     /// text (`tsv`), asking for an insertion point through the standard interactive command path.
     pub fn start_paste_table(&mut self, tsv: &str, text_height: Option<f64>) -> Result<()> {
+        let machine = self.table_to_paste(tsv, text_height)?;
+        self.last_paste_table = Some((tsv.to_string(), text_height));
+        let enabled = crate::find_command("pastetable").map_or((|_| Ok(())) as fn(&Session) -> std::result::Result<(), String>, |c| c.enabled);
+        self.launch_interactive("pastetable", enabled, Box::new(machine))
+    }
+
+    /// The prompts that place the table parsed from `tsv`.
+    pub(crate) fn table_to_paste(&self, tsv: &str, text_height: Option<f64>) -> Result<PasteTableM> {
         if let Some(h) = text_height
             && !(h.is_finite() && h > 0.0 && h <= 1e9)
         {
@@ -237,9 +246,7 @@ impl Session {
             }
         };
         let table = build_table(doc, &st, Vec2::ZERO, &data, text_height);
-        self.last_paste_table = Some((tsv.to_string(), text_height));
-        let enabled = crate::find_command("pastetable").map_or((|_| Ok(())) as fn(&Session) -> std::result::Result<(), String>, |c| c.enabled);
-        self.launch_interactive("pastetable", enabled, Box::new(PasteTableM { table, rows, cols }))
+        Ok(PasteTableM { table, rows, cols })
     }
 }
 
@@ -407,6 +414,36 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn pastetable_contains_an_overwide_word_in_its_cell() {
+        let mut s = Session::new();
+        let word = "W".repeat(120);
+        let res = s.execute("pastetable", &json!({ "tsv": format!("Label\t{word}"), "at": [10, 20] })).unwrap();
+        let h = cadcraft_doc::Handle::parse_hex(res["handle"].as_str().unwrap()).unwrap();
+        let doc = s.doc().unwrap();
+        let EntityKind::Table(t) = &doc.entity(h).unwrap().kind else { panic!("expected table") };
+
+        let g = cadcraft_render::table_geometry(doc, t);
+        let tx = g.texts.iter().find(|tx| tx.row == 0 && tx.col == 1).unwrap();
+        let laid = cadcraft_render::layout_table_text(doc, tx);
+        assert!(laid.lines.len() > 1, "a pasted overwide word must wrap onto multiple lines");
+
+        let left = t.insert.x + t.col_widths[0];
+        let right = left + t.col_widths[1];
+        assert!(!laid.strokes.is_empty(), "the pasted word must draw glyphs");
+        for p in laid.strokes.iter().flatten() {
+            assert!((left - 1e-6..=right + 1e-6).contains(&p.x), "pasted glyph spilled outside column [{left}, {right}]: {p:?}");
+        }
+        let st = style_of(&s);
+        let margin_v = st.cell_style(CellStyle::DATA).margin_v * (t.text_height / st.text_height);
+        let required_height = laid.lines.len() as f64 * tx.height * 5.0 / 3.0 + 2.0 * margin_v;
+        assert!(
+            t.row_heights[0] + 1e-6 >= required_height,
+            "pasted row height {} must cover all wrapped lines and margins ({required_height})",
+            t.row_heights[0]
+        );
     }
 
     #[test]

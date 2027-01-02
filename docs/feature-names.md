@@ -8,7 +8,17 @@ Express Tools → Additional Tools. This is a descriptive naming cleanup, not a 
 
 **Room Label...** (`ROOMTAG`, 17 December 2026). Chief Architect / Home Designer, RoomSketcher and Archibus use room-label wording descriptively. Revit documentation uses “Tag a Room.” Web searches for “ROOM LABEL,” “ROOMLABEL” and “ROOM LABELS” surfaced no matches across indexed USPTO data, UK journal results, and references to EUIPO and WIPO. The official registers were not searched directly.
 
+**Browse Layers...** (`LAYWALK`, 25 December 2026). It says what the window does in ordinary words, as **Isolate Layer** and **Freeze Layer** beside it do. A web search for “Browse Layers” together with “trademark” and “USPTO” surfaced no mark of these words. The official registers were not searched directly.
+
+**Align Viewport to Points** (`ALIGNSPACE`, 29 December 2026). It says what the command does in ordinary words. nanoCAD's help speaks of aligning viewport objects, and the Montana Department of Transportation's CAD kit has a button “Align Viewport”. A web search for “Align Viewport” together with “trademark” and “USPTO” surfaced no mark of these words. The official registers were not searched directly.
+
 **Number Text** (`TCOUNT`) and **Change Text Case** (`TCASE`, 24 December 2026). Both say what the command does in ordinary words. Microsoft Word, Adobe InDesign and Notepad++ use “change case” and “convert case” wording for the same function. A web search for the names together with “trademark” and “USPTO” surfaced no mark of these words. The official registers were not searched directly.
+
+**Rotate Text in Place** (`TORIENT`) and **Fit Text** (`TEXTFIT`, 24 December 2026). Both say what the command does in ordinary words. “Upright” is left out of the first: it is another company's feature name. BricsCAD, ZWCAD and nanoCAD use “fit” for text set between two points. A web search for the names together with “trademark” and “USPTO” surfaced no mark of these words. The official registers were not searched directly.
+
+**Hyperlink** (`HYPERLINK`, 29 December 2026). The ordinary word for a link to a page or a file. BricsCAD and nanoCAD document a command of the same name for the same function, and word processors and browsers use the word the same way.
+
+**Paste Special...** (`PASTESPEC`, 29 December 2026). Microsoft Excel and Word, LibreOffice, Google Sheets and BricsCAD use the same words for choosing what the clipboard is pasted as. A web search for the name together with “trademark” and “USPTO” surfaced no mark of these words. The official registers were not searched directly.
 
 ## Compatibility boundary
 

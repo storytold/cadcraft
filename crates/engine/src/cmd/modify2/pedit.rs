@@ -1,9 +1,15 @@
+use std::collections::{HashMap, HashSet};
+
+use cadcraft_constraints as cs;
+use cadcraft_doc::{Constraint, Drawing, Group};
+
 use super::{
     Accept, Chain, Entity, EntityKind, Handle, Input, Interactive, Line, LwPolyline, MAX_GEN, PolyVertex, Prompt, Result, Segment, SelOutcome,
     SelectPhase, Session, Spline, Step, Value, Vec2, Vec3, as_lwpoly, bad, bool_or, curves, f64_or, f64_req, json, line, line_line_infinite, number,
     other, pedit_vertex, point_req, polyline_of, set_kind, set_polyline, str_param, targets,
 };
 use crate::cmd::modify::Erased;
+use crate::cmd::own_undo::{REFUSED, Watch};
 
 /// Fit curve: a tangent-continuous pair of arcs (biarc) per segment through every vertex,
 /// following the tangent directions given per vertex (Edit vertex Tangent).
@@ -137,6 +143,22 @@ fn taper_spline_widths(vertices: &mut [PolyVertex], start: f64, end: f64) {
     }
 }
 
+/// Only another object in the edited curve's space can be a Join partner.
+pub(super) fn join_partners(d: &Drawing, h: Handle, picked: &[Handle]) -> Vec<Handle> {
+    let store = d.space_of(h).and_then(|space| d.space(&space));
+    picked.iter().copied().filter(|o| *o != h && store.is_some_and(|s| s.contains(*o))).collect()
+}
+
+/// A selection from another tab alone still gets the space error: a set given at a Join prompt, or
+/// the current selection SPLINEDIT's JSON Join takes without `handles2`.
+pub(super) fn join_selection(d: &Drawing, h: Handle, picked: &[Handle]) -> Result<Vec<Handle>> {
+    let partners = join_partners(d, h, picked);
+    if partners.is_empty() {
+        crate::cmd::modify::check_join_space(d, std::iter::once(&h).chain(picked))?;
+    }
+    Ok(partners)
+}
+
 /// Join connected lines/arcs/open polylines onto the ends of polyline `h` (kept in place).
 ///
 /// As AutoCAD 2024 joins (measured), none facing the other way: an arc or a polyline whose normal
@@ -261,10 +283,14 @@ pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f6
             bridge_gaps(&mut chain, &joints);
         }
     }
+    // The dimensions on the arcs of the polyline and of those that go into it.
+    let (was, taken) = (base.clone(), polylines(s, &joined));
     base.vertices = chain.vertices();
     base.closed = chain.closed;
     let d = s.doc_mut()?;
     d.modify_entity(h, |e| e.kind = EntityKind::LwPolyline(base))?;
+    crate::assoc::follow_arcs(d, &was, &[h]);
+    crate::assoc::follow_join(d, &taken, h);
     Ok(Erased::take(d, &joined))
 }
 
@@ -536,7 +562,43 @@ fn coplanar(pts: &[Vec3]) -> bool {
     pts.iter().all(|p| n.dot(*p - p0).abs() < 1e-6)
 }
 
-pub(super) fn pedit_apply(s: &mut Session, h: Handle, opt: &str, p: &Value) -> Result<Value> {
+/// The polylines among `hs`, as they are before a step for [`crate::assoc::follow_step`] or
+/// [`crate::assoc::follow_join`].
+pub(crate) fn polylines(s: &Session, hs: &[Handle]) -> HashMap<Handle, LwPolyline> {
+    let Some(d) = s.try_doc() else { return HashMap::new() };
+    let polyline = |h: &Handle| match &d.entity(*h)?.kind {
+        EntityKind::LwPolyline(p) => Some((*h, p.clone())),
+        _ => None,
+    };
+    hs.iter().filter_map(polyline).collect()
+}
+
+/// Apply option `opt` to each of `hs`, up to the first that refuses it. The dimensions on their
+/// arcs go along.
+pub(super) fn pedit_each(s: &mut Session, hs: &[Handle], opt: &str, p: &Value) -> Result<Vec<Value>> {
+    // Check the whole JSON selection before even the first line or arc is converted.
+    let others = if matches!(opt, "join" | "j") {
+        let others = p
+            .get("handles2")
+            .or_else(|| p.get("join"))
+            .and_then(Value::as_array)
+            .map(|a| crate::cmd::distinct(a.iter().filter_map(curves::handle_value)))
+            .unwrap_or_default();
+        crate::cmd::modify::check_join_space(s.doc()?, hs.iter().chain(&others))?;
+        others
+    } else {
+        Vec::new()
+    };
+    let was = polylines(s, hs);
+    let done = hs.iter().map(|h| pedit_apply(s, *h, opt, p, &others)).collect();
+    // Break moved the dimensions to its pieces, and Join to the joined polyline.
+    if !(matches!(opt, "join" | "j") || matches!(opt, "vertex" | "e") && str_param(p, "action") == Some("break")) {
+        crate::assoc::follow_step(s, &was, matches!(opt, "reverse" | "r"))?;
+    }
+    done
+}
+
+fn pedit_apply(s: &mut Session, h: Handle, opt: &str, p: &Value, others: &[Handle]) -> Result<Value> {
     let e = curves::entity(s, h)?;
     if curves::is_locked(s, h) {
         return Err(other("The object is on a locked layer."));
@@ -574,13 +636,7 @@ pub(super) fn pedit_apply(s: &mut Session, h: Handle, opt: &str, p: &Value) -> R
                 Some(v) => v.as_str().and_then(JoinType::named).ok_or_else(|| bad("pedit", "`joinType` must be extend, add or both"))?,
             };
             set_polyline(s, h, pl, normal)?;
-            let others: Vec<Handle> = p
-                .get("handles2")
-                .or_else(|| p.get("join"))
-                .and_then(Value::as_array)
-                .map(|a| crate::cmd::distinct(a.iter().filter_map(curves::handle_value)))
-                .unwrap_or_default();
-            let n = pedit_join(s, h, &others, f64_or(p, "fuzz", 0.0), kind, true)?.len();
+            let n = pedit_join(s, h, others, f64_or(p, "fuzz", 0.0), kind, true)?.len();
             return Ok(json!({ "handle": h.hex(), "joined": n }));
         }
         "vertex" | "e" => {
@@ -635,15 +691,21 @@ pub(super) fn pedit_apply(s: &mut Session, h: Handle, opt: &str, p: &Value) -> R
 }
 
 pub(super) fn run_pedit(s: &mut Session, p: &Value) -> Result<Value> {
-    let hs = targets(s, p)?;
+    let mut hs = targets(s, p)?;
     if hs.is_empty() {
         return Err(bad("pedit", "`handle` is required"));
     }
     let opt = str_param(p, "option").ok_or_else(|| bad("pedit", "`option` is required"))?.to_ascii_lowercase();
-    let mut out = Vec::new();
-    for h in hs {
-        out.push(pedit_apply(s, h, &opt, p)?);
+    // A selection can span spaces: Join edits what it holds of the current one, if anything.
+    if matches!(opt.as_str(), "join" | "j") && ["handle", "handles"].iter().all(|k| p.get(*k).is_none_or(Value::is_null)) {
+        let space = s.space();
+        let d = s.doc()?;
+        let here: Vec<Handle> = hs.iter().copied().filter(|h| d.space(&space).is_some_and(|store| store.contains(*h))).collect();
+        if !here.is_empty() {
+            hs = here;
+        }
     }
+    let mut out = pedit_each(s, &hs, &opt, p)?;
     Ok(if out.len() == 1 { out.pop().unwrap_or(Value::Null) } else { json!({ "results": out }) })
 }
 
@@ -677,11 +739,165 @@ pub(super) enum PPhase {
     SPrecision,
 }
 
+/// The groups the objects of a Join were in. A command that runs while PEDIT waits takes the missing
+/// objects out of them.
+struct Ties {
+    objects: HashSet<Handle>,
+    /// Under the names they have now ([`Interactive::group_named`]).
+    groups: Vec<Group>,
+}
+
+impl Ties {
+    /// The ties of `joined`, just taken out of `d`.
+    fn of(d: &Drawing, joined: &Erased) -> Ties {
+        let objects: HashSet<Handle> = joined.handles().collect();
+        Ties { groups: d.groups.iter().filter(|g| g.members.iter().any(|h| objects.contains(h))).cloned().collect(), objects }
+    }
+
+    /// Tie the objects again, now that they are back in `d`.
+    fn bring_back(self, d: &mut Drawing) {
+        for was in self.groups {
+            group_again(d, was, &self.objects);
+        }
+    }
+}
+
+/// Put the objects `back` in the drawing into the group `was` they were in.
+fn group_again(d: &mut Drawing, was: Group, back: &HashSet<Handle>) {
+    let here: HashSet<Handle> = was.members.iter().copied().filter(|h| d.entity(*h).is_some()).collect();
+    let i = match crate::cmd::groups::find(d, &was.name) {
+        Some(i) => i,
+        // A group goes by itself only when none of its objects is left.
+        None if here.iter().all(|h| back.contains(h)) => {
+            d.groups.push(Group { members: Vec::new(), ..was.clone() });
+            d.groups.len() - 1
+        }
+        None => return,
+    };
+    let Some(group) = d.groups.get_mut(i) else { return };
+    let now: HashSet<Handle> = group.members.iter().copied().collect();
+    let first: Vec<Handle> = was.members.into_iter().filter(|h| now.contains(h) || (back.contains(h) && here.contains(h))).collect();
+    let known: HashSet<Handle> = first.iter().copied().collect();
+    let added = std::mem::take(&mut group.members).into_iter().filter(|h| !known.contains(h));
+    group.members = first.into_iter().chain(added).collect();
+}
+
+/// The constraints on the objects of every Join that is not undone, and those that did not fit when
+/// their objects came back. A command that runs while PEDIT waits takes them out of the drawing.
+/// One may use the value of another, so they are kept together, whichever Join took their objects.
+#[derive(Default)]
+struct Pending(Vec<Constraint>);
+
+/// Whether `d` has the constraint `c`, maybe under another name.
+fn has_constraint(d: &Drawing, c: &Constraint) -> bool {
+    d.constraints.iter().any(|x| same_constraint(x, c))
+}
+
+fn same_constraint(a: &Constraint, b: &Constraint) -> bool {
+    a.id == b.id && a.kind == b.kind && a.refs == b.refs
+}
+
+fn has_objects(d: &Drawing, c: &Constraint) -> bool {
+    c.refs.iter().all(|r| d.entity(r.handle).is_some())
+}
+
+impl Pending {
+    /// Keep the constraints of `joined`, just taken out of `d`.
+    fn take(&mut self, d: &Drawing, joined: &Erased) {
+        self.free_names(d);
+        let objects: HashSet<Handle> = joined.handles().collect();
+        for c in d.constraints.iter().filter(|c| c.refs.iter().any(|r| objects.contains(&r.handle))) {
+            match self.0.iter_mut().find(|x| same_constraint(x, c)) {
+                Some(kept) => kept.clone_from(c),
+                None => self.0.push(c.clone()),
+            }
+        }
+    }
+
+    /// Give the one at `i` a name that neither `d` nor the others have, also in their expressions.
+    fn rename_away(&mut self, d: &Drawing, i: usize) {
+        let mut all = d.clone();
+        all.constraints.extend(self.0.iter().cloned());
+        let Some(c) = self.0.get_mut(i) else { return };
+        let new = cs::next_name(&all, c.kind);
+        let old = std::mem::replace(&mut c.name, new.clone());
+        self.rename_uses(&old, &new);
+    }
+
+    fn rename_uses(&mut self, old: &str, new: &str) {
+        for c in &mut self.0 {
+            c.expr = cs::expr::rename(&c.expr, old, new);
+        }
+    }
+
+    /// Rename those whose name something else in `d` has taken.
+    fn free_names(&mut self, d: &Drawing) {
+        for i in 0..self.0.len() {
+            if self.0.get(i).is_some_and(|c| !c.name.is_empty() && cs::name_in_use(d, &c.name) && !has_constraint(d, c)) {
+                self.rename_away(d, i);
+            }
+        }
+    }
+
+    /// The parameter `old` of `was` got the name `new`.
+    fn parameter_named(&mut self, was: &Drawing, old: &str, new: &str) {
+        // One of these had the name before, so they do not mean the parameter that was renamed.
+        if old == new || self.0.iter().any(|c| c.name == old && !has_constraint(was, c)) {
+            return;
+        }
+        if let Some(i) = self.0.iter().position(|c| c.name == new) {
+            self.rename_away(was, i);
+        }
+        self.rename_uses(old, new);
+        for c in self.0.iter_mut().filter(|c| c.name == old) {
+            c.name = new.to_string();
+        }
+    }
+
+    /// Add those whose objects are back in `d` again, if they hold for the objects as they are:
+    /// nothing moves. The others wait for the next Undo, which may bring back the shape or the
+    /// parameter they need.
+    fn bring_back(&mut self, d: &mut Drawing) {
+        // Still there when no command ran meanwhile.
+        self.0.retain(|c| !(has_objects(d, c) && has_constraint(d, c)));
+        self.free_names(d);
+        // One may use the value of another, so go round until no more fit.
+        loop {
+            let before = self.0.len();
+            self.0.retain(|c| {
+                if !has_objects(d, c) || !cs::holds(d, c) {
+                    return true;
+                }
+                // Refuses what has become redundant. The solution itself is not used.
+                let mut trial = d.clone();
+                let Ok(id) = cs::add(&mut trial, c.clone(), &cs::SolveOptions::default()) else { return true };
+                let id = if d.constraints.iter().any(|x| x.id == c.id) { id } else { c.id };
+                d.constraints.push(Constraint { id, ..c.clone() });
+                false
+            });
+            if self.0.len() == before {
+                return;
+            }
+        }
+    }
+
+    /// PEDIT ends: say how many were left out though their objects are back.
+    fn report(&mut self, s: &mut Session) {
+        let all = std::mem::take(&mut self.0);
+        let left = s.try_doc().map_or(0, |d| all.iter().filter(|c| has_objects(d, c) && !has_constraint(d, c)).count());
+        if left > 0 {
+            s.echo(format!("{left} constraint(s) no longer fit and were not restored."));
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct PeditM {
     pub(super) phase: PPhase,
     pub(super) h: Option<Handle>,
-    pub(super) history: Vec<EntityKind>,
+    /// What Undo puts back: the object before each option, and what the option did to the links of
+    /// the dimensions on its arcs (for Join, on those of the objects picked too).
+    pub(super) history: Vec<(EntityKind, Vec<crate::assoc::LinkChange>)>,
     original: Option<Vec<PolyVertex>>,
     join: SelectPhase,
     pub(super) vertex: usize,
@@ -691,25 +907,36 @@ pub(super) struct PeditM {
     pub(super) breaking: bool,
     /// Edit vertex Tangent directions by vertex position, used by Fit.
     pub(super) tangents: Vec<(Vec2, Vec2)>,
-    /// Pieces split off by Break, with the history length after it (erased again by Undo).
-    pub(super) split_off: Vec<(usize, Vec<Handle>)>,
+    /// Pieces split off by Break as it made them, with the history length after it (erased again by
+    /// Undo).
+    pub(super) split_off: Vec<(usize, Vec<std::sync::Arc<Entity>>)>,
     /// The objects each Join took in, with the history length after it (put back by Undo).
-    joined: Vec<(usize, Erased)>,
+    joined: Vec<(usize, Erased, Ties)>,
+    /// The constraints on those objects, for all the Joins together.
+    pending: Pending,
     /// The straight polyline a single spline was turned into, so Undo does not write the spline
     /// back over a later edit of that polyline.
     converted: Option<LwPolyline>,
+    /// The polyline as the last input left it: a different one now was edited outside the command.
+    left: Option<std::sync::Arc<Entity>>,
+    /// Steps were given up because of an outside edit.
+    outdated: bool,
+    /// The vertices Decurve would have put back were given up because of an outside edit.
+    lost_original: bool,
     /// Multiple: the polylines being edited, their selection, and the drawing before each option
     /// (with those polylines and their Decurve record) for Undo.
     pub(super) multi: Vec<Handle>,
     pub(super) msel: SelectPhase,
-    pub(super) mundo: Vec<(cadcraft_doc::Drawing, Vec<Handle>, std::collections::HashMap<Handle, Vec<PolyVertex>>)>,
+    pub(super) mundo: Vec<(cadcraft_doc::Drawing, Vec<Handle>, HashMap<Handle, Vec<PolyVertex>>)>,
     /// Multiple: splines accepted at the convert question, waiting for the precision that turns
     /// them into straight segments.
     pub(super) msplines: Vec<Handle>,
     /// Multiple: how Join closes a gap.
     pub(super) join_type: JoinType,
     /// Multiple: each polyline's vertices before its first Fit or Spline, which Decurve restores.
-    pub(super) morig: std::collections::HashMap<Handle, Vec<PolyVertex>>,
+    pub(super) morig: HashMap<Handle, Vec<PolyVertex>>,
+    /// Multiple: keeps `mundo` from taking back an edit made outside the command.
+    pub(super) mwatch: Watch,
 }
 
 /// A Yes/No answer: Enter is Yes, anything but Y/Yes/N/No is refused so the question is asked again.
@@ -754,11 +981,55 @@ impl PeditM {
             _ => None,
         }
     }
+    /// Keep what this input leaves. A polyline that is gone keeps its last state: brought back as
+    /// it was, its steps still fit.
+    fn leave(&mut self, s: &Session) {
+        if let Some(e) = self.h.and_then(|h| s.try_doc()?.entity(h)) {
+            self.left = Some(e.clone());
+        }
+    }
+    /// After an edit of the polyline from outside, the steps and the vertices saved before it no
+    /// longer fit: Undo and Decurve would write them over that edit.
+    fn drop_outdated(&mut self, s: &Session) {
+        let (Some(left), Some(now)) = (&self.left, self.h.and_then(|h| s.try_doc()?.entity(h))) else { return };
+        if left.handle != now.handle || left.kind == now.kind {
+            return;
+        }
+        self.outdated |= !self.history.is_empty();
+        // Undo compares the polyline itself before it puts back a converted spline.
+        self.history.retain(|(k, _)| matches!(k, EntityKind::Spline(_)));
+        self.split_off.clear();
+        self.joined.clear();
+        let vertices = |k: &EntityKind| match k {
+            EntityKind::LwPolyline(p) => Some(p.vertices.clone()),
+            _ => None,
+        };
+        let (was, is) = (vertices(&left.kind), vertices(&now.kind));
+        // Decurve puts back only vertices: after an edit of those it goes back to what that edit left.
+        if was != is {
+            self.lost_original |= self.original.is_some() && self.original != was;
+            self.original = is;
+        }
+    }
     pub(super) fn snapshot(&mut self, s: &Session) {
+        self.snapshot_joining(s, &[]);
+    }
+    /// [`PeditM::snapshot`] before a Join of `others`, whose dimensions the step may change too.
+    fn snapshot_joining(&mut self, s: &Session, others: &[Handle]) {
         if let Some(h) = self.h
-            && let Ok(e) = curves::entity(s, h)
+            && let Some(d) = s.try_doc()
+            && let Some(e) = d.entity(h)
         {
-            self.history.push(e.kind);
+            let on: HashSet<Handle> = others.iter().copied().chain([h]).collect();
+            self.history.push((e.kind.clone(), crate::assoc::arc_links(d, &on)));
+        }
+    }
+    /// The step of the last [`PeditM::snapshot`] is made: keep what it left the dimensions with.
+    pub(super) fn step_made(&mut self, s: &Session) {
+        if let Some((_, links)) = self.history.last_mut()
+            && let Some(d) = s.try_doc()
+        {
+            crate::assoc::links_left(d, links);
         }
     }
     pub(super) fn apply(&mut self, s: &mut Session, opt: &str, p: Value) -> Result<()> {
@@ -766,15 +1037,30 @@ impl PeditM {
         // The polyline may be gone, and then no step is added: a `pop` would take the one before.
         let before = self.history.len();
         self.snapshot(s);
-        if let Err(e) = pedit_apply(s, h, opt, &p) {
+        if let Err(e) = pedit_each(s, &[h], opt, &p) {
             self.history.truncate(before);
             return Err(e);
         }
+        self.step_made(s);
         Ok(())
     }
 }
 
 impl Interactive for PeditM {
+    fn group_named(&mut self, old: &str, new: Option<&str>) {
+        for (_, _, ties) in &mut self.joined {
+            match new {
+                Some(new) => ties.groups.iter_mut().filter(|g| g.name.eq_ignore_ascii_case(old)).for_each(|g| g.name = new.to_string()),
+                None => ties.groups.retain(|g| !g.name.eq_ignore_ascii_case(old)),
+            }
+        }
+    }
+    fn parameter_named(&mut self, was: &Drawing, old: &str, new: &str) {
+        self.pending.parameter_named(was, old, new);
+    }
+    fn cancelled(&mut self, s: &mut Session) {
+        self.pending.report(s);
+    }
     fn name(&self) -> &'static str {
         "PEDIT"
     }
@@ -798,6 +1084,7 @@ impl Interactive for PeditM {
                 }
                 _ => {}
             }
+            self.leave(s);
         }
         Ok(Step::Continue)
     }
@@ -841,6 +1128,23 @@ impl Interactive for PeditM {
                 .base_opt(self.poly(s).and_then(|p| p.vertices.get(self.vertex).map(|v| v.p))),
         }
     }
+    fn before_input(&mut self, s: &Session) {
+        self.drop_outdated(s);
+        // Decurve must not write old vertices over a polyline that was edited outside.
+        if let (Some(left), Ok(st)) = (self.mwatch.left(), s.state()) {
+            self.morig.retain(|h, _| left.entity(*h).map(|e| &e.kind) == st.doc.entity(*h).map(|e| &e.kind));
+        }
+        if self.mwatch.enter(s, !self.mundo.is_empty()) {
+            self.mundo.clear();
+        }
+    }
+    fn after_input(&mut self, s: &Session) {
+        self.leave(s);
+        // Holding the drawing makes the next edit copy it: only when there is something to guard.
+        if !self.mundo.is_empty() || !self.morig.is_empty() {
+            self.mwatch.leave(s);
+        }
+    }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         let kw = |i: &Input| match i {
             Input::Keyword(k) | Input::Text(k) => Some(k.trim().to_ascii_lowercase()),
@@ -876,6 +1180,7 @@ impl Interactive for PeditM {
             },
             PPhase::Convert => {
                 if !yes_no(&i)? {
+                    self.pending.report(s);
                     return Ok(Step::Done);
                 }
                 let h = self.h.ok_or_else(|| other("No object."))?;
@@ -915,6 +1220,7 @@ impl Interactive for PeditM {
             PPhase::Main => {
                 let Some(k) = kw(&i) else {
                     if i == Input::Enter {
+                        self.pending.report(s);
                         s.set_selection(Vec::new());
                         return Ok(Step::Done);
                     }
@@ -947,6 +1253,9 @@ impl Interactive for PeditM {
                             (Some(mut pl), Some(orig)) => {
                                 pl.vertices = orig.into_iter().map(|v| PolyVertex { bulge: 0.0, ..v }).collect();
                                 set_kind(s, h, EntityKind::LwPolyline(pl))?;
+                                if std::mem::take(&mut self.lost_original) {
+                                    s.echo("The vertices from before this command's edits are not put back: the polyline was changed outside this command.");
+                                }
                             }
                             _ => {
                                 self.history.truncate(before);
@@ -968,22 +1277,38 @@ impl Interactive for PeditM {
                             curves::entity(s, h)?;
                         }
                         let at = self.history.len();
-                        if let Some((_, joined)) = self.joined.last().filter(|j| j.0 == at)
+                        if let Some((_, joined, _)) = self.joined.last().filter(|j| j.0 == at)
                             && !joined.can_all_return(s)?
                         {
                             return Err(other("An object that was joined cannot come back, so the Join is kept."));
                         }
+                        // Every step was given up because of an outside edit. A refused input
+                        // changes nothing: the command stays open, the caller is told, and a LISP
+                        // routine asks again instead of going on as if Undo had happened. Constraints
+                        // that wait for an Undo are not tried either.
+                        if at == 0 && self.outdated {
+                            return Err(other(REFUSED));
+                        }
+                        // Erasing a piece that was edited since would take that edit away too.
+                        if self.split_changed(s)? {
+                            return Err(other(REFUSED));
+                        }
                         self.undo_split(s)?;
-                        if let (Some(h), Some(k)) = (self.h, self.history.pop()) {
+                        if let (Some(h), Some((k, links))) = (self.h, self.history.pop()) {
                             let spline = matches!(k, EntityKind::Spline(_));
                             if spline && !self.converted.as_ref().is_some_and(|pl| matches!(&curves::entity(s, h).ok().as_ref().map(|e| &e.kind), Some(EntityKind::LwPolyline(cur)) if cur == pl))
                             {
-                                self.history.push(k);
+                                self.history.push((k, links));
                                 s.echo("Nothing to undo.");
+                                // Nothing was undone: the drawing stays as it is, constraints that wait for an Undo too.
+                                return Ok(Step::Continue);
                             } else {
                                 set_kind(s, h, k)?;
-                                if let Some((_, joined)) = self.joined.pop_if(|j| j.0 == at) {
-                                    joined.bring_back(s.doc_mut()?);
+                                crate::assoc::undo_links(s.doc_mut()?, links);
+                                if let Some((_, joined, ties)) = self.joined.pop_if(|j| j.0 == at) {
+                                    let d = s.doc_mut()?;
+                                    joined.bring_back(d);
+                                    ties.bring_back(d);
                                 }
                                 // A restored spline is not a polyline; the convert question can run again.
                                 // A restored polyline stays on the option menu.
@@ -992,6 +1317,10 @@ impl Interactive for PeditM {
                                     self.phase = PPhase::Convert;
                                 }
                             }
+                        }
+                        // With no step left to undo too: another command may have put back what they need.
+                        if !self.pending.0.is_empty() {
+                            self.pending.bring_back(s.doc_mut()?);
                         }
                     }
                     _ => return Err(other("Invalid option keyword.")),
@@ -1017,18 +1346,36 @@ impl Interactive for PeditM {
                 }
                 SelOutcome::Done(hs) => {
                     let h = self.h.ok_or_else(|| other("No polyline."))?;
+                    let hs = match join_selection(s.doc()?, h, &hs) {
+                        Ok(hs) => hs,
+                        Err(err) => {
+                            self.join = SelectPhase::default();
+                            self.phase = PPhase::Main;
+                            s.set_selection(vec![h]);
+                            return Err(err);
+                        }
+                    };
                     let before = self.history.len();
-                    self.snapshot(s);
+                    self.snapshot_joining(s, &hs);
                     let joined = match pedit_join(s, h, &hs, 0.0, JoinType::default(), true) {
                         Ok(joined) => joined,
                         Err(e) => {
                             self.history.truncate(before);
+                            // Back to the options: the same picks would only be refused again.
+                            self.join = SelectPhase::default();
+                            self.phase = PPhase::Main;
+                            s.set_selection(vec![h]);
                             return Err(e);
                         }
                     };
                     let n = joined.len();
                     if n > 0 {
-                        self.joined.push((self.history.len(), joined));
+                        // The dimensions of the objects that went into it come back with them.
+                        self.step_made(s);
+                        let d = s.doc()?;
+                        let ties = Ties::of(d, &joined);
+                        self.pending.take(d, &joined);
+                        self.joined.push((self.history.len(), joined, ties));
                     } else {
                         // Nothing changed, so there is no step to undo.
                         self.history.truncate(before);

@@ -3,6 +3,7 @@ use super::{
     Accept, Arc, Chain, EntityKind, Handle, Input, Interactive, LwPolyline, Polyline, Prompt, Result, Session, Step, TAU, Value, Vec2, bad,
     ccw_sweep, curve_edits, curves, json, number, other, point_param, set_kind, targets,
 };
+use crate::cmd::inquiry::fmt_d;
 
 // =====================================================================================
 // LENGTHEN
@@ -186,10 +187,13 @@ pub(super) struct LengthenM {
     phase: LPhase,
     mode: Option<LenMode>,
     dynamic: bool,
-    history: Vec<(Handle, EntityKind)>,
+    history: super::ObjectUndo,
 }
 
 impl Interactive for LengthenM {
+    fn holds_point(&self) -> bool {
+        matches!(self.phase, LPhase::DynEnd(..))
+    }
     fn name(&self) -> &'static str {
         "LENGTHEN"
     }
@@ -197,15 +201,15 @@ impl Interactive for LengthenM {
         s.set_selection(Vec::new());
         Ok(Step::Continue)
     }
-    fn prompt(&self, _s: &Session) -> Prompt {
+    fn prompt(&self, s: &Session) -> Prompt {
         match self.phase {
             LPhase::Main => {
                 Prompt::new("Select an object to measure", Accept::POINT).kw(&["DElta", "Percent", "Total", "DYnamic"]).default("DYnamic")
             }
-            LPhase::Delta => Prompt::new("Enter delta length", Accept::NUMBER).kw(&["Angle"]).default("0.0000"),
+            LPhase::Delta => Prompt::new("Enter delta length", Accept::NUMBER).kw(&["Angle"]).default(fmt_d(s, 0.0)),
             LPhase::DeltaAngle => Prompt::new("Enter delta angle", Accept::NUMBER).default("0"),
             LPhase::Percent => Prompt::new("Enter percentage length", Accept::NUMBER).default("100.0000"),
-            LPhase::Total => Prompt::new("Specify total length", Accept::NUMBER).kw(&["Angle"]).default("1.0000"),
+            LPhase::Total => Prompt::new("Specify total length", Accept::NUMBER).kw(&["Angle"]).default(fmt_d(s, 1.0)),
             LPhase::TotalAngle => Prompt::new("Specify total angle", Accept::NUMBER).default("57"),
             LPhase::Change => Prompt::new("Select an object to change", Accept::POINT).kw(&["Undo"]),
             LPhase::DynEnd(..) => Prompt::new("Specify new end point", Accept::POINT),
@@ -220,8 +224,8 @@ impl Interactive for LengthenM {
                 let h = curves::pick_at(s, *p).ok_or_else(|| other("*Invalid selection*"))?;
                 let k = curves::entity(s, h)?.kind;
                 match measure_len(&k) {
-                    Some((l, Some(a))) => s.echo(format!("Current length: {l:.4}, included angle: {:.0}", a.to_degrees())),
-                    Some((l, None)) => s.echo(format!("Current length: {l:.4}")),
+                    Some((l, Some(a))) => s.echo(format!("Current length: {}, included angle: {:.0}", fmt_d(s, l), a.to_degrees())),
+                    Some((l, None)) => s.echo(format!("Current length: {}", fmt_d(s, l))),
                     None => s.echo("Cannot measure that object."),
                 }
                 Ok(Step::Continue)
@@ -285,19 +289,17 @@ impl Interactive for LengthenM {
                 }
                 let mode = self.mode.ok_or_else(|| other("No lengthen mode."))?;
                 let k = lengthen_entity(s, h, Some(*p), mode)?;
-                self.history.push((h, k));
+                self.history.record(s, h, k)?;
                 Ok(Step::Continue)
             }
             (LPhase::DynEnd(h, pick), Input::Point(p)) => {
                 let k = lengthen_entity(s, h, Some(pick), LenMode::To(*p))?;
-                self.history.push((h, k));
+                self.history.record(s, h, k)?;
                 self.phase = LPhase::Change;
                 Ok(Step::Continue)
             }
             (LPhase::Change, Input::Keyword(_)) => {
-                if let Some((h, k)) = self.history.pop() {
-                    set_kind(s, h, k)?;
-                }
+                self.history.undo(s)?;
                 Ok(Step::Continue)
             }
             (_, Input::Enter) => Ok(Step::Done),

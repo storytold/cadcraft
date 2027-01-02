@@ -277,8 +277,10 @@ pub(super) fn tables(tags: &[Tag], d: &mut Drawing, rx: &mut Rx) -> crate::Resul
                 let mut fields = serde_json::Map::new();
                 // The first 70 is the record's flags; a later one is DIMTFILLCLR.
                 let flags = tg.iter().position(|x| x.code == 70);
+                // A DWG before 2007 has no DIMFXL: the bridge's 0 is not from the file.
+                let no_fixed_length = rx.from_dwg && crate::save_version(d) < crate::Version::R2007;
                 for (i, tag) in tg.iter().enumerate().take_while(|(_, x)| x.code < 1000) {
-                    if Some(i) == flags {
+                    if Some(i) == flags || (no_fixed_length && tag.code == 49) {
                         continue;
                     }
                     let Some((field, kind)) = crate::dxf_ext::dim_field(tag.code) else { continue };
@@ -298,6 +300,8 @@ pub(super) fn tables(tags: &[Tag], d: &mut Drawing, rx: &mut Rx) -> crate::Resul
                         fields.insert(field, v);
                     }
                 }
+                crate::dxf_ext::restore_true_colors(tg, &mut fields);
+                rx.set_dim_colors.insert(name.to_ascii_uppercase(), crate::dxf_ext::read_set_dim_colors(tg));
                 let mut st = DimStyle { name: name.clone(), annotative: annotative(tg), ..DimStyle::default() };
                 st.apply_fields(&fields);
                 dim_style_names.put(&mut d.dim_styles, &name, st);
@@ -330,9 +334,23 @@ fn view3d(t: &T) -> Option<View3d> {
     Some(View3d { direction, target, center, lens_length, front_clip, back_clip, mode })
 }
 
+/// A block record's insertion units: group 70, else (0, none or out of range, as before R2007 and
+/// from the DWG reader) the units in its `ACAD` `DesignCenter Data` xdata, else unitless.
+fn block_units(record: &T, tags: &[Tag]) -> u8 {
+    // The codes of the DXF reference's insert units list.
+    let code = |units: i64| u8::try_from(units).ok().filter(|units| *units <= 24);
+    if let Some(group) = record.i(70).and_then(code).filter(|units| *units != 0) {
+        return group;
+    }
+    let list = crate::dxf_ext::xdata_list(crate::dxf_ext::xdata(tags, "ACAD"), "DesignCenter Data");
+    // The list holds a version, then the units.
+    list.iter().filter(|t| t.code == 1070).nth(1).and_then(|t| code(t.i64())).unwrap_or(0)
+}
+
 fn index_table_handles(recs: &[(String, &[Tag])], rx: &mut Rx) {
     // Per-handle counters for generated blank-record names (see below).
     let mut generated_seq: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut array_handles: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
     for (kind, tags) in recs {
         let table = T(tags);
         // Proxy graphics count every LAYER and LTYPE record, so one without a handle or a name
@@ -354,7 +372,7 @@ fn index_table_handles(recs: &[(String, &[Tag])], rx: &mut Rx) {
                 rx.styles.insert(handle.trim().to_ascii_uppercase(), name);
             }
             "BLOCK_RECORD" => {
-                let units = table.i(70).and_then(|units| u8::try_from(units).ok()).unwrap_or(0);
+                let units = block_units(&table, tags);
                 let props = BlockProps {
                     units,
                     explodable: table.i(280).unwrap_or(1) != 0,
@@ -379,8 +397,9 @@ fn index_table_handles(recs: &[(String, &[Tag])], rx: &mut Rx) {
                     name
                 };
                 rx.block_props.insert(name.to_ascii_uppercase(), props);
-                if let Some(array) = crate::dxf_ext::read_array(tags) {
+                if let Some((array, handles)) = crate::dxf_ext::read_array(tags) {
                     rx.block_arrays.insert(name.to_ascii_uppercase(), array);
+                    array_handles.insert(name.to_ascii_uppercase(), handles);
                 }
                 rx.brs.insert(handle.trim().to_ascii_uppercase(), name);
             }
@@ -399,6 +418,12 @@ fn index_table_handles(recs: &[(String, &[Tag])], rx: &mut Rx) {
                 rx.ucss.insert(handle.trim().to_ascii_uppercase(), name);
             }
             _ => {}
+        }
+    }
+    // Once every block record is known.
+    for (block, handles) in array_handles {
+        if let Some(array) = rx.block_arrays.get_mut(&block) {
+            crate::dxf_ext::follow_array_blocks(array, &handles, |h| rx.brs.get(h));
         }
     }
 }

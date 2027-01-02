@@ -2,6 +2,7 @@ use super::{
     Accept, Arc, Circle, EntityKind, Input, Interactive, Prompt, Result, Session, Step, Value, Vec2, added, arc, bad, circle, f64_req, line, number,
     point_param, raised, size_param,
 };
+use crate::cmd::inquiry::fmt_d;
 use crate::snap;
 
 pub(super) fn run_circle(s: &mut Session, p: &Value) -> Result<Value> {
@@ -82,7 +83,7 @@ impl Interactive for CircleM {
                     .base_opt(self.pts.first().copied())
                     .distance()
                     .deferred();
-                if last_r > 0.0 { p.default(format!("{last_r:.4}")) } else { p }
+                if last_r > 0.0 { p.default(fmt_d(s, last_r)) } else { p }
             }
             (1, k) => Prompt::new(
                 ["Specify first point on circle", "Specify second point on circle", "Specify third point on circle"].get(k).copied().unwrap_or(""),
