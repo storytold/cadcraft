@@ -71,7 +71,7 @@ pub(super) fn saved_scale(doc: &cadcraft_doc::Drawing, space: &cadcraft_doc::Spa
 /// looks like the plot at any zoom; in model space, which has no paper size, its width on screen
 /// is fixed. `points_per_unit` is then the layout's own, not that of a viewport in it.
 pub(super) fn weights(session: &cadcraft_engine::Session, points_per_unit: f64) -> Weights {
-    if !session.settings.lwdisplay {
+    if !session.lwdisplay() {
         return Weights::Off;
     }
     let Some((st, page)) = session.state().ok().and_then(|st| Some((st, &st.doc.layout(st.space.layout()?)?.page))) else {
@@ -130,7 +130,7 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
         }
         s.finish()
     };
-    let (lwdisplay, transparency_display) = (app.session.settings.lwdisplay, app.session.settings.transparency_display);
+    let (lwdisplay, transparency_display) = (app.session.lwdisplay(), app.session.settings.transparency_display);
     let key: ListKey = (st.uid, st.revision, band(px), lod_band, lwdisplay, transparency_display, std::sync::Arc::as_ptr(&doc) as usize, vp_view);
     // A background build that finished: use it unless the drawing has changed since it started
     // (or the list was dropped to force a rebuild).
@@ -176,6 +176,7 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
         min_dash: 2f64.powi(lod_band) * 2.0,
         text: true,
         linetypes: true,
+        curves: false,
         fill: true,
         lineweights: lwdisplay,
         view_height: st.paper_view().height,

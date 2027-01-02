@@ -12,8 +12,6 @@
 //! with its layout name. Drawing layers become PDF layers (optional content groups) that a PDF
 //! viewer can switch on and off, and entity hyperlinks become link annotations.
 
-use std::fmt::Write as _;
-
 use cadcraft_color::Rgb;
 use cadcraft_doc::{Drawing, Handle, PageSetup, Space};
 use cadcraft_geom::{Bounds2, Vec2};
@@ -34,7 +32,7 @@ use kr::paint::{Fill, FillRule, LineCap, LineJoin, Stroke};
 use kr::surface::Surface;
 use kr::text::{GlyphId, KrillaGlyph};
 
-use crate::{IoError, Result};
+use crate::{IoError, PlotLoss, Result};
 
 mod fonts;
 mod outline;
@@ -69,11 +67,47 @@ const MAX_LAYERS: usize = 4096;
 const MAX_LAYER_NAME: usize = 1000;
 /// Most link annotations in one file, and the longest link target (bytes).
 const MAX_LINKS: usize = 10_000;
-const MAX_URL: usize = 2048;
+const MAX_URL: usize = cadcraft_doc::MAX_WEB_ADDRESS;
 /// The most link annotations in one PDF, over all pages (a page holds at most [`MAX_LINKS`]).
 const MAX_FILE_ANNOTATIONS: usize = 100_000;
 /// Longest title and page label written (characters).
 const MAX_TEXT: usize = 1000;
+
+/// The part of a layout one plot covers, whatever its page setup stores ([`PdfOptions::layout_area`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LayoutArea {
+    /// The whole sheet.
+    Sheet,
+    /// Everything drawn on the sheet, placed on the printable area.
+    Extents,
+    /// A rectangle of the sheet, in paper units, placed on the printable area.
+    Window(Bounds2),
+}
+
+impl LayoutArea {
+    /// `"layout"`, `"extents"` or a window's two corners.
+    fn from_json(v: &Value) -> Option<LayoutArea> {
+        match v.as_str() {
+            Some(a) if a.eq_ignore_ascii_case("layout") => Some(LayoutArea::Sheet),
+            Some(a) if a.eq_ignore_ascii_case("extents") => Some(LayoutArea::Extents),
+            Some(_) => None,
+            None => window(Some(v)).map(LayoutArea::Window),
+        }
+    }
+
+    /// Make `page` the page setup that stores this area.
+    fn store(self, page: &mut PageSetup) {
+        match self {
+            // Also over an area that plots the sheet (display, limits): only Layout takes the plot offset.
+            LayoutArea::Sheet => page.plot_area = "layout".into(),
+            LayoutArea::Extents => page.plot_area = "extents".into(),
+            LayoutArea::Window(w) => {
+                page.plot_area = "window".into();
+                page.plot_window = [w.min.x, w.min.y, w.max.x, w.max.y];
+            }
+        }
+    }
+}
 
 /// Plot settings. `None` fields fall back to the layout's page setup (or sensible defaults for
 /// model space).
@@ -143,6 +177,8 @@ pub struct PdfOptions {
     /// the centre or at `offset` (a saved "extents" plot area, #3821). Filled in from the page
     /// setup, not read from JSON.
     pub extents: bool,
+    /// Layouts only: plot this area instead of the one the page setup stores, as if it stored it.
+    pub layout_area: Option<LayoutArea>,
     /// The live Model tab view `(twist in radians, centre)` overriding the drawing's saved
     /// `*Active` VPORT tile. The engine supplies it: on a tiled Model tab the current tile's view
     /// lives in the session, and the drawing's saved tiles stay at their first tile's view.
@@ -176,6 +212,7 @@ impl Default for PdfOptions {
             portrait_media: false,
             plot_transparency: None,
             extents: false,
+            layout_area: None,
             model_view: None,
         }
     }
@@ -186,7 +223,7 @@ impl PdfOptions {
     /// lineweights?, compress?, title?, window?: [[x1, y1], [x2, y2]], twist?: degrees (with a
     /// window, the view it is square to), margins?: [l, b, r, t] (mm),
     /// plotArea?: display (window already in view coordinates), hyperlinks?: bool,
-    /// plotTransparency?: bool, modelView?: {twist: radians, center: [x, y]}}`.
+    /// plotTransparency?: bool, layoutArea?: "layout" | "extents" | [[x1, y1], [x2, y2]], modelView?: {twist: radians, center: [x, y]}}`.
     pub fn from_json(v: &Value) -> PdfOptions {
         let num = |k: &str| v.get(k).and_then(Value::as_f64).filter(|x| x.is_finite());
         let paper_mm = match (num("width"), num("height")) {
@@ -220,6 +257,7 @@ impl PdfOptions {
             portrait_media: v.get("portraitMedia").and_then(Value::as_bool).unwrap_or(false),
             plot_transparency: v.get("plotTransparency").and_then(Value::as_bool),
             extents: false,
+            layout_area: v.get("layoutArea").and_then(LayoutArea::from_json),
             model_view: model_view(v.get("modelView")),
         }
     }
@@ -289,9 +327,9 @@ pub fn plot(d: &Drawing, space: &Space, opts: &Value) -> Result<Vec<u8>> {
     plot_noted(d, space, opts).map(|(bytes, _)| bytes)
 }
 
-/// [`plot`], also returning the dashed runs its pages drew continuous because of a dash limit
-/// ([`cadcraft_render::DisplayList::undashed`]).
-pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
+/// [`plot`], also returning what its pages left out because of a render limit or drew continuous
+/// because of a dash limit (a [`crate::PlotLoss`]).
+pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, PlotLoss)> {
     validate_plot_offset_json(opts)?;
     // `layouts: [name | "Model"] | "all"` plots those sheets into one file, one page each,
     // instead of `space`; "all" = Model if it has objects, then the layouts in tab order.
@@ -371,6 +409,9 @@ pub fn page_for(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<PageSetup>
         // Model space has no stored page setup: ISO A4 in a metric drawing, ANSI A otherwise.
         None => paper::model_page(d),
     };
+    if let (true, Some(area)) = (space.is_paper(), o.layout_area) {
+        area.store(&mut page);
+    }
     if let Some(name) = &o.paper {
         let ps = paper::paper_size(name).ok_or_else(|| IoError::Format(format!("unknown paper size `{name}`")))?;
         page.paper = ps.name.into();
@@ -430,9 +471,9 @@ pub fn pdf(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<Vec<u8>> {
     pdf_sheets(d, std::slice::from_ref(space), o)
 }
 
-/// [`pdf`], also returning the dashed runs it drew continuous because of a dash limit
-/// ([`cadcraft_render::DisplayList::undashed`]).
-pub fn pdf_noted(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<(Vec<u8>, usize)> {
+/// [`pdf`], also returning what it left out because of a render limit or drew continuous because
+/// of a dash limit (a [`crate::PlotLoss`]).
+pub fn pdf_noted(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<(Vec<u8>, PlotLoss)> {
     pdf_items_noted(d, &sheet_items(std::slice::from_ref(space), o), o)
 }
 
@@ -462,9 +503,9 @@ pub fn pdf_items(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions) -> 
     pdf_items_noted(d, items, o).map(|(bytes, _)| bytes)
 }
 
-/// [`pdf_items`], also returning the dashed runs its pages drew continuous because of a dash
-/// limit ([`cadcraft_render::DisplayList::undashed`]).
-pub fn pdf_items_noted(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions) -> Result<(Vec<u8>, usize)> {
+/// [`pdf_items`], also returning what its pages left out because of a render limit or drew
+/// continuous because of a dash limit (a [`crate::PlotLoss`]).
+pub fn pdf_items_noted(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions) -> Result<(Vec<u8>, PlotLoss)> {
     if items.iter().any(|(_, io)| io.offset.is_some_and(|offset| !valid_plot_offset(offset))) {
         return Err(IoError::Format("plot offset must contain two finite values within ±100000 mm".into()));
     }
@@ -520,9 +561,13 @@ impl Failure {
 }
 
 /// Write the file, one sheet at a time: each sheet's display list is built, written as its page
-/// and dropped before the next. Also the dashed runs the pages drew continuous because of a dash
-/// limit ([`cadcraft_render::DisplayList::undashed`]).
-fn write_pdf(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions, text_as_geometry: bool) -> std::result::Result<(Vec<u8>, usize), Failure> {
+/// and dropped before the next. Also what the pages left out or drew continuous (a [`crate::PlotLoss`]).
+fn write_pdf(
+    d: &Drawing,
+    items: &[(Space, PdfOptions)],
+    o: &PdfOptions,
+    text_as_geometry: bool,
+) -> std::result::Result<(Vec<u8>, PlotLoss), Failure> {
     write::guard(|| {
         // Layers that are off plot on PDF layers that start hidden: draw them from a copy with
         // them on.
@@ -558,7 +603,7 @@ fn write_pdf(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions, text_as
         // Link annotations of the whole file: each page keeps its own copy of the targets, so the
         // pages times the links must not multiply without a bound.
         let mut annotations_left = MAX_FILE_ANNOTATIONS;
-        let mut undashed = 0usize;
+        let mut loss = PlotLoss::default();
         for (s, po) in items {
             let mut page = sheet(drawn, s, po)?;
             // Why: a page with PDF layers off (`po.layers`) in a file that draws its off layers
@@ -621,17 +666,17 @@ fn write_pdf(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions, text_as
                     .collect();
                 page.links = link_annotations(&page.list, &page.map, &page.clip_pt, page.clip_poly.as_deref(), &links, &shown);
                 // Only targets `write_page` accepts count against the budget.
-                page.links.retain(|(_, url)| uri(url).is_some());
+                page.links.retain(|(_, url)| cadcraft_doc::web_address(url).is_some());
                 page.links.truncate(annotations_left);
                 annotations_left -= page.links.len();
             }
             write_page(doc, &page, &groups, &mut fonts, &mut images, o.portrait_media)?;
-            undashed = undashed.saturating_add(page.list.undashed);
+            loss = loss.plus(PlotLoss::of(&page.list));
         }
         if items.len() == 1 && !groups.ids.is_empty() {
             writer.document_mut().set_optional_content_page_mode(true);
         }
-        Ok((writer.finish()?, undashed))
+        Ok((writer.finish()?, loss))
     })
 }
 
@@ -711,14 +756,21 @@ struct SheetPage {
 /// saved setup.
 pub(crate) fn with_saved_setup(d: &Drawing, space: &Space, o: &PdfOptions) -> PdfOptions {
     let mut o = o.clone();
-    let Some(page) = space.layout().and_then(|n| d.layout(n)).map(|l| &l.page) else { return o };
+    let Some(mut page) = space.layout().and_then(|n| d.layout(n)).map(|l| l.page.clone()) else { return o };
+    if let Some(area) = o.layout_area {
+        area.store(&mut page);
+        // An area asked for is placed at a scale, also when none is given: the page setup's.
+        if area != LayoutArea::Sheet && o.fit == Some(false) && o.scale.is_none() {
+            o.scale = Some(Some(page.scale).filter(|s| s.is_finite() && *s > 0.0).unwrap_or(1.0));
+        }
+    }
     // An explicit `fit: false` without a `scale` asks for the plain 1:1 sheet. Its Layout offset applies in `sheet` and PNG.
     if o.fit == Some(false) && o.scale.is_none() {
         o.window = None;
         return o;
     }
-    let saved = paper::saved_plot(page);
-    // A layout is plotted over its own sheet: only its saved window applies, not one in the options.
+    let saved = paper::saved_plot(&page);
+    // A layout is plotted over its own sheet: only its page setup's window or `layout_area` applies, not a model window.
     o.window = saved.window;
     // An explicit scale beats a saved scale to fit (the scale is ignored while fitting).
     if o.fit.is_none() && o.scale.is_none() && saved.fit {
@@ -841,6 +893,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
         min_dash: 0.0,
         text: true,
         linetypes: true,
+        curves: false,
         fill: true,
         lineweights,
         view_height: 0.0,
@@ -1257,7 +1310,7 @@ fn write_page(
     let settings = PageSettings::from_wh(pw, ph).ok_or_else(|| IoError::Format("the sheet has no area".into()))?.with_page_label(label);
     let mut page = doc.start_page_with(settings);
     for (r, url) in p.links.iter().filter(|_| !turned) {
-        let Some(uri) = uri(url) else { continue };
+        let Some(uri) = cadcraft_doc::web_address(url) else { continue };
         // Annotation rectangles are given top-down, like the writer's page surface.
         let (left, top, right, bottom) = if p.half_turn {
             (w - r.max.x as f32, r.min.y as f32, w - r.min.x as f32, r.max.y as f32)
@@ -1476,7 +1529,7 @@ fn krilla_failure(e: KrillaError) -> Failure {
 }
 
 /// The widest lineweight (mm) anything in `d` or `table` can plot with, bounded by the
-/// lineweight representation ([`MAX_PEN_LINEWEIGHT_MM`]). Entities, layers, the lineweights
+/// lineweight representation ([`MAX_PEN_LINEWEIGHT_MM`]). Entities, attributes, layers, the lineweights
 /// layout viewports set for layers, styles and `LWDEFAULT` are all scanned, so the view margin follows the drawing's own lineweights rather
 /// than one fixed width; pen-style fills use this full width even though PDF strokes are clamped
 /// separately by [`stroke_width_pt`] at [`MAX_STROKE_PT`].
@@ -1509,6 +1562,14 @@ fn max_plotted_lineweight_mm(d: &Drawing, lineweights: bool, table: Option<&cadc
         for e in store.iter() {
             if let cadcraft_doc::Lineweight::Mm100(v) = e.common.lineweight {
                 *max = max.max(f64::from(v) / 100.0);
+            }
+            // An attribute can have a lineweight of its own.
+            if let cadcraft_doc::EntityKind::Insert(ins) = &e.kind {
+                for a in &ins.attribs {
+                    if let Some(cadcraft_doc::Lineweight::Mm100(v)) = a.props.lineweight {
+                        *max = max.max(f64::from(v) / 100.0);
+                    }
+                }
             }
         }
     };
@@ -2072,32 +2133,6 @@ fn glyph(s: &mut Surface<'_>, font: kr::text::Font, t: &cadcraft_render::PlotTex
     s.pop();
 }
 
-/// A link target as a URI: 7-bit printable ASCII, other bytes percent-encoded. `None` unless
-/// [`craft_pdf::safe_url`] accepts it (web links with a host, mail links with an address): a
-/// plot doesn't link to files, network shares, scripts or other apps. A web address written
-/// without a scheme (`www.example.com/plan`) links over `https://`; any other target without one
-/// (`example.com:8080/x`, `sheet2.pdf`) and other schemes (`ftp:`, `tel:`) are left out.
-fn uri(url: &str) -> Option<String> {
-    let url = url.trim();
-    let url = match url.get(..4) {
-        Some(start) if start.eq_ignore_ascii_case("www.") => format!("https://{url}"),
-        _ => url.to_owned(),
-    };
-    if url.is_empty() || url.len() > MAX_URL || !craft_pdf::safe_url(&url) {
-        return None;
-    }
-    let mut out = String::with_capacity(url.len());
-    for b in url.bytes() {
-        match b {
-            0x21..=0x7E => out.push(char::from(b)),
-            _ => {
-                let _ = write!(out, "%{b:02X}");
-            }
-        }
-    }
-    Some(out)
-}
-
 #[cfg(test)]
 mod saved_setup_tests {
     use super::*;
@@ -2392,6 +2427,34 @@ mod saved_setup_tests {
         assert!((max_plotted_lineweight_mm(&d, true, None) - 5.0).abs() < 1e-12);
         d.layers[0].lineweight = Lineweight::Mm100(10000);
         assert!((max_plotted_lineweight_mm(&d, true, None) - 100.0).abs() < 1e-12);
+    }
+
+    /// An attribute's own lineweight counts, on a reference in a block too.
+    #[test]
+    fn the_widest_plotted_lineweight_counts_attributes() {
+        let mut d = Drawing::new_metric();
+        let attribute = serde_json::json!({
+            "tag": "A",
+            "text": { "insert": [0.0, 0.0, 0.0], "height": 1.0, "value": "A" },
+        });
+        let mut attribute: cadcraft_doc::Attrib = serde_json::from_value(attribute).unwrap();
+        attribute.props.lineweight = Some(Lineweight::Mm100(211));
+        let reference = cadcraft_doc::Insert {
+            block: "B".into(),
+            insert: Vec3::ZERO,
+            scale: Vec3::new(1.0, 1.0, 1.0),
+            rotation: 0.0,
+            attribs: vec![attribute],
+            cols: 1,
+            rows: 1,
+            col_spacing: 0.0,
+            row_spacing: 0.0,
+            clip: None,
+        };
+        let mut blk = cadcraft_doc::Block::new("OUTER");
+        blk.entities.push(cadcraft_doc::Entity::new(cadcraft_doc::Handle(1), EntityKind::Insert(reference)));
+        d.blocks.insert("OUTER".into(), std::sync::Arc::new(blk));
+        assert!((max_plotted_lineweight_mm(&d, true, None) - 2.11).abs() < 1e-12);
     }
 
     /// A layer lineweight a layout viewport overrides widens the hatch-generation margin too: the

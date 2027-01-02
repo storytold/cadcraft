@@ -17,7 +17,7 @@ pub const STROKE_ADV_MAX: f64 = 6.0;
 
 /// Positions in `tags` of the groups outside application-defined `102 {` .. `102 }` groups, whose
 /// codes are the application's own and not the entity's.
-fn outside_app(tags: &[crate::RawTag]) -> impl Iterator<Item = usize> + '_ {
+pub(crate) fn outside_app(tags: &[crate::RawTag]) -> impl Iterator<Item = usize> + '_ {
     let mut in_app = false;
     tags.iter().enumerate().filter_map(move |(i, t)| {
         if t.code == 102 {
@@ -61,13 +61,28 @@ pub fn ole_frame(tags: &[crate::RawTag]) -> Option<[Vec2; 5]> {
     Some([a, Vec2::new(b.x, a.y), b, Vec2::new(a.x, b.y), a])
 }
 
+/// The Z of an OLE2FRAME: its first group 30 outside application groups, 0 when it has none (or an unreadable one).
+pub fn ole_frame_z(tags: &[crate::RawTag]) -> f64 {
+    outside_app(tags)
+        .filter_map(|i| tags.get(i))
+        .find(|t| t.code == 30)
+        .and_then(|t| t.value.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+        .unwrap_or(0.0)
+}
+
 /// The groups 310 that hold an OLE object's data: those after the `AcDbOle2Frame` marker when the entity has one (a DXF
 /// file also keeps the 310 groups of the entity's own section, which are not the object), else all outside
 /// application groups.
 fn data_groups(tags: &[crate::RawTag]) -> impl Iterator<Item = &crate::RawTag> {
+    data_group_places(tags).filter_map(|i| tags.get(i))
+}
+
+/// Where the groups of [`data_groups`] are.
+fn data_group_places(tags: &[crate::RawTag]) -> impl Iterator<Item = usize> {
     // The marker counts where the entity has it, not inside an application group (`102 {` .. `102 }`).
     let from = outside_app(tags).find(|&i| tags.get(i).is_some_and(|t| t.code == 100 && t.value.trim() == "AcDbOle2Frame")).map_or(0, |p| p + 1);
-    outside_app(tags).filter(move |&i| i >= from).filter_map(|i| tags.get(i)).filter(|t| t.code == 310)
+    outside_app(tags).filter(move |&i| i >= from && tags.get(i).is_some_and(|t| t.code == 310))
 }
 
 /// The value of a hexadecimal digit.
@@ -211,7 +226,7 @@ fn ole_data_transform(tags: &mut [crate::RawTag], new: [Vec2; 4], frame: [f64; 4
     let mut bytes: Vec<u8> = Vec::with_capacity(END);
     // The groups read, and how many leading bytes of each belong to the header.
     let mut spans: Vec<(usize, usize)> = Vec::new();
-    for i in outside_app(tags).filter(|&i| tags.get(i).is_some_and(|t| t.code == 310)) {
+    for i in data_group_places(tags) {
         if bytes.len() >= END {
             break;
         }
@@ -885,10 +900,19 @@ fn mtext_box_with(d: &Drawing, t: &crate::MText, ink: bool) -> Bounds2 {
         7..=9 => h,
         _ => 0.0,
     };
+    let (mut high, mut low) = (top + rise, top - h - fall);
+    // A text frame is drawn round the wrap width, the border offset (DXF 45) outside the text.
+    if let Some(frame) = t.background.as_ref().filter(|_| ink && t.framed()) {
+        if t.width > 0.0 && t.width.is_finite() && t.columns.is_none() {
+            x0 = x0.min(-anchor * t.width);
+            x1 = x1.max((1.0 - anchor) * t.width);
+        }
+        let gap = (frame.scale - 1.0).clamp(0.0, 4.0) * t.height;
+        (x0, x1, high, low) = (x0 - gap, x1 + gap, high + gap, low - gap);
+    }
     let o = t.insert.xy();
     // Tall glyphs and runs may rise above the block's top, and descenders and underlines fall below its bottom, without moving the attachment.
-    let pts = [Vec2::new(x0, top + rise), Vec2::new(x1, top + rise), Vec2::new(x1, top - h - fall), Vec2::new(x0, top - h - fall)]
-        .map(|p| o + p.rotate(t.rotation));
+    let pts = [Vec2::new(x0, high), Vec2::new(x1, high), Vec2::new(x1, low), Vec2::new(x0, low)].map(|p| o + p.rotate(t.rotation));
     Bounds2::from_points(pts)
 }
 
@@ -1165,10 +1189,12 @@ fn bounds_in<'a>(
         EntityKind::Text(t) if e.common.matches_layout_orientation() => {
             text_box(d, &crate::Text { rotation: 0.0, ..t.clone() }, drawn_text(&t.value))
         }
-        EntityKind::MText(t) if e.common.matches_layout_orientation() => mtext_box_with(d, &crate::MText { rotation: 0.0, ..t.clone() }, ink),
+        EntityKind::MText(t) if e.common.matches_layout_orientation() => {
+            mtext_box_with(d, &crate::MText { rotation: 0.0, ..e.mtext_as_drawn(t).into_owned() }, ink)
+        }
         EntityKind::Text(t) => text_box(d, t, drawn_text(&t.value)),
         EntityKind::AttDef(a) => text_box(d, &a.text, drawn_text(&a.tag)),
-        EntityKind::MText(t) => mtext_box_with(d, t, ink),
+        EntityKind::MText(t) => mtext_box_with(d, &e.mtext_as_drawn(t), ink),
         EntityKind::Insert(_) => insert_bounds(d, e, depth, blocks, in_drawing, count, frozen),
         EntityKind::Dimension(dm) => {
             let pts: Vec<Vec2> = match dm.kind {

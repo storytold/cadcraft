@@ -114,6 +114,82 @@ fn a_viewport_configuration_renamed_in_the_block_editor_keeps_its_xdata() {
     }
 }
 
+/// Both delete entry points retire the old data, including after a rename. A newly
+/// saved configuration of the same name must not inherit it.
+#[test]
+fn a_deleted_viewport_configuration_does_not_give_its_data_to_a_new_one() {
+    for (cmd, params, rename) in
+        [("-vports", json!({ "option": "delete", "names": "si*" }), false), ("vports.named", json!({ "name": "plan", "delete": true }), true)]
+    {
+        let mut s = session_with_site();
+        // The old file handle's role may be used by a kept object.
+        let old_handle = Handle(0x21);
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().foreign).targets.insert(old_handle, ("VPORT".into(), "SITE".into()));
+        let name = if rename {
+            s.execute("rename", &json!({ "table": "vport", "from": "Site", "to": "Plan" })).unwrap();
+            "Plan"
+        } else {
+            "Site"
+        };
+        assert_eq!(xdata(s.doc().unwrap(), "VPORT", &name.to_ascii_uppercase()), vport_xdata());
+        s.execute(cmd, &params).unwrap();
+        assert!(!s.doc().unwrap().vports.iter().any(|v| v.name.eq_ignore_ascii_case(name)));
+        assert_eq!(s.doc().unwrap().foreign.targets.get(&old_handle), Some(&("VPORT".into(), String::new())));
+        s.execute("undo", &json!({})).unwrap();
+        assert_eq!(xdata(s.doc().unwrap(), "VPORT", &name.to_ascii_uppercase()), vport_xdata(), "Undo restores the data");
+        assert_eq!(s.doc().unwrap().foreign.targets.get(&old_handle), Some(&("VPORT".into(), name.to_ascii_uppercase())));
+        s.execute(cmd, &params).unwrap();
+        s.execute("-vports", &json!({ "option": "save", "name": name })).unwrap();
+        let d = saved_and_read(&s);
+        assert!(d.vports.iter().any(|v| v.name == name));
+        assert!(xdata(&d, "VPORT", &name.to_ascii_uppercase()).is_empty());
+        assert_eq!(xdata(&d, "UCS", "SITE"), acme(), "the other record keeps its data");
+    }
+}
+
+/// If the drawing contains case variants of a configuration name, deleting one keeps
+/// the shared data and references until the last configuration with that name is gone.
+#[test]
+fn deleting_one_case_variant_keeps_the_shared_viewport_data() {
+    let mut s = session_with_site();
+    let d = s.doc_mut().unwrap();
+    let mut other = d.vports.iter().find(|v| v.name == "Site").unwrap().clone();
+    other.name = "SITE".into();
+    d.vports.push(other);
+    let old_handle = Handle(0x21);
+    std::sync::Arc::make_mut(&mut d.foreign).targets.insert(old_handle, ("VPORT".into(), "SITE".into()));
+
+    assert_eq!(s.execute("vports.named", &json!({ "name": "Site", "delete": true })).unwrap()["deleted"], "Site");
+    let d = s.doc().unwrap();
+    assert!(!d.vports.iter().any(|v| v.name == "Site"));
+    assert!(d.vports.iter().any(|v| v.name == "SITE"));
+    assert_eq!(xdata(d, "VPORT", "SITE"), vport_xdata());
+    assert_eq!(d.foreign.targets.get(&old_handle), Some(&("VPORT".into(), "SITE".into())));
+    assert_eq!(xdata(&saved_and_read(&s), "VPORT", "SITE"), vport_xdata());
+
+    s.execute("vports.named", &json!({ "name": "SITE", "delete": true })).unwrap();
+    let d = s.doc().unwrap();
+    assert!(!d.vports.iter().any(|v| v.name.eq_ignore_ascii_case("Site")));
+    assert!(xdata(d, "VPORT", "SITE").is_empty());
+    assert_eq!(d.foreign.targets.get(&old_handle), Some(&("VPORT".into(), String::new())));
+}
+
+/// Saving the edited block restores the host's configuration and its kept data.
+#[test]
+fn deleting_a_viewport_configuration_in_the_block_editor_leaves_the_hosts_data() {
+    for (cmd, params) in [("-vports", json!({ "option": "delete", "names": "Site" })), ("vports.named", json!({ "name": "Site", "delete": true }))] {
+        let mut s = session_with_site();
+        let line = s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap()["handles"][0].clone();
+        s.execute("block", &json!({ "name": "Door", "base": [0, 0], "handles": [line] })).unwrap();
+        s.execute("bedit", &json!({ "name": "Door" })).unwrap();
+        s.execute(cmd, &params).unwrap();
+        s.execute("bclose", &json!({ "save": true })).unwrap();
+        let d = saved_and_read(&s);
+        assert!(d.vports.iter().any(|v| v.name == "Site"));
+        assert_eq!(xdata(&d, "VPORT", "SITE"), vport_xdata());
+    }
+}
+
 #[test]
 fn a_renamed_dynamic_block_stays_dynamic_through_a_save() {
     let mut s = session();
@@ -141,6 +217,37 @@ fn a_rename_that_only_changes_case_keeps_everything() {
     assert_eq!(blocks, [("DOOR", "DOOR")], "the block is saved under the new spelling");
     assert_eq!(layer_xdata(&d, "WALLS"), acme());
     assert!(dynamic_block(&d, "Door").is_some());
+}
+
+/// A table read with a content object (a second copy of its cells) is the one it was after its
+/// style is renamed, so the object is saved as read, with its formats.
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn a_renamed_table_style_leaves_the_content_of_its_tables() {
+    use cadcraft_engine::doc::{Common, EntityKind, Space, Table, TableCell, TableStyle};
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut d = Drawing::new_imperial();
+    d.table_styles.push(TableStyle { name: "Parts".into(), ..TableStyle::default() });
+    let cell = |text: &str| TableCell { text: text.into(), ..TableCell::default() };
+    let table = Table {
+        style: "Parts".into(),
+        row_heights: vec![0.4],
+        col_widths: vec![2.0; 2],
+        cells: vec![vec![cell("alpha"), cell("beta")]],
+        ..Table::default()
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Table(table)).unwrap();
+    let d = cadcraft_io::read(&cadcraft_io::write(&d, "t.dwg").unwrap(), "t.dwg").unwrap();
+    let content = |d: &Drawing| d.foreign.objects.iter().any(|o| o.kind == "TABLECONTENT");
+    assert!(content(&d));
+    let mut s = Session::empty();
+    s.open_drawing(d, "rename", None);
+    for (from, to) in [("Parts", "Parts2"), ("Parts2", "PARTS2")] {
+        s.execute("rename", &json!({ "table": "tablestyle", "from": from, "to": to })).unwrap();
+        let back = saved_and_read(&s);
+        assert!(content(&back), "{to}");
+        assert!(back.model.iter().any(|e| matches!(&e.kind, EntityKind::Table(t) if t.style == to)), "{to}");
+    }
 }
 
 /// Keep an object of another program that links to each `(dictionary, name, handle)`.

@@ -884,7 +884,7 @@ fn a_kept_dimension_brings_its_own_picture() {
     s.execute("pasteclip", &json!({"at":[0,0]})).unwrap();
     let d = s.doc().unwrap();
     let pictures = d.block("Part").unwrap().entities.iter().filter_map(|e| match &e.kind {
-        EntityKind::Unknown(u) => u.dimension_block(),
+        EntityKind::Unknown(u) => u.drawn_block(),
         EntityKind::Insert(i) => Some(i.block.as_str()),
         _ => None,
     });

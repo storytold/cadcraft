@@ -14,6 +14,7 @@ mod format;
 mod gdt;
 mod header;
 pub mod library;
+mod mtext_frame;
 mod names;
 mod ole;
 mod plotstyle;
@@ -24,6 +25,7 @@ mod store;
 mod tables;
 pub mod vp_layers;
 mod xclip;
+mod xdata_layers;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,12 +36,13 @@ pub use constraint::*;
 pub use entity::*;
 pub use extents::{
     BlockBoundsCache, MAX_BLOCK_DEPTH, STROKE_ADV_MAX, STROKE_ADV_MIN, ViewportBounds, entity_bounds, entity_bounds_cached, extent_bounds,
-    extent_bounds_cached, frame_bounds, has_ole_picture, ole_data, ole_frame, ole_frame_accepts, ole_frame_transform, ole_key, point_on_defpoints,
+    extent_bounds_cached, frame_bounds, has_ole_picture, ole_data, ole_frame, ole_frame_accepts, ole_frame_transform, ole_frame_z, ole_key,
+    point_on_defpoints,
 };
 pub use format::Format;
 pub use gdt::*;
 pub use header::{HVal, Header};
-pub use names::{Named, NamedList, NamedMap};
+pub use names::{Named, NamedList, NamedMap, name_key};
 pub use ole::{
     bitmap_file as ole_bitmap_file, compound_file as ole_compound_file, dib_fits, dib_of_rgba, emf_bytes as ole_emf_bytes,
     frame_data as ole_frame_data, is_metafile as ole_is_metafile,
@@ -51,6 +54,7 @@ pub use refedit::{Originals, RefEdit, WorkItem, XrefSource};
 pub use store::EntityStore;
 pub use tables::*;
 pub use xclip::{ClipBoundary, MAX_CLIP_VERTICES};
+pub use xdata_layers::{xdata_layer_names, xdata_layer_names_mut};
 
 /// Handles at or above this are not followed: a file may name one (an object's handle, or its
 /// `$HANDSEED`), and the four billion handles above the limit stay free for the drawing's own

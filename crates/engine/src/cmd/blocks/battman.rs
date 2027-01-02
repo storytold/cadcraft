@@ -436,7 +436,7 @@ impl Interactive for BattmanM {
     fn prompt(&self, s: &Session) -> Prompt {
         let yes_no = |v: bool| if v { "Yes" } else { "No" };
         match self.stage {
-            Stage::Block => Prompt::new("Enter name of block to manage", Accept::TEXT).kw(&["?"]),
+            Stage::Block => Prompt::new("Enter name of block to manage", Accept::TEXT).quoted_name().kw(&["?"]),
             Stage::Option => Prompt::new(format!("Block {}: enter an option", self.block), KW).kw(OPTIONS).default("eXit"),
             Stage::Tag(_) => Prompt::new("Enter attribute tag", Accept::TEXT),
             Stage::Prop => Prompt::new(format!("Attribute {}: enter property to change", self.tag), KW).kw(PROPS).default("eXit"),
@@ -450,7 +450,7 @@ impl Interactive for BattmanM {
                     Prop::Invisible => Prompt::new("Invisible?", KW).kw(&["Yes", "No"]).default(yes_no(a.as_ref().is_some_and(|a| a.invisible))),
                     Prop::Constant => Prompt::new("Constant?", KW).kw(&["Yes", "No"]).default(yes_no(a.as_ref().is_some_and(|a| a.constant))),
                     Prop::Height => Prompt::new("Specify text height", Accept::NUMBER).default(num(a.as_ref().map_or(0.0, |a| a.text.height))),
-                    Prop::Layer => Prompt::new("Enter layer name", Accept::TEXT).default(self.current_layer(s)),
+                    Prop::Layer => Prompt::new("Enter layer name", Accept::TEXT).quoted_name().default(self.current_layer(s)),
                 }
             }
         }

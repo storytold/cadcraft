@@ -271,7 +271,7 @@ fn prim_to_segments(p: &Prim) -> Vec<Segment> {
 /// only cuts ([`ON_THE_CUT`]). Other curves retain their own diagnostics: their nearest-parameter
 /// rules do not prove that a pick is invalid.
 pub(crate) fn json_pick_error(s: &Session, h: Handle, pick: Vec2, edges: Edges, extending: bool, error: EngineError) -> EngineError {
-    let generic = if extending { "Object does not intersect an edge." } else { "Object does not intersect a cutting edge." };
+    let generic = if extending { "Object does not intersect an edge." } else { NO_CUT };
     if !matches!(&error, EngineError::Other(message) if message == generic || (!extending && message == ON_THE_CUT)) {
         return error;
     }
@@ -361,7 +361,7 @@ pub(crate) fn trim_kind(kind: &EntityKind, pick: Vec2, itself: bool, cut: &[Segm
             let lo = ts.iter().copied().filter(|t| *t < tp).fold(0.0, f64::max);
             let hi = ts.iter().copied().filter(|t| *t > tp).fold(1.0, f64::min);
             if lo == 0.0 && hi == 1.0 {
-                return Err(EngineError::Other(if ts.len() < found { ON_THE_CUT } else { "Object does not intersect a cutting edge." }.into()));
+                return Err(EngineError::Other(if ts.len() < found { ON_THE_CUT } else { NO_CUT }.into()));
             }
             let mut v = Vec::new();
             if lo > 0.0 {
@@ -387,7 +387,7 @@ pub(crate) fn trim_kind(kind: &EntityKind, pick: Vec2, itself: bool, cut: &[Segm
             let lo = ts.iter().copied().filter(|t| *t < tp).fold(0.0, f64::max);
             let hi = ts.iter().copied().filter(|t| *t > tp).fold(sweep, f64::min);
             if lo == 0.0 && hi == sweep {
-                return Err(EngineError::Other(if ts.len() < found { ON_THE_CUT } else { "Object does not intersect a cutting edge." }.into()));
+                return Err(EngineError::Other(if ts.len() < found { ON_THE_CUT } else { NO_CUT }.into()));
             }
             let mut v = Vec::new();
             if lo > 0.0 {
@@ -410,7 +410,11 @@ pub(crate) fn trim_kind(kind: &EntityKind, pick: Vec2, itself: bool, cut: &[Segm
                 d.min(TAU - d) * c.radius > ON_CUT
             });
             if angs.len() < 2 {
-                let why = if found >= 2 { ON_THE_CUT } else { "Circle must intersect cutting edges at two or more points." };
+                let why = match found {
+                    0 => NO_CUT,
+                    1 => "Circle must intersect cutting edges at two or more points.",
+                    _ => ON_THE_CUT,
+                };
                 return Err(EngineError::Other(why.into()));
             }
             // The removed arc runs between the two intersections around the pick.
@@ -525,11 +529,13 @@ pub(crate) fn inherit(source: &EntityKind, mut piece: EntityKind) -> EntityKind 
     piece
 }
 
-/// Sub-polyline between length parameters `a` and `b` (open polylines).
-pub(super) fn sub_polyline(segs: &[Segment], a: f64, b: f64) -> Vec<PolyVertex> {
+/// Sub-polyline between length parameters `a` and `b` (open polylines). `widths` holds the start
+/// and end width of each segment, repeated when `segs` goes round a closed polyline again; a
+/// segment that is cut takes the widths its taper has at the cuts.
+pub(super) fn sub_polyline(segs: &[Segment], widths: &[(f64, f64)], a: f64, b: f64) -> Vec<PolyVertex> {
     let mut out: Vec<PolyVertex> = Vec::new();
     let mut acc = 0.0;
-    for s in segs {
+    for (s, &(w0, w1)) in segs.iter().zip(widths.iter().cycle()) {
         let len = s.len();
         let s0 = acc;
         let s1 = acc + len;
@@ -547,10 +553,11 @@ pub(super) fn sub_polyline(segs: &[Segment], a: f64, b: f64) -> Vec<PolyVertex> 
                 cadcraft_geom::arc_to_bulge(if *ccw { sw } else { -sw })
             }
         };
-        if out.last().is_none_or(|l| !l.p.near(p0, 1e-9)) {
-            out.push(PolyVertex { p: p0, bulge, ..Default::default() });
-        } else if let Some(l) = out.last_mut() {
-            l.bulge = bulge;
+        let width = |t: f64| w0 * (1.0 - t) + w1 * t;
+        let start = PolyVertex { p: p0, bulge, start_width: width(t0), end_width: width(t1) };
+        match out.last_mut() {
+            Some(l) if l.p.near(p0, 1e-9) => *l = PolyVertex { p: l.p, ..start },
+            _ => out.push(start),
         }
         out.push(PolyVertex::new(s.at(t1)));
     }
@@ -579,8 +586,12 @@ pub(crate) const ON_CUT: f64 = 5e-7;
 /// so Quick mode leaves it in place rather than erasing it as one no edge crosses.
 const ON_THE_CUT: &str = "The pick is on the cut: nothing to trim.";
 
+/// The refusal when no edge cuts the object. Quick mode erases an object on this answer, and on no
+/// other: a closed curve that an edge meets at one point only is refused in other words, and stays.
+pub(crate) const NO_CUT: &str = "Object does not intersect a cutting edge.";
+
 /// AutoCAD 2024's refusal to trim a closed polyline cut at one point only.
-pub(crate) const CUT_ONCE: &str = "Curve must intersect cutting edges at least twice.";
+const CUT_ONCE: &str = "Curve must intersect cutting edges at least twice.";
 
 /// Whether segments `a` and `b` of a polyline run on as one ([`STRAIGHT`]).
 fn runs_on(a: &Segment, b: &Segment) -> bool {
@@ -676,6 +687,7 @@ fn self_cuts(segs: &[Segment], closed: bool, k: usize) -> Result<Vec<f64>> {
 fn trim_polyline(p: &cadcraft_doc::LwPolyline, cut: &[Segment], pick: Vec2, itself: bool) -> Result<Option<Vec<EntityKind>>> {
     let pl = Polyline { vertices: p.vertices.clone(), closed: p.closed };
     let segs = pl.segments();
+    let widths = pl.segment_widths();
     let total: f64 = segs.iter().map(Segment::len).sum();
     let mut ts: Vec<f64> = Vec::new();
     let mut acc = 0.0;
@@ -715,7 +727,7 @@ fn trim_polyline(p: &cadcraft_doc::LwPolyline, cut: &[Segment], pick: Vec2, itse
     ts.extend(own);
     ts.sort_by(f64::total_cmp);
     if ts.is_empty() {
-        return Err(EngineError::Other(if passed { ON_THE_CUT } else { "Object does not intersect a cutting edge." }.into()));
+        return Err(EngineError::Other(if passed { ON_THE_CUT } else { NO_CUT }.into()));
     }
     if p.closed && ts.first().is_some_and(|f| ts.iter().all(|t| apart(*f, *t) <= ON_CUT)) {
         return Err(EngineError::Other(CUT_ONCE.into()));
@@ -734,7 +746,7 @@ fn trim_polyline(p: &cadcraft_doc::LwPolyline, cut: &[Segment], pick: Vec2, itse
         );
         let doubled: Vec<Segment> = segs.iter().chain(segs.iter()).copied().collect();
         let (a, b) = if hi > total { (hi - total, lo) } else { (hi, lo + total) };
-        out.push(mk(sub_polyline(&doubled, a, b)));
+        out.push(mk(sub_polyline(&doubled, &widths, a, b)));
     } else {
         // A piece whose ends meet (the polyline touched itself there) is closed, without its
         // repeated vertex, as AutoCAD leaves it.
@@ -750,10 +762,10 @@ fn trim_polyline(p: &cadcraft_doc::LwPolyline, cut: &[Segment], pick: Vec2, itse
             lwpoly(vs, meets)
         };
         if lo.is_finite() {
-            out.push(piece(sub_polyline(&segs, 0.0, lo)));
+            out.push(piece(sub_polyline(&segs, &widths, 0.0, lo)));
         }
         if hi.is_finite() {
-            out.push(piece(sub_polyline(&segs, hi, total)));
+            out.push(piece(sub_polyline(&segs, &widths, hi, total)));
         }
     }
     Ok(Some(out.into_iter().filter(|k| matches!(k, EntityKind::LwPolyline(l) if l.vertices.len() >= 2)).collect()))

@@ -17,8 +17,24 @@ impl Session {
     /// are as able to panic as the command, and a panic there restores the drawing the same way.
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value> {
         let before = self.state().ok().map(|s| (s.doc.clone(), s.selection.clone(), s.uid));
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.execute_guarded(id, params))) {
-            Ok(r) => r,
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.execute_guarded(id, params)));
+        let left_out = std::mem::take(&mut self.groups_left_out);
+        match r {
+            Ok(Ok(mut v)) => {
+                cmd::file::report_notes(self, &mut v, cmd::groups::left_out_note(left_out).into_iter().collect());
+                Ok(v)
+            }
+            Ok(Err(e)) => {
+                // Copies made before the error stay in the drawing unless it was put back as it was: the groups they
+                // went without are said too, on the command line.
+                let kept = before
+                    .as_ref()
+                    .is_some_and(|(doc, _, uid)| self.docs.iter().find(|d| d.uid == *uid).is_some_and(|st| !Arc::ptr_eq(&st.doc, doc)));
+                if kept && let Some(note) = cmd::groups::left_out_note(left_out) {
+                    self.echo(note);
+                }
+                Err(e)
+            }
             Err(p) => {
                 if let Some((doc, sel, uid)) = before
                     && let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid)
@@ -73,8 +89,11 @@ impl Session {
         };
         // Opening or closing the Block Editor swaps the whole drawing. OPTIONS changes only
         // header spacing, so it must not re-solve constraints or update geometry either.
-        if spec.id != "options" && self.state().is_ok_and(|s| s.block_edit.is_some()) == editing {
-            self.after_command(before.as_ref().map(|b| &b.0), before.as_ref().map(|b| b.2), spec.undoable && result.is_ok());
+        // A paused LISP routine can have stale live labels even if the command made no edit.
+        // Drawing bytes refresh a snapshot and must not run the live refresh in that case.
+        let drawing_snapshot = self.lisp_groups_undo() && spec.id == "document.bytes" && cmd::file::bytes_for_drawing(params);
+        if spec.id != "options" && !drawing_snapshot && self.state().is_ok_and(|s| s.block_edit.is_some()) == editing {
+            self.after_command(before.as_ref().map(|b| &b.0), before.as_ref().map(|b| b.2), spec.undoable && result.is_ok(), spec.id);
         }
         let result = match (result, &before) {
             (Ok(v), Some((doc, sel, uid))) if spec.undoable => self.refuse_non_finite(Some(*uid), doc, sel, spec.id).map(|()| v),

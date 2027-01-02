@@ -73,7 +73,11 @@ fn ordinate_radius_diameter_and_edit() {
     let r = s.execute("qdim", &json!({ "handles": hs, "at": [0, 5], "mode": "ordinate" })).unwrap();
     let o = dims(&s, &r);
     assert_eq!(o.len(), 4);
-    assert!(o.iter().all(|d| matches!(d.kind, DimKind::Ordinate { x_type: true }) && (d.p14.y - 5.0).abs() < 1e-9 && d.defpt.xy() == Vec2::ZERO));
+    assert!(
+        o.iter().all(|d| matches!(d.kind, DimKind::Ordinate { x_type: true, rotation: 0.0 })
+            && (d.p14.y - 5.0).abs() < 1e-9
+            && d.defpt.xy() == Vec2::ZERO)
+    );
     let r = s.execute("qdim", &json!({ "handles": hs, "at": [0, 5], "mode": "ordinate", "datum": [10, 0] })).unwrap();
     let v: Vec<String> = dims(&s, &r).iter().map(|d| cadcraft_engine::render::dimension_in(s.doc().unwrap(), d).value).collect();
     assert_eq!(v, vec!["10.0000", "0.0000", "20.0000", "50.0000"]);
@@ -176,44 +180,102 @@ fn qdim_ordinate_preview_uses_the_placement_datum() {
     assert!(shown.iter().all(|dm| dm.defpt.xy().dist(Vec2::new(10.0, 0.0)) < 1e-9), "preview datum at the UCS origin: {shown:?}");
 }
 
-/// In a UCS moved and turned, QDIM's Ordinate mode keeps the world datum, in the preview and in
-/// the dimensions placed, as DIMORDINATE does.
+/// In a UCS moved and turned, QDIM's Ordinate mode measures along its axes (#5265): the same
+/// geometry and position typed in it give the values, types and leader lengths they give in the
+/// World UCS, in the preview and in the dimensions placed.
 #[test]
-fn qdim_ordinate_keeps_the_world_datum_in_a_turned_ucs() {
-    for deg in [30.0_f64, 90.0] {
-        let (mut s, _) = session();
-        s.execute("ucs", &json!({ "option": "origin", "origin": [10, 0] })).unwrap();
-        s.execute("ucs", &json!({ "option": "z", "angle": deg })).unwrap();
-        let before = s.doc().unwrap().model.iter().count();
-        // Typed points are UCS coordinates: these pick the three lines at world x = 5, 20 and 45.
-        let (sin, cos) = deg.to_radians().sin_cos();
-        let picks: String = [5.0, 20.0, 45.0].iter().map(|x| format!("{},{}\n", (x - 10.0) * cos, -(x - 10.0) * sin)).collect();
-        s.cmdline("qdim").unwrap();
-        s.script(&format!("{picks}\no\n")).unwrap();
-        assert!(s.running.is_some(), "{}", s.prompt_text());
-        let shown: Vec<Dimension> = s
-            .preview(Vec2::new(10.0, 5.0))
-            .into_iter()
-            .filter_map(|e| match e.kind {
-                EntityKind::Dimension(dm) => Some(dm),
-                _ => None,
-            })
-            .collect();
-        assert!(!shown.is_empty(), "no preview at {deg} degrees");
-        assert!(shown.iter().all(|dm| dm.defpt.xy().dist(Vec2::ZERO) < 1e-9), "preview at {deg} degrees: {shown:?}");
-        s.script("40,40\n").unwrap();
-        assert!(s.running.is_none(), "{}", s.prompt_text());
-        let d = s.doc().unwrap();
-        let placed: Vec<Dimension> = d
-            .model
-            .iter()
-            .skip(before)
-            .filter_map(|e| match &e.kind {
-                EntityKind::Dimension(dm) => Some(dm.clone()),
-                _ => None,
-            })
-            .collect();
-        assert!(!placed.is_empty(), "nothing placed at {deg} degrees");
-        assert!(placed.iter().all(|dm| dm.defpt.xy().dist(Vec2::ZERO) < 1e-9), "placed at {deg} degrees: {placed:?}");
+fn qdim_ordinate_measures_along_the_axes_of_a_turned_ucs() {
+    let ordinates = |s: &Session, kinds: Vec<EntityKind>| -> Vec<(String, bool, i64)> {
+        let one = |k: &EntityKind| match k {
+            EntityKind::Dimension(dm) => match dm.kind {
+                DimKind::Ordinate { x_type, .. } => {
+                    let value = cadcraft_engine::render::dimension_in(s.doc().unwrap(), dm).value;
+                    (value, x_type, (dm.p13.xy().dist(dm.p14.xy()) * 1e6).round() as i64)
+                }
+                other => panic!("not an ordinate dimension: {other:?}"),
+            },
+            other => panic!("not a dimension: {other:?}"),
+        };
+        kinds.iter().map(one).collect()
+    };
+    // The leaders run along the UCS Y axis, then, with the position beside the geometry, along X.
+    // The first and the last point share their x: the leader starts at the one nearer the position.
+    for (at, count, first) in [(Vec2::new(5.0, 40.0), 3, 31.0), (Vec2::new(90.0, 6.0), 4, 87.0)] {
+        let run = |deg: Option<f64>| {
+            let mut s = Session::new();
+            if let Some(deg) = deg {
+                s.execute("ucs", &json!({ "option": "origin", "origin": [10, 7] })).unwrap();
+                s.execute("ucs", &json!({ "option": "z", "angle": deg })).unwrap();
+            }
+            s.script("line 3,2 25,11 60,4 3,9\n\n").unwrap();
+            let before = s.doc().unwrap().model.iter().count();
+            s.cmdline("qdim").unwrap();
+            s.script("all\n\no\n").unwrap();
+            let shown = s.preview(s.input_ucs().to_wcs(at)).into_iter().map(|e| e.kind).collect();
+            let shown = ordinates(&s, shown);
+            s.script(&format!("{},{}\n", at.x, at.y)).unwrap();
+            assert!(s.running.is_none(), "{}", s.prompt_text());
+            let placed = ordinates(&s, s.doc().unwrap().model.iter().skip(before).map(|e| e.kind.clone()).collect());
+            assert_eq!(shown, placed, "{deg:?}");
+            placed
+        };
+        let world = run(None);
+        assert_eq!(world.len(), count);
+        assert_eq!(world[0].2, (first * 1e6) as i64, "leader length");
+        for deg in [30.0, 90.0] {
+            assert_eq!(run(Some(deg)), world, "{deg} degrees");
+        }
     }
+}
+
+/// Issue #5584: of two corners above each other the extension line starts at the one nearer the
+/// dimension line, whichever comes first in the object.
+#[test]
+fn extension_lines_start_at_the_points_nearest_the_dimension_line() {
+    let mut s = Session::new();
+    s.execute("rectang", &json!({ "p1": [0, 0], "p2": [30, 100] })).unwrap();
+    let hs = [s.doc().unwrap().model.iter().next().unwrap().handle.hex()];
+    for mode in ["continuous", "staggered", "baseline"] {
+        for (at, from, to) in [
+            ([15.0, 120.0], Vec2::new(0.0, 100.0), Vec2::new(30.0, 100.0)),
+            ([15.0, -20.0], Vec2::new(0.0, 0.0), Vec2::new(30.0, 0.0)),
+            ([50.0, 50.0], Vec2::new(30.0, 0.0), Vec2::new(30.0, 100.0)),
+            ([-20.0, 50.0], Vec2::new(0.0, 0.0), Vec2::new(0.0, 100.0)),
+        ] {
+            let r = s.execute("qdim", &json!({ "handles": hs, "at": at, "mode": mode })).unwrap();
+            let got: Vec<_> = dims(&s, &r).iter().map(|d| (d.p13.xy(), d.p14.xy())).collect();
+            assert_eq!(got, [(from, to)], "{mode} at {at:?}");
+        }
+    }
+    let r = s.execute("qdim", &json!({ "handles": hs, "at": [15, 120], "mode": "ordinate" })).unwrap();
+    let got: Vec<_> = dims(&s, &r).iter().map(|d| d.p13.xy()).collect();
+    assert_eq!(got, [Vec2::new(0.0, 100.0), Vec2::new(30.0, 100.0)], "leaders of ordinate dimensions");
+}
+
+/// A datum point picked at a corner away from the dimension line still names that corner's column.
+#[test]
+fn a_baseline_datum_far_from_the_dimension_line_keeps_its_column() {
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0, 0], [0, 100]] })).unwrap();
+    s.execute("line", &json!({ "points": [[30, 20], [60, 20]] })).unwrap();
+    let hs: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+    let r = s.execute("qdim", &json!({ "handles": hs, "at": [15, 120], "mode": "baseline", "datum": [0, 0] })).unwrap();
+    let got: Vec<_> = dims(&s, &r).iter().map(|d| (d.p13.xy(), d.p14.x)).collect();
+    assert_eq!(got, [(Vec2::new(0.0, 100.0), 30.0), (Vec2::new(0.0, 100.0), 60.0)]);
+}
+
+/// Points in tiny steps join only with the first of them, on either side of the dimension line.
+#[test]
+fn a_row_of_tiny_steps_does_not_join_into_one_point() {
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0, 0], [7.5e-10, 1]] })).unwrap();
+    let hs = [s.doc().unwrap().model.iter().next().unwrap().handle.hex()];
+    for y in [3, -3] {
+        let r = s.execute("qdim", &json!({ "handles": hs, "at": [0, y], "vertical": false, "add": [[1.5e-9, 2]] })).unwrap();
+        assert_eq!(dims(&s, &r).len(), 1, "line position at y = {y}");
+    }
+    // The datum is the second point, which joined the first one and not the third.
+    let p = json!({ "handles": hs, "at": [15, 3], "vertical": false, "mode": "baseline", "datum": [7.5e-10, 1], "add": [[1.4e-9, -10], [30, 0]] });
+    let r = s.execute("qdim", &p).unwrap();
+    assert!(dims(&s, &r).iter().all(|d| d.p13.y == 1.0), "the baseline starts at the datum's column");
 }

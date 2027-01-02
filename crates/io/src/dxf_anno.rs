@@ -541,9 +541,9 @@ fn current_scale(objs: &HashMap<Handle, (String, &[Tag])>, d: &mut Drawing) {
     }
 }
 
-/// The current table style, which AutoCAD keeps beside `CANNOSCALE`. A DWG has it nowhere else;
-/// `$CTABLESTYLE` in a DXF's header, which CADCraft writes, comes before it. In both places a name
-/// that is no table style's is passed over.
+/// The current table style, which AutoCAD keeps beside `CANNOSCALE`. A DXF saved by an earlier
+/// CADCraft has `$CTABLESTYLE` in its header, which comes before it. In both places a name that is
+/// no table style's is passed over.
 fn current_table_style(secs: &[SectionRef<'_>], objs: &HashMap<Handle, (String, &[Tag])>, d: &mut Drawing) {
     let in_header =
         secs.iter().any(|s| s.name == "HEADER" && s.tags.iter().any(|t| t.code == 9 && t.str().trim().eq_ignore_ascii_case("$CTABLESTYLE")));

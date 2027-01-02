@@ -485,6 +485,11 @@ mod native {
             self
         }
 
+        /// Let the window maintain its own locks before processing confined input.
+        pub fn refresh_held_drawing_locks(&mut self) {
+            self.drawing_locks.refresh_held(&self.instance);
+        }
+
         /// What the drawing locks have to tell the user (someone else has a drawing open).
         pub fn take_lock_notes(&mut self) -> Vec<String> {
             self.drawing_locks.take_notes()

@@ -205,11 +205,12 @@ impl Background {
 /// drawing is used. --script, --script-file and --cmd steps run in the order given, and each
 /// --cmd prints its JSON result on one line (JSON lines); a command with no result prints nothing.
 /// --commands FILE runs a JSON array of {"command": "...", "params": {...}} entries in order like
-/// --cmd steps; it cannot be combined with --script, --script-file or --cmd, and paths inside its
-/// params are relative to the current working directory (not the JSON file's folder). Unlike --cmd,
-/// it trims leading and trailing whitespace from each "command"; an empty or whitespace-only ID is
-/// still a usage error (exit 2). The file is UTF-8, or UTF-16 with a byte-order mark (as Windows
-/// PowerShell 5.1 writes with `>`), and is limited to 16 MiB.
+/// --cmd steps. It cannot be combined with --script, --script-file or --cmd. Relative paths in
+/// params resolve in the CLI's working directory in a headless run and in the app's working
+/// directory with --connect. Unlike --cmd, it trims leading and trailing whitespace from each
+/// "command". An empty or whitespace-only ID is still a usage error (exit 2). The file is UTF-8,
+/// or UTF-16 with a byte-order mark (as Windows PowerShell 5.1 writes with `>`), and is limited
+/// to 16 MiB.
 /// With --commands, --params-file F.json loads a JSON object of template parameters (also UTF-8 or
 /// UTF-16 with a byte-order mark, at most 16 MiB) and repeatable --param K=V adds or overrides them
 /// (a valid JSON value, otherwise a string); both require --commands. In an entry's params, a
@@ -242,7 +243,33 @@ impl Background {
   drawing.inspect, loops, massprop, properties, shapes, and xclip when it queries or is given
   clipdepth) leave "{last}" as it was.
 
+--connect:
+  With --connect HOST:PORT the steps run in the open app (started with --control PORT) instead
+  of a headless session, so you see each edit land and the drawing stays open afterwards:
+    cadcraft-cli run --connect 127.0.0.1:7979 --script "circle 0,0 25"
+  FILE opens in the app and --metric starts a new metric drawing there; without either, the
+  steps act on the drawing the app has open. --save is the app's Save As: the drawing takes
+  the new name (not that of an image). --export writes a copy and the drawing keeps its name.
+  A DXF, DWG or DWT export refreshes room labels in the copy only.
+  The app doesn't report block changes not saved by BSAVE or an open reference edit, so run
+  BSAVE or REFCLOSE first: the notes and the refusal described above for a drawing file are
+  headless only (--save is still refused during a reference edit).
+  Before anything is sent, FILE, --save and --export paths are made absolute, script files are
+  read and drawing files are checked to be readable. The app resolves relative paths inside
+  scripts and inside --cmd and --commands params in its own working directory.
+  A --script's output goes to stderr, as headless, and so does what the app says a file left out.
+  A run keeps to one connection: if the app restarts part-way, the run stops there (exit 1)
+  instead of sending the remaining steps to the new session.
+  {last} is checked against the id of the drawing the app has open (ui.inspect's uid): if a
+  step, a click in the window or another client opened or switched to another drawing since the
+  handle came back, the run fails rather than apply it there, as it does when the app doesn't
+  report drawing ids. The "as" and "append_to" handles of a --commands file follow the same rule.
+  --sample, --window, --view and --background are headless only.
+
 --commands templates:
+  Relative paths in params resolve in the CLI's working directory in a headless run and in
+  the app's working directory with --connect, whether written in the template or supplied as
+  parameter values.
   --params-file F.json is a JSON object of parameters; --param K=V parses K's value as JSON when
   valid, otherwise keeps it as a string, and overrides the file on the same key. Both need
   --commands.
@@ -259,6 +286,10 @@ impl Background {
 pub(crate) struct RunArgs {
     #[arg(value_name = "FILE", help = open_help())]
     pub(crate) files: Vec<PathBuf>,
+    /// Run the steps in the open app at its control port (its --control, e.g. 127.0.0.1:7979)
+    /// instead of a headless session; see "--connect" in --help
+    #[arg(long, value_name = "HOST:PORT", value_parser = connect_addr, conflicts_with_all = ["sample", "window", "view", "background"])]
+    pub(crate) connect: Option<String>,
     /// Open the built-in sample drawing
     #[arg(long)]
     pub(crate) sample: bool,
@@ -714,8 +745,8 @@ impl McpArgs {
     }
 }
 
-/// `mcp --connect`: an empty, flag-like or port-less address is an error, never a silent fall back
-/// to a headless session (#103). The host is not resolved here.
+/// `mcp --connect` and `run --connect`: an empty, flag-like or port-less address is an error,
+/// never a silent fall back to a headless session (#103). The host is not resolved here.
 fn connect_addr(s: &str) -> Result<String, ValueError> {
     let s = s.trim();
     let valid = !s.starts_with('-')
@@ -930,6 +961,22 @@ mod tests {
             assert_eq!(mcp(&["--connect", flag]).unwrap_err().kind(), clap::error::ErrorKind::UnknownArgument, "{flag}");
         }
         assert!(mcp(&["--connect", "127.0.0.1:1", "--connect", "127.0.0.1:2"]).is_err());
+    }
+
+    #[test]
+    fn run_connect_takes_an_address_and_refuses_headless_only_flags() {
+        let Command::Run(r) = parse_args(&["run", "--connect", "127.0.0.1:7979", "--script", "circle 0,0 5"]).unwrap().command else {
+            panic!("not run")
+        };
+        assert_eq!(r.connect.as_deref(), Some("127.0.0.1:7979"));
+        for bad in [&["run", "--connect"][..], &["run", "--connect", ""], &["run", "--connect", "7979"], &["run", "--connect", "--script"]] {
+            assert!(parse_args(bad).is_err(), "{bad:?} should be rejected");
+        }
+        for flag in [&["--sample"][..], &["--export", "a.png", "--window", "0,0,1,1"], &["--export", "a.png", "--view", "extents"]] {
+            let args: Vec<&str> = ["run", "--connect", "127.0.0.1:7979"].into_iter().chain(flag.iter().copied()).collect();
+            let e = parse_args(&args).err().unwrap_or_else(|| panic!("{flag:?} is headless only"));
+            assert_eq!(e.kind(), clap::error::ErrorKind::ArgumentConflict, "{flag:?}: {e}");
+        }
     }
 
     #[test]
