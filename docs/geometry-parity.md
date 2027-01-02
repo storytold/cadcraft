@@ -75,7 +75,7 @@ constraints 10%.
 | Line, ray, xline | exact | exact |
 | Circle, arc | exact | exact (radius change) |
 | Ellipse | spline approximation within tolerance | **a polyline** from tessellation at 1e-3 × major axis |
-| Spline | spline approximation within tolerance | Fits points on the parallel curve, joining pieces across small turns. A closed spline that turns only at its seam gets a closed fit. The fit can exceed the tolerance if refinement reaches its limits. If no fit follows the parallel curve, OFFSET fits points from the offset tessellation. |
+| Spline | spline approximation within tolerance | Fits points on the parallel curve. On a Bézier chain (an imported SVG path) it joins pieces across small turns at the joins; on any other spline a turn at a knot is a corner. A closed spline that turns only at its seam gets a closed fit. The fit can exceed the tolerance if refinement reaches its limits. If no fit follows the parallel curve, OFFSET fits 41 points from the offset tessellation, or on a Bézier chain 8 per knot span plus one (41 to 2,001). |
 | Polyline with arcs | exact, with self-intersection trimming, OFFSETGAPTYPE (extend, fillet, chamfer) | segments offset and joined at neighbours' intersections; arc bulges are recomputed from the joined endpoints (#825), **no loop cleanup**, collapsed segments not removed; OFFSETGAPTYPE only echoed |
 | Options: Through, Erase, Layer, Multiple | yes | see [gaps.md](gaps.md) |
 

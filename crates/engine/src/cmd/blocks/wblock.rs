@@ -129,6 +129,7 @@ fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usi
             let m = Mat3::translate(-base);
             // The written drawing has the dynamic blocks without the blocks they came from.
             super::roomtag::check_copy(src, cmd, hs.iter().filter_map(|h| src.entity(*h)).map(AsRef::as_ref))?;
+            let hs = crate::cmd::helpers::in_draw_order(src, hs);
             with_objects(src, hs.iter().filter_map(|h| src.entity(*h)).map(|e| moved(e, &m)))
         }
     };
@@ -140,6 +141,11 @@ fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usi
         crate::blockedit::copies::for_export(&mut d, name);
     }
     super::roomtag::refresh(&mut d);
+    // The written file is another drawing: its records get new handles.
+    if d.foreign.keep_handles {
+        let doc = std::sync::Arc::make_mut(&mut d);
+        std::sync::Arc::make_mut(&mut doc.foreign).keep_handles = false;
+    }
     let hooks = super::super::file::io().ok_or_else(|| bad(cmd, "file formats are not available in this build"))?;
     let bytes = (hooks.write)(&d, path).map_err(|e| bad(cmd, e))?;
     // Through a temporary file, as SAVE writes, so a failed write keeps the file it replaces.
@@ -290,6 +296,7 @@ fn relink_kind(kind: &mut EntityKind, copies: &BTreeMap<Handle, Handle>) {
                 }
             }
         }
+        EntityKind::Unknown(u) => u.relink_view_viewport(copies),
         _ => {}
     }
 }

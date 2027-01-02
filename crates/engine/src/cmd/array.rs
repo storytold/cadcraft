@@ -15,7 +15,7 @@ use cadcraft_doc::{ArrayKind, ArrayParams, Block, Drawing, Entity, EntityKind, H
 use cadcraft_geom::{Bounds2, Mat3, Vec2, Vec3};
 use serde_json::{Value, json};
 
-use super::helpers::{line, v3};
+use super::helpers::{in_draw_order, line, v3};
 use super::machines::{SelOutcome, SelectPhase, number};
 use super::modify::{place_in_z, transform_entities_paired};
 use super::{CommandSpec, bad, bool_or, f64_or, find_command, point_param, point_req, str_param, targets};
@@ -122,7 +122,7 @@ pub(crate) fn make_assoc(s: &mut Session, objs: &[Handle], base: Vec2, mut p: Ar
     // An associative array moves its sources into a new definition, so a locked picture among
     // them would leave its space while still locked. Separate arrays only copy, and are allowed.
     crate::image_lock::refuse_moved(s, &objs, false)?;
-    let ents: Vec<Entity> = objs.iter().filter_map(|h| d.entity(*h).map(|e| (**e).clone())).collect();
+    let ents: Vec<Entity> = in_draw_order(d, &objs).iter().filter_map(|h| d.entity(*h).map(|e| (**e).clone())).collect();
     if ents.is_empty() {
         return Err(other("No objects to array (objects on locked layers are left out)."));
     }

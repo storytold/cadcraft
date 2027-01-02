@@ -485,10 +485,11 @@ impl Interactive for MredoM {
     }
 }
 
-/// Copy the objects of `hs` to the clipboard, each once however often `hs` lists it.
+/// Copy the objects of `hs` to the clipboard, each once however often `hs` lists it, in their draw order.
 fn copy_to_clip(s: &mut Session, hs: &[Handle], base: Option<Vec2>) -> Result<usize> {
     let d = s.doc()?;
     let mut seen = std::collections::HashSet::new();
+    let hs = super::helpers::in_draw_order(d, hs);
     let ents: Vec<Entity> = hs.iter().filter(|h| seen.insert(**h)).filter_map(|h| d.entity(*h).map(|e| (**e).clone())).collect();
     let mut cache = BlockBoundsCache::default();
     let b = ents.iter().fold(Bounds2::EMPTY, |acc, e| acc.union(&entity_bounds_cached(d, e, 0, &mut cache)));
@@ -679,23 +680,25 @@ fn run_select(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum PasteMode {
+pub(super) enum PasteMode {
     /// PASTECLIP: at an insertion point.
     Clip,
     /// PASTEBLOCK: as a block, at an insertion point.
     Block,
     /// PASTEORIG: at the original coordinates, without asking.
     Orig,
+    /// PASTESPEC without its window: which of these, asked first.
+    Ask,
 }
 
-struct PasteM {
+pub(super) struct PasteM {
     mode: PasteMode,
     /// The clipboard that was active when the insertion prompt started.
     serial: Option<u64>,
 }
 
 impl PasteM {
-    fn new(mode: PasteMode) -> Self {
+    pub(super) fn new(mode: PasteMode) -> Self {
         Self { mode, serial: None }
     }
 
@@ -710,6 +713,7 @@ impl Interactive for PasteM {
             PasteMode::Clip => "PASTECLIP",
             PasteMode::Block => "PASTEBLOCK",
             PasteMode::Orig => "PASTEORIG",
+            PasteMode::Ask => "PASTESPEC",
         }
     }
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
@@ -735,10 +739,31 @@ impl Interactive for PasteM {
         }
         open
     }
-    fn prompt(&self, _s: &Session) -> Prompt {
+    fn prompt(&self, s: &Session) -> Prompt {
+        if self.mode == PasteMode::Ask {
+            let kinds: &[&str] = if clipboard::can_paste_orig(s).is_ok() { &["Objects", "Block", "oRiginal"] } else { &["Objects", "Block"] };
+            return Prompt::new("Paste the copied objects as", Accept::TEXT).kw(kinds).default("Objects");
+        }
         Prompt::new("Specify insertion point", Accept::POINT)
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        if self.mode == PasteMode::Ask {
+            self.mode = match i {
+                Input::Enter => PasteMode::Clip,
+                Input::Keyword(k) if k == "Objects" => PasteMode::Clip,
+                Input::Keyword(k) if k == "Block" => PasteMode::Block,
+                Input::Keyword(k) if k == "oRiginal" => {
+                    if !self.same_clipboard(s) {
+                        s.echo("Clipboard changed. Paste cancelled.");
+                    } else {
+                        paste(s, Vec2::ZERO)?;
+                    }
+                    return Ok(Step::Done);
+                }
+                _ => return Err(EngineError::Other("Invalid option keyword.".into())),
+            };
+            return Ok(Step::Continue);
+        }
         if matches!(i, Input::Point(_)) && !self.same_clipboard(s) {
             s.echo("Clipboard changed. Paste cancelled.");
             return Ok(Step::Done);
@@ -758,13 +783,13 @@ impl Interactive for PasteM {
         }
     }
     fn drag(&self, s: &Session, c: Vec2) -> Option<crate::prompt::Drag> {
-        if self.mode == PasteMode::Orig || !self.same_clipboard(s) {
+        if matches!(self.mode, PasteMode::Orig | PasteMode::Ask) || !self.same_clipboard(s) {
             return None;
         }
         Some(crate::prompt::Drag { handles: Vec::new(), matrix: Mat3::translate(c - s.clipboard_base), extra: Vec::new(), clipboard: true })
     }
     fn preview(&self, s: &Session, c: Vec2) -> Vec<cadcraft_doc::EntityKind> {
-        if !self.same_clipboard(s) {
+        if self.mode == PasteMode::Ask || !self.same_clipboard(s) {
             return Vec::new();
         }
         let m = Mat3::translate(c - s.clipboard_base);

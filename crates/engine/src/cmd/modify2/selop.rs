@@ -213,7 +213,7 @@ fn chspace(s: &mut Session, hs: &[Handle], to: Option<&str>, vp: Option<Handle>)
         None => Mat3::IDENTITY,
     };
     let mut n = 0;
-    for h in hs {
+    for h in &crate::cmd::helpers::in_draw_order(s.doc()?, hs) {
         if curves::is_locked(s, *h) {
             continue;
         }

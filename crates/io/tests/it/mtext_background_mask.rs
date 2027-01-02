@@ -126,3 +126,98 @@ fn mtext_background_custom_aci_and_truecolor_before_columns_roundtrips() {
     let r45 = tags_rgb.iter().position(|(c, v)| *c == 45 && v.parse::<f64>().ok() == Some(2.0)).expect("group 45=2.0");
     assert!(r90 < col_pos_rgb && r63 < col_pos_rgb && r421 < col_pos_rgb && r45 < col_pos_rgb, "truecolor background tags must precede columns");
 }
+
+#[test]
+fn mtext_text_frame_is_kept_alone_and_with_a_fill() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    // 16 is the frame; 17, 18 and 19 add the kinds of fill.
+    for mask in [16u8, 17, 18, 19] {
+        let color = (mask == 17).then_some(Color::Index(3));
+        let bg = MTextBackground { mask, color, scale: 2.0 };
+        let (back, dxf) = round_trip(make_mtext(Some(bg.clone()), None));
+        assert_eq!(back.background, Some(bg.clone()), "DXF, mask {mask}");
+        let tags = mtext_entity_tags(&dxf);
+        assert!(tags.iter().any(|(c, v)| *c == 90 && v == &mask.to_string()), "expected group 90={mask}: {tags:?}");
+        if mask == 16 {
+            assert!(!tags.iter().any(|(c, _)| [63, 421, 441].contains(c)), "a frame alone has no fill colour: {tags:?}");
+        }
+
+        // The DWG bridge is unavailable on wasm and FreeBSD ARM64.
+        if cfg!(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))) {
+            let mut d = Drawing::new_metric();
+            d.add(&Space::Model, Common::default(), EntityKind::MText(make_mtext(Some(bg), None))).unwrap();
+            let dwg = cadcraft_io::write(&d, "frame.dwg").unwrap();
+            let back = cadcraft_io::read(&dwg, "frame.dwg").unwrap();
+            let kept = back.model.iter().find_map(|e| match &e.kind {
+                EntityKind::MText(m) => m.background.as_ref(),
+                _ => None,
+            });
+            // The DWG library keeps the border offset with a fill colour (bit 1); without one it can come back as 1.5.
+            assert_eq!(kept.map(|b| b.mask), Some(mask), "DWG, mask {mask}");
+            if mask & 1 != 0 {
+                assert_eq!(kept.map(|b| b.scale), Some(2.0), "DWG, mask {mask}");
+            }
+        }
+    }
+}
+
+#[test]
+fn mtext_text_frame_alone_writes_no_default_offset() {
+    let bg = MTextBackground { mask: 16, color: None, scale: 1.5 };
+    let (back, dxf) = round_trip(make_mtext(Some(bg.clone()), None));
+    assert_eq!(back.background, Some(bg));
+    let tags = mtext_entity_tags(&dxf);
+    assert!(!tags.iter().any(|(c, _)| *c == 45), "the default offset is not written: {tags:?}");
+}
+
+#[test]
+fn mtext_frame_only_colour_is_not_read() {
+    let bg = MTextBackground { mask: 17, color: Some(Color::Index(3)), scale: 2.0 };
+    let (_, dxf) = round_trip(make_mtext(Some(bg), None));
+    // The same groups with the fill switched off: 90 = 16, and a colour that means nothing.
+    let mut lines: Vec<&str> = dxf.lines().collect();
+    let at = (1..lines.len()).find(|&i| lines[i - 1].trim() == "90" && lines[i].trim() == "17").expect("group 90=17");
+    lines[at] = "16";
+    let back = read_dxf(lines.join("\n").as_bytes()).unwrap();
+    let kept = back.model.iter().find_map(|e| match &e.kind {
+        EntityKind::MText(m) => m.background.clone(),
+        _ => None,
+    });
+    assert_eq!(kept, Some(MTextBackground { mask: 16, color: None, scale: 2.0 }));
+}
+
+/// The DWG record of a framed text: the frame is kept, and the columns and the object after it read as without one.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn mtext_text_frame_leaves_columns_and_the_next_object_alone_in_dwg() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let fixed = MTextColumns { kind: MTextColumnType::Static, count: 3, gutter: 1.25, height: 7.5, ..Default::default() };
+    let manual = MTextColumns { kind: MTextColumnType::Dynamic, count: 2, gutter: 2.0, heights: vec![12.0, 0.0], ..Default::default() };
+    let cases = [(None, "A", 50.0), (Some(fixed), "one\\Ptwo\\Pthree", 33.7), (Some(manual), "Hello MTEXT", 50.0)];
+    for (columns, contents, width) in cases {
+        for version in cadcraft_io::Version::ALL.into_iter().filter(|v| *v != cadcraft_io::Version::R2000) {
+            let read = |mask: u8| {
+                let mut t = make_mtext((mask != 0).then_some(MTextBackground { mask, color: None, scale: 2.0 }), columns.clone());
+                t.contents = contents.into();
+                t.width = width;
+                let mut d = Drawing::new_metric();
+                d.add(&Space::Model, Common::default(), EntityKind::MText(t)).unwrap();
+                d.add(&Space::Model, Common::default(), EntityKind::MText(make_mtext(None, columns.clone()))).unwrap();
+                let options = cadcraft_io::SaveOptions { version: Some(version), ..Default::default() };
+                let dwg = cadcraft_io::write_with(&d, "frame.dwg", &options).unwrap();
+                let back = cadcraft_io::read(&dwg, "frame.dwg").unwrap();
+                back.model.iter().map(|e| e.kind.clone()).collect::<Vec<_>>()
+            };
+            let plain = read(0);
+            for mask in [16u8, 17, 18, 19] {
+                let mut got = read(mask);
+                let kept = match got.first_mut() {
+                    Some(EntityKind::MText(m)) => m.background.take(),
+                    _ => None,
+                };
+                assert_eq!(kept.map(|b| b.mask), Some(mask), "{version:?} {contents:?}");
+                assert_eq!(got, plain, "{version:?} mask {mask} {contents:?}");
+            }
+        }
+    }
+}

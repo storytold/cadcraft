@@ -154,6 +154,12 @@ pub fn command(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
             }
             other => return Err(LispError::bad_arg("command argument", other)),
         }
+        // The routine belongs to its drawing: once a command of its own (NEW, CLOSE) has
+        // made another one current and ended, nothing more of it may run there, the rest of
+        // this call included. A quit passes `vl-catch-all-apply`; the run ends it as a notice.
+        if ctx.s.running.is_none() && ctx.s.lisp_left_its_drawing() {
+            return Err(LispError::quit(super::LEFT_DRAWING));
+        }
     }
     Ok(Flow::Value(Value::Nil))
 }

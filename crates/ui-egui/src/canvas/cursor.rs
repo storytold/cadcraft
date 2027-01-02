@@ -1,9 +1,8 @@
 use super::{CadApp, Color32, Pos2, Rect, Shape, SnapCycle, SnapHit, Stroke, Tokens, Vec2, Xf, pos2, snap, vec2};
 
-pub(super) fn draw_snap_marker(p: &egui::Painter, at: Pos2, hit: &SnapHit) {
-    let t = Tokens::get();
+pub(super) fn draw_snap_marker(p: &egui::Painter, at: Pos2, hit: &SnapHit, color: Color32) {
     let s = crate::theme::snap_marker_half();
-    let st = Stroke::new(2.0, t.snap);
+    let st = Stroke::new(2.0, color);
     use snap::mode;
     match hit.mode {
         mode::END => {
@@ -79,10 +78,10 @@ pub(super) fn draw_tracking(
     track: Option<&snap::tracking::Track>,
     far: f64,
     ucs: f64,
+    color: Color32,
 ) {
     use snap::tracking::{Acquired, PathShape};
-    let t = Tokens::get();
-    let st = Stroke::new(1.0, t.snap);
+    let st = Stroke::new(1.0, color);
     for a in acquired {
         let c = xf.to_screen(a.at());
         if let Acquired::Parallel { .. } = a {
@@ -113,7 +112,7 @@ pub(super) fn draw_tracking(
                 (0..=96).map(|i| xf.to_screen(e.at_param(t0 - span + span * f64::from(i) / 48.0))).collect()
             }
         };
-        p.extend(Shape::dotted_line(&pts, t.snap, 6.0, 1.0));
+        p.extend(Shape::dotted_line(&pts, color, 6.0, 1.0));
         let (distance, angle) = (cadcraft_engine::units::format_distance(path.from.dist(tr.point), 2, 4), tooltip_angle(path.from, tr.point, ucs));
         tips.push(if path.name == "Polar" {
             crate::tf!("Polar: {distance} < {angle}°", distance = distance, angle = angle)
@@ -176,7 +175,12 @@ pub(super) fn crosshair_at(app: &CadApp, xf: &Xf, hover: Pos2) -> Pos2 {
 /// with no sheet.
 pub(super) fn crosshair_spot(app: &CadApp, xf: &Xf, hover: Pos2, paper: Option<Rect>, t: &Tokens, surround: Color32) -> (Pos2, Color32) {
     let at = crosshair_at(app, xf, hover);
-    let ink = paper.map_or(t.crosshair, |paper| crate::theme::crosshair_color(if paper.contains(at) { t.paper } else { surround }));
+    let ink = match paper {
+        None => t.crosshair,
+        Some(paper) if paper.contains(at) => crate::theme::crosshair_color(t.paper),
+        Some(_) if surround == crate::theme::SHEET_SURROUND => crate::theme::crosshair_color(surround),
+        Some(_) => crate::theme::contrasting_ink(surround),
+    };
     (at, ink)
 }
 

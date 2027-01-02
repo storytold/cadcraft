@@ -96,6 +96,7 @@ fn to_host(to_world: &Mat3, e: &Entity, h: Handle) -> Entity {
     let mut c = e.clone();
     c.handle = h;
     c.kind.transform(to_world);
+    crate::cmd::hatch::mark_changed_lines(&mut c, to_world);
     c
 }
 
@@ -104,6 +105,7 @@ fn to_block(inv: &Mat3, e: &Entity, h: Handle) -> Entity {
     let mut c = e.clone();
     c.handle = h;
     c.kind.transform(inv);
+    crate::cmd::hatch::mark_changed_lines(&mut c, inv);
     c
 }
 
@@ -133,6 +135,17 @@ fn saved_object(inv: &Mat3, r: &RefEdit, original: &Entity, edited: &Entity) -> 
 fn put(d: &mut Drawing, r: &RefEdit, e: Entity) -> Result<()> {
     d.ensure_layer(&e.common.layer);
     d.space_mut(&r.space).ok_or_else(|| bad("refedit", "the space of the reference is gone"))?.push(e);
+    Ok(())
+}
+
+/// [`put`] between the `neighbours` in the draw order of the copy `e` stands in for.
+fn put_between(d: &mut Drawing, r: &RefEdit, e: Entity, neighbours: Option<(Option<Handle>, Option<Handle>)>) -> Result<()> {
+    let h = e.handle;
+    put(d, r, e)?;
+    let (below, above) = neighbours.unwrap_or_default();
+    if let (Some(st), Some(beside)) = (d.space_mut(&r.space), below.or(above)) {
+        st.move_next_to(h, beside, below.is_some());
+    }
     Ok(())
 }
 
@@ -671,6 +684,7 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
             let src = r.ghosts.get(pos).map(|g| g.1);
             let Some(src) = src.filter(|src| blk.entities.get(*src).is_some()) else { continue };
             r.ghosts.remove(pos);
+            let between = doc.space(&r.space).and_then(|st| st.neighbours(*h));
             doc.remove_entity(*h);
             let cur = r.released.iter().find(|e| e.handle == src).or_else(|| blk.entities.get(src).map(AsRef::as_ref));
             if let Some(cur) = cur {
@@ -685,7 +699,7 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
                 let mut group: Vec<Entity> = std::iter::once(joined).chain(measured).collect();
                 crate::assoc::resnap(doc, &mut group);
                 if let Some(joined) = group.into_iter().next() {
-                    put(doc, &r, joined)?;
+                    put_between(doc, &r, joined, between)?;
                 }
                 relink_working(doc, &r, *h, c)?;
                 r.items.push(WorkItem { copy: c, source: Some(src), imported: false, attached: false });
@@ -712,9 +726,10 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
             // An object drawn during the edit has no handle in the block yet: a link to it keeps
             // naming its copy until REFCLOSE.
             follow_links(&mut kept.kind, &sources(&r));
+            let between = doc.space(&r.space).and_then(|st| st.neighbours(*h));
             doc.remove_entity(*h);
             let g = doc.new_handle();
-            put(doc, &r, to_host(&r.to_world, &kept, g))?;
+            put_between(doc, &r, to_host(&r.to_world, &kept, g), between)?;
             relink_working(doc, &r, *h, g)?;
             r.ghosts.push((g, src));
             if let Some(previous) = r.released.iter_mut().find(|e| e.handle == src) {
@@ -882,8 +897,11 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
         if !not_saved.is_empty() {
             out["notSaved"] = json!(not_saved);
         }
-        let notes = w.notes.iter().map(|note| format!("{}: {note}", x.file)).collect();
-        crate::cmd::file::report_dwg_notes(s, &mut out, notes);
+        if !w.notes.is_empty() {
+            // Keep each warning on one line, without changing the path returned in `file`.
+            let label = x.file.replace(char::is_control, "�");
+            crate::cmd::file::report_dwg_notes(s, &mut out, w.notes.into_iter().map(|n| format!("{label}: {n}")).collect());
+        }
     }
     Ok(out)
 }
@@ -939,6 +957,11 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<Committed> {
         .map(|(key, blk)| (key.clone(), blk.clone()))
         .ok_or_else(|| bad("refclose", format!("block \"{}\" is gone; use REFCLOSE Discard", r.block)))?;
     let inv = r.to_world.inverse().ok_or_else(|| bad("refclose", "the reference can't be inverted; use REFCLOSE Discard"))?;
+    // Where the copy of each object of the block stands in the draw order of the edit.
+    let mut places: HashMap<Handle, (usize, usize)> =
+        sources(r).into_iter().filter_map(|(copy, src)| Some((src, crate::cmd::helpers::place(nd, copy)?))).collect();
+    // The lowest place of an object drawn in the edit.
+    let mut lowest = None;
     let mut ents: Vec<Entity> = Vec::new();
     for e in blk.entities.iter() {
         match r.items.iter().find(|i| i.source == Some(e.handle)) {
@@ -973,6 +996,9 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<Committed> {
             moved.push(i.copy);
             if i.imported || i.attached {
                 added.insert(h);
+            } else if let Some(at) = crate::cmd::helpers::place(nd, i.copy) {
+                places.insert(h, at);
+                lowest = Some(lowest.map_or(at, |l: (usize, usize)| l.min(at)));
             }
         }
     }
@@ -993,6 +1019,14 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<Committed> {
     }
     check_committed_images(&blk, r, nd, &ents)?;
     let n = ents.len();
+    // The objects stay in the order of the block, with those drawn in the edit over them, except
+    // that what the edit showed over one of these stays over it: a text over its new background.
+    // What came from the drawing goes over all.
+    ents.sort_by_cached_key(|e| match places.get(&e.handle) {
+        _ if added.contains(&e.handle) => (2, None),
+        Some(at) if lowest.is_some_and(|l| *at >= l) => (1, Some(*at)),
+        _ => (0, None),
+    });
     let mut store = EntityStore::new();
     for e in ents {
         store.push(e);
@@ -1225,6 +1259,7 @@ fn put_edit(nd: &Drawing, r: &RefEdit, attached: &HashSet<Handle>, x: &XrefSourc
         if source.is_none() {
             added.push(e.handle);
             super::roomtag::cut(&mut e);
+            e.kind.forget_view_viewport();
         }
         rename_into_source(&mut e, &prefix, &mut wanted);
         let was = had.get(&e.handle);
@@ -1446,6 +1481,7 @@ fn bring_symbol(host: &Drawing, src: &mut Drawing, prefix: &str, sym: Sym, name:
                     for e in b.entities.iter() {
                         let mut e = (**e).clone();
                         e.handle = src.new_handle();
+                        e.kind.forget_view_viewport();
                         rename_into_source(&mut e, prefix, wanted);
                         store.push(e);
                     }

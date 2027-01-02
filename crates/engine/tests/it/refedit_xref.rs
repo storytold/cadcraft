@@ -1757,7 +1757,8 @@ fn a_hatch_drawn_in_an_xref_edit_is_tied_to_its_boundary_in_the_file() {
     let outline = hx(s.execute("rectang", &json!({ "p1": [100, 40], "p2": [110, 50] })).unwrap());
     s.execute("hatch", &json!({ "handles": [outline], "pattern": "SOLID", "associative": true })).unwrap();
     s.execute("refclose", &json!({ "option": "save" })).unwrap();
-    assert_eq!(hatches(&read(&file)), [(true, 0.0, vec![0.0]), (true, 40.0, vec![40.0])]);
+    // A new hatch goes behind the other objects, and is saved there.
+    assert_eq!(hatches(&read(&file)), [(true, 40.0, vec![40.0]), (true, 0.0, vec![0.0])]);
 }
 
 /// Review of #5117: a dimension drawn during the edit on an object of the host alone is written
@@ -1920,4 +1921,27 @@ fn a_block_renamed_during_an_xref_edit_leaves_the_xrefs_arrowheads() {
         _ => None,
     });
     assert_eq!(arrow, Some(json!("PIN")));
+}
+
+/// A dimension of this drawing added to an xref edit with REFSET names this drawing's block: it
+/// follows a rename of that block, and still names it when the dimension comes back.
+#[test]
+fn a_block_renamed_during_an_xref_edit_is_followed_by_the_dimension_refset_added() {
+    for back in ["discard", "remove"] {
+        let (mut s, _dir, _, insert) = attached(&format!("rename-added-{back}"));
+        let c = hx(s.execute("circle", &json!({ "center": [0, 0], "radius": 1 })).unwrap());
+        s.execute("-block", &json!({ "name": "PIN", "base": [0, 0], "handles": [c], "keep": "delete" })).unwrap();
+        let dim = hx(s.execute("dimlinear", &json!({ "p1": [200, 0], "p2": [250, 0], "at": [200, 10] })).unwrap());
+        s.execute("dimoverride", &json!({ "handles": [dim], "DIMBLK": "PIN" })).unwrap();
+        s.execute("refedit", &json!({ "handle": insert })).unwrap();
+        s.execute("refset", &json!({ "add": [dim] })).unwrap();
+        s.execute("rename", &json!({ "table": "block", "from": "PIN", "to": "MARK" })).unwrap();
+        if back == "remove" {
+            s.execute("refset", &json!({ "remove": [dim] })).unwrap();
+        }
+        s.execute("refclose", &json!({ "option": "discard" })).unwrap();
+        let d = s.doc().unwrap();
+        let EntityKind::Dimension(dm) = &d.entity(Handle::parse_hex(&dim).unwrap()).unwrap().kind else { panic!("a dimension") };
+        assert_eq!(dm.overrides.get("arrowBlock"), Some(&json!("MARK")), "{back}");
+    }
 }

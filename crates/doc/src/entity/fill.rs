@@ -1,5 +1,6 @@
 use super::common::Handle;
-use super::{Color, Deserialize, PolyVertex, Serialize, Vec2, one};
+use super::{Color, Deserialize, Mat3, PolyVertex, Serialize, Vec2, one};
+use crate::library;
 
 /// A hatch boundary loop: closed polyline with bulges.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -54,7 +55,8 @@ pub struct Hatch {
     #[serde(default)]
     pub background: Option<Color>,
     /// The pattern's line families as a file defined them, for a pattern that isn't in the
-    /// standard library (unit scale and angle, like the library's; empty otherwise).
+    /// standard library (unit scale and angle, like the library's; empty otherwise). A library
+    /// pattern has them too once read from a file, or mirrored or stretched with a block.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pattern_lines: Vec<crate::library::PatternLine>,
     /// Pixel size (DXF group 47) of a boundary derived from seed points. Written, with the
@@ -63,6 +65,84 @@ pub struct Hatch {
     /// draws a pattern fill solid (#3972).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pixel_size: Option<f64>,
+}
+
+impl Hatch {
+    /// Whether a hatch's angle and scale alone hold what `m` does to its pattern's lines: not a
+    /// mirror or an uneven scale, which change the line families themselves.
+    pub fn angle_and_scale_hold(m: &Mat3) -> bool {
+        m.similarity_scale().is_some() && !m.is_mirroring()
+    }
+
+    /// Before `m` is applied: give a pattern fill that has no line families of its own the ones it
+    /// draws in `d`, when its angle and scale can't hold what `m` does to them (a mirror or an
+    /// uneven scale).
+    pub fn keep_lines_for(&mut self, d: &crate::Drawing, m: &Mat3) {
+        let solid = self.solid || self.gradient.is_some() || self.pattern.eq_ignore_ascii_case("SOLID");
+        if !solid && !Self::angle_and_scale_hold(m) && self.pattern_lines.is_empty() {
+            self.pattern_lines = library::drawn_lines(d, &self.pattern);
+        }
+    }
+
+    /// Take the hatch's own line families through `m`, once the hatch has its new angle and scale;
+    /// `was` holds the ones before.
+    pub(super) fn transform_lines(&mut self, m: &Mat3, was: (f64, f64)) {
+        if m.similarity_scale().is_none() {
+            self.stretch_lines(m, was);
+        } else if m.is_mirroring() {
+            // A line family turns and scales with the hatch by itself, as its angle and offset are
+            // kept from the hatch's. A mirror reflects each family in the hatch's own frame, then:
+            // its angle is negated, and the y part of its base point and offset with it, whatever
+            // the mirror line, as the hatch's angle carries the reflection of the frame.
+            for l in &mut self.pattern_lines {
+                l.angle = -l.angle;
+                l.origin.1 = -l.origin.1;
+                l.delta.1 = -l.delta.1;
+            }
+        }
+    }
+
+    /// [`Self::transform_lines`] for an uneven scale, which turns each family by its own angle and
+    /// scales its dashes and spacing by its own factors: every family is placed as it was drawn,
+    /// moved by `m`, and kept again from the hatch's new angle and scale.
+    fn stretch_lines(&mut self, m: &Mat3, (angle, scale): (f64, f64)) {
+        let from = library::effective_hatch_pattern_scale(scale);
+        // Per family: its base point from the hatch origin, what a unit along its lines becomes,
+        // and the step to its next line.
+        let moved: Vec<(Vec2, Vec2, Vec2)> = self
+            .pattern_lines
+            .iter()
+            .map(|l| {
+                let dir = l.angle.to_radians() + angle;
+                let base = Vec2::new(l.origin.0, l.origin.1).rotate(angle) * from;
+                let step = Vec2::new(l.delta.0, l.delta.1).rotate(dir) * from;
+                (m.apply_vec(base), m.apply_vec(Vec2::from_angle(dir)), m.apply_vec(step))
+            })
+            .collect();
+        // The angle and scale of a user-defined hatch are its lines' direction and spacing. One
+        // family still has such a pair; two that are no longer square to each other may not.
+        if let [(_, along, step)] = moved.as_slice()
+            && library::is_user_pattern(&self.pattern)
+        {
+            let spacing = along.normalized().cross(*step).abs();
+            if library::is_supported_hatch_pattern_scale(spacing) {
+                self.angle = along.angle();
+                self.scale = spacing;
+            }
+        }
+        let to = library::effective_hatch_pattern_scale(self.scale);
+        for (l, (base, along, step)) in self.pattern_lines.iter_mut().zip(moved) {
+            let dir = along.angle();
+            let base = base.rotate(-self.angle) / to;
+            let step = step.rotate(-dir) / to;
+            l.angle = (dir - self.angle).to_degrees();
+            l.origin = (base.x, base.y);
+            l.delta = (step.x, step.y);
+            let stretch = along.len() * from / to;
+            l.dashes.iter_mut().for_each(|dash| *dash *= stretch);
+            l.file = None;
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

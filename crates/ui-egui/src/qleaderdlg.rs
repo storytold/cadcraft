@@ -178,6 +178,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     let language = app.language();
     let mut answers = Vec::new();
     let Some(st) = app.qleader_dlg.as_mut() else { return };
+    let fresh = st.shown_at == now;
     let id = egui::Id::unique(("Leader Settings", st.owner.0, st.owner.1));
     let (mut host, placement) = crate::dialogs::ToolPlacement::mount(ctx, id);
     let form = SettingsForm {
@@ -188,13 +189,17 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         modal,
         takes_keys,
         escaping,
+        fresh,
         blocks: &blocks,
         answers: Outbox::new(&mut answers),
     };
     let _ = MemoView::new(id, form, |form, host| {
         let dialog = Dialog::new(crate::tl!("Leader Settings")).opened(Bind::given(true)).closable(false);
         let window = form.placement.show(host, dialog, |ui| show_form(form, ui));
-        if form.takes_keys && window.escaped {
+        // An Escape before the dialog has been drawn for this command is not a cancel; the one that
+        // cancels is used up, so the command line does not also act on it.
+        if form.takes_keys && !form.fresh && window.escaped {
+            crate::framework::take_fresh_escape(host.ctx());
             form.answers.send(Done::Cancel);
         }
     })
@@ -204,7 +209,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         done = Done::Ok;
     }
     // No answer before the dialog has been drawn for this command.
-    if app.qleader_dlg.as_ref().is_some_and(|st| st.shown_at == now) {
+    if fresh {
         done = Done::No;
     }
     match done {
@@ -228,6 +233,7 @@ struct SettingsForm<'a> {
     modal: bool,
     takes_keys: bool,
     escaping: bool,
+    fresh: bool,
     blocks: &'a [String],
     answers: Outbox<'a, Done>,
 }

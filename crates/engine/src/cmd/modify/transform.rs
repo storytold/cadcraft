@@ -3,6 +3,8 @@ use cadcraft_geom::Vec3;
 
 use super::mirror_attribs::{justified_left, keep_readable, turned_over_by};
 use super::mirror_text::{self, TextMirror};
+use crate::cmd::helpers::place;
+
 use super::{Entity, Handle, Mat3, Result, Session, Value, Vec2, bad, bool_or, erase_kept, f64_req, json, point_param, point_req, targets};
 
 // ---------------- core operations ----------------
@@ -26,6 +28,7 @@ pub(crate) fn transform_entities_quiet(s: &mut Session, hs: &[Handle], m: &Mat3,
     edit_entities(s, hs, copy, &pairs, |e| {
         // Of the callers, only grip MIRROR reflects.
         transform_reading_forward(&mut e.kind, m, sizes.get(&e.handle));
+        crate::cmd::hatch::mark_changed_lines(e, m);
         e.common.transform_moves(m);
     })
 }
@@ -472,7 +475,8 @@ pub(crate) fn at_elevation(s: &Session, p: Vec2) -> Vec3 {
 }
 
 /// Apply `edit` to each of `hs` still in the drawing, or to a copy of each when `copy`; an object
-/// on a locked layer is left alone unless it is copied. The handles edited or made.
+/// on a locked layer is left alone unless it is copied. The handles edited or made, in the order of
+/// `hs`; the copies lie on each other as their originals do.
 pub(super) fn edit_entities(
     s: &mut Session,
     hs: &[Handle],
@@ -525,13 +529,18 @@ pub(super) fn edit_entities(
     let had = d.groups.len();
     let mut out = Vec::new();
     let mut copies = Vec::new();
+    let mut made = Vec::with_capacity(candidates.len());
     for (h, sp, mut ne) in candidates {
         let nh = d.new_handle();
         ne.handle = nh;
+        out.push(nh);
+        copies.push((h, nh));
+        made.push((place(d, h), sp, ne));
+    }
+    made.sort_by_key(|(at, ..)| *at);
+    for (_, sp, ne) in made {
         if let Some(st) = d.space_mut(&sp) {
             st.push(ne);
-            out.push(nh);
-            copies.push((h, nh));
         }
     }
     for h in hs.iter().filter(|_| !copy) {

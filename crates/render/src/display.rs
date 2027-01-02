@@ -1,4 +1,4 @@
-use super::{Bounds2, Handle, Pen, Rgb, Sheet, Vec2, outline};
+use super::{Bounds2, Handle, KeptCurve, Pen, Rgb, Sheet, Vec2, outline};
 
 /// Handle carried by model-space geometry drawn inside a paper-space viewport (it belongs to no
 /// single paper-space entity, so selection highlighting never matches it).
@@ -209,6 +209,9 @@ pub struct DisplayList {
     /// Plot style end, join and fill style per primitive (parallel to `prims`; missing entries
     /// are "use object"), turned into geometry by [`pen::apply`].
     pub pens: Vec<Pen>,
+    /// The true shapes of polyline primitives that have one ([`DisplayList::curve`]), in the
+    /// order of their points. Empty unless the build asked ([`crate::Options::curves`]).
+    pub curves: Vec<KeptCurve>,
 }
 
 /// A glyph of plotted text: the font glyph and, in world coordinates, where it sits. It is
@@ -329,6 +332,7 @@ pub(crate) fn append(dst: &mut DisplayList, src: DisplayList) {
         p
     }));
     dst.images.extend(src.images);
+    dst.append_curves(src.curves, verts);
     dst.verts.extend(src.verts);
     dst.tris.extend(src.tris);
     dst.prim_layers.extend(src.prim_layers);

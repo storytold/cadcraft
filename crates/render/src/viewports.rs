@@ -40,10 +40,11 @@ pub(crate) fn viewport(b: &mut Builder, d: &Drawing, e: &Entity, vp: &cadcraft_d
 }
 
 /// Whether a viewport draws anything: id 1 is the paper-space view itself, and a hidden viewport
-/// shows neither its border nor its contents. A viewport whose own layer is frozen still shows
+/// shows neither its border nor its contents, unless a drawing view names it: then it shows its
+/// contents, without the border ([`Drawing::viewport_displays`]). A viewport whose own layer is frozen still shows
 /// model space (#4610): freezing the viewports' layer is how sheets hide the borders.
 pub(crate) fn viewport_shown(d: &Drawing, e: &Entity, vp: &cadcraft_doc::Viewport) -> bool {
-    vp.id != 1 && e.common.visible && !d.is_hidden_object(e.handle)
+    vp.id != 1 && !d.is_hidden_object(e.handle) && d.viewport_displays(e)
 }
 
 /// A viewport's rectangle on paper; `None` for an unusable size or centre.
@@ -130,6 +131,9 @@ pub(crate) fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cad
         return;
     }
     let s = vp.scale();
+    // A viewport some drawing view names shows only its own views; one that none names, such as
+    // a viewport made or copied later, shows them all.
+    let views_of = d.viewport_has_views(handle).then_some(handle);
     // The layers with the properties AutoCAD's VP overrides give them in this viewport.
     let seen_through = cadcraft_doc::vp_layers::seen_through(d, handle);
     let d = seen_through.as_ref().unwrap_or(d);
@@ -237,7 +241,7 @@ pub(crate) fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cad
                     };
                     // Each thread culls to the same window with block bounds of its own.
                     let cull = Cull::with(d, cull_win, &xf, decorated);
-                    let c = content_ctx(d, vp, xf, lt_factor, &cull);
+                    let c = Ctx { views_of, ..content_ctx(d, vp, xf, lt_factor, &cull) };
                     for me in chunk.iter().filter(|me| seen(&cull, me, &win, view)) {
                         entity(&mut part, &c, me);
                     }
@@ -248,7 +252,7 @@ pub(crate) fn contents(b: &mut Builder, d: &Drawing, (handle, vp): (Handle, &cad
         }
     } else {
         let cull = Cull::with(d, cull_win, &xf, decorated);
-        let c = content_ctx(d, vp, xf, lt_factor, &cull);
+        let c = Ctx { views_of, ..content_ctx(d, vp, xf, lt_factor, &cull) };
         for me in d.model.iter().filter(|me| seen(&cull, me, &win, view)) {
             entity(&mut sub, &c, me);
         }
@@ -520,6 +524,7 @@ impl Mark {
     fn restore(&self, list: &mut DisplayList) {
         list.prims.truncate(self.prims);
         list.verts.truncate(self.verts);
+        list.truncate_curves(self.verts);
         list.tris.truncate(self.tris);
         list.images.truncate(self.images);
         list.bounds = self.bounds;
@@ -670,7 +675,13 @@ fn clip_prim(dst: &mut DisplayList, src: &DisplayList, p: &DPrim, clip: &Clip, l
     let pts = src.points(p);
     let cap = limits.left(dst);
     let pieces = |dst: &mut DisplayList, (cut, all): (Vec<Vec<Vec2>>, bool)| {
-        cut.iter().all(|piece| push_raw(dst, p, Kind::Polyline, piece, limits)) && whole(dst, all)
+        let at = dst.verts.len();
+        let fits = cut.iter().all(|piece| push_raw(dst, p, Kind::Polyline, piece, limits)) && whole(dst, all);
+        // A run that comes through the clip whole keeps its true shape.
+        if fits && cut.len() == 1 {
+            dst.carry_curve(src, p, at);
+        }
+        fits
     };
     // A fill clip stops where the room `dst` has left ends, or with room left at an outline
     // clip's own ceilings ([`clip::MAX_OUTLINE_FILL_POINTS`] points, or the triangle pairs it may

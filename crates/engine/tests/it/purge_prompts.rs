@@ -120,3 +120,18 @@ fn json_type_and_names_and_kept_linetypes() {
     assert!(d.linetype("HIDDEN").is_some() && d.linetype("CENTER").is_some());
     assert!(d.linetype("DASHED").is_none());
 }
+
+/// A `type` that is not text is refused, not read as "all".
+#[test]
+fn a_type_that_is_not_text_purges_nothing() {
+    let mut s = drawing();
+    let before = kinds(&s);
+    for ty in [json!(5), json!(true), json!(["blocks"]), json!({ "kind": "blocks" })] {
+        let e = s.execute("purge", &json!({ "type": ty })).unwrap_err().to_string();
+        assert!(e.contains("`type`"), "{e}");
+        assert_eq!(kinds(&s), before, "{ty}");
+    }
+    // Null is the same as no type.
+    s.execute("purge", &json!({ "type": null })).unwrap();
+    assert_ne!(kinds(&s), before);
+}

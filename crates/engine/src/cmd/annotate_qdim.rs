@@ -127,10 +127,30 @@ fn plan(
         let within = at.y >= bounds.min.y && at.y <= bounds.max.y;
         beside && within
     });
-    let key = |q: &Vec2| q.dot(if vertical { y_axis } else { x_axis });
-    let mut pts = pts.to_vec();
-    pts.sort_by(|a, b| key(a).total_cmp(&key(b)));
-    pts.dedup_by(|a, b| (key(a) - key(b)).abs() < 1e-9);
+    let (axis, across) = if vertical { (y_axis, x_axis) } else { (x_axis, y_axis) };
+    let key = |q: &Vec2| q.dot(axis);
+    // Of the points a dimension can't tell apart, the one nearest the line position stays: its
+    // extension line then doesn't run across the geometry. The first one's position along the line
+    // stays, so a row of tiny steps doesn't join into one point.
+    let away = |q: &Vec2| (*q - at).dot(across).abs();
+    let all = pts;
+    let mut sorted = pts.to_vec();
+    sorted.sort_by(|a, b| key(a).total_cmp(&key(b)));
+    // The columns: the first point's position along the line (fixed, so the rounding of a moved
+    // point can't change which columns stay) and the point kept for it.
+    let mut cols: Vec<(f64, Vec2)> = Vec::new();
+    for a in sorted {
+        match cols.last_mut() {
+            Some((k, b)) if (key(&a) - *k).abs() < 1e-9 => {
+                if away(&a) < away(b) {
+                    *b = *b + across * (a - *b).dot(across);
+                }
+            }
+            _ => cols.push((key(&a), a)),
+        }
+    }
+    let keys: Vec<f64> = cols.iter().map(|c| c.0).collect();
+    let pts: Vec<Vec2> = cols.iter().map(|c| c.1).collect();
     if pts.len() > MAX_CHAIN {
         return Err(bad("qdim", format!("at most {MAX_CHAIN} distinct points per call")));
     }
@@ -164,14 +184,18 @@ fn plan(
     let lin = |a: Vec2, b: Vec2, k: usize| dim(s, DimKind::Linear { rotation: rot }, at + out_dir * (step * k as f64), a, b, Vec2::ZERO, "");
     Ok(match mode {
         Mode::Baseline => {
-            // From the datum (the point nearest it, by default the first) to every other point.
-            let base = match from.datum {
-                Some(dp) => pts.iter().copied().min_by(|a, b| a.dist(dp).total_cmp(&b.dist(dp))).unwrap_or(dp),
-                None => pts.first().copied().unwrap_or_default(),
+            // From the datum (the point nearest it, by default the first) to every other point. The
+            // nearest of all the points: the one that stayed can be on the far side from the datum. It
+            // joined the last one at or before it along the line.
+            let picked = from.datum.and_then(|dp| all.iter().min_by(|a, b| a.dist(dp).total_cmp(&b.dist(dp)).then(key(a).total_cmp(&key(b)))));
+            let cols: Vec<(f64, Vec2)> = keys.iter().copied().zip(pts.iter().copied()).collect();
+            let (base_key, base) = match picked {
+                Some(q) => cols.iter().copied().rfind(|c| c.0 <= key(q)).unwrap_or((key(q), *q)),
+                None => cols.first().copied().unwrap_or_default(),
             };
-            let mut others: Vec<Vec2> = pts.iter().copied().filter(|p| (key(p) - key(&base)).abs() > 1e-9).collect();
-            others.sort_by(|a, b| (key(a) - key(&base)).abs().total_cmp(&(key(b) - key(&base)).abs()));
-            others.iter().enumerate().map(|(k, p)| lin(base, *p, k)).collect()
+            let mut others: Vec<(f64, Vec2)> = cols.iter().copied().filter(|c| (c.0 - base_key).abs() > 1e-9).collect();
+            others.sort_by(|a, b| (a.0 - base_key).abs().total_cmp(&(b.0 - base_key).abs()));
+            others.iter().enumerate().map(|(k, c)| lin(base, c.1, k)).collect()
         }
         Mode::Staggered => {
             // Symmetric pairs nested from the middle out; the innermost at the line position.
