@@ -334,12 +334,13 @@ pub(crate) fn join(s: &mut Session, hs: &[Handle]) -> Result<Vec<Handle>> {
         let one_object = links.first().is_some_and(|f| links.iter().all(|l| l.owner == f.owner));
         if links.len() >= 2 && !one_object {
             chains.push(links);
-        } else if chains.is_empty() {
-            // The first object picked must join something; a later one that joins nothing stays.
-            return Err(EngineError::Other("Objects are not connected.".into()));
         }
         // Only the first pick's chain may take a sloped line into a flat polyline; no later chain does.
         units.retain(|(_, u)| u.iter().all(|p| (p.heights.0 - p.heights.1).abs() < tol));
+    }
+    // An object that joins nothing stays, the first pick too; only no chain at all is refused.
+    if chains.is_empty() {
+        return Err(EngineError::Other("Objects are not connected.".into()));
     }
     let mut out = Vec::with_capacity(chains.len());
     for links in chains {

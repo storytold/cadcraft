@@ -304,6 +304,30 @@ fn join_later_chains_leave_sloped_lines_alone() {
     }
 }
 
+/// A first pick that joins nothing stays; the chains among the later picks are still made, and
+/// sloped lines among them are still left alone.
+#[test]
+fn join_goes_on_past_an_isolated_first_pick() {
+    let mut s = Session::new();
+    let picks: Vec<String> = [
+        [[100.0, 100.0, 0.0], [110.0, 110.0, 0.0]],
+        [[20.0, 0.0, 0.0], [25.0, 0.0, 5.0]],
+        [[25.0, 0.0, 5.0], [30.0, 0.0, 10.0]],
+        [[0.0, 0.0, 0.0], [5.0, 0.0, 0.0]],
+        [[5.0, 0.0, 0.0], [5.0, 5.0, 0.0]],
+    ]
+    .into_iter()
+    .map(|ends| line_at(&mut s, ends))
+    .collect();
+    let kept: Vec<EntityKind> = picks[..3].iter().map(|p| kind(&s, p)).collect();
+
+    let r = s.execute("join", &json!({ "handles": picks })).unwrap();
+    assert_eq!(r["handles"].as_array().unwrap().len(), 1, "the level lines join");
+    for (p, before) in picks[..3].iter().zip(kept) {
+        assert_eq!(kind(&s, p), before);
+    }
+}
+
 /// A chain that consumes only part of a source polyline must not delete the entity and lose the
 /// segments left out (a self-touching open polyline with a tail).
 #[test]
