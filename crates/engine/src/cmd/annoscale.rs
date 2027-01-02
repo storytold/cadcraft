@@ -246,19 +246,20 @@ fn run_annoupdate(s: &mut Session, p: &Value) -> Result<Value> {
     if hs.is_empty() {
         return Err(bad("annoupdate", "nothing selected"));
     }
-    let d = s.doc()?;
-    let cur = d.current_anno_scale();
+    let st = s.state()?;
+    let d = &st.doc;
     // Hatches have no style: HPANNOTATIVE only sets new ones.
-    let plan: Vec<(Handle, bool)> = hs
+    let plan: Vec<(Handle, bool, cadcraft_doc::AnnoScale)> = hs
         .iter()
         .filter_map(|h| d.entity(*h))
         .filter(|e| cadcraft_doc::can_be_annotative(&e.kind) && !matches!(e.kind, EntityKind::Hatch(_)))
         .map(|e| (e.handle, d.annotative_by_style(&e.kind)))
         .filter(|(h, want)| d.entity(*h).is_some_and(|e| is_annotative(e) != *want))
+        .map(|(h, want)| (h, want, st.anno_scale_for(h)))
         .collect();
     let d = s.doc_mut()?;
-    for (h, want) in &plan {
-        d.modify_entity(*h, |e| cadcraft_doc::set_annotative(e, *want, &cur))?;
+    for (h, want, scale) in &plan {
+        d.modify_entity(*h, |e| cadcraft_doc::set_annotative(e, *want, scale))?;
     }
     Ok(json!({ "updated": plan.len(), "message": format!("{} object(s) updated", plan.len()) }))
 }

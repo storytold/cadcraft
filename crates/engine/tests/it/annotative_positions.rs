@@ -294,3 +294,66 @@ fn viewports_at_different_scales_each_pick_what_they_draw() {
     assert!(std::sync::Arc::ptr_eq(&shown, &picks(&at_30).1));
     assert!(picks(&at_50).0);
 }
+
+#[test]
+fn an_object_made_annotative_in_a_viewport_shows_in_it() {
+    // Through a 1:50 viewport, with 1:1 current and unsupported scales hidden (#5174).
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let plain = handle(&s.execute("text", &json!({ "at": [0, 50], "text": "PLAIN", "height": 0.25 })).unwrap());
+    let restyled = handle(&s.execute("text", &json!({ "at": [0, 80], "text": "OLD", "height": 0.25 })).unwrap());
+    setvar(&mut s, "ANNOALLVISIBLE", json!(0));
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let on_sheet = [0, 10].map(|y| handle(&s.execute("text", &json!({ "at": [0, y], "text": "SHEET", "height": 0.25 })).unwrap()));
+    let vp = s.execute("mview", &json!({ "p1": [0, 0], "p2": [200, 100] })).unwrap();
+    let vh = vp["viewports"][0].as_str().unwrap().to_string();
+    let scaled = |s: &mut Session, scale: Value| {
+        s.execute("viewport.set", &json!({ "handle": vh, "scale": scale, "center": [0, 0] })).unwrap();
+    };
+    scaled(&mut s, json!("1:50"));
+    s.execute("mspace", &json!({ "handle": vh })).unwrap();
+    let shows = |s: &Session, h: Handle| {
+        let view = s.anno_view().unwrap();
+        matches!(s.doc().unwrap().anno_draw_in(&entity(s, h), Some(view)), AnnoDraw::Scaled { factor, .. } if (factor - view).abs() < 1e-9 * view)
+    };
+
+    s.execute("properties.set", &json!({ "handles": [plain.hex()], "annotative": true })).unwrap();
+    assert!(shows(&s, plain), "made annotative with its properties");
+    // Text takes the style's setting; ANNOUPDATE gives it to text that is older than the setting.
+    s.execute("style", &json!({ "name": "Standard", "annotative": true })).unwrap();
+    s.execute("annoupdate", &json!({ "handles": [restyled.hex()] })).unwrap();
+    assert!(shows(&s, restyled), "made annotative by its style");
+    let text = |s: &mut Session| handle(&s.execute("text", &json!({ "at": [0, 0], "text": "NEW", "height": 0.25 })).unwrap());
+    let new = text(&mut s);
+    assert!(shows(&s, new), "new text");
+    s.execute("style", &json!({ "name": "Standard", "annotative": false })).unwrap();
+
+    s.execute("dimstyle", &json!({ "name": "Anno", "annotative": true, "current": true })).unwrap();
+    s.execute("leader", &json!({ "points": [[0, 0], [20, 20]], "text": "LABEL" })).unwrap();
+    let label = s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::MText(m) if m.contents == "LABEL")).unwrap().handle;
+    assert!(shows(&s, label), "the text of a leader");
+
+    let line = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Line(_))).unwrap().handle;
+    let block = s.execute("block", &json!({ "name": "B", "base": [0, 0], "handles": [line.hex()], "annotative": true })).unwrap();
+    assert!(shows(&s, block["insert"].as_str().and_then(Handle::parse_hex).unwrap()), "the reference BLOCK leaves");
+
+    s.execute("style", &json!({ "name": "Standard", "annotative": true })).unwrap();
+    // Objects on the sheet, which the viewport doesn't show, take the current scale.
+    for (h, command) in on_sheet.into_iter().zip(["properties.set", "annoupdate"]) {
+        s.execute(command, &json!({ "handles": [h.hex()], "annotative": true })).unwrap();
+        assert_eq!(entity(&s, h).common.anno_scales.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["1:1"], "{command}");
+    }
+
+    // At a ratio no scale of the list has, and outside the viewport, the current scale is taken.
+    let at_current = |s: &mut Session| {
+        let h = text(s);
+        entity(s, h).common.anno_scales.iter().map(|a| a.name.clone()).collect::<Vec<_>>() == ["1:1"]
+    };
+    scaled(&mut s, json!(1.0 / 37.0));
+    assert!((s.anno_view().unwrap() - 37.0).abs() < 1e-6);
+    assert!(at_current(&mut s));
+    scaled(&mut s, json!("1:50"));
+    s.execute("pspace", &json!({})).unwrap();
+    s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
+    assert!(at_current(&mut s));
+}
