@@ -18,6 +18,7 @@ use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, St
 
 mod break_join;
 mod explode;
+mod explode_mirror;
 mod extrim;
 mod fillet;
 mod mirror_attribs;
