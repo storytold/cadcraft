@@ -1046,9 +1046,12 @@ pub fn activate(app: &mut CadApp, id: &str) {
     // From the Start tab, Ctrl+Tab returns to the drawing that was current; from a drawing it moves to the neighbour.
     // With fewer than two drawings there is nothing to move to, and a command waiting for input is left alone.
     if matches!(id, "document.next" | "document.prev") {
-        if app.ui.start_tab && !app.session.docs.is_empty() {
+        if !can_cycle_drawings(app) {
+            return;
+        }
+        if app.ui.start_tab {
             app.ui.start_tab = false;
-        } else if app.session.docs.len() > 1 {
+        } else {
             let _ = app.run(id, json!({}));
         }
         return;
@@ -1062,6 +1065,11 @@ pub fn activate(app: &mut CadApp, id: &str) {
     }
     app.cmd.buffer.clear();
     app.start(id);
+}
+
+/// Whether Ctrl+Tab has a drawing to go to: any from the Start tab, another one from a drawing.
+pub(crate) fn can_cycle_drawings(app: &CadApp) -> bool {
+    app.session.docs.len() > usize::from(!app.ui.start_tab)
 }
 
 /// Activate the menu command `id` from a native menu bar, which takes the Edit menu's key

@@ -1,5 +1,5 @@
 //! The mouse wheel over a tab bar steps through its tabs (#4207): up for the previous, down for
-//! the next.
+//! the next. Over the drawings it does what Ctrl+Tab does, without the Start tab (#5602).
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::Space;
@@ -66,18 +66,66 @@ fn current(h: &Harness<'_, CadApp>) -> Option<usize> {
 }
 
 #[test]
-fn it_walks_the_drawings_and_stops_at_the_ends() {
+fn it_walks_the_drawings_round_without_the_start_tab() {
     let mut h = harness();
     point_at(&mut h, Role::Tab, "Start");
-    for (y, now) in [(-1.0, Some(2)), (1.0, Some(1)), (1.0, Some(0)), (1.0, None), (1.0, None), (-1.0, Some(0)), (-1.0, Some(1))] {
+    for (y, now) in [(-1.0, 0), (1.0, 2), (1.0, 1), (1.0, 0), (1.0, 2), (-1.0, 0), (-1.0, 1)] {
         notch(&mut h, y);
-        assert_eq!(current(&h), now, "after {y}");
+        assert_eq!(current(&h), Some(now), "after {y}");
     }
-    // Two notches in one frame: past the first tab there is nothing to turn back from.
-    notch(&mut h, 1.0);
-    assert_eq!(current(&h), Some(0));
-    notches_at_once(&mut h, &[1.0, 1.0, -1.0]);
-    assert_eq!(current(&h), Some(0), "Start, no further, and back");
+    // Every notch of a frame counts.
+    notches_at_once(&mut h, &[1.0, 1.0]);
+    assert_eq!(current(&h), Some(2), "past the first drawing to the last");
+}
+
+#[test]
+fn it_leaves_the_start_tab_for_the_current_drawing() {
+    let mut h = harness();
+    h.state_mut().run("document.switch", json!({ "index": 1 })).unwrap();
+    point_at(&mut h, Role::Tab, "Start");
+    for y in [1.0, -1.0] {
+        h.state_mut().ui.start_tab = true;
+        h.run_steps(3);
+        notch(&mut h, y);
+        assert_eq!(current(&h), Some(1), "after {y}");
+    }
+}
+
+#[test]
+fn it_takes_the_notches_of_one_frame_in_order_from_the_start_tab() {
+    let mut h = harness();
+    h.state_mut().run("document.switch", json!({ "index": 1 })).unwrap();
+    point_at(&mut h, Role::Tab, "Start");
+    // The first notch only leaves the Start tab, the one after it goes on, though the two cancel.
+    for (ys, now) in [([1.0, -1.0], 2), ([-1.0, 1.0], 0)] {
+        h.state_mut().run("document.switch", json!({ "index": 1 })).unwrap();
+        h.state_mut().ui.start_tab = true;
+        h.run_steps(3);
+        notches_at_once(&mut h, &ys);
+        assert_eq!(current(&h), Some(now), "after {ys:?}");
+    }
+}
+
+#[test]
+fn it_stays_with_no_other_drawing_to_go_to() {
+    let mut h = harness();
+    for _ in 0..2 {
+        h.state_mut().run("close", json!({})).unwrap();
+    }
+    h.state_mut().start("line");
+    point_at(&mut h, Role::Tab, "Start");
+    for y in [1.0, -1.0] {
+        notch(&mut h, y);
+        assert_eq!(current(&h), Some(0), "one drawing, after {y}");
+    }
+    assert!(h.state().session.running.is_some(), "the command waits on");
+    h.state_mut().run("closeall", json!({})).unwrap();
+    h.state_mut().ui.start_tab = true;
+    h.run_steps(3);
+    for y in [1.0, -1.0] {
+        notch(&mut h, y);
+        assert_eq!(current(&h), None, "no drawing, after {y}");
+    }
 }
 
 #[test]
