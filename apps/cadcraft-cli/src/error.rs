@@ -27,6 +27,9 @@ pub(crate) enum CliError {
     NotUnicode(std::path::PathBuf),
     #[error("cannot connect to {addr}: {source}")]
     McpConnect { addr: String, source: std::io::Error },
+    /// The app refused a `send`, or could not be reached.
+    #[error("{method}: {error}")]
+    Send { method: String, error: String },
     /// An `--automation-*-root` that cannot be opened (missing, a file, a link that escapes).
     #[error("{0}")]
     AutomationRoots(String),

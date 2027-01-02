@@ -198,7 +198,7 @@ fn subcommand_help_requests() {
 /// return without running it (`mcp` would otherwise wait for a client).
 #[test]
 fn every_subcommand_prints_the_version() {
-    for sub in ["info", "convert", "run", "commands", "mcp", "perf", "sample", "roundtrip"] {
+    for sub in ["info", "convert", "run", "commands", "send", "mcp", "perf", "sample", "roundtrip"] {
         for flag in ["--version", "-V"] {
             let top = invoke(&[flag]);
             let release = top.stdout.strip_prefix("cadcraft-cli ").unwrap_or_else(|| panic!("{:?}", top.stdout));

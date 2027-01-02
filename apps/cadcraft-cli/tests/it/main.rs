@@ -15,6 +15,7 @@ mod pdf_import;
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 mod roundtrip_baseline;
 mod run_connect;
+mod send;
 mod skipped_records;
 mod template;
 mod undrawn_entities;
