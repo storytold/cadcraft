@@ -258,6 +258,33 @@ pub(super) fn read_with_origin(bytes: &[u8], from_dwg: bool, control: &ReadContr
     read_budgeted(bytes, 4_000_000, hatch::MAX_READ_CURVE_POINTS, None, from_dwg, control)
 }
 
+/// The bytes before the last line: LF, CRLF and a lone CR all end a line, and no line follows a
+/// final terminator, as [`craft_dxf`] splits them. The dangling group code of a cut DXF is that
+/// last line (#3017).
+fn before_last_line(b: &[u8]) -> &[u8] {
+    let mut after_run = 0;
+    let mut after_prev = 0;
+    let mut i = 0;
+    while i < b.len() {
+        // A CR with an LF after it is one terminator; every other CR or LF is one of its own.
+        let j = match b[i] {
+            b'\r' if b.get(i + 1) == Some(&b'\n') => i + 2,
+            b'\r' | b'\n' => i + 1,
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        after_prev = after_run;
+        after_run = j;
+        i = j;
+    }
+    // Bytes after the final terminator make the last line; ending with one, the last line is the
+    // one before it that the terminator closes.
+    let start = if after_run < b.len() { after_run } else { after_prev };
+    &b[..start]
+}
+
 /// A block definition read from BLOCKS: name, base point, description, entities (owner, paper
 /// flag, entity), an xref's path and whether it is an overlay, and the owner's handle.
 type BlockDef = (String, Vec3, String, Vec<(Option<String>, bool, Entity)>, Option<(String, bool)>, String);
@@ -305,7 +332,21 @@ fn read_budgeted(
     if control.cancelled() {
         return Err(IoError::Cancelled);
     }
-    let mut tags = parsed.map_err(|e| IoError::Format(e.to_string()))?;
+    // A text file cut mid-pair (a save interrupted, a copy cut short) ends with a group code that
+    // no value follows. The pairs before the cut are complete, so drop the dangling code and read
+    // them, with a read note saying the file was truncated (#3017). Binary DXF and the DWG
+    // bridge's text keep refusing a cut: there nothing says where the last complete pair ended.
+    let (mut tags, cut) = match parsed {
+        Ok(tags) => (tags, false),
+        Err(craft_dxf::DxfError::Eof) if !from_dwg && !craft_dxf::is_binary(bytes) => {
+            let cut = before_last_line(bytes);
+            match craft_dxf::parse(cut) {
+                Ok(tags) => (tags, true),
+                Err(_) => return Err(IoError::Format("unexpected end of file".into())),
+            }
+        }
+        Err(e) => return Err(IoError::Format(e.to_string())),
+    };
     if from_dwg {
         crate::dxf_table::table_json_from_bridge(&mut tags);
     }
@@ -315,6 +356,9 @@ fn read_budgeted(
     }
     let mut d = Drawing::new_imperial();
     d.layouts.clear();
+    if cut {
+        d.read_notes.push("DXF: the file was cut inside a group code / value pair; the incomplete last pair was ignored".into());
+    }
     // A file without $INSUNITS declares no units (#1209); only new drawings take the template's.
     d.header.set_i64("INSUNITS", 0);
     let mut rx = Rx {
