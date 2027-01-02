@@ -459,7 +459,7 @@ fn read_budgeted(
     // parser selected there, from the file's own spelling, else the default (1). A `$IMAGEFRAME`
     // tag another writer put in HEADER must not decide what the drawing does.
     let image_frame = frame::image_frame(bytes, &tags);
-    objs.apply(&mut d, &rx);
+    objs.apply(&mut d, &rx, own_seed.is_some());
     crate::dxf_ext::drop_rounded_dim_colors(&mut d, &rx.set_dim_colors);
     d.header.vars.remove("IMAGEFRAME");
     if let Some(mode) = image_frame {
