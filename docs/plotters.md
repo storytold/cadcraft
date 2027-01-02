@@ -57,7 +57,7 @@ spooler of craft-libs:
 
 | System | Papers | Paper of the job |
 |---|---|---|
-| macOS, Linux (CUPS) | the queue's PPD (`/etc/cups/ppd`): its page sizes, with the printable area as margins | the PPD's keyword for the paper, as the `media` option |
+| macOS, Linux (CUPS) | the queue's PPD (`/etc/cups/ppd`): its page sizes, with the printable area as margins; a queue without a readable PPD (a driverless queue) takes the papers and printable areas craft-print reports (`media_catalog`, `paper_margins`) | the queue's keyword for the paper (the PPD's, or the one craft-print reported), as the `media` option |
 | Windows | the driver's default paper with its printable area, then the standard sizes | the driver's paper of the sheet's size |
 
 - A plot to a printer is the PDF the PDF device writes for the paper, sent at its exact size
@@ -74,16 +74,27 @@ spooler of craft-libs:
   a borderless one). A sheet sized with `width`/`height` takes the printer's paper of that size,
   in model space too. A sheet the printer has no paper of its size for is refused, even when a
   paper of the printer has the sheet's paper name.
-- A CUPS queue without a PPD (a driverless queue the system made on the fly) is left out. A
-  paper the printer no longer offers is refused rather than printed on its default paper; on
-  Windows craft-print refuses a sheet size the driver has no paper for.
+- A CUPS queue without a PPD (a driverless queue the system made on the fly, or one whose PPD
+  can't be read or has no papers) is listed with the papers craft-print reports. A queue whose
+  papers can't be read is listed without papers, and a plot to it is refused. A paper the printer
+  no longer offers is refused rather than printed on its default paper; on Windows craft-print
+  refuses a sheet size the driver has no paper for.
 - A paper whose printable area the printer has not given yet has unknown margins, `null` in
   PLOTTERMANAGER's `get`, not margins of 0. A page setup that takes such a paper keeps its own
-  margins, and a plot on it sends none.
+  margins, and a plot on it sends none (a layout's margins turn with the sheet when the plot
+  turns it). `set` takes `null` as a paper's `margins` too, so a paper read with `get` can be
+  sent back unchanged.
 - The list is made in the background and kept for 5 seconds; dialogs never wait for it, and a
   command naming a printer waits for the first listing for up to 10 seconds. A listing that
   runs past a minute is no longer waited for, and no other starts until it ends. On Windows a
   driver that doesn't answer within 3 seconds is left out of that listing.
+- The driverless CUPS queues of one listing share 3 seconds in total, with at most four asked at
+  once. All their papers are asked before any printable area, the queue asked longest ago first.
+  A queue's last answer is kept for a minute: a late answer shows at the next listing, which goes
+  on with the printable areas still missing (a paper the printer gave none for isn't asked again
+  within that minute), and a plot to the queue uses it without asking again. A plot to such a
+  queue more than a minute after its papers were read asks the printer again, which can take
+  several seconds, and longer if it doesn't answer.
 - While the printers are being listed, the Plot dialog holds OK unless its device is built in
   or a printer already listed (a user plotter may yet turn out to share a printer's name), and
   OK looks the device up again, so a printer listed since prints. Print... from a preview waits
@@ -138,7 +149,8 @@ In the file name, characters other than letters, digits, spaces and `-_()+,` bec
     the standard papers.
   - `set {name, description?, output?, resolution?, orientation?, defaultPaper?, paper?: {name,
     width, height, margins?}, removePaper?}` edits a device. `paper` adds a paper or replaces
-    the one of that name.
+    the one of that name. `margins` is `[left, bottom, right, top]` in mm, or `null` for unknown
+    margins (as `get` gives them for a printer paper whose printable area isn't known yet).
   - `delete {name}` removes a device.
   - `load {text, name?}` stores a device file's contents.
   - `save {name, path?}` writes the file to `path`, or returns it as `text`.

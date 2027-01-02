@@ -182,6 +182,60 @@ fn a_paper_whose_margins_are_unknown_shows_them_so_and_keeps_the_page_setups() {
 }
 
 #[test]
+fn a_paper_read_with_get_goes_back_through_set_with_its_unknown_margins() {
+    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut s = session();
+    s.execute("plottermanager", &json!({ "action": "new", "name": "Copy", "from": "Office_T120" })).unwrap();
+    let tabloid = |s: &mut Session| {
+        let got = s.execute("plottermanager", &json!({ "action": "get", "name": "Copy" })).unwrap();
+        got["papers"].as_array().unwrap().iter().find(|p| p["name"] == "Tabloid").cloned().unwrap()
+    };
+    let paper = tabloid(&mut s);
+    assert!(paper["margins"].is_null(), "{paper}");
+    // The paper as `get` gave it, with a new size: the margins stay unknown.
+    let mut resized = paper.clone();
+    resized["width"] = json!(300.0);
+    resized["height"] = json!(450.0);
+    s.execute("plottermanager", &json!({ "action": "set", "name": "Copy", "paper": resized })).unwrap();
+    let paper = tabloid(&mut s);
+    assert!(paper["margins"].is_null() && paper["width"] == json!(300.0), "{paper}");
+    // Without `margins` the paper keeps them, and a paper with known margins still takes its own.
+    s.execute("plottermanager", &json!({ "action": "set", "name": "Copy", "paper": { "name": "Tabloid" } })).unwrap();
+    assert!(tabloid(&mut s)["margins"].is_null());
+    s.execute("plottermanager", &json!({ "action": "set", "name": "Copy", "paper": { "name": "Tabloid", "margins": [1, 2, 3, 4] } })).unwrap();
+    assert_eq!(tabloid(&mut s)["margins"], json!([1.0, 2.0, 3.0, 4.0]));
+    s.execute("plottermanager", &json!({ "action": "set", "name": "Copy", "paper": { "name": "Tabloid", "margins": null } })).unwrap();
+    assert!(tabloid(&mut s)["margins"].is_null());
+    // Other values are still refused.
+    for bad in [json!([1, 2]), json!("5"), json!([0, 0, 500, 0])] {
+        let r = s.execute("plottermanager", &json!({ "action": "set", "name": "Copy", "paper": { "name": "Tabloid", "margins": bad } }));
+        assert!(r.is_err(), "{bad}");
+    }
+    // The store is shared with the other tests.
+    s.execute("plottermanager", &json!({ "action": "delete", "name": "Copy" })).unwrap();
+}
+
+#[test]
+fn a_plot_that_turns_the_sheet_turns_the_layouts_margins_on_a_paper_with_unknown_margins() {
+    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut s = session();
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "landscape": false, "margins": [1, 2, 3, 4] })).unwrap();
+    let plot = |s: &mut Session, extra: Value| {
+        let mut p = json!({ "layout": "Layout1", "device": "Office_T120", "paper": "Tabloid" });
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        s.execute("plot", &p).unwrap();
+        JOBS.lock().unwrap().pop().unwrap().4
+    };
+    let turned = plot(&mut s, json!({ "landscape": true }));
+    assert_eq!(turned["margins"], json!(cadcraft_engine::cmd::plotters::landscape_margins([1.0, 2.0, 3.0, 4.0])));
+    // Margins given with the plot win, and a sheet left as it is sends none.
+    let given = plot(&mut s, json!({ "landscape": true, "margins": [9, 9, 9, 9] }));
+    assert_eq!(given["margins"], json!([9, 9, 9, 9]));
+    let same = plot(&mut s, json!({ "landscape": false }));
+    assert!(same.get("margins").is_none(), "{same}");
+}
+
+#[test]
 fn the_printer_paper_follows_the_sheet_plotted() {
     let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut s = session();

@@ -662,10 +662,18 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
             Some(pg) => pg.landscape,
             None => dev.orientation == Orientation::Landscape,
         });
-        // A paper whose printable area is not known yet sends no margins, so the page setup's
-        // are used.
-        if let Some([l, b, r, t]) = pp.margins {
-            o.insert("margins".into(), json!(if landscape { [t, l, b, r] } else { [l, b, r, t] }));
+        // A paper whose printable area is not known yet brings no margins: the layout's own stay,
+        // turned with the sheet when the plot turns it (as PAGESETUP does), unless the call gives
+        // margins. Without a layout the plot has none of its own to keep.
+        match (pp.margins, &layout) {
+            (Some([l, b, r, t]), _) => {
+                o.insert("margins".into(), json!(if landscape { [t, l, b, r] } else { [l, b, r, t] }));
+            }
+            (None, Some(pg)) if landscape != pg.landscape && p.get("margins").is_none() => {
+                let kept = if landscape { landscape_margins(pg.margins_mm) } else { portrait_margins(pg.margins_mm) };
+                o.insert("margins".into(), json!(kept));
+            }
+            (None, _) => {}
         }
         if p.get("landscape").is_none() && layout.is_none() {
             o.insert("landscape".into(), json!(landscape));
@@ -801,7 +809,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("plottermanager", "Plotter Manager...", run_plottermanager)
             .menu(&["File", "Plotter Manager..."])
             .params(
-                "{action?: list (default)|get|new|set|delete|load|save, name?: device, from?: device to copy (new), output?: pdf|png|jpg|svg, description?, resolution?: dpi, orientation?: portrait|landscape, defaultPaper?, paper?: {name, width, height (mm), margins?: [l,b,r,t] mm} (set: add or replace), removePaper?: name (set), text? (load), path? (save: native only; without it returns `text`)} (typed: option prompts)",
+                "{action?: list (default)|get|new|set|delete|load|save, name?: device, from?: device to copy (new), output?: pdf|png|jpg|svg, description?, resolution?: dpi, orientation?: portrait|landscape, defaultPaper?, paper?: {name, width, height (mm), margins?: [l,b,r,t] mm | null (printable area unknown, as `get` gives it for a printer paper not measured yet)} (set: add or replace), removePaper?: name (set), text? (load), path? (save: native only; without it returns `text`)} (typed: option prompts)",
             )
             .enabled(always)
             .noundo()
@@ -900,6 +908,8 @@ fn edit_device(cmd: &str, c: &mut PlotterConfig, p: &Value) -> Result<()> {
                 Some(e) => e.margins,
                 None => Some([0.0; 4]),
             },
+            // `null`, as `get` gives a paper whose printable area is not known: it stays unknown.
+            Some(Value::Null) => None,
             Some(m) => {
                 let a: Vec<f64> = m.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
                 match a[..] {
