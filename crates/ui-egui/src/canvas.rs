@@ -834,7 +834,7 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, aids: AidSurface, sheet: O
     if app.ui.show_viewcube && sheet.is_none() {
         draw_viewcube(app, ui, rect);
     }
-    viewport_label(painter, rect);
+    aids.paint_viewport_label(painter, rect, &t);
     // Typing and Escape reach the command line even when its overlay is hidden, unless the
     // inline constraint editor already handled this frame's keys (Enter would otherwise repeat
     // `last_command`, e.g. immediately undoing the edit after Cmd+Z).
@@ -985,6 +985,21 @@ impl AidSurface {
         let surround = Tokens::aids_over_surround(self.surround);
         for (region, on_sheet) in Self::regions(painter.clip_rect(), paper) {
             draw(&painter.with_clip_rect(region), if on_sheet { sheet } else { surround });
+        }
+    }
+
+    /// Unlike graphic aids, the small viewport label needs text contrast. On a layout it may
+    /// straddle the sheet edge after panning, so choose ink for each part of the painted surface.
+    fn paint_viewport_label(&self, painter: &egui::Painter, rect: Rect, t: &Tokens) {
+        let Some(paper) = self.paper else { return viewport_label(painter, rect, t.canvas_ink) };
+        let surface = |color: Color32| if self.compared { color.blend(compare::dimmer(t)) } else { color };
+        let sheet_ink = crate::theme::contrasting_ink(surface(t.paper));
+        let surround_ink = crate::theme::contrasting_ink(surface(t.layout_bg));
+        if sheet_ink == surround_ink {
+            return viewport_label(painter, rect, sheet_ink);
+        }
+        for (region, on_sheet) in Self::regions(painter.clip_rect().intersect(rect), paper) {
+            viewport_label(&painter.with_clip_rect(region), rect, if on_sheet { sheet_ink } else { surround_ink });
         }
     }
 

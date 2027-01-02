@@ -1154,6 +1154,49 @@ fn aids_keep_contrast_on_the_custom_surround_under_compare() {
     }
 }
 
+/// The label is real text, not a graphic aid. Pan the edge of the sheet through the label
+/// and check the ink of the painted text against each layout surface in both themes.
+#[test]
+fn layout_viewport_label_has_text_contrast_across_the_sheet_edge() {
+    let rect = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 100.0));
+    let paper = Rect::from_min_max(pos2(50.0, 0.0), rect.max);
+    let luminance = |color: Color32| {
+        let c = egui::Rgba::from(color);
+        0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b() + 0.05
+    };
+    let check = |t: Tokens, compared| {
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
+            let painter = egui::Painter::new(ui.ctx().clone(), egui::LayerId::background(), rect);
+            AidSurface::new(&t, Some(paper), compared).paint_viewport_label(&painter, rect, &t);
+        });
+        let surround = Rect::from_min_max(rect.min, pos2(paper.left(), rect.bottom()));
+        for (region, background) in [(paper, t.paper), (surround, t.layout_bg)] {
+            let background = if compared { background.blend(compare::dimmer(&t)) } else { background };
+            let mut seen = false;
+            for clipped in &out.shapes {
+                let Shape::Text(text) = &clipped.shape else { continue };
+                let part = clipped.clip_rect.intersect(region).intersect(text.visual_bounding_rect());
+                if text.galley.text() != crate::tl!("+  |  Top  |  2D Wireframe") || part.width() <= 0.0 || part.height() <= 0.0 {
+                    continue;
+                }
+                let (a, b) = (luminance(text.fallback_color), luminance(background));
+                let contrast = a.max(b) / a.min(b);
+                assert!(contrast >= 4.5, "{background:?}: label contrast {contrast:.2}:1");
+                seen = true;
+            }
+            assert!(seen, "label remains visible over {region:?}");
+        }
+    };
+    for base in [Tokens::DARK, Tokens::LIGHT] {
+        for layout_bg in [Color32::WHITE, Color32::BLACK, Color32::from_gray(128), crate::theme::SHEET_SURROUND] {
+            for compared in [false, true] {
+                check(Tokens { layout_bg, ..base }, compared);
+            }
+        }
+    }
+}
+
 /// The crosshair takes its ink from the surface under where it is drawn: held on a grid point on
 /// the sheet while the pointer is just off it, it is dark on the white paper, not the light ink
 /// of the dark surround.
