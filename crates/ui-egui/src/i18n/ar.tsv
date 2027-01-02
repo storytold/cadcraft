@@ -1710,12 +1710,14 @@ menu	View	عرض
 	Combined arc segments form a circle.  Convert to circle?	قطع الأقواس المدمجة تشكل دائرة. هل تريد التحويل إلى دائرة؟
 	Comma	فاصلة
 	Comma (,)	فاصلة (,)
+	Comma-separated lengths: positive = dash, negative = gap, zero = dot.	اكتب الأطوال بالأرقام 0-9 وافصل بينها بالفاصلة (,) وليس (،): الموجبة شرطة، والسالبة فراغ، والصفر نقطة.
 	Command Line Width	تغيير عرض سطر الأوامر
 	Command Mode	وضع الأمر
 	Command line width	عرض سطر الأوامر
 	Compare	مقارنة
 	Compare Dimension Styles	مقارنة أنماط الأبعاد
 	Compare...	مقارنة...
+	Complex pattern: only its description can be edited here.	نوع خط معقّد: يمكن هنا تحرير وصفه فقط.
 	Constant	ثابتة
 	Constant?	هل القيمة ثابتة؟
 	Continuous	متصل
@@ -1733,13 +1735,16 @@ menu	View	عرض
 	Create associative array	إنشاء مصفوفة مرتبطة
 	Current dimension style	نمط الأبعاد الحالي
 	Current dimension style: {style}	نمط الأبعاد الحالي: {style}
+	Current linetype: {name}	نوع الخط الحالي: {name}
 	Current multiline style: {style}	نمط الخط المتعدد الحالي: {style}
+	Current object scale	مقياس نوع الخط للعناصر الجديدة
 	Current text style	نمط النص الحالي
 	Current text style: {style}	نمط النص الحالي: {style}
 	Custom size	حجم مخصص
 	DXF 2007 and later keep them. Use Save As to keep them in the drawing.	يحتفظ بها تنسيق DXF 2007 وما بعده. استخدم «حفظ باسم» لإبقائها في الرسم.
 	DXF 2013 and later keep them. Use Save As to keep them in the drawing.	يحتفظ بها تنسيق DXF 2013 وما بعده. استخدم «حفظ باسم» لإبقائها في الرسم.
 	Dash	متقطع
+	Dash pattern	تتابع الشرطات
 	Dashed	متقطع
 	Dashes	شرطات
 	Datum triangle	مثلث مرجعي
@@ -1752,6 +1757,7 @@ menu	View	عرض
 	Deferred Tangent	مماس مؤجل
 	Degrees Minutes Seconds	درجات ودقائق وثوانٍ
 	Degrees, minutes, seconds	درجات ودقائق وثوانٍ
+	Delete linetype	حذف نوع الخط
 	Delete old boundary(s)?	هل تريد حذف الحدود القديمة؟
 	Delete {name}?	هل تريد حذف {name}؟
 	Delete...	حذف...
@@ -1797,6 +1803,7 @@ menu	View	عرض
 	Edit Selected Vertices...	تحرير نقاط الخطوط المحددة...
 	Edit as JSON	تحرير بصيغة JSON
 	Edit attributes one at a time?	هل تريد تحرير كل سمة على حدة؟
+	Edit linetype	تحرير نوع الخط
 	Edit only attributes visible on screen?	هل تريد تحرير السمات الظاهرة على الشاشة فقط؟
 	Edit path for which xref(s)	أدخل المراجع الخارجية لتحرير مسارها
 	Edit this plot style table in the Plot Style Manager	تحرير جدول أنماط الطباعة هذا في مدير أنماط الطباعة
@@ -2115,6 +2122,7 @@ menu	View	عرض
 	Erase source object after offsetting?	هل تريد مسح العنصر المصدر بعد الإزاحة؟
 	Erase source objects?	هل تريد مسح العناصر المصدر؟
 	Every layout, in tab order (not the Model tab)	كل التخطيطات بترتيب علامات التبويب (باستثناء علامة تبويب النموذج)
+	Every library linetype is loaded.	كل أنواع الخطوط في المكتبة محمَّلة.
 	Exactly	بالضبط
 	Exit	خروج
 	Export Attribute Values...	تصدير قيم السمات...
@@ -2155,10 +2163,12 @@ menu	View	عرض
 	Forget defaults for new drawings	مسح القيم المحفوظة للرسومات الجديدة
 	Fraction format	تنسيق الكسور
 	Fractional stacked	كسري مكدس
+	From File...	من ملف...
 	Front	للأمام
 	Generate Boundary	إنشاء الحدود
 	Geometric Center of	اختر عنصراً لالتقاط مركزه الهندسي
 	Get from the drawing or [Point/Distance/Angle/Intersection]	خذ من الرسم أو [Point/Distance/Angle/Intersection]
+	Global scale factor	معامل المقياس الشامل
 	Go ahead with the plot?	هل تريد متابعة الطباعة؟
 	Gradians	غراد
 	Grid	شبكة
@@ -2297,6 +2307,7 @@ menu	View	عرض
 	Multiline Style Manager	مدير أنماط الخط المتعدد
 	Multiline: edit it with Edit Attributes	متعدد الأسطر: حرره باستخدام تحرير السمات
 	Multilines use this style, so only its description can change. New makes a copy to edit.	توجد خطوط متعددة تستخدم هذا النمط، لذا يمكن تغيير وصفه فقط. زر «جديد» ينشئ نسخة لتحريرها.
+	Name (Z–A)	الاسم (ي–أ)
 	Named (.stb): styles that layers and objects name	حسب الاسم (.stb): أنماط تحددها الطبقات والعناصر بالاسم
 	Named UCS	نظام UCS مسمى
 	Nearest of	اختر عنصراً لالتقاط أقرب نقطة عليه إلى المؤشر
@@ -2309,6 +2320,7 @@ menu	View	عرض
 	New Viewport	نافذة عرض جديدة
 	New and the first drawing at startup use these units.	تُستخدم هذه الوحدات في كل رسم جديد وفي أول رسم عند بدء التشغيل.
 	New color	اللون الجديد
+	New linetype	نوع خط جديد
 	New name	اسم جديد
 	New plot style table	جدول أنماط طباعة جديد
 	New style name	اسم النمط الجديد
@@ -2326,6 +2338,7 @@ menu	View	عرض
 	No matching layers	لا توجد طبقات مطابقة
 	No objects selected	لا توجد عناصر محددة
 	No objects selected and no command running:	لا توجد عناصر محددة ولا أمر قيد التنفيذ:
+	No pattern preview available.	لا تتوفر معاينة لنوع الخط.
 	No perpendicular from that point. Specify another second point	لا يوجد خط متعامد مع العنصر من تلك النقطة. حدد نقطة ثانية أخرى
 	No table: object properties	بلا جدول: خصائص العناصر
 	No tangent from that point. Specify another second point	لا يوجد مماس من تلك النقطة. حدد نقطة ثانية أخرى
@@ -2357,6 +2370,7 @@ menu	View	عرض
 	Only layers with objects	الطبقات التي تحتوي على عناصر فقط
 	Only the file is renamed: drawings that keep a copy of the table keep its old name.	تُعاد تسمية الملف فقط: الرسومات التي تحتفظ بنسخة من الجدول تحتفظ باسمه القديم.
 	Only this one	هذا فقط
+	Only unused linetypes can be deleted.	يمكن حذف أنواع الخطوط غير المستخدمة فقط.
 	Open 30	مفتوح 30
 	Open Provider File	فتح ملف من مزود التخزين
 	Open arrow	سهم مفتوح
@@ -2391,6 +2405,7 @@ menu	View	عرض
 	Paste Image	لصق الصورة
 	Paste Table	لصق الجدول
 	Pattern name	اسم النقش
+	Pattern preview (normalized)	معاينة نوع الخط (ليست بالحجم الحقيقي)
 	Period	نقطة
 	Period (.)	نقطة (.)
 	Perpendicular of	اختر عنصراً ليكون الخط متعامداً معه
@@ -2454,8 +2469,10 @@ menu	View	عرض
 	Remove, element {number}	إزالة الخط رقم {number}
 	Rename	إعادة تسمية
 	Rename Drawing Objects...	إعادة تسمية عناصر الرسم...
+	Rename linetype	إعادة تسمية نوع الخط
 	Rename {name}	إعادة تسمية {name}
 	Repeat last command	تكرار آخر أمر
+	Repeat length at these scales: {length}	طول التكرار بهذين المقياسين: {length}
 	Replaces the shortcut of {commands}	يحل محل اختصار {commands}
 	Reset	إعادة ضبط
 	Reset all bindings	إعادة ضبط كل التعيينات
@@ -2503,6 +2520,7 @@ menu	View	عرض
 	Saving writes {file}	يتم الحفظ في {file}
 	Scale Text	تحجيم النص
 	Scale factor	معامل المقياس
+	Scale must be a finite positive number.	يجب أن يكون المقياس رقماً أكبر من الصفر.
 	Scale objects based on alignment points?	هل تريد تحجيم العناصر حسب نقاط المحاذاة؟
 	Scale the lineweights with the plot scale?	هل تريد تحجيم سُمك الخطوط مع مقياس الطباعة؟
 	Scale: drawing units	مقياس الرسم: وحدات الرسم
@@ -2510,6 +2528,7 @@ menu	View	عرض
 	Scale: mm on paper	مقياس الرسم: المليمترات على الورقة
 	Search commands	بحث في الأوامر
 	Search fonts	بحث في الخطوط
+	Search linetypes	البحث عن نوع خط
 	Second point of mid	النقطة الثانية للمنتصف
 	Second segment	القطعة الثانية
 	Segment {n}	قطعة {n}
@@ -2851,6 +2870,8 @@ menu	View	عرض
 	The attributes changed: the value was not applied.	تغيرت السمات: لم يتم تطبيق القيمة.
 	The changes were not applied: {reason}	لم يتم تطبيق التغييرات: {reason}
 	The default template and the automatic save file location are on Open and Save.	القالب الافتراضي وموقع ملف الحفظ التلقائي في علامة التبويب «فتح وحفظ».
+	The definition changed. Cancel and reopen the editor.	تغيّر تعريف نوع الخط. انقر «إلغاء» ثم ابدأ من جديد.
+	The drawing changed. Cancel and reopen the editor.	تغيّر الرسم. انقر «إلغاء» ثم ابدأ من جديد.
 	The drawing this window was opened for is closed; nothing was exported.	أُغلق الرسم الذي فُتحت له هذه النافذة؛ لم يتم تصدير أي شيء.
 	The drawing this window was opened for is closed; nothing was imported.	أُغلق الرسم الذي فُتحت له هذه النافذة؛ لم يتم استيراد أي شيء.
 	The file could not be read to check whether someone else saved it ({reason}). Overwrite may replace their changes.	تعذرت قراءة الملف للتحقق مما إذا كان شخص آخر قد حفظه ({reason}). قد تؤدي الكتابة فوق الملف إلى فقدان تغييراته.
