@@ -99,7 +99,6 @@ impl Session {
             if once {
                 self.lisp.acad_loaded = true;
             }
-            self.lisp.files.insert(name.trim_end_matches(".lsp").to_string(), text.clone());
             // Startup files don't ask for input: they run to the end. Errors are shown.
             if let Err(e) = self.lisp_eval(&text, false, true, Vec::new()) {
                 self.echo(format!("{name}: {e}"));
