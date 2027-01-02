@@ -161,7 +161,7 @@ impl Parser {
                 Skipped::Style => LeftOut::Style,
                 Skipped::RoundedCorners => LeftOut::RoundedCorners,
             };
-            self.left_out.insert(kind, count);
+            *self.left_out.entry(kind).or_default() += count;
         }
         self.drawing.read_notes.extend(self.notes());
         Ok(())
@@ -176,7 +176,13 @@ impl Parser {
         }
         self.layer = shape.layer;
         match shape.primitive {
-            Primitive::Rect { x, y, width, height } => {
+            // craft-svg now reports the corner radii, and no longer counts a rect that has them
+            // as skipped. They are not read yet, so a rounded rectangle still imports with square
+            // corners and is noted as before.
+            Primitive::Rect { x, y, width, height, rx, ry } => {
+                if rx > 0.0 && ry > 0.0 {
+                    *self.left_out.entry(LeftOut::RoundedCorners).or_default() += 1;
+                }
                 let pts = [Vec2::new(x, y), Vec2::new(x + width, y), Vec2::new(x + width, y + height), Vec2::new(x, y + height)];
                 self.add_polyline(&pts.map(|p| self.map(p)), true)?;
             }

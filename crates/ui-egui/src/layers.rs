@@ -167,10 +167,16 @@ pub fn color_palette(ui: &mut egui::Ui, id: egui::Id, current: Color, by: bool) 
 
 /// CAD true colours have no alpha. The compact picker supplies the channel
 /// fields and the hex editor as well as the hue and saturation controls.
+///
+/// Every caller shows it in a popover. A text field asks to be scrolled into view as it is typed in, and that request
+/// would go to the scroll area the popover was opened from: the list behind it scrolls and, once the button that
+/// opened the popover is out of view, the popover closes. A scroll area that scrolls neither way keeps the request here.
 fn spectrum(ui: &mut egui::Ui, color: &mut Color32) -> bool {
     use craft::color_ui::ui::{ColorPicker, PickedColor};
     let mut picked = PickedColor::rgb((*color).into());
-    let _ = ColorPicker::new(crate::tl!("Color"), Bind::bound(&mut picked)).alpha(false).eyedropper(false).hex_unfocused(true).show(ui);
+    egui::ScrollArea::neither().show(ui, |ui| {
+        let _ = ColorPicker::new(crate::tl!("Color"), Bind::bound(&mut picked)).alpha(false).eyedropper(false).hex_unfocused(true).show(ui);
+    });
     let next = Color32::from(picked.color);
     let changed = next != *color;
     *color = next;
