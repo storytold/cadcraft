@@ -352,7 +352,7 @@ pub(crate) fn text_style_of_bridge(name: &str) -> String {
 
 /// Tells, given the tags of a file in order, which are the strings with CADCraft's JSON of the tables
 /// and table styles. A table's style comes before it and is not one: the style itself has that name.
-fn is_table_json() -> impl FnMut(&Tag) -> bool {
+pub(crate) fn is_table_json() -> impl FnMut(&Tag) -> bool {
     let (mut table, mut ours, mut json) = (false, false, false);
     move |t| {
         match t.code {
@@ -447,17 +447,17 @@ pub(crate) fn may_exceed_dwg(t: &Table) -> bool {
     (table_xdata(t).iter().map(|s| s.len() + 1).sum::<usize>() + t.style.len() + 16) * 4 > DWG_MAX_XDATA
 }
 
-/// The code page a DWG before 2007 is written in for the bridge's `code_page`: acadrust takes the
-/// names it doesn't know, such as `GBK`, for Windows-1252.
-fn dwg_code_page(code_page: &str) -> &str {
+/// The code page to measure a DWG before 2007 in for the bridge's `code_page`: acadrust takes the
+/// names it doesn't know, such as `GBK`, for Windows-1252. It writes Johab, which `craft_dxf` only
+/// reads; its characters are those of `ANSI_949`, with as many bytes each.
+pub(crate) fn dwg_code_page(code_page: &str) -> &str {
     let name = code_page.to_ascii_lowercase();
+    if name == "johab" {
+        return "ANSI_949";
+    }
     let known = match name.strip_prefix("ansi_").or_else(|| name.strip_prefix("dos")) {
         Some(number) => number.bytes().all(|b| b.is_ascii_digit()),
-        None => {
-            matches!(name.as_str(), "gb2312" | "big5" | "korean" | "johab" | "mac-roman")
-                || name.starts_with("iso8859-")
-                || name.starts_with("iso_8859-")
-        }
+        None => matches!(name.as_str(), "gb2312" | "big5" | "korean" | "mac-roman") || name.starts_with("iso8859-") || name.starts_with("iso_8859-"),
     };
     if known { code_page } else { "ANSI_1252" }
 }

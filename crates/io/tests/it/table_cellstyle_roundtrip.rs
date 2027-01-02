@@ -515,3 +515,25 @@ fn a_dwg_note_counts_in_the_code_page_of_the_dwg() {
         assert_eq!(cadcraft_io::dwg_notes(&d, Version::R2004).is_empty(), kept, "{page}");
     }
 }
+
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn dwg_2004_shortens_the_layer_description_but_keeps_table_formulas() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let version = Version::R2004;
+    let (mut d, mut table) = sample();
+    let description = "墙".repeat(50);
+    d.layers.push(Layer { description: description.clone(), ..Layer::new("WALLS") });
+    let h = d.model.iter().next().unwrap().handle;
+    for text in ["Uși și ferestre".repeat(10), "2^3".repeat(85)] {
+        table.cells[1][0].formula = Some(format!("=CONCAT(\"{text}\", 1)"));
+        d.modify_entity(h, |e| e.kind = EntityKind::Table(table.clone())).unwrap();
+        let data = cadcraft_io::write_with(&d, "t.dwg", &SaveOptions { version: Some(version), binary: false }).unwrap();
+        let back = cadcraft_io::read(&data, "t.dwg").unwrap();
+        let kept = &back.layer("WALLS").unwrap().description;
+        assert!(!kept.is_empty() && kept.len() < description.len() && description.starts_with(kept));
+        assert_eq!(first_table(&back).cells[1][0].formula, table.cells[1][0].formula);
+        let notes = cadcraft_io::dwg_notes(&d, version);
+        assert!(matches!(notes.as_slice(), [note] if note.contains("description of LAYER \"WALLS\"") && !note.contains("ACAD_TABLE")), "{notes:?}");
+    }
+}

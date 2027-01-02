@@ -126,7 +126,7 @@ pub(super) fn scale_list(w: &mut W, scales: &[(&cadcraft_doc::AnnoScale, String)
         w.s(330, dict);
         w.s(100, "AcDbScale");
         w.i(70, 0);
-        w.s(300, dxf_ext::xdata_str(&s.name));
+        w.s(300, dxf_ext::xdata_str(&s.name, false));
         w.f(140, s.paper_units);
         w.f(141, s.drawing_units);
         w.i(290, i64::from(cadcraft_doc::same_factor(s.factor(), 1.0)));
