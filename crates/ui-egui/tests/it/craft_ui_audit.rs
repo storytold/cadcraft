@@ -379,7 +379,8 @@ fn lpm_row_context_menu_answers_enter() {
     app.run("layer.new", json!({ "name": "Walls" })).unwrap();
     app.ui.in_window_menu = false;
     app.ui.start_tab = false;
-    app.ui.dialog = Some("layers".into());
+    // Floated wide: docked, the table can be too short to show the row, depending on the font.
+    float_layer_manager(&mut app);
     let mut h = harness(app);
     steps(&mut h, 6);
 

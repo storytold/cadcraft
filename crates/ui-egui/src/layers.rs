@@ -1405,6 +1405,10 @@ mod tests {
             }
         }
         fn click(h: &mut egui_kittest::Harness<'_, CadApp>, label: &str, modifiers: Modifiers) {
+            // The docked table shows only a few rows, how many depends on the system's font: a row
+            // below them is not under the pointer until scrolled to.
+            h.get_by_label(label).scroll_to_me();
+            steps(h, 3);
             let pos = h.get_by_label(label).rect().center();
             h.event(Event::ModifiersChanged(modifiers));
             h.event(Event::PointerMoved(pos));
