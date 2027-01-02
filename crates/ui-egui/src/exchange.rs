@@ -254,12 +254,12 @@ pub fn svg_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         ctx,
         |ui| {
             ui.label(&name);
-            ui.checkbox(&mut state.true_size, crate::tl!("True size for a laser cutter or CAM"));
+            Checkbox::new(Bind::bound(&mut state.true_size)).label(crate::tl!("True size for a laser cutter or CAM")).show(ui);
             ui.indent("cc_svg_true_size", |ui| {
                 ui.weak(crate::tl!("In millimetres, without a margin, and only the layers that plot."));
-                ui.add_enabled_ui(state.true_size, |ui| ui.checkbox(&mut state.layer_groups, crate::tl!("One group for each layer")));
+                Checkbox::new(Bind::bound(&mut state.layer_groups)).label(crate::tl!("One group for each layer")).enabled(state.true_size).show(ui);
             });
-            ui.checkbox(&mut state.transparent, crate::tl!("Transparent background"));
+            Checkbox::new(Bind::bound(&mut state.transparent)).label(crate::tl!("Transparent background")).show(ui);
             if let Some(error) = &state.error {
                 let t = crate::theme::Tokens::get();
                 let shown = ui.label(egui::RichText::new(crate::tf!("Export failed: {error}", error = error)).color(t.warn));
@@ -267,13 +267,13 @@ pub fn svg_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 ui.ctx().accesskit_node_builder(shown.id, |node| node.set_live(egui::accesskit::Live::Assertive));
             }
             ui.horizontal(|ui| {
-                let button = ui.button(crate::tl!("Export SVG"));
+                let button = Button::new(crate::tl!("Export SVG")).show(ui);
                 if state.focus {
-                    button.request_focus();
+                    button.response.request_focus();
                     state.focus = false;
                 }
                 export = button.clicked();
-                cancel = ui.button(crate::tl!("Cancel")).clicked();
+                cancel = Button::new(crate::tl!("Cancel")).show(ui).clicked();
             });
         },
     );
