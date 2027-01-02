@@ -4,8 +4,12 @@
 use std::collections::HashSet;
 
 use cadcraft_engine::Session;
+use cadcraft_engine::cmd::file::set_image_decoder;
 use cadcraft_engine::doc::{Entity, EntityKind, Handle};
 use serde_json::{Value, json};
+
+/// A picture of one pixel.
+const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 /// A session with a circle, a line over it and a text over both, and their handles in an order
 /// that is none of the two ways through the draw order.
@@ -33,6 +37,7 @@ fn kinds<'a>(entities: impl Iterator<Item = &'a std::sync::Arc<Entity>>) -> Stri
         EntityKind::Circle(_) => 'C',
         EntityKind::Line(_) => 'L',
         EntityKind::Text(_) => 'T',
+        EntityKind::Image(_) => 'I',
         k => panic!("{k:?}"),
     };
     entities.map(letter).collect()
@@ -65,10 +70,13 @@ fn copies_lie_on_each_other_as_the_originals_do() {
         ("grip.mirror", json!({"base": [20, 0], "to": [20, 1], "copy": true}), 1),
     ] {
         let (mut s, hs) = stack();
+        let separate_array = p["associative"] == false;
         let r = s.execute(command, &with(&hs, p)).unwrap_or_else(|e| panic!("{command}: {e}"));
         assert_eq!(new_kinds(&s, &hs), "CLT".repeat(times), "{command}");
-        // The answer still names the copies in the order of the selection: callers pair the two.
-        if let Some(out) = r["handles"].as_array() {
+        // The answer still names the copies in the order of the selection: callers pair the two. That
+        // of an array of separate objects only counts them.
+        if !separate_array {
+            let out = r["handles"].as_array().unwrap_or_else(|| panic!("{command}: {r}"));
             let d = s.doc().unwrap();
             let named = out.iter().map(|h| d.entity(Handle::parse_hex(h.as_str().unwrap()).unwrap()).unwrap());
             assert_eq!(kinds(named), "LTC".repeat(times), "{command}");
@@ -106,7 +114,7 @@ fn objects_moved_to_a_layout_keep_their_order() {
 fn a_block_draws_its_objects_as_they_were() {
     for keep in ["retain", "convert", "delete"] {
         let (mut s, hs) = stack();
-        s.execute("block", &with(&hs, json!({"name": "B", "base": [0, 0], "mode": keep}))).unwrap();
+        s.execute("block", &with(&hs, json!({"name": "B", "base": [0, 0], "keep": keep}))).unwrap();
         assert_eq!(kinds(s.doc().unwrap().block("B").unwrap().entities.iter()), "CLT", "{keep}");
     }
 }
@@ -146,7 +154,7 @@ fn an_edit_in_place_saves_the_order_it_shows() {
     let open = || {
         let (mut s, mut hs) = stack();
         hs.sort();
-        s.execute("block", &with(&hs, json!({"name": "B", "base": [0, 0], "mode": "convert"}))).unwrap();
+        s.execute("block", &with(&hs, json!({"name": "B", "base": [0, 0], "keep": "convert"}))).unwrap();
         let reference = s.doc().unwrap().model.iter().next().unwrap().handle;
         (s, reference.hex())
     };
@@ -159,6 +167,26 @@ fn an_edit_in_place_saves_the_order_it_shows() {
     s.execute("draworder", &json!({"handles": hex(&new), "order": "under", "reference": hex(&old[1..2])})).unwrap();
     s.execute("refclose", &json!({"save": true})).unwrap();
     assert_eq!(in_block(&s), "CCLT");
+
+    // A picture attached in the edit, and a text drawn over it.
+    set_image_decoder(|b| cadcraft_io::raster::decode(b).map_err(|e| e.to_string()));
+    let (mut s, reference) = open();
+    s.execute("refedit", &json!({"handle": reference})).unwrap();
+    s.execute("imageattach", &json!({"path": "map.png", "data": PNG})).unwrap();
+    s.execute("text", &json!({"at": [0, 0], "height": 1, "text": "B"})).unwrap();
+    s.execute("refclose", &json!({"save": true})).unwrap();
+    assert_eq!(in_block(&s), "CLTIT");
+
+    // Objects of the drawing put in the block go over its own, in their order.
+    let (mut s, reference) = open();
+    s.execute("circle", &json!({"center": [0, 0], "radius": 1})).unwrap();
+    s.execute("line", &json!({"points": [[0, 0], [5, 0]]})).unwrap();
+    let mut outside: Vec<Handle> = s.doc().unwrap().model.iter().map(|e| e.handle).filter(|h| h.hex() != reference).collect();
+    outside.reverse();
+    s.execute("refedit", &json!({"handle": reference})).unwrap();
+    s.execute("refset", &json!({"add": hex(&outside)})).unwrap();
+    s.execute("refclose", &json!({"save": true})).unwrap();
+    assert_eq!(in_block(&s), "CLTCL");
 
     // Objects that are not in the working set keep their place among the others.
     let (mut s, reference) = open();

@@ -962,6 +962,7 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<Committed> {
         sources(r).into_iter().filter_map(|(copy, src)| Some((src, crate::cmd::helpers::place(nd, copy)?))).collect();
     // The lowest place of an object drawn in the edit.
     let mut lowest = None;
+    let mut imported = HashSet::new();
     let mut ents: Vec<Entity> = Vec::new();
     for e in blk.entities.iter() {
         match r.items.iter().find(|i| i.source == Some(e.handle)) {
@@ -996,9 +997,13 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<Committed> {
             moved.push(i.copy);
             if i.imported || i.attached {
                 added.insert(h);
-            } else if let Some(at) = crate::cmd::helpers::place(nd, i.copy) {
-                places.insert(h, at);
-                lowest = Some(lowest.map_or(at, |l: (usize, usize)| l.min(at)));
+            }
+            let at = crate::cmd::helpers::place(nd, i.copy);
+            places.extend(at.map(|at| (h, at)));
+            if i.imported {
+                imported.insert(h);
+            } else {
+                lowest = [lowest, at].into_iter().flatten().min();
             }
         }
     }
@@ -1021,9 +1026,9 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<Committed> {
     let n = ents.len();
     // The objects stay in the order of the block, with those drawn in the edit over them, except
     // that what the edit showed over one of these stays over it: a text over its new background.
-    // What came from the drawing goes over all.
+    // What came from the drawing goes over all, as it lay there.
     ents.sort_by_cached_key(|e| match places.get(&e.handle) {
-        _ if added.contains(&e.handle) => (2, None),
+        at if imported.contains(&e.handle) => (2, at.copied()),
         Some(at) if lowest.is_some_and(|l| *at >= l) => (1, Some(*at)),
         _ => (0, None),
     });
