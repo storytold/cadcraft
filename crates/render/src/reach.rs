@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use cadcraft_doc::{BlockBoundsCache, Drawing, Entity, EntityKind, Insert};
 
-use super::text_entity::text_ink_box;
+use super::text_entity::TextBoxes;
 use super::{Bounds2, Cull, blocks, dim_draw, point};
 
 /// Measures where objects of `d` draw, keeping what it finds of each block definition. Use one
@@ -21,6 +21,7 @@ pub(crate) struct Reach<'d> {
     contents: HashMap<&'d str, Option<Bounds2>>,
     /// The same of the blocks of dimensions, whose texts and points are measured another way.
     dimension_blocks: HashMap<&'d str, Option<Bounds2>>,
+    texts: TextBoxes,
     /// The linetypes with text or shapes, which are drawn beside the line, by their name in lower case.
     decorated: HashSet<String>,
 }
@@ -28,7 +29,14 @@ pub(crate) struct Reach<'d> {
 impl<'d> Reach<'d> {
     pub(crate) fn new(d: &'d Drawing) -> Self {
         let decorated = d.linetypes.iter().filter(|lt| super::decorated(lt)).map(|lt| lt.name.to_ascii_lowercase()).collect();
-        Reach { d, boxes: BlockBoundsCache::default(), contents: HashMap::new(), dimension_blocks: HashMap::new(), decorated }
+        Reach {
+            d,
+            boxes: BlockBoundsCache::default(),
+            contents: HashMap::new(),
+            dimension_blocks: HashMap::new(),
+            texts: TextBoxes::default(),
+            decorated,
+        }
     }
 
     /// The document's box of `e` at nesting depth `depth`, and whether it is only an estimate:
@@ -81,12 +89,14 @@ impl<'d> Reach<'d> {
             }
             EntityKind::Leader(_) | EntityKind::Tolerance(_) => (!annotative || depth == 0).then(|| Cull::drawn_box(d, e)).flatten(),
             EntityKind::Text(_) if annotative && depth == 0 => Cull::drawn_box(d, e),
-            EntityKind::Text(t) if e.common.matches_layout_orientation() => Some(line_of_text(d, &cadcraft_doc::Text { rotation: 0.0, ..t.clone() })),
-            EntityKind::Text(t) => Some(line_of_text(d, t)),
+            EntityKind::Text(t) if e.common.matches_layout_orientation() => {
+                Some(self.texts.text(d, &cadcraft_doc::Text { rotation: 0.0, ..t.clone() }))
+            }
+            EntityKind::Text(t) => Some(self.texts.text(d, t)),
             EntityKind::Polyline3d(_) => Some(own(&mut self.boxes)),
             // As shown while it is edited: a reference draws the value of a constant one instead.
             EntityKind::AttDef(a) => {
-                (!a.constant && !annotative).then(|| line_of_text(d, &cadcraft_doc::Text { value: a.tag.clone(), ..a.text.clone() }))
+                (!a.constant && !annotative).then(|| self.texts.text(d, &cadcraft_doc::Text { value: a.tag.clone(), ..a.text.clone() }))
             }
             // A sized figure (PDMODE) reaches around the point, by the view's height.
             EntityKind::Point(_) => (!point::sized(d.header.i64("PDMODE", 0))).then(|| own(&mut self.boxes)),
@@ -128,7 +138,7 @@ impl<'d> Reach<'d> {
             return Some(own);
         }
         let block = if inner.is_empty() { inner } else { Bounds2::from_points(inner.corners().map(|c| m.apply(c))) };
-        let one = ins.attribs.iter().filter(|a| !a.invisible).fold(block, |b, a| b.union(&line_of_text(d, &a.text)));
+        let one = ins.attribs.iter().filter(|a| !a.invisible).fold(block, |b, a| b.union(&self.texts.text(d, &a.text)));
         if one.is_empty() {
             return Some(own);
         }
@@ -141,10 +151,9 @@ impl<'d> Reach<'d> {
         }))
     }
 
-    /// The box of what a dimension draws from its own block `blk`, in the block's coordinates. The
-    /// document's box of an MTEXT holds what is drawn unless its paragraphs are formatted (spacing,
-    /// indents and tabs are codes that start with `\p`): then it is drawn to measure it, which
-    /// for each of thousands of dimensions would take longer than the build.
+    /// The box of what a dimension draws from its own block `blk`, in the block's coordinates. An
+    /// MTEXT is measured by its letters, and drawn to measure it only if it is formatted: for each
+    /// of thousands of dimensions that would take longer than the build.
     fn dimension_block(&mut self, blk: &'d cadcraft_doc::Block, depth: usize) -> Option<Bounds2> {
         if let Some(known) = self.dimension_blocks.get(blk.name.as_str()) {
             return *known;
@@ -154,8 +163,10 @@ impl<'d> Reach<'d> {
         let b = blk.entities.iter().try_fold(Bounds2::EMPTY, |b, be| {
             let part = match &be.kind {
                 _ if self.hidden(be) => Bounds2::EMPTY,
-                EntityKind::MText(t) if t.contents.contains("\\p") || t.background.is_some() || t.columns.is_some() => Cull::drawn_text_box(d, be)?,
-                EntityKind::MText(_) => roomy(cadcraft_doc::entity_bounds_cached(d, be, depth + 1, &mut self.boxes)),
+                EntityKind::MText(t) => match self.texts.mtext(d, t) {
+                    Some(b) => b,
+                    None => Cull::drawn_text_box(d, be)?,
+                },
                 // Its points are the definition points, dots whatever PDMODE is.
                 EntityKind::Point(_) => cadcraft_doc::entity_bounds_cached(d, be, depth + 1, &mut self.boxes),
                 _ => self.drawn(be, depth + 1)?,
@@ -200,24 +211,6 @@ impl<'d> Reach<'d> {
         let by_layer = e.common.linetype.eq_ignore_ascii_case("bylayer") || matches!(e.kind, EntityKind::Insert(_) | EntityKind::Unknown(_));
         named(&e.common.linetype) || (by_layer && self.d.layer(&e.common.layer).is_some_and(|l| named(&l.linetype)))
     }
-}
-
-/// The document's box `b` of a text is for the widest letters of the built-in font. As much room again
-/// on every side is for those of any other.
-fn roomy(b: Bounds2) -> Bounds2 {
-    if b.is_empty() { b } else { b.expand(b.width().max(b.height())) }
-}
-
-/// The box of what a TEXT, or an attribute, draws. Its letters are measured only where the document's
-/// box says little of them: stretched between two points, oblique or vertical. To measure each of
-/// thousands of texts takes as long as to draw them.
-fn line_of_text(d: &Drawing, t: &cadcraft_doc::Text) -> Bounds2 {
-    use cadcraft_doc::HAlign;
-    let vertical = || d.text_style(&t.style).is_some_and(|s| s.vertical);
-    if t.oblique != 0.0 || matches!(t.halign, HAlign::Aligned | HAlign::Fit) || vertical() {
-        return text_ink_box(d, t);
-    }
-    roomy(cadcraft_doc::entity_bounds(d, &Entity::new(cadcraft_doc::Handle(0), EntityKind::Text(t.clone())), 0))
 }
 
 /// Whether the clip of `ins`, placed by `m`, leaves only what is inside its boundary, which the
