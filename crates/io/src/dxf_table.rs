@@ -159,7 +159,7 @@ pub(crate) fn read_table_style(name: &str, tags: &[Tag]) -> TableStyle {
     if let Some(p) = payload(tags, CELLSTYLES).and_then(|j| serde_json::from_str::<CellStylesPayload>(&j).ok()).filter(|p| p.v == 1) {
         st.cell_styles.clear();
         st.text_height = p.text_height.filter(|h| h.is_finite() && *h > 0.0).unwrap_or(st.text_height);
-        for cs in p.styles.into_iter().take(MAX_CELL_STYLES) {
+        for cs in p.styles.into_iter().take(MAX_CELL_STYLES + CELL_TYPES.len()) {
             if !cs.name.trim().is_empty() {
                 st.set_cell_style(cs);
             }

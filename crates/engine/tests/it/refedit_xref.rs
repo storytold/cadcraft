@@ -966,6 +966,104 @@ fn a_host_linetype_brings_the_text_styles_its_dashes_use() {
     assert!(back.text_style("Marks").is_some(), "and the text style it uses");
 }
 
+/// A layer of the host can use the linetype of an xref. Its text style is named `xref|name` there,
+/// which a file doesn't keep: the xref's drawing gets it under a name of its own.
+#[test]
+fn an_xrefs_linetype_on_a_host_layer_keeps_its_text_style() {
+    use cadcraft_engine::doc::{DashElement, Linetype, TextStyle};
+    hooks();
+    let dir = folder("xref-ltype-style");
+    // The two xrefs' styles of one name differ in width.
+    let widths = [("site", 3.0), ("other", 2.0)];
+    for (name, width_factor) in widths {
+        let (mut d, _) = site();
+        d.text_styles.push(TextStyle { name: "Notes".into(), width_factor, ..TextStyle::default() });
+        let text = DashElement { text: Some("HTA".into()), style: Some("Notes".into()), ..DashElement::dash(-1.0) };
+        d.linetypes.push(Linetype { name: "HTA".into(), description: String::new(), pattern: vec![DashElement::dash(5.0), text] });
+        save(&d, &dir.join(format!("{name}.dxf")));
+    }
+    let (mut s, insert) = host_with(&dir, "site.dxf", "site");
+    s.execute("xattach", &json!({ "path": "other.dxf", "at": [0, 100] })).unwrap();
+    for (name, _) in widths {
+        s.doc_mut().unwrap().layers.push(Layer { name: format!("Cable {name}"), linetype: format!("{name}|HTA"), ..Layer::default() });
+    }
+    s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    for (name, _) in widths {
+        let l = Handle::parse_hex(&hx(s.execute("line", &json!({ "points": [[100, 20], [110, 20]] })).unwrap())).unwrap();
+        s.doc_mut().unwrap().modify_entity(l, |e| e.common.layer = format!("Cable {name}")).unwrap();
+    }
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    let back = read(&dir.join("site.dxf"));
+    for (name, width_factor) in widths {
+        let linetype = back.linetype(&back.layer(&format!("Cable {name}")).unwrap().linetype).unwrap();
+        let style = linetype.pattern.iter().find_map(|e| e.style.as_deref()).unwrap();
+        assert!((back.text_style(style).unwrap().width_factor - width_factor).abs() < 1e-9, "{name}: {style}");
+    }
+}
+
+/// An xref's table, multileader or dimension style given a name of the host's names its text style
+/// `xref|name` still. REFCLOSE Save writes the style with the text style's name in the file, or
+/// under a name of its own for the style of another xref.
+#[test]
+fn an_xrefs_style_renamed_in_the_host_keeps_its_text_style() {
+    use cadcraft_engine::doc::{CellStyle, DimStyle, MLeaderStyle, TableStyle, TextStyle};
+    hooks();
+    let dir = folder("renamed-styles");
+    // The two xrefs' styles of one name differ in width, their Standard too.
+    let widths = [("site", 3.0), ("other", 2.0)];
+    for (name, width_factor) in widths {
+        let (mut d, _) = site();
+        d.text_styles.iter_mut().find(|t| t.name == "Standard").unwrap().width_factor = 2.0 * width_factor;
+        d.text_styles.push(TextStyle { name: "Notes".into(), width_factor, ..TextStyle::default() });
+        let mut grid = TableStyle { name: "Grid".into(), ..TableStyle::default() };
+        let data = CellStyle { text_style: "Notes".into(), ..grid.base_cell_style(CellStyle::DATA).unwrap() };
+        grid.cell_styles.push(data);
+        d.table_styles.push(grid);
+        d.mleader_styles.push(MLeaderStyle { name: "Callout".into(), text_style: "Notes".into(), ..MLeaderStyle::default() });
+        d.dim_styles.push(DimStyle { name: "Sizes".into(), text_style: "Notes".into(), ..DimStyle::default() });
+        save(&d, &dir.join(format!("{name}.dxf")));
+    }
+    let (mut s, insert) = host_with(&dir, "site.dxf", "site");
+    s.execute("xattach", &json!({ "path": "other.dxf", "at": [0, 100] })).unwrap();
+    for (name, _) in widths {
+        for (table, style) in [("tablestyle", "Grid"), ("mleaderstyle", "Callout"), ("dimstyle", "Sizes")] {
+            s.execute("rename", &json!({ "table": table, "from": format!("{name}|{style}"), "to": format!("{style} {name}") })).unwrap();
+        }
+    }
+    s.execute("refedit", &json!({ "handle": insert })).unwrap();
+    for (name, _) in widths {
+        let table = Handle::parse_hex(&hx(s.execute("table", &json!({ "at": [120, 30], "rows": 1, "cols": 1 })).unwrap())).unwrap();
+        let leader = Handle::parse_hex(&hx(s.execute("mleader", &json!({ "points": [[100, 30], [110, 40]], "text": "A" })).unwrap())).unwrap();
+        let dim = Handle::parse_hex(&hx(s.execute("dimlinear", &json!({ "p1": [100, 0], "p2": [110, 0], "at": [105, 5] })).unwrap())).unwrap();
+        let d = s.doc_mut().unwrap();
+        for h in [table, leader, dim] {
+            d.modify_entity(h, |e| match &mut e.kind {
+                EntityKind::Table(t) => t.style = format!("Grid {name}"),
+                EntityKind::MLeader(m) => m.style = format!("Callout {name}"),
+                EntityKind::Dimension(m) => m.style = format!("Sizes {name}"),
+                other => panic!("{other:?}"),
+            })
+            .unwrap();
+        }
+    }
+    s.execute("refclose", &json!({ "option": "save" })).unwrap();
+    let back = read(&dir.join("site.dxf"));
+    let width_of = |style: &str| back.text_style(style).unwrap_or_else(|| panic!("no {style}")).width_factor;
+    for ((name, width_factor), standard) in widths.into_iter().zip(["Standard", "other$0$Standard"]) {
+        let table = back.table_styles.iter().find(|t| t.name == format!("Grid {name}")).unwrap();
+        // The implied header names the xref's Standard, which goes by the same rule.
+        let header = table.cell_style(CellStyle::HEADER).text_style;
+        assert_eq!(header, standard, "{name}");
+        assert!((width_of(&header) - 2.0 * width_factor).abs() < 1e-9, "{name}: {header}");
+        let table = table.cell_style(CellStyle::DATA).text_style;
+        let leader = back.mleader_styles.iter().find(|t| t.name == format!("Callout {name}")).unwrap().text_style.clone();
+        let dim = back.dim_style(&format!("Sizes {name}")).unwrap().text_style.clone();
+        for style in [table, leader, dim] {
+            assert!((width_of(&style) - width_factor).abs() < 1e-9, "{name}: {style}");
+        }
+    }
+}
+
 /// The xref valve.dxf (a site plan, plus a block Valve: a line) attached as "plant" to a new host
 /// in `dir`, with `valve` (given the file as read) as the host's own block Valve and a reference
 /// to it at (120, 30). Returns the session, the xref's reference and the host's Valve reference.

@@ -1368,6 +1368,26 @@ fn same_definition(h: &Block, s: &Block, prefix: &str, uses: &mut Vec<(Sym, Stri
         })
 }
 
+/// Point `name`, the text style a host linetype or style going into `src` uses, at that style as
+/// `src` names it. A file keeps none named `xref|name`: one of its own goes by its bare name,
+/// another xref's is copied under the name BIND gives it. The host's own are queued in `wanted`.
+fn bring_text_style(host: &Drawing, src: &mut Drawing, prefix: &str, name: &mut String, wanted: &mut Vec<(Sym, String)>) {
+    let own = name.get(prefix.len()..).filter(|n| load::has_prefix(name, prefix) && src.text_style(n).is_some()).map(str::to_string);
+    if let Some(own) = own {
+        *name = own;
+    } else if name.contains('|')
+        && let Some(ts) = host.text_style(name)
+    {
+        let bound = name.replace('|', "$0$");
+        if src.text_style(&bound).is_none() {
+            src.text_styles.push(cadcraft_doc::TextStyle { name: bound.clone(), ..ts.clone() });
+        }
+        *name = bound;
+    } else {
+        wanted.push((Sym::Style, name.clone()));
+    }
+}
+
 /// Copy host symbol `name` of kind `sym` into `src` when `src` lacks it, queueing what it uses.
 /// Refused when `src` defines a block `name` differently from the host: the objects written would
 /// show the file's block, not the one they showed in the host. A linetype name `src` already
@@ -1392,8 +1412,11 @@ fn bring_symbol(host: &Drawing, src: &mut Drawing, prefix: &str, sym: Sym, name:
                     && let Some(t) = host.linetype(&name)
                 {
                     // The text styles its text elements are drawn in.
-                    wanted.extend(t.pattern.iter().filter_map(|e| e.style.clone()).map(|s| (Sym::Style, s)));
-                    src.linetypes.push(t.clone());
+                    let mut t = t.clone();
+                    for s in t.pattern.iter_mut().filter_map(|e| e.style.as_mut()) {
+                        bring_text_style(host, src, prefix, s, wanted);
+                    }
+                    src.linetypes.push(t);
                 }
             }
             Sym::Style => {
@@ -1407,9 +1430,9 @@ fn bring_symbol(host: &Drawing, src: &mut Drawing, prefix: &str, sym: Sym, name:
                 if src.dim_style(&name).is_none()
                     && let Some(t) = host.dim_style(&name)
                 {
-                    wanted.push((Sym::Style, t.text_style.clone()));
                     wanted.extend(arrow_blocks(host, t, prefix));
                     let mut t = t.clone();
+                    bring_text_style(host, src, prefix, &mut t.text_style, wanted);
                     // A style saved from an xref's dimension names the xref's linetypes.
                     for l in load::dim_style_linetypes(&mut t) {
                         if load::has_prefix(l, prefix) {
@@ -1456,15 +1479,19 @@ fn bring_symbol(host: &Drawing, src: &mut Drawing, prefix: &str, sym: Sym, name:
             Sym::MLeaderStyle => {
                 let have = src.mleader_styles.iter().any(|t| t.name.eq_ignore_ascii_case(&name));
                 if !have && let Some(t) = host.mleader_styles.iter().find(|t| t.name.eq_ignore_ascii_case(&name)) {
-                    wanted.push((Sym::Style, t.text_style.clone()));
-                    src.mleader_styles.push(t.clone());
+                    let mut t = t.clone();
+                    bring_text_style(host, src, prefix, &mut t.text_style, wanted);
+                    src.mleader_styles.push(t);
                 }
             }
             Sym::TableStyle => {
                 let have = src.table_styles.iter().any(|t| t.name.eq_ignore_ascii_case(&name));
                 if !have && let Some(t) = host.table_styles.iter().find(|t| t.name.eq_ignore_ascii_case(&name)) {
-                    wanted.extend(t.cell_styles.iter().map(|c| (Sym::Style, c.text_style.clone())));
-                    src.table_styles.push(t.clone());
+                    let mut t = t.clone();
+                    for cs in &mut t.cell_styles {
+                        bring_text_style(host, src, prefix, &mut cs.text_style, wanted);
+                    }
+                    src.table_styles.push(t);
                 }
             }
         }
