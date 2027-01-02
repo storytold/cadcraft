@@ -126,6 +126,36 @@ fn data_links_fill_and_update() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The texts of the cells a table gets from a linked file with these bytes.
+fn linked_cells(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Vec<Vec<String>> {
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).unwrap();
+    let mut s = Session::new();
+    let r = s.execute("table", &json!({ "at": [0, 0], "cols": 2, "rows": 1 })).unwrap();
+    let h = r["handle"].as_str().unwrap().to_string();
+    s.execute("datalink", &json!({ "handle": h, "path": path.to_str().unwrap(), "startRow": 0 })).unwrap();
+    table(&s, &h).cells.iter().map(|row| row.iter().map(|c| c.text.clone()).collect()).collect()
+}
+
+/// A spreadsheet saves "Unicode text" as UTF-16 with a byte order mark, and a plain CSV in the
+/// Windows code page. A linked file in either gives the table the same cells as the UTF-8 file.
+#[test]
+fn a_linked_file_in_utf_16_or_a_windows_code_page_fills_the_table_with_its_text() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-datalink-encodings-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = "Part\tSize\r\nM\u{fc}ller bolt\t\u{d8} 40\r\n";
+    let utf8 = linked_cells(&dir, "utf8.txt", text.as_bytes());
+    assert_eq!(utf8, [["Part", "Size"], ["M\u{fc}ller bolt", "\u{d8} 40"]]);
+
+    let utf16 = |unit: fn(u16) -> [u8; 2]| -> Vec<u8> { std::iter::once(0xFEFF).chain(text.encode_utf16()).flat_map(unit).collect() };
+    assert_eq!(linked_cells(&dir, "utf16le.txt", &utf16(u16::to_le_bytes)), utf8, "UTF-16, little-endian");
+    assert_eq!(linked_cells(&dir, "utf16be.txt", &utf16(u16::to_be_bytes)), utf8, "UTF-16, big-endian");
+    // Every character of the text is in Latin-1, where Windows-1252 has it at its code point.
+    let code_page: Vec<u8> = text.chars().map(|c| u8::try_from(u32::from(c)).unwrap()).collect();
+    assert_eq!(linked_cells(&dir, "ansi.txt", &code_page), utf8, "Windows-1252");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn data_links_saved_in_a_drawing_are_read_beside_it_or_on_this_computer_only() {
     cadcraft_engine::cmd::file::set_io(cadcraft_engine::cmd::file::IoHooks {

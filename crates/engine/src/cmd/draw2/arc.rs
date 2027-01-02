@@ -1,6 +1,7 @@
+use super::arcttr::ArcTtrM;
 use super::{
     Accept, Arc, Circle, EntityKind, Input, Interactive, Prompt, Result, Session, Step, Value, Vec2, added, arc, bad, circle, curves, line,
-    norm_angle, number, other, point_param, point_req, point_value,
+    norm_angle, number, other, point_param, point_req, point_value, raised,
 };
 
 // =====================================================================================
@@ -145,7 +146,7 @@ impl ArcV {
 }
 
 pub(super) fn seq(v: ArcV) -> Box<dyn Interactive> {
-    Box::new(SeqM { v, vals: Vec::new(), cont: None })
+    Box::new(SeqM { v, vals: Vec::new(), z: 0.0, cont: None, delegate: None })
 }
 
 /// The full ARC prompt sequence (all options; Enter at the first prompt continues the last
@@ -157,8 +158,13 @@ pub(crate) fn arc_machine() -> Box<dyn Interactive> {
 struct SeqM {
     v: ArcV,
     vals: Vec<Val>,
+    /// The Z of the first point ([`Session::point_z`]), or of the end being continued: the arc or
+    /// circle lies at it, as in AutoCAD.
+    z: f64,
     /// ARC continuation: start point and tangent.
     cont: Option<(Vec2, Vec2)>,
+    /// The `Ttr` option hands over to the tangent-arc machine.
+    delegate: Option<ArcTtrM>,
 }
 
 impl SeqM {
@@ -190,19 +196,34 @@ impl Interactive for SeqM {
     fn name(&self) -> &'static str {
         self.v.name()
     }
-    fn prompt(&self, _s: &Session) -> Prompt {
+    fn prompt(&self, s: &Session) -> Prompt {
+        if let Some(d) = &self.delegate {
+            return d.prompt(s);
+        }
         if let Some((st, _)) = self.cont {
             return Prompt::new("Specify end point of arc (hold Ctrl to switch direction)", Accept::POINT).base(st);
         }
-        let kws: Vec<&str> = self.v.alts(self.vals.len()).iter().map(|a| a.0).collect();
+        let mut kws: Vec<&str> = self.v.alts(self.vals.len()).iter().map(|a| a.0).collect();
+        let first = self.v == ArcV::ThreeP && self.vals.is_empty();
+        if first {
+            kws.push("Ttr (tan tan radius)");
+        }
         let p = match self.ask() {
             Some((m, Ask::Point)) => Prompt::new(m, Accept::POINT).base_opt(self.base()),
             Some((m, _)) => Prompt::new(m, Accept::POINT_OR_NUMBER).base_opt(self.base()),
             None => Prompt::new("", Accept::default()),
         };
-        p.kw(&kws)
+        // Bare `tt` keeps starting temporary tracking here, as before the Ttr option was added.
+        if first { p.kw(&kws).tt_tracks() } else { p.kw(&kws) }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        if let Some(d) = &mut self.delegate {
+            return d.input(s, i);
+        }
+        if matches!(&i, Input::Keyword(k) if k.starts_with("Ttr")) && self.v == ArcV::ThreeP && self.vals.is_empty() && self.cont.is_none() {
+            self.delegate = Some(ArcTtrM::default());
+            return Ok(Step::Continue);
+        }
         if let Some((st, dir)) = self.cont {
             // Ctrl flips the arc: negating the start tangent makes `arc_sed` pick the mirror
             // arc (same two points and center, opposite sweep). `ctrl_down` comes from the
@@ -212,7 +233,7 @@ impl Interactive for SeqM {
             return match i {
                 Input::Point(e) => {
                     let a = curves::arc_sed(st, e, dir).ok_or_else(|| other("Invalid end point."))?;
-                    s.add_entity(arc(&a))?;
+                    s.add_entity(raised(arc(&a), self.z))?;
                     Ok(Step::Done)
                 }
                 Input::Enter => Ok(Step::Cancel),
@@ -226,11 +247,12 @@ impl Interactive for SeqM {
             return Ok(Step::Continue);
         }
         if i == Input::Enter && self.v == ArcV::ThreeP && self.vals.is_empty() {
-            self.cont = curves::last_curve_end(s);
-            if self.cont.is_none() {
+            let Some(end) = curves::last_curve_end(s) else {
                 s.echo("No line or arc to continue.");
                 return Ok(Step::Cancel);
-            }
+            };
+            self.cont = Some((end.at.xy(), end.dir));
+            self.z = end.at.z;
             return Ok(Step::Continue);
         }
         let Some((_, ask)) = self.ask() else { return Ok(Step::Done) };
@@ -247,6 +269,9 @@ impl Interactive for SeqM {
             _ => return Err(other("Point or value required.")),
         };
         let Some(val) = val else { return Ok(Step::Continue) };
+        if self.vals.is_empty() {
+            self.z = s.point_z();
+        }
         self.vals.push(val);
         if self.vals.len() < self.v.steps().len() {
             return Ok(Step::Continue);
@@ -255,10 +280,10 @@ impl Interactive for SeqM {
             Some(k) => {
                 if let EntityKind::Circle(c) = &k {
                     let r = c.radius;
-                    s.add_entity(k)?;
+                    s.add_entity(raised(k, self.z))?;
                     s.doc_mut()?.header.set_f64("CIRCLERAD", r);
                 } else {
-                    s.add_entity(k)?;
+                    s.add_entity(raised(k, self.z))?;
                 }
                 Ok(Step::Done)
             }
@@ -268,7 +293,13 @@ impl Interactive for SeqM {
             }
         }
     }
+    fn holds_point(&self) -> bool {
+        self.delegate.as_ref().is_none_or(Interactive::holds_point)
+    }
     fn preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
+        if let Some(d) = &self.delegate {
+            return d.preview(s, c);
+        }
         if let Some((st, d)) = self.cont {
             let d = if s.ctrl_down { -d } else { d };
             return curves::arc_sed(st, c, d).map(|a| vec![arc(&a)]).unwrap_or_default();
@@ -327,20 +358,21 @@ pub(super) fn run_arc_variant(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(super) fn run_arc_continue(s: &mut Session, p: &Value) -> Result<Value> {
     let e = point_req("arc.continue", p, "end")?;
-    let (st, dir) = match (point_param(p, "start"), direction_param(p)) {
-        (Some(st), Some(d)) => (st, Vec2::from_angle(d)),
-        _ => curves::last_curve_end(s).ok_or_else(|| bad("arc.continue", "no line or arc to continue from"))?,
+    let (st, dir, z) = match (point_param(p, "start"), direction_param(p)) {
+        (Some(st), Some(d)) => (st, Vec2::from_angle(d), 0.0),
+        _ => curves::last_curve_end(s).map(|e| (e.at.xy(), e.dir, e.at.z)).ok_or_else(|| bad("arc.continue", "no line or arc to continue from"))?,
     };
     let a = curves::arc_sed(st, e, dir).ok_or_else(|| bad("arc.continue", "end point is on the tangent line"))?;
-    let h = s.add_entity(arc(&a))?;
+    let h = s.add_entity(raised(arc(&a), z))?;
     // The next continuation starts where this arc was drawn to, not at its stored CCW end.
-    s.last_point = e;
+    s.set_last_point_with_height(e, crate::PointHeight::supplied(z));
     added(h)
 }
 
 #[derive(Default)]
 pub(super) struct ArcContinueM {
-    from: Option<(Vec2, Vec2)>,
+    /// Start point, tangent and Z.
+    from: Option<(Vec2, Vec2, f64)>,
 }
 
 impl Interactive for ArcContinueM {
@@ -348,7 +380,7 @@ impl Interactive for ArcContinueM {
         "ARC"
     }
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
-        self.from = curves::last_curve_end(s);
+        self.from = curves::last_curve_end(s).map(|e| (e.at.xy(), e.dir, e.at.z));
         if self.from.is_none() {
             s.echo("No line or arc to continue.");
             return Ok(Step::Cancel);
@@ -359,13 +391,13 @@ impl Interactive for ArcContinueM {
         Prompt::new("Specify end point of arc (hold Ctrl to switch direction)", Accept::POINT).base_opt(self.from.map(|f| f.0))
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
-        let Some((st, dir)) = self.from else { return Ok(Step::Cancel) };
+        let Some((st, dir, z)) = self.from else { return Ok(Step::Cancel) };
         // Ctrl flips the direction, exactly as in `SeqM::input`.
         let dir = if s.ctrl_down { -dir } else { dir };
         match i {
             Input::Point(e) => {
                 let a = curves::arc_sed(st, e, dir).ok_or_else(|| other("Invalid end point."))?;
-                s.add_entity(arc(&a))?;
+                s.add_entity(raised(arc(&a), z))?;
                 Ok(Step::Done)
             }
             Input::Enter => Ok(Step::Cancel),
@@ -374,7 +406,7 @@ impl Interactive for ArcContinueM {
     }
     fn preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
         self.from
-            .and_then(|(st, dir)| {
+            .and_then(|(st, dir, _)| {
                 let dir = if s.ctrl_down { -dir } else { dir };
                 curves::arc_sed(st, c, dir)
             })

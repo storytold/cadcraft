@@ -174,6 +174,27 @@ fn dimension_text_rows() {
     assert!(dim(&s, &dm).overrides.get("post").is_none());
 }
 
+/// In paper space a negative DIMLFAC scales the number, which moves text placed over an extension
+/// line (DIMJUST 3) along it. Moving only X keeps the Y Properties shows.
+#[test]
+fn moving_paper_space_dimension_text_in_x_keeps_the_y_shown() {
+    let mut s = Session::new();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let dm = handle(&s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [1, 0], "at": [0.5, -2] })).unwrap());
+    s.execute("dimoverride", &json!({ "handles": [dm], "DIMLFAC": -1000, "DIMJUST": 3 })).unwrap();
+    let rows = s.execute("properties.describe", &json!({ "handles": [dm] })).unwrap();
+    let shown = |key: &str| {
+        rows["groups"].as_array().unwrap().iter().flat_map(|g| g["rows"].as_array().unwrap()).find(|r| r["key"] == key).unwrap()["value"]
+            .as_f64()
+            .unwrap()
+    };
+    let (x, y) = (shown("textPositionX"), shown("textPositionY"));
+    set(&mut s, &dm, json!({ "textPositionX": x + 1.0 }));
+    let d = dim(&s, &dm);
+    assert!(d.user_text_pos && near(d.text_mid.x, x + 1.0));
+    assert!(near(d.text_mid.y, y), "Y stays where Properties showed it: {} vs {y}", d.text_mid.y);
+}
+
 #[test]
 fn rotating_aligned_text_turns_its_baseline() {
     let mut s = Session::new();
@@ -275,6 +296,29 @@ fn edits_of_a_dimension_read_from_a_file_redraw_it() {
     assert!(dim(&s, &dm).block.is_some());
     set(&mut s, &dm, json!({ "textHeight": 0.4 }));
     assert!(dim(&s, &dm).block.is_none());
+}
+
+#[test]
+fn a_clear_list_that_names_no_variable_keeps_redo() {
+    let mut s = Session::new();
+    s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [10, 0], "at": [5, 3] })).unwrap();
+    let dm = last(&s);
+    set(&mut s, &dm, json!({ "DIMGAP": 0.5 }));
+    s.execute("line", &json!({ "points": [[0, 9], [50, 9]] })).unwrap();
+    s.execute("undo", &json!({})).unwrap();
+    let steps = |s: &Session| (s.state().unwrap().undo.len(), s.state().unwrap().redo.len());
+    let (undo, redo) = steps(&s);
+    assert!(redo > 0);
+    for names in [json!([]), json!([null]), json!(["unknown"])] {
+        let r = set(&mut s, &dm, json!({ "clear": names }));
+        assert_eq!((&r["changed"], &r["ignored"]), (&json!(0), &json!(["clear"])), "{names}");
+        assert_eq!(steps(&s), (undo, redo), "{names}");
+    }
+    // One known name among others is enough for the list to be taken.
+    let r = set(&mut s, &dm, json!({ "clear": ["unknown", "DIMGAP"] }));
+    assert_eq!(r["changed"], 1);
+    assert_eq!(steps(&s), (undo + 1, 0));
+    assert!(dim(&s, &dm).overrides.is_empty());
 }
 
 #[test]

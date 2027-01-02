@@ -56,8 +56,14 @@ impl Default for MTextOpts {
 
 impl MTextOpts {
     pub(super) fn new(s: &Session) -> Self {
-        let (height, style) =
-            s.try_doc().map(|d| (d.header.f64("TEXTSIZE", 0.2), d.header.str("TEXTSTYLE", "Standard"))).unwrap_or((0.2, "Standard".into()));
+        let (height, style) = s
+            .try_doc()
+            .map(|d| {
+                let style = d.header.str("TEXTSTYLE", "Standard");
+                // A fixed-height style sets the height new text starts with.
+                (super::draw::fixed_height(d, &style).unwrap_or_else(|| d.header.f64("TEXTSIZE", 0.2)), style)
+            })
+            .unwrap_or((0.2, "Standard".into()));
         MTextOpts { height, style, ..MTextOpts::default() }
     }
 
@@ -146,7 +152,7 @@ impl MTextAsk {
             }
             MTextAsk::SpacingFactor => Prompt::new("Enter line spacing factor or distance", Accept::NUMBER).default(format!("{}x", trim(o.spacing))),
             MTextAsk::Rotation => Prompt::new("Specify rotation angle", Accept::POINT_OR_NUMBER).default(trim(o.rotation.to_degrees())).base(first),
-            MTextAsk::Style => Prompt::new("Enter style name", curves::KW).kw(&["?"]).default(o.style.clone()),
+            MTextAsk::Style => Prompt::new("Enter style name", curves::KW).quoted_name().kw(&["?"]).default(o.style.clone()),
             MTextAsk::Width => Prompt::new("Specify width", Accept::POINT_OR_NUMBER).base(first),
             MTextAsk::Columns => Prompt::new("Enter column type", curves::KW).kw(&["Dynamic", "Static", "No"]).default(match &o.columns {
                 Some(c) if c.kind == MTextColumnType::Dynamic => "Dynamic",
@@ -232,6 +238,9 @@ impl MTextAsk {
                     return Ok(Outcome::Ask(MTextAsk::Style));
                 }
                 o.style = d.text_style(&name).map(|t| t.name.clone()).ok_or_else(|| other(format!("Cannot find text style \"{name}\".")))?;
+                if let Some(h) = super::draw::fixed_height(d, &o.style) {
+                    o.height = h;
+                }
                 Ok(Outcome::Back)
             }
             (MTextAsk::Width, Input::Point(p)) => {

@@ -83,8 +83,10 @@ pub(crate) fn editor_for(s: &Session, h: Handle) -> Option<crate::TextEditor> {
         EntityKind::Text(t) => Some(TextEditor { mtext: line_box(t), kind: EditorKind::Line, key, extents: drawn(d, t, &t.value) }),
         EntityKind::AttDef(a) => Some(TextEditor { mtext: line_box(&a.text), kind: EditorKind::Line, key, extents: drawn(d, &a.text, &a.tag) }),
         EntityKind::Dimension(dm) => {
-            let g = cadcraft_render::dimension_in(d, dm);
-            let measured = cadcraft_render::dimension_in(d, &cadcraft_doc::Dimension { text: String::new(), block: None, ..dm.clone() }).value;
+            let paper = d.space_of(h).is_some_and(|s| s.is_paper());
+            let g = cadcraft_render::dimension_in_space(d, dm, paper);
+            let plain = cadcraft_doc::Dimension { text: String::new(), block: None, ..dm.clone() };
+            let measured = cadcraft_render::dimension_in_space(d, &plain, paper).value;
             let mtext = cadcraft_doc::MText {
                 insert: g.text_pos.to3(0.0),
                 height: if g.text_height > 0.0 && g.text_height.is_finite() { g.text_height } else { 0.18 },
@@ -141,7 +143,7 @@ pub(super) fn run_textedit(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) struct TextEditM {
     h: Option<(Handle, String)>,
     /// Edits made in this run, newest last: each object as it was before (the Undo option).
-    edits: Vec<(Handle, EntityKind)>,
+    edits: super::ObjectUndo,
     /// Single mode: end after one edit (the Mode option; Multiple by default).
     single: bool,
     /// Asking for the edit mode.
@@ -151,6 +153,9 @@ pub(super) struct TextEditM {
 }
 
 impl Interactive for TextEditM {
+    fn holds_point(&self) -> bool {
+        false
+    }
     fn name(&self) -> &'static str {
         "TEXTEDIT"
     }
@@ -207,7 +212,7 @@ impl Interactive for TextEditM {
                 let h = *h;
                 let before = curves::entity(s, h)?.kind;
                 set_text(s, h, &t)?;
-                self.edits.push((h, before));
+                self.edits.record(s, h, before)?;
                 self.h = None;
                 self.editor = None;
                 Ok(if self.single { Step::Done } else { Step::Continue })
@@ -219,9 +224,8 @@ impl Interactive for TextEditM {
             }
             (None, Input::Enter) => Ok(Step::Done),
             (None, Input::Keyword(k)) if k == "Undo" => {
-                match self.edits.pop() {
-                    Some((h, before)) => set_kind(s, h, before)?,
-                    None => s.echo("Everything has been undone"),
+                if !self.edits.undo(s)? {
+                    s.echo("Everything has been undone");
                 }
                 Ok(Step::Continue)
             }

@@ -8,6 +8,7 @@
 /// Commands that read or write files, each path held to the roots where the file is touched.
 pub const FILES: &[&str] = &[
     "-hatch",
+    "-image",
     "-linetype",
     "-pagesetup",
     "-plot",
@@ -38,6 +39,7 @@ pub const FILES: &[&str] = &[
     "insert",
     "layout",
     "layout.saveas",
+    "layout.template",
     "linetype",
     "lisp",
     "minsert",
@@ -73,6 +75,7 @@ pub const FILES: &[&str] = &[
 
 /// Commands that can't be held to the roots, and why.
 pub const REFUSED: &[(&str, &str)] = &[
+    ("style.fonts", "it reads installed fonts outside the automation roots"),
     ("drawingrecovery", "it works on the autosave folder (SAVEFILEPATH), which is the server's own"),
     ("blocklibraries", "it keeps its list of libraries in the settings folder, which is the server's own"),
 ];
@@ -88,9 +91,11 @@ pub const NO_FILES: &[&str] = &[
     "ucsicon",
     "menubar",
     "toolbar",
+    "restoreinterface",
     "blockspalette",
     "dimoverride.clear",
     "-dimstyle",
+    "-style",
     "dimstyle.overrides",
     "dimstyle.saveas",
     "properties.describe",
@@ -110,6 +115,7 @@ pub const NO_FILES: &[&str] = &[
     "copybase",
     "pasteclip",
     "pasteblock",
+    "pasteimage",
     "pasteorig",
     "pastetable",
     "erase.selection",
@@ -124,6 +130,10 @@ pub const NO_FILES: &[&str] = &[
     "unisolateobjects",
     "xclip",
     "xclipframe",
+    "imageframe",
+    "frame",
+    "imagepositionlock",
+    "imageadjust",
     "zoom",
     "zoom.realtime",
     "zoom.dynamic",
@@ -177,6 +187,7 @@ pub const NO_FILES: &[&str] = &[
     "arc.csa",
     "arc.csl",
     "arc.continue",
+    "arc.ttr",
     "circle.cd",
     "circle.2p",
     "circle.3p",
@@ -213,6 +224,7 @@ pub const NO_FILES: &[&str] = &[
     "mleader",
     "leader",
     "qleader",
+    "qleader.settings",
     "dimstyle.update",
     "dimoverride",
     "dimreassociate",
@@ -255,6 +267,7 @@ pub const NO_FILES: &[&str] = &[
     "overkill",
     "block",
     "-block",
+    "roomtag",
     "attdef",
     "attedit",
     "-attedit",
@@ -290,6 +303,7 @@ pub const NO_FILES: &[&str] = &[
     "scaletext",
     "mirror",
     "stretch",
+    "vertexedit",
     "offset",
     "trim",
     "extrim",
@@ -300,7 +314,12 @@ pub const NO_FILES: &[&str] = &[
     "break",
     "breakatpoint",
     "join",
+    "hyperlink",
     "justifytext",
+    "tcase",
+    "tcount",
+    "torient",
+    "textfit",
     "draworder",
     "draworder.front",
     "draworder.back",
@@ -349,13 +368,17 @@ pub const NO_FILES: &[&str] = &[
     "layer",
     "layer.new",
     "layer.set",
+    "layer.invertothers",
     "layer.current",
     "layer.delete",
+    "copytolayer",
     "laymcur",
     "laymch",
+    "setbylayer",
     "laycur",
     "layiso",
     "layuniso",
+    "laywalk",
     "layfrz",
     "layoff",
     "laylck",
@@ -372,12 +395,15 @@ pub const NO_FILES: &[&str] = &[
     "laydel",
     "layout.new",
     "layout.newarea",
+    "layout.areas",
+    "layout.setarea",
     "layout.delete",
     "layout.rename",
     "layout.copy",
     "layout.list",
     "mview",
     "mview.polygonal",
+    "alignspace",
     "vpclip",
     "vports",
     "vports.1",
@@ -459,6 +485,7 @@ pub const NO_FILES: &[&str] = &[
     "measuregeom",
     "radius.measure",
     "angle.measure",
+    "parallel.check",
     "volume.measure",
     "table",
     "table.set",
@@ -533,8 +560,9 @@ mod tests {
 
     /// Words in a command's parameter doc that usually name a file. In these commands they don't:
     /// `array` and `arraypath` follow a path of objects, `refedit.levels` reports paths of nested
-    /// references, and `blocks.reference.grips` reports a direction.
-    const NOT_FILES: &[&str] = &["array", "arraypath", "refedit.levels", "blocks.reference.grips"];
+    /// references, and `blocks.reference.grips` reports a direction. `hyperlink` keeps the address
+    /// of a file as text and opens nothing.
+    const NOT_FILES: &[&str] = &["array", "arraypath", "refedit.levels", "blocks.reference.grips", "hyperlink"];
 
     /// The words of a command's documentation, lower case.
     fn words(doc: &str) -> BTreeSet<String> {

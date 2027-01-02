@@ -83,6 +83,9 @@ pub fn stretch_grip(kind: &EntityKind, index: usize, to: Vec2) -> Option<EntityK
     let grips = kind.grips();
     let from = *grips.get(index)?;
     let delta = to - from;
+    if kind.is_picture() {
+        return stretch_picture(kind, &grips, index, to);
+    }
     let mut k = kind.clone();
     // The further parts of a broken table move on their own.
     if index > 0
@@ -104,7 +107,7 @@ pub fn stretch_grip(kind: &EntityKind, index: usize, to: Vec2) -> Option<EntityK
             1 => return Some(translated(kind, delta)),
             _ => set_xy(&mut l.b, to),
         },
-        EntityKind::Point(_) | EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_) | EntityKind::Image(_) | EntityKind::Table(_) => {
+        EntityKind::Point(_) | EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_) | EntityKind::Table(_) => {
             return Some(translated(kind, delta));
         }
         EntityKind::Hatch(_) | EntityKind::Tolerance(_) => return Some(translated(kind, delta)),
@@ -131,7 +134,8 @@ pub fn stretch_grip(kind: &EntityKind, index: usize, to: Vec2) -> Option<EntityK
             stretch_ellipse(e, index, to)?;
         }
         EntityKind::LwPolyline(p) => {
-            stretch_polyline(p, index, to, delta)?;
+            let before = p.clone();
+            stretch_polyline(p, &before, index, to, delta)?;
         }
         EntityKind::Polyline3d(p) => set_xy(p.points.get_mut(index)?, to),
         EntityKind::Spline(sp) => {
@@ -168,10 +172,12 @@ pub fn stretch_grip(kind: &EntityKind, index: usize, to: Vec2) -> Option<EntityK
                 return Some(translated(kind, delta));
             }
             let d = (to - r.base.xy()).normalized();
-            if d == Vec2::ZERO {
+            let run = r.dir.xy().len();
+            if d == Vec2::ZERO || run == 0.0 {
                 return None;
             }
-            r.dir = d.to3(0.0);
+            // A direction grip turns the ray in plan, keeping its rise and run.
+            r.dir = (d * run).to3(r.dir.z);
         }
         EntityKind::Insert(i) => {
             if index == 0 {
@@ -251,8 +257,32 @@ pub fn stretch_grip(kind: &EntityKind, index: usize, to: Vec2) -> Option<EntityK
             v.height = h;
         }
         EntityKind::Wipeout(w) => w.set_vertex(index, to)?,
-        EntityKind::Unknown(_) => return None,
+        // Pictures were handled above.
+        EntityKind::Image(_) | EntityKind::Unknown(_) => return None,
     }
+    Some(k)
+}
+
+/// A picture's corner grip resizes it in proportion, the opposite corner staying where it is; its centre
+/// grip moves it. `None` when the corner is dragged to or past the opposite one.
+fn stretch_picture(kind: &EntityKind, grips: &[Vec2], index: usize, to: Vec2) -> Option<EntityKind> {
+    let from = *grips.get(index)?;
+    if index == 4 {
+        return Some(translated(kind, to - from));
+    }
+    let opposite = *grips.get((index + 2) % 4)?;
+    let diagonal = from - opposite;
+    let long = diagonal.dot(diagonal);
+    if long <= EPS * EPS {
+        return None;
+    }
+    // How far along the diagonal the grip is dragged, as a multiple of the diagonal.
+    let s = (to - opposite).dot(diagonal) / long;
+    if !s.is_finite() || s <= 1e-6 {
+        return None;
+    }
+    let mut k = kind.clone();
+    k.transform(&Mat3::scale_about(opposite, s));
     Some(k)
 }
 
@@ -317,23 +347,67 @@ fn stretch_ellipse_minor(ellipse: &mut cadcraft_doc::Ellipse, to: Vec2, center: 
     Some(())
 }
 
-fn stretch_polyline(polyline: &mut LwPolyline, index: usize, to: Vec2, delta: Vec2) -> Option<()> {
-    let count = polyline.vertices.len();
-    match poly_grip(polyline, index)? {
+/// Drag grip `index` of `before` to `to`, `delta` from where it was, and leave the result in `polyline`: the same
+/// polyline, or `before` with other grips dragged already. The vertices the grip takes along are looked up in `before`
+/// and moved from where they were there, so a segment that lost its length on the way changes nothing.
+fn stretch_polyline(polyline: &mut LwPolyline, before: &LwPolyline, index: usize, to: Vec2, delta: Vec2) -> Option<()> {
+    let count = before.vertices.len();
+    match poly_grip(before, index)? {
         PolyGrip::Vertex(i) => polyline.vertices.get_mut(i)?.p = to,
         PolyGrip::Mid(i) => {
             let next = (i + 1) % count.max(1);
-            let (start, end) = (polyline.vertices.get(i)?.p, polyline.vertices.get(next)?.p);
-            if polyline.vertices.get(i)?.bulge.abs() > 1e-12 {
+            if before.vertices.get(i)?.bulge.abs() > 1e-12 {
                 // Arc segment: reshape through the dragged midpoint.
+                let (start, end) = (polyline.vertices.get(i)?.p, polyline.vertices.get(next)?.p);
                 polyline.vertices.get_mut(i)?.bulge = crate::cmd::curves::bulge_through(start, to, end);
             } else {
+                let (start, end) = (before.vertices.get(i)?.p, before.vertices.get(next)?.p);
                 polyline.vertices.get_mut(i)?.p = start + delta;
                 polyline.vertices.get_mut(next)?.p = end + delta;
             }
         }
     }
     Some(())
+}
+
+/// [`stretch_shown`] for one of several grips dragged together: `cur` is `before` with some of them dragged already, and
+/// `index` counts the grips of `before`. A polyline's grips are numbered anew when a segment of it loses its length.
+pub(crate) fn stretch_next(d: &Drawing, before: &Entity, cur: &Entity, index: usize, to: Vec2, view: Option<f64>) -> Option<Entity> {
+    let (EntityKind::LwPolyline(old), EntityKind::LwPolyline(p)) = (&before.kind, &cur.kind) else {
+        return stretch_shown(d, cur, index, to, view);
+    };
+    if !to.is_finite() {
+        return None;
+    }
+    let mut p = p.clone();
+    stretch_polyline(&mut p, old, index, to, to - *before.kind.grips().get(index)?)?;
+    Some(Entity { kind: EntityKind::LwPolyline(p), ..cur.clone() })
+}
+
+/// Where grip `index` of `before` is in `after`, the same object with some of its grips dragged.
+pub(crate) fn grip_after(d: &Drawing, before: &Entity, after: &Entity, index: usize, view: Option<f64>) -> Option<Vec2> {
+    let (EntityKind::LwPolyline(old), EntityKind::LwPolyline(p)) = (&before.kind, &after.kind) else {
+        return shown_grips(d, after, view).get(index).copied();
+    };
+    match poly_grip(old, index)? {
+        PolyGrip::Vertex(i) => p.vertices.get(i).map(|v| v.p),
+        PolyGrip::Mid(i) => {
+            let (start, end) = (*p.vertices.get(i)?, *p.vertices.get((i + 1) % p.vertices.len().max(1))?);
+            // A segment without length has no middle but its ends.
+            let segment = Polyline { vertices: vec![start, end], closed: false }.segments();
+            Some(segment.first().map_or(start.p, |s| s.mid()))
+        }
+    }
+}
+
+/// How many grips of `p` go along with grip `index`, itself included: a straight segment's middle takes both ends, a
+/// vertex only itself. 0 for an arc segment's middle, which shapes the arc between its ends and so comes after them.
+pub(crate) fn polyline_reach(p: &LwPolyline, index: usize) -> usize {
+    match poly_grip(p, index) {
+        Some(PolyGrip::Vertex(_)) => 1,
+        Some(PolyGrip::Mid(i)) if p.vertices.get(i).is_some_and(|v| v.bulge.abs() <= 1e-12) => 3,
+        _ => 0,
+    }
 }
 
 fn shift_params(e: &mut cadcraft_doc::Ellipse, by: f64) {
@@ -423,6 +497,18 @@ pub fn grip_actions(kind: &EntityKind, index: usize) -> Vec<GripAction> {
     }
 }
 
+/// What to do instead when [`grip_action`] refuses, where there is something better to say than
+/// that the option doesn't work: a point given to Lengthen on a vertical line.
+pub(crate) fn grip_action_hint(kind: &EntityKind, index: usize, action: GripAction, to: Option<Vec2>, value: Option<f64>) -> Option<&'static str> {
+    use crate::cmd::curves::{LineRun, VERTICAL_LINE};
+    match (kind, action, to, value) {
+        (EntityKind::Line(l), GripAction::Lengthen, Some(p), None) if p.is_finite() && grip_actions(kind, index).contains(&action) => {
+            LineRun::new(l.a, l.b)?.len_to(p).is_none().then_some(VERTICAL_LINE)
+        }
+        _ => None,
+    }
+}
+
 /// The object after the multifunctional `action` on grip `index`, with the picked point `to`
 /// (Add Vertex: the new vertex; Convert to Arc: a point on the arc; Lengthen: the new end,
 /// projected onto the object; Radius: a point on the new circle) or the typed `value` (Lengthen:
@@ -474,22 +560,17 @@ pub fn grip_action(kind: &EntityKind, index: usize, action: GripAction, to: Opti
             p.vertices.get_mut(i)?.bulge = 0.0;
         }
         (EntityKind::Line(l), GripAction::Lengthen) => {
-            let (fixed, end) = if index == 0 { (l.b.xy(), l.a.xy()) } else { (l.a.xy(), l.b.xy()) };
-            let len = fixed.dist(end);
-            let dir = (end - fixed).normalized();
-            if dir == Vec2::ZERO {
-                return None;
-            }
+            let (fixed, end) = if index == 0 { (l.b, l.a) } else { (l.a, l.b) };
+            let run = crate::cmd::curves::LineRun::new(fixed, end)?;
             let new_len = match (value, to) {
-                (Some(d), _) => len + d,
-                (None, Some(p)) => (p - fixed).dot(dir),
+                (Some(d), _) => run.len + d,
+                (None, Some(p)) => run.len_to(p)?,
                 _ => return None,
             };
             if !(new_len > EPS && new_len.is_finite()) {
                 return None;
             }
-            let q = fixed + dir * new_len;
-            set_xy(if index == 0 { &mut l.a } else { &mut l.b }, q);
+            *(if index == 0 { &mut l.a } else { &mut l.b }) = run.end_at(new_len)?;
         }
         (EntityKind::Arc(a), GripAction::Lengthen) => {
             let c = a.center.xy();
@@ -573,6 +654,17 @@ impl Session {
 /// the annotation scale it shows at and its position there. `view`: the active viewport's scale
 /// in MSPACE ([`crate::DocState::anno_view`]), else the current annotation scale applies.
 pub fn shown_grips(d: &Drawing, e: &Entity, view: Option<f64>) -> Vec<Vec2> {
+    let mut g = d.anno_shown_in(e, view).grips();
+    // A clipped reference's boundary vertices follow its own grips.
+    g.extend(clip::vertex_grips(d, e));
+    g
+}
+
+/// The grips of [`shown_grips`] without a clipped reference's boundary vertices: the ones another
+/// object's grip drags along when they sit on the same point (connected objects stay connected).
+/// A boundary vertex is only edited when it is itself the grip dragged, never by sharing a point
+/// with another object's grip. The indices are those of [`shown_grips`].
+pub fn shown_own_grips(d: &Drawing, e: &Entity, view: Option<f64>) -> Vec<Vec2> {
     d.anno_shown_in(e, view).grips()
 }
 
@@ -582,6 +674,10 @@ pub fn shown_grips(d: &Drawing, e: &Entity, view: Option<f64>) -> Vec<Vec2> {
 /// back to paper size).
 pub fn stretch_shown(d: &Drawing, e: &Entity, index: usize, to: Vec2, view: Option<f64>) -> Option<Entity> {
     let with = |kind: EntityKind| Some(Entity { kind, ..e.clone() });
+    // A boundary grip of a clipped reference comes after the reference's own grips.
+    if let Some(i) = index.checked_sub(e.kind.grips().len()).filter(|_| matches!(e.kind, EntityKind::Insert(_))) {
+        return clip::stretch(d, e, &[(i, to)]);
+    }
     let (Some(scale), cadcraft_doc::AnnoDraw::Scaled { factor, by }) = (d.anno_shown_scale_in(e, view), d.anno_draw_in(e, view)) else {
         return with(stretch_grip(&e.kind, index, to)?);
     };
@@ -659,6 +755,17 @@ fn keep_unedited_heights(back: &mut EntityKind, stored: &EntityKind, shown: &Ent
 /// Polyline helper kept public for the UI: segment midpoints are grips too.
 pub fn polyline_grip_count(p: &LwPolyline) -> usize {
     p.vertices.len() + Polyline { vertices: p.vertices.clone(), closed: p.closed }.segments().len().min(p.vertices.len())
+}
+
+mod clip;
+pub use clip::{ClipArrow, clip_arrow};
+
+/// `e` (a clipped reference) with several boundary grips moved at once: `moves` are
+/// `(index, to)` with `index` counted from the first boundary grip, `to` in drawing coordinates.
+/// All apply to the boundary as it is now, so two hot corners of one rectangle keep their
+/// meaning. `None` when a move is impossible or the result is not a boundary XCLIP accepts.
+pub fn stretch_boundary_grips(d: &Drawing, e: &Entity, moves: &[(usize, Vec2)]) -> Option<Entity> {
+    clip::stretch(d, e, moves)
 }
 
 #[cfg(test)]

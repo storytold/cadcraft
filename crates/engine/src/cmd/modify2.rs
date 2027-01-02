@@ -30,7 +30,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .alias(&["pe"])
             .params(
                 "{handle | handles, option: close|open|join|width|fit|spline|decurve|reverse|ltypegen|vertex, width?, handles2? (join), fuzz?, \
-                 action?: move|insert|straighten|break|width|regen, index?, index2? (straighten, break), to?, startWidth?, endWidth?, \
+                 joinType?: extend|add|both, action?: move|insert|straighten|break|width|regen, index?, index2? (straighten, break), to?, startWidth?, endWidth?, \
                  tangents?: [{index, angle (deg) | direction}] (fit), convert?: bool}",
             )
             .interactive(|_| Ok(Box::new(PeditM::default()))),
@@ -46,12 +46,15 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("lengthen", "Lengthen", run_lengthen)
             .menu(&["Modify", "Lengthen"])
             .alias(&["len"])
-            .params("{handle, pick?: [x,y] (end), delta? | deltaAngle? (deg) | percent? | total? | totalAngle? (deg) | to?: [x,y]} ({handle} alone measures)")
+            .params("{handle, pick?: [x,y] (end; on a vertical line end B moves), delta? | deltaAngle? (deg) | percent? | total? | totalAngle? (deg) | to?: [x,y]} ({handle} alone measures)")
             .interactive(|_| Ok(Box::new(LengthenM::default()))),
         CommandSpec::new("align", "Align", run_align)
             .menu(&["Modify", "3D Operations", "Align"])
             .alias(&["al"])
-            .params("{handles?, s1, d1, s2?, d2?, scale?: bool}")
+            .params(concat!(
+                "{handles?, s1, d1, s2?, d2?, scale?: bool} (points [x, y] or [x, y, z]; height placement requires Z for s1 and d1; ",
+                "with scale, the factor comes from XY if any point lacks Z) → {handles, skipped, height_kept: objects whose height ALIGN could not change}"
+            ))
             .interactive(|_| Ok(Box::new(AlignM::default()))),
         CommandSpec::new("blend", "Blend", run_blend)
             .menu(&["Modify", "Blend"])
@@ -96,6 +99,29 @@ fn other(m: impl Into<String>) -> EngineError {
 fn set_kind(s: &mut Session, h: Handle, k: EntityKind) -> Result<()> {
     s.doc_mut()?.modify_entity(h, |e| e.kind = k)?;
     Ok(())
+}
+
+/// A step that puts back just one object. Keep it until the object matches again,
+/// even if other objects have changed while the command waited.
+#[derive(Default)]
+struct ObjectUndo(Vec<(EntityKind, std::sync::Arc<Entity>)>);
+
+impl ObjectUndo {
+    fn record(&mut self, s: &Session, h: Handle, before: EntityKind) -> Result<()> {
+        let after = s.doc()?.entity(h).ok_or_else(|| other("no such object"))?;
+        self.0.push((before, after.clone()));
+        Ok(())
+    }
+
+    fn undo(&mut self, s: &mut Session) -> Result<bool> {
+        let Some((before, after)) = self.0.last() else { return Ok(false) };
+        if s.doc()?.entity(after.handle).is_none_or(|e| e.kind != after.kind) {
+            return Err(other(crate::cmd::own_undo::REFUSED));
+        }
+        set_kind(s, after.handle, before.clone())?;
+        self.0.pop();
+        Ok(true)
+    }
 }
 
 fn push_entity(s: &mut Session, space: &Space, common: Common, kind: EntityKind) -> Result<Handle> {
@@ -187,13 +213,14 @@ mod trimext;
 
 use align::{AlignM, run_align};
 use blend::{BlendM, run_blend};
-use fillet::trim_for_fillet;
 pub(crate) use fillet::{fillet_curves, fillet_polyline};
+use fillet::{touch_z, trim_for_fillet};
 pub(crate) use lengthen::LenMode;
 use lengthen::{LengthenM, run_lengthen};
 use ncopy::{NcopyM, run_ncopy};
 pub(super) use patharray::PathArrayM;
 use patharray::run_arraypath;
+pub(super) use pedit::polylines;
 use pedit::{PPhase, PeditM, run_pedit};
 use selop::{SelKind, SelOp, run_chspace, run_flatten, run_reverse};
 use textedit::{TextEditM, run_textedit};

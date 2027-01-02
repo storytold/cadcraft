@@ -9,10 +9,49 @@
 
 pub mod clip;
 mod dim;
+pub mod emf;
 mod fill;
 mod hatch;
 mod linetype;
 mod linetype_text;
+
+/// A normalized sample of a linetype, including dots, text outlines and shape strokes,
+/// using the same dash placement and glyph shaping as the drawing renderer.
+/// The returned coordinates are in sample units, not the drawing's global scale.
+pub fn linetype_preview(d: &cadcraft_doc::Drawing, lt: &cadcraft_doc::Linetype) -> Vec<Vec<cadcraft_geom::Vec2>> {
+    use cadcraft_geom::Vec2;
+    if lt.pattern.len() > 128 || lt.pattern.iter().any(|e| e.text.as_ref().is_some_and(|t| t.len() > 128)) {
+        return Vec::new();
+    }
+    let period = lt.pattern_length();
+    if lt.pattern.is_empty() {
+        return vec![vec![Vec2::ZERO, Vec2::new(120.0, 0.0)]];
+    }
+    if !period.is_finite() || period <= 1e-12 {
+        return Vec::new();
+    }
+    let scale = 40.0 / period;
+    let pts = [Vec2::ZERO, Vec2::new(120.0, 0.0)];
+    struct PreviewBudget(usize);
+    impl linetype::Budget for PreviewBudget {
+        fn take(&mut self, visits: usize) -> bool {
+            if let Some(left) = self.0.checked_sub(visits) {
+                self.0 = left;
+                true
+            } else {
+                false
+            }
+        }
+        fn refused(&mut self) {}
+    }
+    let mut strokes = linetype::apply(&pts, lt, scale, 0.0, &mut PreviewBudget(1024));
+    for glyph in linetype_text::texts(d, &pts, lt, scale, 0.0, linetype::Layout::Open) {
+        strokes.extend(glyph.strokes);
+        strokes.extend(glyph.glyphs.into_iter().flatten());
+    }
+    strokes
+}
+
 mod loops;
 mod mline;
 mod outline;
@@ -31,9 +70,16 @@ use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, Lineweight, Prim, Space}
 use cadcraft_geom::{Bounds2, Mat3, Polyline, Vec2};
 use pen::Pen;
 
-pub use dim::{ArrowGeom, Arrowhead, DimGeometry, DimText, LineRole, arrowhead, dimension_geometry, dimension_geometry_with, format_linear_value};
-pub use fill::triangulate_evenodd;
-pub use hatch::{fill_loop_indices as hatch_fill_loop_indices, fill_loops as hatch_fill_loops, pattern_swatch, probe as hatch_loop_probe};
+pub use dim::{
+    ArrowGeom, Arrowhead, DimGeometry, DimText, LineRole, TextColorRun, arrow, arrowhead, dimension_geometry, dimension_geometry_in,
+    dimension_geometry_with, format_linear_value,
+};
+pub use fill::{FlatFill, flat_fill, triangulate_evenodd};
+pub use hatch::{
+    fill_loop_indices as hatch_fill_loop_indices, fill_loops as hatch_fill_loops, nesting_depths as hatch_nesting_depths, pattern_swatch,
+    styled_loops as hatch_styled_loops, styled_loops_preserving_arcs as hatch_styled_loops_preserving_arcs,
+    styled_loops_with_budget as hatch_styled_loops_with_budget,
+};
 pub use paper::{PAPER_SIZES, PaperSize, Sheet, paper_size, sheet};
 pub use tolerance::{gdt_points, tolerance_in};
 
@@ -102,8 +148,9 @@ struct Ctx<'a> {
     /// Extra linetype scale for model space seen through a viewport: 1 / viewport scale when
     /// `PSLTSCALE` is on (dashes keep their paper-space length at any viewport scale), else 1.
     lt_factor: f64,
-    /// The window block contents are culled to (model space seen through a layout viewport): an
-    /// object of a block that cannot reach it is not built (#1719). `None`: nothing is culled.
+    /// The window block contents are culled to (model space seen through a layout viewport or
+    /// plotted over a window, a pick near a point): an object of a block that cannot reach it is
+    /// not built (#1719). `None`: nothing is culled.
     cull: Option<&'a Cull<'a>>,
     /// Named plot style (table index) of the block reference being expanded, for `ByBlock`.
     block_pstyle: Option<usize>,
@@ -115,6 +162,9 @@ struct Ctx<'a> {
     /// The entities drawn are a dimension's block: its POINT objects are the dimension's
     /// definition points, drawn as dots whatever the point style (`PDMODE`).
     dim_block: bool,
+    /// The entities drawn are proxy graphics: a text in them may lean further than ordinary text, as the matrices
+    /// of the picture turn and stretch it.
+    proxy: bool,
 }
 
 impl Ctx<'_> {
@@ -132,17 +182,25 @@ struct Builder<'a> {
     opts: &'a Options,
     /// Plotting: skip layers marked "do not plot".
     plotting: bool,
+    /// Selection-only: keep what an object draws straight and leave curves out, rather than
+    /// drawing their chords (see [`build_straight_entities_in_viewport`]).
+    straight: bool,
     /// The plot style table drawn with.
     styles: Option<&'a plotstyle::Styler>,
     /// Named plot style (table index) of the entity being drawn.
     named: Option<usize>,
     /// The block-expansion budget shared by the parts of a list built in parallel.
     shared_budget: Option<&'a std::sync::atomic::AtomicUsize>,
-    /// Transparency (percent) of the entity being drawn.
+    /// Transparency (percent) of the entity being drawn, with its locked-layer or REFEDIT fade.
     transparency: u8,
+    /// Its own transparency, without the fade: what its masks draw with (see [`Builder::mask`]).
+    own_transparency: u8,
     /// Points (polyline vertices and triangle corners) the whole build has charged so far, shared
     /// by every part of it: the parts built in parallel, XCLIP parts and viewport contents.
     points: &'a std::sync::atomic::AtomicUsize,
+    /// Points of plotted text strokes the whole build has read to choose the ones it keeps, shared
+    /// like `points`, which counts only those kept (see [`THINNED_PER_POINT`]).
+    thinned: &'a std::sync::atomic::AtomicUsize,
     /// The most points the build may hold: [`MAX_DISPLAY_POINTS`] (less in tests).
     max_points: usize,
     /// Primitives the whole build has charged so far, shared like `points`.
@@ -158,6 +216,9 @@ struct Builder<'a> {
     loops: &'a std::sync::OnceLock<loops::BlockLoops>,
     /// While a reference is edited in place: what is drawn faded ([`Fade::of`]).
     fade: Option<&'a Fade>,
+    /// The picture key of each OLE object met so far by this builder, by the address of its tags: a key hashes the whole
+    /// object, and the entities of a block are the same ones in every copy of it.
+    ole_keys: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<(usize, usize, usize), Option<cadcraft_doc::OleKey>>>>,
 }
 
 /// While a reference is edited in place (REFEDIT), everything outside the working set is drawn
@@ -176,15 +237,15 @@ impl Fade {
     }
 }
 
-/// The window a build culls block contents to, in the space a context's `xf` maps to (paper
-/// units for model space seen through a viewport), with the block bounds it has measured: a plain
-/// shape in a block ([`Cull::boxed`]) whose box, through the transform it is drawn with, misses the
-/// window is not built, where it used to be built whole and clipped away (#1719), unless it draws
-/// past its box (text or shapes of its linetype, wide ends from a plot style: `draws_past_box` in
-/// `blocks.rs`). A spline with a conservative sample box ([`spline_cull_box`]) is also culled.
-/// Anything else in a block is
-/// drawn as before, a nested reference having its own shapes culled in turn; an object it can't
-/// measure is built.
+/// The window a build culls block contents to, and a model-space plot its top-level objects too, in
+/// the space a context's `xf` maps to (paper units for model space seen through a viewport), with
+/// the block bounds it has measured: a plain shape ([`Cull::boxed`]) whose box, through the
+/// transform it is drawn with, misses the window is not built, where it used to be built whole and
+/// clipped away (#1719), unless it draws past its box (text or shapes of its linetype, wide ends
+/// from a plot style: `draws_past_box` in `blocks.rs`). A spline with a conservative sample box
+/// ([`spline_cull_box`]) is also culled. Anything else is drawn as before, a block reference
+/// having its own shapes culled in turn, except that the attributes of an arrayed reference are
+/// left out of the copies where they miss the window; an object it can't measure is built.
 struct Cull<'a> {
     /// Called with each object [`Cull::reaches`] is asked about: a test cancels the build from it.
     #[cfg(test)]
@@ -194,9 +255,135 @@ struct Cull<'a> {
     win: Option<Bounds2>,
     /// The block bounds measured so far, for the drawing `d` (unchanged while it is built).
     blocks: std::cell::RefCell<cadcraft_doc::BlockBoundsCache<'a>>,
+    /// The room the dimensions in blocks take past the block bounds ([`dimension_room`]), measured
+    /// so far for `d`.
+    room: std::cell::RefCell<DimensionRoom>,
     /// Whether some linetype of `d` has text or shapes: without one (and without a plot style
     /// that may draw past a box) no object needs a check for its decorations.
     decorated_linetypes: bool,
+    /// The boxes of block objects measured by earlier builds ([`BlockBoxes`]), when the caller
+    /// keeps them.
+    kept: Option<std::cell::RefCell<&'a mut BlockBoxes>>,
+}
+
+/// The boxes [`Cull`] measures of the objects in block definitions, kept from one build to the
+/// next by a caller that builds the same block references again and again ([`build_entities_near`]
+/// for a pick near the cursor), with an R-tree of them per block: measuring every polyline of a
+/// block of a hundred thousand vertices, or even reading the box of each of the 180,000 objects
+/// of another, on each build was most of what such a pick cost. Keyed by the block definition
+/// (its address), checked against its contents ([`cadcraft_doc::EntityStore::content_token`]), so
+/// a set holds only while those definitions are alive: the caller keeps one no longer than that.
+/// It holds no object, only places and boxes: some 70 bytes an object of the blocks drawn.
+#[derive(Default)]
+pub struct BlockBoxes {
+    blocks: std::collections::HashMap<usize, BlockIndex>,
+    /// How many builds have used the set: the number of the last one ([`BlockIndex::used`]).
+    builds: u64,
+    /// `builds` when the current pick began, and when the one before it did
+    /// ([`BlockBoxes::begin_pick`]), for [`BlockBoxes::trim`].
+    pick_from: u64,
+    previous_from: u64,
+}
+
+impl BlockBoxes {
+    /// About how many bytes the boxes and their trees hold: a caller that keeps them counts them,
+    /// as they grow with each block first met.
+    pub fn bytes(&self) -> usize {
+        self.blocks.values().map(BlockIndex::bytes).sum()
+    }
+
+    /// Marks the start of a pick: the builds that follow, up to the next call, are one pick's,
+    /// however many references it tests ([`BlockBoxes::trim`] spares the blocks of this pick and
+    /// the one before it while the set is within its `max`). A caller that builds near a point and
+    /// keeps the set calls it once per pick; without it the set takes everything built to be one
+    /// pick.
+    pub fn begin_pick(&mut self) {
+        self.previous_from = self.pick_from;
+        self.pick_from = self.builds;
+    }
+
+    /// Lets go of whole blocks, the longest unused first, while the set takes more than `idle`
+    /// bytes: those that neither the current pick nor the one before it
+    /// ([`BlockBoxes::begin_pick`]) used, and, while it takes more than `max` bytes in all, those
+    /// they used too. The blocks under a resting or slowly moving cursor are used by every pick
+    /// there, however many of them a pick tests: letting go of one of them for another would
+    /// measure each of them again on every move.
+    pub fn trim(&mut self, idle: usize, max: usize) {
+        let mut bytes = self.bytes();
+        // Within `max` with every block in use none goes, so there is nothing to sort.
+        if bytes <= idle || (bytes <= max && self.blocks.values().all(|ix| ix.used > self.previous_from)) {
+            return;
+        }
+        // Sorted once, longest unused first: removing a block leaves the order of the others.
+        let mut order: Vec<(u64, usize, usize)> = self.blocks.iter().map(|(&key, ix)| (ix.used, key, ix.bytes())).collect();
+        order.sort_unstable();
+        let mut dropped = false;
+        for (used, key, size) in order {
+            if bytes <= idle || (bytes <= max && used > self.previous_from) {
+                break;
+            }
+            bytes -= size;
+            self.blocks.remove(&key);
+            dropped = true;
+        }
+        if dropped {
+            // The table keeps its room for the most blocks it held, which `bytes` doesn't count.
+            self.blocks.shrink_to_fit();
+        }
+    }
+}
+
+/// [`BlockBoxes`] of one block definition: the box [`Cull`] tests of each of its objects by place
+/// (`None`: it may draw past any box known of it), those with a box in an R-tree, and the places
+/// of the others, which every build visits.
+struct BlockIndex {
+    token: u64,
+    boxes: Vec<Option<Bounds2>>,
+    tree: rstar::RTree<PlacedBox>,
+    unboxed: Vec<usize>,
+    /// The number of the last build that looked here ([`BlockBoxes::builds`]).
+    used: u64,
+}
+
+/// A box in a [`BlockIndex`]'s tree with the place of its object.
+type PlacedBox = rstar::primitives::GeomWithData<rstar::primitives::Rectangle<[f64; 2]>, usize>;
+
+impl BlockIndex {
+    fn bytes(&self) -> usize {
+        use std::mem::{size_of, size_of_val};
+        // The tree has a node for each box and, six to a node, at most about a third as many above.
+        let nodes = self.tree.size() + self.tree.size() / 3 + 1;
+        size_of::<(usize, BlockIndex)>() + size_of_val(&*self.boxes) + size_of_val(&*self.unboxed) + nodes * size_of::<rstar::RTreeNode<PlacedBox>>()
+    }
+}
+
+/// `win` mapped back through `xf`: a box that holds every point `xf` maps into `win` as it is
+/// computed, rounding included. At coordinates of 1e15 a point's image is off by a tenth of a
+/// unit and more, so the exact inverse can miss a point that is drawn in `win`; the box is widened
+/// by a bound on that error and on the inverse's own. `None` when `xf` can't be undone, or only
+/// with an error of the size of the result (scales far apart or a near-singular shear).
+fn window_before(xf: &Mat3, win: &Bounds2) -> Option<Bounds2> {
+    let inv = xf.inverse()?;
+    // How far the determinant's terms cancel, and so how many digits the inverse has lost.
+    let terms = (xf.a * xf.d).abs() + (xf.b * xf.c).abs();
+    let lost = terms / xf.det().abs();
+    if !lost.is_finite() || lost > 1e6 {
+        return None;
+    }
+    let local = Bounds2::from_points(win.corners().map(|c| inv.apply(c)));
+    let largest = |b: &Bounds2| (b.min.x.abs().max(b.max.x.abs()), b.min.y.abs().max(b.max.y.abs()));
+    let ((wx, wy), (lx, ly)) = (largest(win), largest(&local));
+    // The size of what is added up to map a point of `local` forward, on each axis of `win`, then
+    // back: each sum is off by a few units in the last place of its largest term.
+    let ex = (xf.a * lx).abs() + (xf.c * ly).abs() + xf.e.abs() + wx;
+    let ey = (xf.b * lx).abs() + (xf.d * ly).abs() + xf.f.abs() + wy;
+    let off = 16.0 * f64::EPSILON * lost;
+    let pad = Vec2::new(
+        off * ((inv.a * ex).abs() + (inv.c * ey).abs() + inv.e.abs() + lx),
+        off * ((inv.b * ex).abs() + (inv.d * ey).abs() + inv.f.abs() + ly),
+    );
+    let wide = Bounds2::new(local.min - pad, local.max + pad);
+    (wide.min.is_finite() && wide.max.is_finite()).then_some(wide)
 }
 
 /// Whether linetype `lt` has text or shape elements, drawn outside the line they decorate.
@@ -282,7 +469,9 @@ impl<'a> Cull<'a> {
             d,
             win,
             blocks: std::cell::RefCell::new(Default::default()),
+            room: std::cell::RefCell::new(Default::default()),
             decorated_linetypes,
+            kept: None,
         }
     }
 
@@ -292,29 +481,153 @@ impl<'a> Cull<'a> {
     }
 
     /// Whether `e`, drawn at nesting depth `depth` through `xf`, may reach the window: false only
-    /// for a plain shape (or a spline, by its control points) whose box is known and, mapped whole
-    /// through `xf`, misses it.
+    /// for a plain shape (a spline by its control points, a polyline with width by its box grown by
+    /// its mitred corners) whose box is known and, mapped whole through `xf`, misses it.
     fn reaches(&self, e: &Entity, xf: &Mat3, depth: usize) -> bool {
         #[cfg(test)]
         if let Some(hook) = &self.reach_hook {
             hook(e);
         }
         let Some(win) = self.win else { return true };
-        let eb = match &e.kind {
-            // The sampled entity box can miss a bulge. Use a conservative
-            // control-point box or retain the spline for ordinary clipping.
-            EntityKind::Spline(s) => match spline_cull_box(s) {
-                Some(bounds) => bounds,
-                None => return true,
-            },
-            _ if Self::boxed(e) => self.bounds(e, depth),
-            _ => return true,
-        };
+        Self::box_reaches(self.cull_box(e, depth), xf, &win)
+    }
+
+    /// [`Cull::reaches`] of the object at `at` in block `blk`, its box taken from the caller's
+    /// [`BlockBoxes`] when there are some ([`Cull::near_objects`] measured it).
+    fn reaches_in(&self, blk: &cadcraft_doc::Block, at: usize, e: &Entity, xf: &Mat3, depth: usize) -> bool {
+        let Some(kept) = &self.kept else { return self.reaches(e, xf, depth) };
+        #[cfg(test)]
+        if let Some(hook) = &self.reach_hook {
+            hook(e);
+        }
+        let Some(win) = self.win else { return true };
+        let known = kept
+            .borrow()
+            .blocks
+            .get(&(std::ptr::from_ref(blk) as usize))
+            .filter(|ix| ix.token == blk.entities.content_token())
+            .and_then(|ix| ix.boxes.get(at).copied());
+        let eb = known.unwrap_or_else(|| self.cull_box(e, depth));
+        Self::box_reaches(eb, xf, &win)
+    }
+
+    /// The objects of block `blk`, drawn through `xf` at depth `depth`, that may reach the window,
+    /// with their places, in draw order: those whose box ([`Cull::cull_box`]) meets the window
+    /// mapped back into the block, found in its R-tree ([`BlockBoxes`], made on first use), and
+    /// those with no box. An object drawn inside the window meets it there, so none is left out
+    /// that draws there; [`Cull::reaches_in`] still tests each as before. `None` without kept
+    /// boxes or a window, or through a transform that can't be undone: then each is tested. So too
+    /// when `cancelled`, asked before each object read to make the tree: then no tree is kept.
+    /// Making it is the only time all the objects are read, and happens once for a block however
+    /// many references and copies draw it, so it isn't charged to [`MAX_BLOCK_EXPANSION`]: charged,
+    /// a block of about that many objects would leave nothing to draw what is near with.
+    fn near_objects<'b>(
+        &self,
+        blk: &'b cadcraft_doc::Block,
+        xf: &Mat3,
+        depth: usize,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<Vec<(usize, &'b std::sync::Arc<Entity>)>> {
+        let kept = self.kept.as_ref()?;
+        let win = self.win?;
+        let local = window_before(xf, &win)?;
+        let key = std::ptr::from_ref(blk) as usize;
+        let token = blk.entities.content_token();
+        let mut kept = kept.borrow_mut();
+        if kept.blocks.get(&key).is_none_or(|ix| ix.token != token) {
+            let mut boxes: Vec<Option<Bounds2>> = Vec::with_capacity(blk.entities.len());
+            for e in blk.entities.iter() {
+                if cancelled() {
+                    return None;
+                }
+                boxes.push(
+                    self.cull_box(e, depth)
+                        .or_else(|| Self::drawn_text_box(self.d, e))
+                        .filter(|b| !b.is_empty() && b.min.is_finite() && b.max.is_finite()),
+                );
+            }
+            let unboxed = boxes.iter().enumerate().filter(|(_, b)| b.is_none()).map(|(i, _)| i).collect();
+            let tree = rstar::RTree::bulk_load(
+                boxes
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, b)| {
+                        b.map(|b| PlacedBox::new(rstar::primitives::Rectangle::from_corners([b.min.x, b.min.y], [b.max.x, b.max.y]), i))
+                    })
+                    .collect(),
+            );
+            kept.blocks.insert(key, BlockIndex { token, boxes, tree, unboxed, used: 0 });
+        }
+        let build = kept.builds;
+        let ix = kept.blocks.get_mut(&key)?;
+        ix.used = build;
+        let found = ix.tree.locate_in_envelope_intersecting(rstar::AABB::from_corners([local.min.x, local.min.y], [local.max.x, local.max.y]));
+        let mut places: Vec<usize> = found.map(|g| g.data).chain(ix.unboxed.iter().copied()).collect();
+        places.sort_unstable();
+        // The objects at those places, reading only the chunks they are in.
+        let mut objects = Vec::with_capacity(places.len());
+        let mut chunks = blk.entities.chunk_slices();
+        let (mut start, mut chunk): (usize, &[std::sync::Arc<Entity>]) = (0, &[]);
+        for at in places {
+            while at - start >= chunk.len() {
+                start += chunk.len();
+                chunk = chunks.next()?.1;
+            }
+            objects.extend(chunk.get(at - start).map(|e| (at, e)));
+        }
+        Some(objects)
+    }
+
+    /// Whether box `eb` (`None`: not known, so it may reach anywhere) mapped through `xf` reaches
+    /// `win`.
+    fn box_reaches(eb: Option<Bounds2>, xf: &Mat3, win: &Bounds2) -> bool {
+        let Some(eb) = eb else { return true };
         if eb.is_empty() {
             return true;
         }
         let corners = eb.corners().map(|c| xf.apply(c));
-        corners.iter().any(|c| !c.is_finite()) || Bounds2::from_points(corners).intersects(&win)
+        corners.iter().any(|c| !c.is_finite()) || Bounds2::from_points(corners).intersects(win)
+    }
+
+    /// For [`BlockBoxes`], the box of what the text `e` in a block draws, measured once by drawing
+    /// it (its box is otherwise only estimated, so every build drew and laid it out again: 30 ms
+    /// for one MTEXT on each move of the cursor), widened by a fiftieth of its size for the
+    /// detail it is drawn at. In a block a text draws the same wherever the block is placed (an
+    /// annotative one is scaled only at the top level), so not one that is annotative; nor one
+    /// that draws nothing here (on a layer turned off), which may draw where its block is.
+    fn drawn_text_box(d: &Drawing, e: &Entity) -> Option<Bounds2> {
+        if !matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_)) || cadcraft_doc::is_annotative(e) {
+            return None;
+        }
+        let list = pipeline::build_entities_in_viewport(d, std::iter::once(e), &Options { linetypes: false, ..Default::default() }, &[]);
+        // Every primitive's points: strokes (SHX letters, underlines) and fills (TrueType letters).
+        let b = Bounds2::from_points(list.prims.iter().flat_map(|p| list.points(p).iter().copied()));
+        (!b.is_empty()).then(|| b.expand((b.max - b.min).len() / 50.0))
+    }
+
+    /// The box [`Cull::reaches`] tests of `e` at nesting depth `depth`, in the coordinates it is
+    /// drawn in: `None` for an object that may draw past any box known of it.
+    fn cull_box(&self, e: &Entity, depth: usize) -> Option<Bounds2> {
+        Some(match &e.kind {
+            // The sampled entity box can miss a bulge. Use a conservative
+            // control-point box or retain the spline for ordinary clipping.
+            EntityKind::Spline(s) => spline_cull_box(s)?,
+            _ if Self::boxed(e) => self.bounds(e, depth),
+            // A polyline with width draws its band, which its box holds, and mitred corners,
+            // each at most `MITER_LIMIT` half widths from its vertex (`fill::corner`).
+            EntityKind::LwPolyline(p) => {
+                let half = std::iter::once(p.const_width)
+                    .chain(p.vertices.iter().flat_map(|v| [v.start_width, v.end_width]))
+                    .map(|w| if w.is_finite() && w > 0.0 { w / 2.0 } else { 0.0 })
+                    .fold(0.0, f64::max);
+                let reach = half * pen::MITER_LIMIT;
+                if !reach.is_finite() {
+                    return None;
+                }
+                self.bounds(e, depth).expand(reach)
+            }
+            _ => return None,
+        })
     }
 
     /// Whether `e` draws inside its box ([`cadcraft_doc::entity_bounds`]): a plain shape, its box
@@ -356,6 +669,13 @@ pub const MAX_BLOCK_EXPANSION: usize = 2_000_000;
 /// drawing (a million objects with tens of thousands of texts, drawn at screen detail or in full
 /// for a plot) is expected to hold a few tens of millions.
 pub const MAX_DISPLAY_POINTS: usize = 64_000_000;
+
+/// How many points of stroke-font text a plot may read for each point its list may hold. Thinned
+/// text ([`Options::thin_text`]) holds fewer points than it reads, so [`MAX_DISPLAY_POINTS`] alone
+/// would bound the list but not the work. A stroke of the built-in font's letters and digits has
+/// under six points on average and keeps two or more, so ordinary text fills the list long before
+/// it gets here.
+const THINNED_PER_POINT: usize = 8;
 
 /// Upper bound on the primitives one display list holds. Each primitive is charged at least one
 /// point, so on a 64-bit target [`MAX_DISPLAY_POINTS`] bounds them already and this is the same
@@ -448,7 +768,7 @@ impl<'a> Builder<'a> {
         });
     }
     /// The pixels of image `i` over its rectangle, cut to its clip boundary.
-    fn image(&mut self, ctx: &Ctx, color: Ink, i: &cadcraft_doc::Image, raster: &std::sync::Arc<cadcraft_doc::Raster>) {
+    fn image(&mut self, ctx: &Ctx, color: Ink, object: Handle, i: &cadcraft_doc::Image, raster: &std::sync::Arc<cadcraft_doc::Raster>) {
         // Where the entity puts its picture: the top-left corner, and one of its pixels to the
         // right and down.
         let top_left = ctx.xf.apply(i.insert.xy() + i.v.xy() * i.size.y);
@@ -464,6 +784,8 @@ impl<'a> Builder<'a> {
             down: down * (i.size.y / f64::from(raster.height())),
             clips: clip.into_iter().collect(),
             fade: i.fade.min(100),
+            tone: display::Tone { brightness: i.brightness.min(100), contrast: i.contrast.min(100) },
+            object,
         };
         let corners = img.corners();
         if !corners.iter().all(|q| q.x.is_finite() && q.y.is_finite()) {
@@ -488,6 +810,16 @@ impl<'a> Builder<'a> {
             start,
             len: 4,
         });
+    }
+    /// Make primitive `n`, just drawn, a mask (if it was drawn). A mask draws with the object's
+    /// own transparency, never with a locked-layer or REFEDIT fade: a faded mask still hides what
+    /// is under it.
+    fn mask(&mut self, n: usize) {
+        let own = self.own_transparency;
+        if let Some(p) = self.list.prims.get_mut(n) {
+            p.kind = Kind::Mask;
+            p.transparency = own;
+        }
     }
     fn tris(&mut self, ctx: &Ctx, color: Ink, tris: &[Vec2]) {
         self.tris_at(ctx, color, tris, ctx.xf);
@@ -523,12 +855,38 @@ impl<'a> Builder<'a> {
     fn region_tris(&mut self, loops: &[Vec<Vec2>]) -> Vec<Vec2> {
         let (tris, whole) = fill::triangulate_evenodd_whole(loops);
         self.list.truncated |= !whole;
+        self.list.left_out |= !whole;
         tris
+    }
+    /// A stroke of a stroke font as plotted: without the points `tolerance` has no use for.
+    /// Reading the whole stroke is work the points it keeps don't show, with a limit of its own
+    /// ([`THINNED_PER_POINT`]): past it the build is spent.
+    fn plotted_stroke(&mut self, ctx: &Ctx, color: Ink, lw: f32, stroke: &[Vec2], tolerance: f64) {
+        let read = self.thinned.fetch_add(stroke.len(), std::sync::atomic::Ordering::Relaxed).saturating_add(stroke.len());
+        if self.spent() || read > self.max_points.saturating_mul(THINNED_PER_POINT) {
+            self.spend();
+            return;
+        }
+        let placed: Vec<Vec2> = stroke.iter().map(|p| ctx.xf.apply(*p)).collect();
+        let prims = self.list.prims.len();
+        match crate::text::plotted_stroke(stroke, &placed, tolerance, self.opts.view_twist) {
+            Some(kept) => self.polyline(ctx, color, lw, &kept),
+            None => self.polyline(ctx, color, lw, stroke),
+        }
+        // A plot is fitted to these bounds, so they stay those of the whole stroke.
+        if self.list.prims.len() > prims {
+            for q in placed {
+                self.list.bounds.add(q);
+            }
+        }
     }
     /// Shaped text: strokes as polylines; TrueType glyphs filled (TEXTFILL) or outlined.
     fn shaped(&mut self, ctx: &Ctx, color: Ink, lw: f32, sh: &cadcraft_fonts::Shaped) {
         for s in &sh.strokes {
-            self.polyline(ctx, color, lw, s);
+            match self.opts.thin_text.filter(|_| self.plotting) {
+                Some(tolerance) => self.plotted_stroke(ctx, color, lw, s, tolerance),
+                None => self.polyline(ctx, color, lw, s),
+            }
         }
         if sh.glyphs.is_empty() {
             return;
@@ -546,6 +904,8 @@ impl<'a> Builder<'a> {
             if fill {
                 while text.next_if(|t| t.outline < i).is_some() {}
                 let glyph = text.next_if(|t| t.outline == i);
+                // A glyph that shows several characters has an entry for each.
+                let joined = std::iter::from_fn(|| text.next_if(|t| t.outline == i)).map(|t| t.ch).take(PlotText::MAX_JOINED).collect::<String>();
                 if let (Some(t), Some(v)) = (glyph, view)
                     && !crate::text::may_show(crate::text::placement(t, ctx.xf), cadcraft_fonts::ttf::glyph_bounds(&t.face, t.gid), &v)
                 {
@@ -569,7 +929,7 @@ impl<'a> Builder<'a> {
                     let xf = &ctx.xf;
                     let glyph = cadcraft_fonts::TextGlyph { origin: xf.apply(t.origin), x: xf.apply_vec(t.x), y: xf.apply_vec(t.y), ..t.clone() };
                     let bounds = self.list.prims.get(at).map(|p| Bounds2::from_points(self.list.points(p).iter().copied())).unwrap_or(Bounds2::EMPTY);
-                    self.list.texts.push(PlotText { prim, verts, bounds, glyph });
+                    self.list.texts.push(PlotText { prim, verts, bounds, glyph, joined: joined.into() });
                 }
             } else {
                 for c in g {
@@ -626,11 +986,14 @@ impl<'a> Builder<'a> {
             list,
             opts: self.opts,
             plotting: self.plotting,
+            straight: self.straight,
             styles: self.styles,
             named: self.named,
             shared_budget: self.shared_budget,
             transparency: self.transparency,
+            own_transparency: self.own_transparency,
             points: self.points,
+            thinned: self.thinned,
             max_points: self.max_points,
             prims: self.prims,
             max_prims: self.max_prims,
@@ -638,6 +1001,7 @@ impl<'a> Builder<'a> {
             max_dashes: self.max_dashes,
             loops: self.loops,
             fade: self.fade,
+            ole_keys: self.ole_keys.clone(),
         }
     }
     /// Whether block `to` leads back to block `from` in `d`, the drawing being built (see
@@ -646,17 +1010,19 @@ impl<'a> Builder<'a> {
         loops::leads_back(d, self.loops, from, to)
     }
     /// Take one unit of the block-expansion budget; false once it is spent, or once the build
-    /// holds all the points ([`MAX_DISPLAY_POINTS`]) or primitives ([`MAX_DISPLAY_PRIMS`]) it may,
-    /// so block copies stop being visited.
+    /// holds all the points ([`MAX_DISPLAY_POINTS`]) or primitives ([`MAX_DISPLAY_PRIMS`]) it may
+    /// and has left something out, so block copies stop being visited. (In a list filled exactly,
+    /// a copy that draws nothing leaves it whole; one that draws is refused when it is charged.)
     fn expand(&mut self) -> bool {
         self.list.expanded = self.list.expanded.saturating_add(1);
-        let ok = !self.spent()
+        let ok = !(self.spent() && self.list.truncated)
             && match self.shared_budget {
                 Some(spent) => spent.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < MAX_BLOCK_EXPANSION,
                 None => self.list.expanded <= MAX_BLOCK_EXPANSION,
             };
         if !ok {
             self.list.truncated = true;
+            self.list.left_out = true;
         }
         ok
     }
@@ -676,6 +1042,7 @@ impl<'a> Builder<'a> {
     fn spend(&mut self) {
         self.points.fetch_max(self.max_points, std::sync::atomic::Ordering::Relaxed);
         self.list.truncated = true;
+        self.list.left_out = true;
     }
     /// Charge one primitive of `n` points to the build's budgets ([`MAX_DISPLAY_POINTS`] and
     /// [`MAX_DISPLAY_PRIMS`]) before it is pushed; false (and the list marked truncated) when it
@@ -693,6 +1060,7 @@ impl<'a> Builder<'a> {
             && (!self.counts_prims() || self.prims.fetch_add(1, Relaxed) < self.max_prims);
         if !ok {
             self.list.truncated = true;
+            self.list.left_out = true;
         }
         ok
     }
@@ -764,19 +1132,47 @@ mod dim_draw;
 mod display;
 mod draw;
 mod pipeline;
+mod plotted_blocks;
 mod props;
+mod relayered;
 mod text_entity;
+mod update;
 mod viewports;
 
 pub use dim_block::dim_block_entities;
-pub use dim_draw::{dim_text, dimension_in};
-pub use display::{DImage, DPrim, DisplayList, Kind, MAX_TRANSPARENCY, NO_LAYER, PlotText, VIEWPORT_CONTENT, alpha};
-pub use pipeline::{Options, build, build_entities, build_entities_in_viewport, build_plot};
+pub use dim_draw::{DimensionRoom, dim_text, dimension_in, dimension_in_space, dimension_past_its_box, dimension_room};
+pub use display::{DImage, DPrim, DisplayList, Kind, MAX_TRANSPARENCY, NO_LAYER, PlotText, Tone, VIEWPORT_CONTENT, alpha};
+pub use pipeline::{
+    Options, build, build_entities, build_entities_in_viewport, build_entities_near, build_plot, build_straight_entities_in_viewport,
+};
+pub use plotted_blocks::plotted_blocks;
 use props::{default_lineweight, resolve_common};
 use text_entity::text_style;
-pub use text_entity::{fitted_text_entity, layout_mtext_entity, place_text_entity, style_font, text_align};
+pub use text_entity::{
+    fitted_text_entity, layout_mtext_entity, layout_mtext_rows_entity, mtext_background, place_text_entity, style_font, text_align,
+};
+pub use update::{Updated, rebuild_changed};
 use viewports::{Clip, Limits, append_clipped_keep};
-pub use viewports::{clip_list, viewport_clip, viewport_content};
+pub use viewports::{MAX_VIEWPORTS, clip_list, viewport_clip, viewport_content};
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod linetype_preview_tests {
+    use super::*;
+
+    #[test]
+    fn linetype_preview_uses_dash_gaps_dots_and_complex_elements() {
+        let d = cadcraft_doc::Drawing::new_imperial();
+        let plain = cadcraft_doc::Linetype::simple("PLAIN", "", &[10.0, -5.0]);
+        let dotted = cadcraft_doc::Linetype::simple("DOTTED", "", &[10.0, -5.0, 0.0, -5.0]);
+        let sample = linetype_preview(&d, &plain);
+        assert!(sample.len() > 1);
+        assert!(sample.windows(2).any(|w| w[0].last().unwrap().x < w[1][0].x));
+        assert!(linetype_preview(&d, &dotted).iter().any(|s| s.len() == 1));
+        let fence = cadcraft_doc::library::standard_linetypes().into_iter().find(|lt| lt.name == "FENCELINE1").unwrap();
+        let complex = linetype_preview(&d, &fence);
+        assert!(complex.iter().flatten().any(|p| p.y.abs() > 1e-6));
+    }
+}

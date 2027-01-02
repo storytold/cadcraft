@@ -3,7 +3,7 @@
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::{EntityKind, Handle};
-use cadcraft_ui_egui::{CadApp, Services, attedit, context_menu, framework::install_headless, menus};
+use cadcraft_ui_egui::{CadApp, Services, attedit, context_menu, framework::install_headless, i18n, menus};
 use serde_json::json;
 
 /// A block "Tag" with attributes NO (prompt "Number") and NOTE, and one reference to it.
@@ -67,9 +67,12 @@ fn palette(app: CadApp) -> egui_kittest::Harness<'static, CadApp> {
 
 /// Focus the attribute field showing `shown` and key `text` into it, leaving it uncommitted.
 fn type_pending(harness: &mut egui_kittest::Harness<'_, CadApp>, shown: &str, text: &str) {
-    use egui_kittest::kittest::Queryable;
-    let field =
-        harness.get_all_by_role(egui::accesskit::Role::TextInput).find(|n| n.value().as_deref() == Some(shown)).expect("the attribute's field");
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let field = harness
+        .get_all_by_role(egui::accesskit::Role::TextInput)
+        .filter(|node| !node.accesskit_node().is_hidden())
+        .find(|n| n.value().as_deref() == Some(shown))
+        .expect("the attribute's field");
     field.focus();
     harness.run();
     harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
@@ -79,8 +82,12 @@ fn type_pending(harness: &mut egui_kittest::Harness<'_, CadApp>, shown: &str, te
 
 /// The texts the text fields show, the command line's included.
 fn fields(harness: &egui_kittest::Harness<'_, CadApp>) -> Vec<String> {
-    use egui_kittest::kittest::Queryable;
-    let mut vs: Vec<String> = harness.get_all_by_role(egui::accesskit::Role::TextInput).filter_map(|n| n.value()).collect();
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut vs: Vec<String> = harness
+        .get_all_by_role(egui::accesskit::Role::TextInput)
+        .filter(|node| !node.accesskit_node().is_hidden())
+        .filter_map(|n| n.value())
+        .collect();
     vs.sort();
     vs
 }
@@ -133,6 +140,27 @@ fn edit_attributes_on_a_selected_reference_opens_the_dialog() {
     assert_eq!(value(&app, h, "NOTE"), "n");
 }
 
+/// Prompts are shown in the interface language; the tag standing in for a missing prompt is not.
+#[test]
+fn the_dialog_translates_prompts_but_not_tags() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.ui.interface_language = i18n::Preference::German;
+    let hs = [json!({ "tag": "H", "prompt": "Height", "default": "1", "at": [0, 1] }), json!({ "tag": "PAPER", "default": "n", "at": [0, 2] })]
+        .map(|p| app.run("attdef", p).unwrap()["handle"].clone());
+    app.run("block", json!({ "name": "Tag", "base": [0, 0], "handles": hs, "keep": "delete" })).unwrap();
+    let r = app.run("insert", json!({ "name": "Tag", "at": [100, 0] })).unwrap();
+    app.session.set_selection(vec![Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap()]);
+    menus::activate(&mut app, "attedit");
+
+    let ctx = egui::Context::default();
+    install_headless(&ctx);
+    app.logic(&ctx);
+    painted(&mut app, &ctx);
+    let text = painted(&mut app, &ctx);
+    assert!(text.lines().any(|l| l == "Höhe") && !text.lines().any(|l| l == "Height"), "{text}");
+    assert!(text.lines().any(|l| l == "PAPER") && !text.lines().any(|l| l == "PAPIER"), "{text}");
+}
+
 #[test]
 fn the_attribute_menu_cancels_an_active_command_and_opens_the_editor() {
     for command in ["attedit", "eattedit"] {
@@ -153,7 +181,7 @@ fn the_attribute_menu_cancels_an_active_command_and_opens_the_editor() {
 #[test]
 fn an_attribute_with_line_breaks_can_be_edited_with_the_keyboard() {
     use egui::accesskit::Role;
-    use egui_kittest::kittest::Queryable;
+    use egui_kittest::kittest::{NodeT, Queryable};
 
     let (mut app, handle) = app_with_reference();
     app.run("attedit", json!({ "handle": handle.hex(), "at": { "1": "old\nnote" } })).unwrap();
@@ -165,6 +193,7 @@ fn an_attribute_with_line_breaks_can_be_edited_with_the_keyboard() {
     let note = harness
         .query_all_by_role(Role::TextInput)
         .chain(harness.query_all_by_role(Role::MultilineTextInput))
+        .filter(|node| !node.accesskit_node().is_hidden())
         .find(|node| node.value().as_deref() == Some("old\nnote"))
         .expect("the note editor");
     note.focus();
@@ -177,7 +206,7 @@ fn an_attribute_with_line_breaks_can_be_edited_with_the_keyboard() {
     harness.run();
 
     assert_eq!(harness.state().attedit.rows[1].typed, "first\nsecond");
-    let editor = harness.get_by_role_and_label(Role::Window, "Attribute Editor");
+    let editor = harness.get_by_role_and_label(Role::Dialog, "Attribute Editor");
     editor.get_by_role_and_label(Role::MultilineTextInput, "NOTE");
     editor.get_by_role_and_label(Role::TextInput, "NO");
     editor.get_by_label("Apply").click();
@@ -657,4 +686,94 @@ fn input_in_the_frame_a_pending_value_goes_stale_reaches_no_attribute() {
         ("ok".into(), "n".into()),
         "a later edit reaches the right attribute"
     );
+}
+
+/// Text waiting in the Properties field of one tag of several references does not overwrite a value
+/// one of them was given from elsewhere.
+#[test]
+fn a_pending_value_for_several_references_does_not_overwrite_an_edit_from_elsewhere() {
+    let (mut app, a) = app_with_reference();
+    let r = app.run("insert", json!({ "name": "Tag", "at": [200, 0], "attribs": { "NO": "7" } })).unwrap();
+    let b = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    app.session.set_selection(vec![a, b]);
+    let mut harness = palette(app);
+    harness.run();
+    type_pending(&mut harness, "7", "EG");
+    harness.state_mut().run("attedit", json!({ "handle": a.hex(), "at": { "0": "8" } })).unwrap();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert_eq!((value(harness.state(), a, "NO"), value(harness.state(), b, "NO")), ("8".into(), "7".into()), "the pending text was not written");
+    assert!(told_the_value_was_not_applied(&harness), "the user is told: {:?}", harness.state().session.log.last());
+}
+
+/// A reference with two attributes of one tag shows one value for it (`*VARIES*` when they differ):
+/// a change to either of them, from elsewhere, still drops text waiting in the field of several references.
+#[test]
+fn a_pending_value_for_several_references_notices_a_change_to_one_of_two_equal_tags() {
+    let (mut app, a) = app_with_twins();
+    let r = app.run("insert", json!({ "name": "Twin", "at": [200, 0] })).unwrap();
+    let b = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    app.run("attedit", json!({ "handle": a.hex(), "at": { "0": "x" } })).unwrap();
+    app.session.set_selection(vec![a, b]);
+    let mut harness = palette(app);
+    harness.run();
+    type_pending(&mut harness, "*VARIES*", "EG");
+    // Both attributes of `a` still differ, so the row reads `*VARIES*` as before.
+    harness.state_mut().run("attedit", json!({ "handle": a.hex(), "at": { "1": "y" } })).unwrap();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    let mut seen: Vec<String> = values_by_place(harness.state(), a).into_iter().map(|(_, v)| v).collect();
+    seen.sort();
+    assert_eq!(seen, ["x", "y"], "the pending text was not written");
+    assert!(told_the_value_was_not_applied(&harness), "the user is told: {:?}", harness.state().session.log.last());
+}
+
+/// Text waiting in the field of one tag of several references is reported when no reference has the tag any more.
+#[test]
+fn a_pending_value_for_several_references_is_reported_when_every_reference_loses_the_tag() {
+    let (mut app, a) = app_with_reference();
+    let r = app.run("insert", json!({ "name": "Tag", "at": [200, 0] })).unwrap();
+    let b = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    app.session.set_selection(vec![a, b]);
+    let mut harness = palette(app);
+    harness.run();
+    type_pending(&mut harness, "n", "EG");
+    harness.state_mut().run("battman", json!({ "name": "Tag", "action": "remove", "tag": "NOTE" })).unwrap();
+    harness.run();
+    assert!(told_the_value_was_not_applied(&harness), "the removal is reported: {:?}", harness.state().session.log.last());
+    assert!(!fields(&harness).iter().any(|f| f == "EG"), "the pending text is gone: {:?}", fields(&harness));
+}
+
+#[test]
+fn battman_layer_down_then_escape_leaves_attribute_unchanged() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+
+    let (mut app, h_ref) = app_with_reference();
+    app.run("layer.new", json!({ "name": "Walls" })).unwrap();
+    app.ui.dialog = Some("battman".into());
+    let before_rev = app.session.state().unwrap().revision;
+    let mut harness = egui_kittest::Harness::builder().with_context_setup(install_headless).with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
+        |ui, app: &mut CadApp| {
+            app.logic(ui.ctx());
+            cadcraft_ui_egui::dialogs::show(app, ui.ctx());
+        },
+        app,
+    );
+    harness.run_steps(5);
+    harness.get_by_role_and_label(Role::ComboBox, "Layer").click();
+    harness.run_steps(3);
+    harness.key_press(egui::Key::ArrowDown);
+    harness.run_steps(3);
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(3);
+    let state = harness.state().session.state().unwrap();
+    assert_eq!(state.revision, before_rev, "browsing and escaping BATTMAN Layer must not run edits");
+    let EntityKind::Insert(ins) = &state.doc.entity(h_ref).unwrap().kind else { panic!("expected insert") };
+    assert!(ins.attribs[0].props.layer.is_none(), "reference attribute layer stayed untouched");
+    let def_layer =
+        state.doc.blocks.get("Tag").unwrap().entities.iter().find_map(|e| matches!(e.kind, EntityKind::AttDef(_)).then_some(e.common.layer.as_str()));
+    assert_eq!(def_layer, Some("0"));
 }

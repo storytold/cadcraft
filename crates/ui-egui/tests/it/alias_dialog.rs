@@ -9,14 +9,15 @@ use cadcraft_engine::Session;
 use cadcraft_engine::cmd::resolve_alias;
 use cadcraft_ui_egui::aliasdlg::Form;
 use cadcraft_ui_egui::{CadApp, Services, dialogs, theme};
+use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
-static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+pub static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 fn harness(app: CadApp, render: bool) -> Harness<'static, CadApp> {
-    let builder = Harness::builder().with_size(egui::vec2(900.0, 700.0));
+    let builder = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(egui::vec2(900.0, 700.0));
     let builder = if render { builder.wgpu() } else { builder };
     let mut h = builder.build_ui_state(
         |ui, app: &mut CadApp| {
@@ -216,4 +217,91 @@ fn the_dialog_names_the_alias_file_reinit_reads() {
     }
     h.state_mut().run("aliasedit", json!({ "clear": true })).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The filter finds a command that no alias starts, and Add… starts with the one picked (#4846).
+#[test]
+fn the_filter_finds_commands_without_an_alias() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = harness(opened(), false);
+    // QDIM has no alias. CIRCLE has none left once its C starts another command.
+    h.state_mut().alias_dlg.as_mut().unwrap().user.insert("c".into(), "copy".into());
+    for command in ["CIRCLE", "QDIM"] {
+        assert!(h.query_by_role_and_label(Role::Button, command).is_none(), "{command} is not listed without a filter");
+        h.state_mut().alias_dlg.as_mut().unwrap().filter = command.into();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::Button, command).click();
+        h.run_steps(2);
+        h.state_mut().alias_dlg.as_mut().unwrap().filter.clear();
+        h.run_steps(2);
+    }
+    h.get_by_label("Add…").click();
+    h.run_steps(2);
+    let form = |h: &Harness<'_, CadApp>| h.state().alias_dlg.as_ref().unwrap().form.clone().unwrap();
+    assert_eq!(form(&h), Form::default(), "a cleared filter forgets the command picked");
+    // The command line's prefixes are no part of the name.
+    h.state_mut().alias_dlg.as_mut().unwrap().filter = "_qdim".into();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "QDIM").click();
+    h.run_steps(2);
+    h.get_by_label("Add…").click();
+    h.run_steps(2);
+    assert_eq!(form(&h), Form { command: "QDIM".into(), ..Form::default() });
+    fill(&mut h, "zzqd", "QDIM");
+    assert!(user(&h).contains(&("zzqd".into(), "qdim".into())));
+    assert!(h.query_by_role_and_label(Role::Button, "QDIM").is_none(), "its alias has the row now");
+}
+
+#[test]
+fn a_command_without_an_alias_can_be_picked_with_enter() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = harness(opened(), false);
+    h.state_mut().alias_dlg.as_mut().unwrap().filter = "_qdim".into();
+    h.run_steps(3);
+    let command = h.get_by_role_and_label(Role::Button, "QDIM");
+    assert_eq!(command.accesskit_node().description().as_deref(), Some("no alias"));
+    command.focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    h.get_by_label("Add…").click();
+    h.run_steps(3);
+    assert_eq!(h.state().alias_dlg.as_ref().unwrap().form.as_ref().unwrap().command, "QDIM");
+}
+
+#[test]
+fn filtering_reclaims_space_and_the_keyboard_can_open_the_form() {
+    use egui::accesskit::Role;
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = harness(opened(), false);
+    let bounds = |h: &Harness<'_, CadApp>| h.get_by_role_and_label(Role::Dialog, "Command Aliases").rect();
+    let full = bounds(&h);
+    h.get_by_role_and_label(Role::TextInput, "Filter").focus();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "Filter").type_text("circle");
+    h.run_steps(4);
+    let filtered = bounds(&h);
+    assert!(filtered.height() < full.height(), "a filtered list leaves no empty rows");
+    let add = h.get_by_label("Add…");
+    add.focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    let expanded = bounds(&h);
+    assert!(expanded.height() > filtered.height());
+    for action in ["Save alias", "Discard", "Apply"] {
+        let rect = h.get_by_label(action).rect();
+        assert!(rect.is_positive() && expanded.contains_rect(rect), "{action} must stay inside the window");
+    }
+}
+
+#[test]
+fn alias_column_leaves_room_for_the_full_command_name() {
+    use egui::accesskit::Role;
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let h = harness(opened(), false);
+    let alias = h.get_by_role_and_label(Role::Button, "-BLOCKREPLACE").rect();
+    let command = h.get_by_role_and_label(Role::Label, "BLOCKREPLACE").rect();
+    assert!(alias.width() > command.width(), "the alias must fit the command plus its leading dash, got {alias:?} beside {command:?}");
+    assert!(alias.right() < command.left());
 }

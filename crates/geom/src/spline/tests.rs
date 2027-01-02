@@ -868,6 +868,115 @@ fn one_raised(n: usize, height: f64) -> Vec<Vec2> {
     (0..n).map(|i| Vec2::new(0.0, if i == 1 { height } else { 0.0 })).collect()
 }
 
+/// A rational spline whose spans are longer than the tolerance takes the segments its bend
+/// needs, not 8 x degree for every span (#3872): with mild weights the 120-span ring samples
+/// about as the plain ring does, and the curve stays within the tolerance; so does a span with
+/// a heavy weight.
+#[test]
+fn rational_spans_longer_than_the_tolerance_sample_by_their_bend() {
+    let ring = wavy_ring(10.0);
+    let rational = Spline { weights: (0..ring.control.len()).map(|i| if i % 2 == 0 { 1.0 } else { 0.8 }).collect(), ..ring.clone() };
+    let mut seed = 11_u64;
+    let control: Vec<Vec2> = (0..12).map(|_| Vec2::new(10.0 * noise(&mut seed), 10.0 * noise(&mut seed))).collect();
+    let heavy = Spline { weights: (0..control.len()).map(|i| if i == 5 { 20.0 } else { 1.0 }).collect(), ..Spline::from_control(control, 3) };
+    for tol in [0.1, 0.01] {
+        let plain = ring.tessellate(tol).len();
+        let pts = rational.tessellate(tol);
+        assert!(pts.len() < 8 * rational.degree * RING_SPANS, "{} points at tolerance {tol}", pts.len());
+        assert!(pts.len() <= 3 * plain, "{} points at tolerance {tol}, the plain ring {plain}", pts.len());
+        for s in [&rational, &heavy] {
+            let pts = s.tessellate(tol);
+            let off = deviation(s, &pts);
+            assert!(off <= tol, "{off} off at tolerance {tol}");
+        }
+    }
+}
+
+/// A row of five quadratic arches whose middle control points weigh 1000 times (or a
+/// thousandth of) their ends stays within the tolerance without running to the cap, where
+/// each span would lose the segments it needs: a weight that only speeds the curve along
+/// does not bend it.
+#[test]
+fn very_unequal_weights_stay_within_the_tolerance_below_the_cap() {
+    let control: Vec<Vec2> = (0..11_u32).map(|i| Vec2::new(f64::from(i), f64::from(i % 2))).collect();
+    let arches = Spline { degree: 2, knots: bezier_knots(5, 1.0), control, ..Spline::default() };
+    for middle in [1000.0, 0.001] {
+        let s = Spline { weights: (0..arches.control.len()).map(|i| if i % 2 == 1 { middle } else { 1.0 }).collect(), ..arches.clone() };
+        for tol in [0.1, 0.01] {
+            let pts = s.tessellate(tol);
+            assert!(pts.len() < MAX_SAMPLES, "middle weight {middle}: {} points at tolerance {tol}", pts.len());
+            let off = deviation(&s, &pts);
+            assert!(off <= tol, "middle weight {middle}: {off} off at tolerance {tol}");
+        }
+    }
+}
+
+/// Heavy-weight arches whose bound is loose do not take the cap's segments from the other
+/// spans of the same spline: forty tall arches of weight 1 after them stay within the
+/// tolerance, as they did before rational spans were bounded (#3872).
+#[test]
+fn heavy_weight_spans_do_not_starve_the_others_at_the_cap() {
+    for (heavy, arches) in [(1000.0, 5_u32), (100.0, 10)] {
+        let (mut control, mut weights, mut x) = (vec![Vec2::ZERO], vec![1.0], 0.0);
+        for _ in 0..arches {
+            control.extend([Vec2::new(x + 1.0, 1.0), Vec2::new(x + 2.0, 0.0)]);
+            weights.extend([heavy, 1.0]);
+            x += 2.0;
+        }
+        for _ in 0..40 {
+            control.extend([Vec2::new(x + 0.5, 10.0), Vec2::new(x + 1.0, 0.0)]);
+            weights.extend([1.0, 1.0]);
+            x += 1.0;
+        }
+        let s = Spline { degree: 2, knots: bezier_knots(arches + 40, 1.0), control, weights, ..Spline::default() };
+        let tol = 1e-3;
+        let off = deviation(&s, &s.tessellate(tol));
+        assert!(off <= tol, "{arches} arches of weight {heavy}: {off} off at tolerance {tol}");
+    }
+}
+
+/// A rational degree-1 span lies on its chord whatever its weights, so each takes one segment
+/// (at a tolerance where the whole spline's count is below its number of spans).
+#[test]
+fn a_rational_degree_one_span_takes_one_segment() {
+    let control: Vec<Vec2> = (0..51_u32).map(|i| Vec2::new(f64::from(i), f64::from(i % 2))).collect();
+    let s = Spline { weights: (0..control.len()).map(|i| if i % 2 == 1 { 1000.0 } else { 1.0 }).collect(), ..Spline::from_control(control, 1) };
+    let spans = s.knot_spans().count();
+    let pts = s.tessellate(0.25);
+    assert_eq!(pts.len(), spans + 1, "{spans} straight spans");
+    assert!(deviation(&s, &pts) <= 1e-9);
+}
+
+/// A rational spline that jumps at an interior knot repeated `degree + 1` times is drawn
+/// exactly as before #3872: a span's bound stops at its end knot, but its last step is drawn
+/// across the jump. Before, every span longer than the tolerance (as both are here) took its
+/// count from its control polygon; the same curve with every weight negated (each point is
+/// unchanged but for the sign of a zero, and no weight is positive) still does.
+#[test]
+fn a_rational_spline_that_jumps_at_a_knot_is_sampled_as_before() {
+    let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0];
+    let control = vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 2.0), Vec2::new(2.0, 0.0), Vec2::new(3.0, 5.0), Vec2::new(4.0, 7.0), Vec2::new(5.0, 5.0)];
+    let weights = vec![1.0, 3.0, 1.0, 1.0, 0.5, 1.0];
+    let s = Spline { degree: 2, knots, control, weights: weights.clone(), ..Spline::default() };
+    let negated = Spline { weights: weights.iter().map(|w| -w).collect(), ..s.clone() };
+    for tol in [0.1, 0.01, 0.001] {
+        assert_eq!(s.tessellate(tol), negated.tessellate(tol), "tolerance {tol}");
+    }
+}
+
+/// A rational spline with more spans than the cap has segments, each with positive weights and
+/// a bound, is drawn on the one even grid over its domain, as before #3872 (its spans' bounds
+/// could not be used; they are not computed there).
+#[test]
+fn a_rational_spline_with_more_spans_than_the_cap_takes_one_grid() {
+    let control: Vec<Vec2> = (0..MAX_SAMPLES + 3).map(|i| Vec2::new(i as f64, (i % 2) as f64)).collect();
+    let s = Spline { weights: (0..control.len()).map(|i| if i % 2 == 1 { 2.0 } else { 1.0 }).collect(), ..Spline::from_control(control, 2) };
+    assert_eq!(s.knot_spans().count(), MAX_SAMPLES + 1);
+    for tol in [1.0, 0.01] {
+        assert_eq!(s.tessellate(tol), s.samples(s.sample_count(tol)).collect::<Vec<_>>(), "tolerance {tol}");
+    }
+}
+
 /// A span is taken as flat only when each weight it uses is positive: with fewer weights than
 /// control points the rest are 1, and one that is not positive lets the span leave its hull.
 #[test]
@@ -924,4 +1033,188 @@ fn a_tiny_spline_keeps_the_whole_spline_floor() {
     assert!(tiny.knot_spans().count() < 8 * tiny.degree);
     let pts = tiny.tessellate(1.0);
     assert!(pts.len() > 8 * tiny.degree, "{} points", pts.len());
+}
+
+/// How far the exact curve `d` to the left of `s` strays from `copy`.
+fn offset_error(s: &Spline, d: f64, copy: &Spline) -> f64 {
+    let (lo, hi) = s.domain();
+    let drawn = copy.tessellate(1e-6);
+    let far = |t: f64| {
+        let p = s.eval(t) + s.derivative(t).normalized().perp() * d;
+        drawn.windows(2).map(|w| crate::Line::new(w[0], w[1]).dist(p)).fold(f64::INFINITY, f64::min)
+    };
+    (0..=500).map(|i| far(lo + (hi - lo) * f64::from(i) / 500.0)).fold(0.0, f64::max)
+}
+
+/// The offset takes the points the shape needs for the tolerance, whatever the size of the drawing.
+#[test]
+fn an_offset_spline_keeps_the_tolerance_with_few_points() {
+    let v = Vec2::new;
+    let arch = [v(0.0, 0.0), v(20.0, 30.0), v(50.0, 40.0), v(80.0, 30.0), v(100.0, 0.0)];
+    let ends = FitOptions { start_tangent: Some(v(0.0, 1.0)), ..FitOptions::default() };
+    for s in [
+        Spline::from_fit_points(&arch),
+        Spline::fit_with(&arch, false, ends),
+        Spline::from_fit_points_closed(&[v(0.0, 0.0), v(100.0, 0.0), v(100.0, 60.0), v(0.0, 60.0)]),
+        Spline::from_control(arch.to_vec(), 3),
+        Spline::from_control(arch.to_vec(), 4),
+        Spline { weights: vec![1.0, 2.0, 1.0, 3.0, 1.0], ..Spline::from_control(arch.to_vec(), 3) },
+    ] {
+        for d in [5.0, -5.0] {
+            let [coarse, fine] = [1e-1, 1e-3].map(|tol| {
+                let copy = s.offset(d, tol).unwrap_or_else(|| panic!("no offset by {d} within {tol} of {s:?}"));
+                assert_eq!((copy.closed, copy.is_periodic()), (s.closed, s.is_periodic()));
+                let error = offset_error(&s, d, &copy);
+                assert!(error < 1.5 * tol, "{error} for {tol}, {d} from {s:?}");
+                copy.fit.len()
+            });
+            assert!(coarse < fine && fine < 60, "{coarse} and {fine} points, {d} from {s:?}");
+            let mut large = s.clone();
+            large.transform(&crate::Mat3::scale(1e4, 1e4));
+            assert_eq!(large.offset(d * 1e4, 1e3).unwrap().fit.len(), coarse);
+        }
+    }
+    // A long wavy one takes more points than a short one, not a looser fit.
+    let wave: Vec<Vec2> = (0..=200_u32).map(|i| v(f64::from(i) * 50.0, if i % 2 == 0 { 0.0 } else { 30.0 })).collect();
+    let wave = Spline::from_fit_points(&wave);
+    let error = offset_error(&wave, 0.5, &wave.offset(0.5, 0.01).unwrap());
+    assert!(error < 0.05, "{error}");
+}
+
+/// A chain of cubics whose joins turn a little (a Bézier chain's triple knots) is cut at the
+/// joins, each piece offset and the copies joined: the copy follows the exact parallel curve,
+/// while a join that turns by a corner still has none.
+#[test]
+fn a_chain_with_slightly_turning_joins_has_an_offset() {
+    let v = Vec2::new;
+    let chain = |turn: f64| {
+        let mut control = vec![v(0.0, 0.0)];
+        for j in 0..20_u32 {
+            let (a, b) = (f64::from(j) * 30.0, f64::from(j + 1) * 30.0);
+            let (up, down) = (if j.is_multiple_of(2) { 0.4 } else { -0.4 }, if j.is_multiple_of(2) { -0.4 } else { 0.4 });
+            control.push(v(a, 0.0) + Vec2::from_angle(up + turn / 2.0) * 6.0);
+            control.push(v(b, 0.0) - Vec2::from_angle(down - turn / 2.0) * 6.0);
+            control.push(v(b, 0.0));
+        }
+        let mut s = Spline::from_control(control, 3);
+        s.knots = std::iter::once(0).chain((0..=20).flat_map(|k| [k; 3])).chain(std::iter::once(20)).map(f64::from).collect();
+        s
+    };
+    let s = chain(0.002);
+    assert!(s.is_valid());
+    for d in [1.0, -1.0] {
+        let copy = s.offset(d, 1e-2).unwrap_or_else(|| panic!("no offset by {d}"));
+        assert!(!copy.closed && copy.is_valid());
+        // Not at a join, where the exact parallel curve is two points a little apart.
+        let (lo, hi) = s.domain();
+        let drawn = copy.tessellate(1e-6);
+        let worst = (0..400)
+            .map(|i| {
+                let t = lo + (hi - lo) * (f64::from(i) + 0.5) / 400.0;
+                let p = s.eval(t) + s.derivative(t).normalized().perp() * d;
+                drawn.windows(2).map(|w| crate::Line::new(w[0], w[1]).dist(p)).fold(f64::INFINITY, f64::min)
+            })
+            .fold(0.0, f64::max);
+        assert!(worst < 2e-2, "{worst} off, {d} from the chain");
+    }
+    // A join that turns by 0.3 leaves a gap of 0.3 at distance 1: a corner.
+    assert!(chain(0.3).offset(1.0, 1e-2).is_none());
+}
+
+/// A closed chain of four cubics round a circle of radius 10, a chain's triple knots at the joins
+/// (and where it starts), the curves at each join differing in direction by `turn`.
+fn closed_chain(turn: f64) -> Spline {
+    let kappa = 0.552_284_749_8 * 10.0;
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let at = |j: u32| Vec2::from_angle(f64::from(j) * quarter) * 10.0;
+    // The direction of travel at join `j`, turned by `by`.
+    let turned = |j: u32, by: f64| Vec2::from_angle(f64::from(j) * quarter + quarter + by);
+    let mut control = vec![at(0)];
+    for j in 0..4 {
+        control.push(at(j) + turned(j, turn / 2.0) * kappa);
+        control.push(at(j + 1) - turned(j + 1, -turn / 2.0) * kappa);
+        control.push(at(j + 1));
+    }
+    let mut s = Spline::from_control(control, 3);
+    s.knots = std::iter::once(0).chain((0..=4).flat_map(|k| [k; 3])).chain(std::iter::once(4)).map(f64::from).collect();
+    s.closed = true;
+    s
+}
+
+/// A closed chain whose joins, and start, turn a little has a closed offset that follows the
+/// exact parallel curve, while one with a corner has none.
+#[test]
+fn a_closed_chain_with_slightly_turning_joins_has_a_closed_offset() {
+    let s = closed_chain(0.002);
+    assert!(s.is_valid());
+    for (d, r) in [(1.0, 9.0), (-1.0, 11.0)] {
+        let copy = s.offset(d, 1e-2).unwrap_or_else(|| panic!("no offset by {d}"));
+        assert!(copy.closed && copy.is_valid());
+        let (lo, hi) = copy.domain();
+        assert!(copy.eval(lo).near(copy.eval(hi), 1e-9));
+        let drawn = copy.tessellate(1e-6);
+        let worst = (0..400)
+            .map(|i| {
+                let p = Vec2::from_angle((f64::from(i) + 0.5) * crate::TAU / 400.0) * r;
+                drawn.windows(2).map(|w| crate::Line::new(w[0], w[1]).dist(p)).fold(f64::INFINITY, f64::min)
+            })
+            .fold(0.0, f64::max);
+        assert!(worst < 3e-2, "{worst} off, {d} from the chain");
+    }
+    assert!(closed_chain(0.3).offset(1.0, 1e-2).is_none());
+}
+
+#[test]
+fn an_offset_with_a_turn_only_at_the_seam_keeps_editable_closed_fit_data() {
+    let mut source = closed_chain(0.0);
+    // Change the outgoing tangent at the seam without changing the other joins.
+    source.control[1].x += 0.02;
+    let (lo, hi) = source.domain();
+    let parallel = |t| source.eval(t) + source.derivative(t).normalized().perp();
+    let (first, last) = (parallel(lo), parallel(hi));
+    let gap = first.dist(last);
+    assert!(source.offset(1.0, gap / 2.0).is_none());
+    let copy = source.offset(1.0, gap).unwrap();
+    assert!(copy.closed && copy.is_valid());
+    let (lo, hi) = copy.domain();
+    assert!(copy.eval(lo).near(copy.eval(hi), 1e-9));
+    assert!(copy.fit.first().is_some_and(|p| p.near(first.mid(last), 1e-9)));
+    assert!(copy.fit.last().is_some_and(|p| !p.near(first.mid(last), 1e-9)));
+    let refit = copy.refit(&copy.fit, copy.closed);
+    assert_eq!(copy, refit, "refitting with the stored tolerance changed the copy");
+    let error = offset_error(&source, 1.0, &copy);
+    assert!(error < 1.5 * gap, "{error} off the exact parallel curve with tolerance {gap}");
+}
+
+#[test]
+fn a_spline_with_no_smooth_offset_has_none() {
+    let v = Vec2::new;
+    // The bend at the top is sharper than the distance on its inside.
+    let bend = Spline::from_fit_points(&[v(0.0, 0.0), v(9.0, 30.0), v(10.0, 31.0), v(11.0, 30.0), v(20.0, 0.0)]);
+    assert!(bend.offset(-6.0, 1e-2).is_none() && bend.offset(6.0, 1e-2).is_some());
+    let corner = Spline::from_control(vec![v(0.0, 0.0), v(10.0, 0.0), v(10.0, 10.0)], 1);
+    let line = Spline::from_control(vec![v(0.0, 0.0), v(10.0, 0.0)], 1);
+    assert!(line.offset(1.0, 1e-3).is_some());
+    // A corner, whether or not a loose tolerance or a short piece would hide it, and one where a
+    // closed curve starts.
+    let drop = Spline { closed: true, ..Spline::from_control(vec![v(0.0, 0.0), v(10.0, 20.0), v(-10.0, 20.0), v(0.0, 0.0)], 3) };
+    for (s, tol) in [(&corner, 1e-3), (&corner, 0.5), (&drop, 1e-3)] {
+        assert!(s.offset(1.0, tol).is_none() && s.offset(-1.0, tol).is_none(), "{s:?}");
+    }
+    // Nothing to offset, or nothing to measure with.
+    let still = Spline::from_control(vec![v(1.0, 1.0); 4], 3);
+    let flat = Spline { knots: vec![0.0; 8], ..cubic() };
+    let huge = Spline { knots: vec![-1e308, -1e308, -1e308, -1e308, 1e308, 1e308, 1e308, 1e308], ..cubic() };
+    // More points than a spline is fitted through, which would not follow them.
+    let circle = (0..5000).map(|i| Vec2::from_angle(f64::from(i) * crate::TAU / 5000.0) * 100.0).collect::<Vec<_>>();
+    for s in [still, flat, huge, Spline::default(), Spline::from_fit_points_closed(&circle)] {
+        assert!(s.offset(1.0, 1e-3).is_none(), "{} points", s.control.len());
+    }
+    for (d, tol) in [(f64::NAN, 1e-3), (f64::INFINITY, 1e-3), (1.0, 0.0), (1.0, f64::NAN), (1.0, f64::INFINITY)] {
+        assert!(line.offset(d, tol).is_none(), "{d} {tol}");
+    }
+}
+
+fn cubic() -> Spline {
+    Spline::from_control(vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 2.0), Vec2::new(3.0, 2.0), Vec2::new(4.0, 0.0)], 3)
 }

@@ -1,6 +1,6 @@
 //! Interactive commands: prompts, inputs and the command-line coordinate grammar.
 
-use cadcraft_doc::{EntityKind, Handle};
+use cadcraft_doc::{Drawing, EntityKind, Handle};
 use cadcraft_geom::{Mat3, Vec2, Vec3};
 use serde::Serialize;
 
@@ -43,6 +43,7 @@ const NO_OR: &[&str] = &[
     "Enter an option",
     "Enter an option to change",
     "Enter attribute visibility setting",
+    "Enter join type",
     "Enter justification",
     "Enter layout option",
     "Enter leader format option",
@@ -131,6 +132,37 @@ pub struct Prompt {
     /// block's name is that block, not a keyword read from its Latin keys.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub takes_block: bool,
+    /// The prompt asks for a name, or a list of them, where Space ends the input: a name with
+    /// spaces is typed in double quotes (`"Wall Exit",Doors`), as in a script. The quotes are not
+    /// part of the name. A name that is empty, holds a comma, begins or ends with a space, or is
+    /// followed by text other than a comma is not read so: it is taken as typed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub quoted_names: bool,
+    /// The prompt asks for a free text and has keywords too: a line of a script is one answer to it,
+    /// spaces included, as it is at a prompt for free text without keywords.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub whole_line: bool,
+    /// Asks for one name or file name, which a script or a typed line may give in double quotes so
+    /// that it can hold spaces: the quote opens the input, or follows `*` or `name=`, and the next
+    /// quote closes it at the end or before a space. Further answers can follow a closed quote on
+    /// the same line, including when the prompt is already open. Quotes elsewhere are part of the
+    /// name. A LISP routine's strings are taken as they are.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub quoted_name: bool,
+    /// The point asked for is a displacement: a vector along the current UCS's axes, not a place
+    /// (the Displacement option of MOVE, COPY and STRETCH). A typed point is read as that vector
+    /// ([`crate::Session::parse_typed_displacement`]); a picked one is the world point it is.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub displacement: bool,
+    /// The point asked for is on a sheet that is not on screen: coordinates typed are the sheet's,
+    /// whatever UCS the space on screen has.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub off_screen: bool,
+    /// The bare word `tt` is temporary tracking although it also abbreviates one of the keywords
+    /// (ARC's `Ttr`, which `t` and `ttr` still reach): scripts written before the keyword
+    /// existed keep working.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub tt_tracks: bool,
 }
 
 /// Parse `@distance<angle` (relative polar), returning `(distance, angle in radians)`. The
@@ -200,9 +232,39 @@ impl Prompt {
         self.picker = Some(p);
         self
     }
+    /// Asks for names that may be typed in double quotes (the `quoted_names` field).
+    pub fn quoted_names(mut self) -> Self {
+        self.quoted_names = true;
+        self
+    }
+    /// Takes a line of a script as one answer in spite of its keywords (the `whole_line` field).
+    pub fn whole_line(mut self) -> Self {
+        self.whole_line = true;
+        self
+    }
+    /// Asks for one name or file name that may be typed in double quotes (the `quoted_name` field).
+    pub fn quoted_name(mut self) -> Self {
+        self.quoted_name = true;
+        self
+    }
     /// Takes a block's name besides its keywords (the `takes_block` field).
     pub fn takes_block(mut self) -> Self {
         self.takes_block = true;
+        self
+    }
+    /// The point is a displacement vector (the `displacement` field).
+    pub fn displacement(mut self) -> Self {
+        self.displacement = true;
+        self
+    }
+    /// The point is on a sheet that may not be on screen (the `off_screen` field).
+    pub fn off_screen(mut self, on: bool) -> Self {
+        self.off_screen = on;
+        self
+    }
+    /// Bare `tt` stays temporary tracking (the `tt_tracks` field).
+    pub fn tt_tracks(mut self) -> Self {
+        self.tt_tracks = true;
         self
     }
     pub fn kw(mut self, k: &[&str]) -> Self {
@@ -294,18 +356,22 @@ impl Prompt {
         // or a prefix of it as typed (ΘΝ for ΘΝΔΟ, not UN for Undo) is read before the Latin keys.
         if let Some(latin) = crate::keyboard::latin_keys(t) {
             // Greek letters have case, accents and a final sigma, which the ASCII-only folding above does not see.
-            let typed = crate::keyboard::greek_fold(t).unwrap_or_else(|| latin.clone());
-            let greek = || self.keywords.iter().filter_map(|k| crate::keyboard::greek_fold(k).map(|fold| (k, fold)));
-            return greek()
-                .find(|(_, k)| *k == typed)
-                .or_else(|| greek().find(|(_, k)| k.starts_with(&typed)))
-                .map(|(k, _)| k.clone())
-                .or_else(|| self.match_latin_keyword(&latin));
+            if let Some(typed) = crate::keyboard::greek_fold(t) {
+                let greek = || self.keywords.iter().filter_map(|k| crate::keyboard::greek_fold(k).map(|fold| (k, fold)));
+                return greek()
+                    .find(|(_, k)| *k == typed)
+                    .or_else(|| greek().find(|(_, k)| k.starts_with(&typed)))
+                    .map(|(k, _)| k.clone())
+                    .or_else(|| self.match_latin_keyword(&latin));
+            }
+            // The Turkish İ or ı: a keyword spelled with it (İptal in a LISP program's list) comes
+            // before the Latin i it also types (WİDTH for Width).
+            return self.match_latin_keyword(&tl).or_else(|| self.match_latin_keyword(&latin));
         }
         self.match_latin_keyword(&tl)
     }
 
-    /// [`Prompt::match_keyword`] for text already read as Latin letters, in lower case.
+    /// [`Prompt::match_keyword`] for text in ASCII lower case: as typed, or read as Latin keys.
     fn match_latin_keyword(&self, tl: &str) -> Option<String> {
         let keys = self.keywords.iter().map(|k| {
             let shortcut: String = k.chars().filter(|c| c.is_ascii_uppercase() || c.is_ascii_digit()).collect::<String>().to_ascii_lowercase();
@@ -352,12 +418,58 @@ pub enum Step {
 
 /// A prompt-driven command.
 pub trait Interactive: Send {
+    /// Command-specific vertex handles: world position and selected state.
+    fn vertex_markers(&self, _s: &Session) -> Vec<(Vec2, bool)> {
+        Vec::new()
+    }
+    /// Whether the pending point identifies a vertex directly under the pointer.
+    fn picks_raw_vertex(&self) -> bool {
+        false
+    }
+
+    /// This command has an open undo batch: independent undoable edits must wait until it ends.
+    fn exclusive_undo_batch(&self) -> bool {
+        false
+    }
+
+    /// Whether the command keeps a point, or an object picked by one, for a later input: it then ends
+    /// when the space changes ([`crate::Running::points_in`]). A command that asks again after each
+    /// step says `false` between them, so that it goes on in the space shown.
+    fn holds_point(&self) -> bool {
+        true
+    }
+
+    /// Whether the command keeps the objects it was given by a selection, made before it started or
+    /// at its prompt (a pick, or a keyword such as All), for an input asked for next: a point, a
+    /// number or a text. That input is for objects of the space shown then, so the command ends when
+    /// the space changes meanwhile, as with a point. It counts only together with
+    /// [`Interactive::holds_point`].
+    fn holds_object(&self) -> bool {
+        false
+    }
+
+    /// While this command waited, the group `old` got the name `new`, or none: it was ungrouped, or
+    /// the name now belongs to another group.
+    fn group_named(&mut self, _old: &str, _new: Option<&str>) {}
+
+    /// While this command waited, the parameter `old` of the drawing `was` got the name `new`.
+    fn parameter_named(&mut self, _was: &Drawing, _old: &str, _new: &str) {}
+
     fn name(&self) -> &'static str;
     fn prompt(&self, s: &Session) -> Prompt;
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step>;
+    /// Called just before and just after each [`Interactive::input`] of a running command: what
+    /// a command with its own Undo needs to notice that the drawing changed in between.
+    fn before_input(&mut self, _s: &Session) {}
+    fn after_input(&mut self, _s: &Session) {}
     /// Called once when the command starts (may finish at once, e.g. with a pickfirst selection).
     fn begin(&mut self, _s: &mut Session) -> Result<Step> {
         Ok(Step::Continue)
+    }
+    /// The clipboard was replaced on purpose for this command ([`Session::adopt_clipboard`]): a paste
+    /// takes the new copy as the one it was started for. `true` when it did.
+    fn adopt_clipboard(&mut self, _s: &Session) -> bool {
+        false
     }
     /// Called when the command is cancelled from outside (Esc, or another command starting),
     /// before it finishes: what it records on every exit path.
@@ -420,14 +532,53 @@ pub trait Interactive: Send {
     fn display_only(&self, _s: &Session) -> Option<DisplayOnly> {
         None
     }
+    /// The drawing the drawing area shows while the command runs, when that is not the drawing
+    /// itself (LAYWALK: a copy with other layers on); `None` shows the drawing. Return the same
+    /// `Arc` until what it shows changes, and raise `DocState::revision` when it does: the canvas
+    /// rebuilds then.
+    fn shown_doc(&self, _s: &Session) -> Option<std::sync::Arc<cadcraft_doc::Drawing>> {
+        None
+    }
+    /// The state of the running LAYWALK, for its window.
+    fn layer_walk(&self, _s: &Session) -> Option<crate::LayerWalk> {
+        None
+    }
+    /// Show `chosen` (lower-case layer names; `None`: the drawing as it is) and the `held` layers,
+    /// as LAYWALK's window sets them. Other commands ignore it.
+    fn set_layer_walk(&mut self, _s: &mut Session, _chosen: Option<std::collections::HashSet<String>>, _held: std::collections::HashSet<String>) {}
+    /// A program's edit changed the drawing while the command waits, also while a transparent
+    /// command runs over it (LAYWALK drops the layers it had chosen that the drawing no longer has,
+    /// so a layer made later under the same name is not taken for them).
+    fn doc_edited(&mut self, _s: &mut Session) {}
     /// The attribute values the command waits for, all at once, when the UI should ask for them
     /// in the Edit Attributes dialog (INSERT with ATTDIA 1). Typed answers still work.
     fn attribute_entry(&self) -> Option<AttribEntry> {
         None
     }
+    /// The settings dialog the command waits on, by name (QLEADER's Settings: "qleader"): the UI
+    /// shows it and answers Enter when it closes. Typed answers still work.
+    fn settings_dialog(&self) -> Option<&'static str> {
+        None
+    }
+    /// The images, values in common and values set of the running IMAGEADJUST, for the Adjust
+    /// Image window and the canvas, which shows them before they are kept.
+    fn image_adjust(&self) -> Option<crate::ImageAdjust> {
+        None
+    }
+    /// Replace what the running IMAGEADJUST has set, as the window's sliders change it.
+    fn set_image_adjust(&mut self, _set: crate::ImageSettings) {}
     /// The live parameters of the running array (ARRAYRECT / ARRAYPOLAR), for the array window.
     fn array_live(&self) -> Option<crate::ArrayLive> {
         None
+    }
+    /// The live array parameters of the running array, read in the current drawing/session.
+    /// Default: the old value (create commands keep their own state).
+    fn array_live_in(&self, _s: &Session) -> Option<crate::ArrayLive> {
+        self.array_live()
+    }
+    /// Whether the array this command edits still exists (ARRAYEDIT). Default: true.
+    fn array_alive(&self, _s: &Session) -> bool {
+        true
     }
     /// Replace the running array's live parameters, as the array window's fields change them.
     fn set_array_live(&mut self, _s: &mut Session, _v: &crate::ArrayLive) -> Result<()> {
@@ -441,6 +592,11 @@ pub trait Interactive: Send {
     /// Ask the next canvas point to be the polar centre. False when the command has no centre.
     fn array_pick_center(&mut self) -> bool {
         false
+    }
+    /// The layout viewport handle whose view twist this command edits and records on exit
+    /// (DVIEW), if any.
+    fn viewport_edit_target(&self) -> Option<cadcraft_doc::Handle> {
+        None
     }
 }
 
@@ -674,6 +830,20 @@ mod tests {
         assert_eq!(latin.match_keyword("ΘΝ").as_deref(), Some("Undo"));
         assert_eq!(latin.match_keyword("ΘΝΔΟ").as_deref(), Some("Undo"));
         assert_eq!(latin.match_keyword("Θ").as_deref(), Some("Undo"), "a Greek-layout shortcut still works");
+    }
+
+    /// A keyword a LISP program spells with İ or ı (`(initget "İptal Hayır")`) is answered as typed;
+    /// the Latin reading of those letters is for the keywords that have a Latin i.
+    #[test]
+    fn a_turkish_keyword_is_matched_as_typed_before_its_latin_reading() {
+        let own = Prompt::new("", Accept::TEXT).kw(&["İptal", "Hayır", "Width"]);
+        for (typed, keyword) in [("İptal", "İptal"), ("İPTAL", "İptal"), ("İ", "İptal"), ("hayır", "Hayır"), ("WİDTH", "Width")] {
+            assert_eq!(own.match_keyword(typed).as_deref(), Some(keyword), "{typed}");
+        }
+        // DİK is the Latin D-I-K in capitals, not the Greek word those keys also type.
+        let both = Prompt::new("", Accept::TEXT).kw(&["Dik", "ΔΙΚ"]);
+        assert_eq!(both.match_keyword("DİK").as_deref(), Some("Dik"));
+        assert_eq!(both.match_keyword("ΔΙΚ").as_deref(), Some("ΔΙΚ"));
     }
 
     #[test]

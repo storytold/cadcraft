@@ -81,6 +81,13 @@ menu	Modify	Edita
 	Array	Serie
 	Attach	Associa
 	Attribute	Attributo
+	All layouts	Tutti i layout
+	Only this one	Solo questo
+	Plot several sheets	Stampa più fogli
+	{n} sheets in one PDF, each with its own page setup (change them in the Page Setup Manager):	{n} fogli in un solo PDF, ciascuno con la propria impostazione pagina (si modificano nel Gestore impostazioni pagina):
+	{n} sheets	{n} fogli
+	Select all	Seleziona tutti
+	{n} layouts selected: a change applies to all of them	{n} layout selezionati: una modifica vale per tutti
 	Attribute Definition	Definizione di attributo
 	Attribute Display	Visualizzazione attributi
 	Audit	Controlla
@@ -263,6 +270,7 @@ menu	Modify	Edita
 	Drawing Template (DWT)	Modello di disegno (DWT)
 	Drawing Utilities	Utilità disegno
 	Drawings (DWG, DXF)	Disegni (DWG, DXF)
+	Raster images (PNG, JPEG, BMP, TIFF)	Immagini raster (PNG, JPEG, BMP, TIFF)
 	SVG drawings (SVG, SVGZ)	Disegni SVG (SVG, SVGZ)
 	Dynamic	Dinamico
 	Dynamic Dimensions	Quote dinamiche
@@ -476,6 +484,13 @@ menu	Modify	Edita
 	Layers displayed: {shown} of {total}.   Current layer: {layer}	Layer visualizzati: {shown} di {total}.   Layer corrente: {layer}
 	Layout	Layout
 	Layout list	Elenco layout
+	Layout Mode	Modo layout
+	Show, move, resize and add the model area of every layout	Mostra, sposta, ridimensiona e aggiunge l'area del modello di ogni layout
+	locked	bloccato
+	The viewport of layout {name} is locked: unlock it to change its area	Il viewport del layout {name} è bloccato: sbloccalo per cambiarne l'area
+	Layout Areas	Aree dei layout
+	Set Layout Area	Imposta area del layout
+	Layout mode: click a rectangle to select it, click a grip and then where to put it, click twice on empty ground to add a layout, double-click to open	Modo layout: clicca un rettangolo per selezionarlo, clicca un grip e poi dove metterlo, clicca due volte su un punto vuoto per aggiungere un layout, doppio clic per aprire
 	Leader	Direttrice
 	Leaders Only	Solo direttrici
 	Left	Sinistra
@@ -1369,6 +1384,25 @@ menu	Modify	Edita
 	Check for Updates…	Verifica aggiornamenti…
 	CADCraft is up to date.	CADCraft è aggiornato.
 	Could not check for updates.	Impossibile verificare gli aggiornamenti.
+	Colors...	Colori...
+	Drawing Window Colors	Colori finestra di disegno
+	Context:	Contesto:
+	Interface element:	Elemento dell'interfaccia:
+	2D model space	Spazio modello 2D
+	Sheet / layout	Foglio / layout
+	Uniform background	Sfondo uniforme
+	Crosshairs	Puntatore a croce
+	Grid major lines	Linee principali griglia
+	Grid minor lines	Linee secondarie griglia
+	Object snap marker	Marcatore snap ad oggetto
+	Tracking line	Linea di puntamento
+	Paper	Carta
+	Color:	Colore:
+	Restore Element	Ripristina elemento
+	Restore all contexts	Ripristina tutti i contesti
+	Preview:	Anteprima:
+	Check for Updates	Verifica aggiornamenti
+	Release updates are disabled for this development build.	Gli aggiornamenti di rilascio sono disattivati per questa build di sviluppo.
 	Edit Reference	Modifica riferimento
 	Saving writes {file}	Il salvataggio scrive {file}
 	{n} in the working set	{n} nel gruppo di lavoro
@@ -1434,10 +1468,73 @@ menu	Modify	Edita
 	ENTER	INVIO
 	Shortcut Menu: always enabled	Menu di scelta rapida: sempre attivo
 	Shortcut Menu: enabled when command options are present	Menu di scelta rapida: attivo se il comando ha opzioni
+	Above	Sopra
+	Angular precision	Precisione angolare
+	Angular units	Unità angolari
+	Architectural	Architettoniche
+	Arrow size	Dimensione delle frecce
+	Changes apply to the current dimension style at once and are kept for new drawings. Other drawings keep their own styles.	Le modifiche si applicano subito allo stile di quota corrente e vengono mantenute per i nuovi disegni. Gli altri disegni conservano i propri stili.
+	Comma (,)	Virgola (,)
+	Current dimension style	Stile di quota corrente
+	Decimal	Decimali
+	Decimal degrees	Gradi decimali
+	Decimal separator	Separatore decimale
+	Degrees, minutes, seconds	Gradi, primi, secondi
+	Edit as JSON	Modifica come JSON
+	Engineering	Ingegneristiche
+	Extension beyond dimension line	Estensione oltre la linea di quota
+	Extension line offset	Distanza della linea di estensione dall'origine
+	Forget defaults for new drawings	Dimentica i valori predefiniti per i nuovi disegni
+	Fractional	Frazionarie
+	Gradians	Gradianti
+	JIS	JIS
+	Linear scale factor	Fattore di scala lineare
+	Linear units	Unità lineari
+	No drawing is open: these values are kept for new drawings.	Nessun disegno aperto: questi valori vengono mantenuti per i nuovi disegni.
+	Not valid JSON	JSON non valido
+	Offset from dimension line	Distanza del testo dalla linea di quota
+	Outside	All'esterno
+	Overall scale	Scala complessiva
+	Period (.)	Punto (.)
+	Precision (decimal places)	Precisione (cifre decimali)
+	Prefix	Prefisso
+	Radians	Radianti
+	Round off to	Arrotonda a
+	Scientific	Scientifiche
+	Space	Spazio
+	Suffix	Suffisso
+	Suppress leading zeros	Sopprimi gli zeri iniziali
+	Suppress trailing zeros	Sopprimi gli zeri finali
+	Text position	Posizione del testo
+	The settings must be a JSON object.	Le impostazioni devono essere un oggetto JSON.
+	Windows desktop	Formato Windows
+	Zero suppression	Soppressione degli zeri
+	{n} settings	{n} impostazioni
+	Interface state	Stato dell'interfaccia
+	Panels, toolbars and recent files	Pannelli, barre degli strumenti e file recenti
+	Dimensions	Quote
+	All settings	Tutte le impostazioni
+	Files	File
+	Alternate font	Font alternativo
+	Fallback fonts	Font di riserva
+	The alternate font replaces a text style font that can't be found; empty: the built-in drafting font.	Il font alternativo sostituisce il font di uno stile di testo che non viene trovato; vuoto: il font da disegno incorporato.
+	Fallback fonts (names separated by commas) are searched for characters a text's own font lacks.	Nei font di riserva (nomi separati da virgole) si cercano i caratteri che mancano nel font del testo.
+	The default template and the automatic save file location are on Open and Save.	Il modello predefinito e il percorso dei file di salvataggio automatico si trovano in Apri e salva.
+	Unknown setting	Impostazione sconosciuta
 	Use system title bar	Usa la barra del titolo di sistema
 	Show a basic title bar for the window buttons above CADCraft's own. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme.	Mostra una semplice barra del titolo con i pulsanti della finestra sopra quella di CADCraft. GNOME non disegna barre del titolo per le app, quindi questa non segue il suo tema.
 	Check for updates when CADCraft starts	Controlla gli aggiornamenti all'avvio di CADCraft
 	Turned off, CADCraft never offers an update on its own; Help ▸ Check for Updates… still looks.	Se disattivato, CADCraft non propone mai un aggiornamento da solo; Aiuto ▸ Verifica aggiornamenti… continua a controllare.
+# Save As dialog: file type, version, binary DXF.
+	Save As (file picker)	Salva con nome (selezione file)
+	File type	Tipo di file
+	Save...	Salva...
+	Binary DXF	DXF binario
+	An export of the drawing as shown: the drawing keeps its own file.	Un'esportazione del disegno com'è mostrato: il disegno mantiene il proprio file.
+	Units of new drawings	Unità dei nuovi disegni
+	Imperial (inches)	Imperiali (pollici)
+	Metric (millimetres)	Metriche (millimetri)
+	New and the first drawing at startup use these units unless a default template is set (QNEWTEMPLATE).	Nuovo e il primo disegno all'avvio usano queste unità, a meno che non sia impostato un modello predefinito (QNEWTEMPLATE).
 
 # ArtCraft feature naming
 	Additional Tools	Strumenti aggiuntivi
@@ -1445,3 +1542,260 @@ menu	Modify	Edita
 	Block name:	Nome blocco:
 	Tag: {tag}	Etichetta: {tag}
 	Values typed at the command line work too	Anche i valori digitati nella riga di comando vengono accettati
+# Dimension Style Manager, Keyboard Shortcuts, Command Aliases, Options and other rows the translation report listed.
+	3 Point	3 punti
+	<style overrides>	<sostituzioni di stile>
+	A dimension style with this name already exists.	Esiste già uno stile di quota con questo nome.
+	A shortcut you give wins over CADCraft's own. Changes apply at once and are kept for next time.	Una scorciatoia che assegni prevale su quella di CADCraft. Le modifiche si applicano subito e restano per la volta successiva.
+	Above text	Sopra il testo
+	Aliases are saved in your CADCraft profile and survive restarts.	Gli alias sono salvati nel tuo profilo CADCraft e restano dopo il riavvio.
+	All properties of {style}	Tutte le proprietà di {style}
+	All styles	Tutti gli stili
+	Alt enabled	Unità alternative attive
+	Alt format	Formato alternativo
+	Alt precision	Precisione alternativa
+	Alt prefix	Prefisso alternativo
+	Alt prefix and suffix	Prefisso e suffisso alternativi
+	Alt round	Arrotondamento alternativo
+	Alt scale factor	Fattore di scala alternativo
+	Alt suffix	Suffisso alternativo
+	Alt zero suppression	Soppressione zeri alternativa
+	Alternate Units	Unità alternative
+	Angle between	Angolo tra
+	Angle format	Formato angolo
+	Angle precision	Precisione angolo
+	Angular zero suppression	Soppressione zeri angolari
+	Annotative	Annotativo
+	Arc length symbol	Simbolo lunghezza arco
+	Architectural stacked	Architettonico sovrapposto
+	Architectural tick	Tratto architettonico
+	Arrow 1	Freccia 1
+	Arrow 2	Freccia 2
+	Arrowheads	Punte di freccia
+	Arrows	Frecce
+	At Ext Line 1	Sulla linea di estensione 1
+	At Ext Line 2	Sulla linea di estensione 2
+	At least	Almeno
+	Back to CADCraft's shortcut	Torna alla scorciatoia di CADCraft
+	Backup copy	Copia di backup
+	Baseline spacing	Spaziatura linea di base
+	Before text	Prima del testo
+	Below	Sotto
+	Best fit	Adattamento migliore
+	Bottom center	In basso al centro
+	Box blank	Riquadro vuoto
+	Box filled	Riquadro pieno
+	Center mark size	Dimensione contrassegno del centro
+	Change	Cambia
+	Closed blank	Chiusa vuota
+	Closed filled	Chiusa piena
+	Column spacing	Spaziatura colonne
+	Columns	Colonne
+	Comma	Virgola
+	Compare	Confronta
+	Compare Dimension Styles	Confronta stili di quota
+	Compare...	Confronta...
+	Create New Dimension Style	Crea nuovo stile di quota
+	Create backup copy with each save	Crea una copia di backup a ogni salvataggio
+	Current dimension style: {style}	Stile di quota corrente: {style}
+	DView	DView
+	Datum triangle	Triangolo di riferimento
+	Datum triangle filled	Triangolo di riferimento pieno
+	Degrees Minutes Seconds	Gradi minuti secondi
+	Diagonal stacking	Sovrapposizione diagonale
+	Dim line color	Colore linea di quota
+	Dim line ext	Estensione linea di quota
+	Dim line forced	Linea di quota forzata
+	Dim line linetype	Tipo di linea della linea di quota
+	Dim line lineweight	Spessore della linea di quota
+	Dim prefix	Prefisso quota
+	Dim roundoff	Arrotondamento quota
+	Dim scale linear	Scala lineare quota
+	Dim suffix	Suffisso quota
+	Dim units	Unità di quota
+	Dimension Style	Stile di quota
+	Dimension Style Manager	Gestore stili di quota
+	Dimension Style Overrides	Sostituzioni stile di quota
+	Dot	Punto
+	Dot blank	Punto vuoto
+	Dot small	Punto piccolo
+	Exactly	Esattamente
+	Ext line 1 linetype	Tipo di linea della linea di estensione 1
+	Ext line 2 linetype	Tipo di linea della linea di estensione 2
+	Ext line color	Colore linee di estensione
+	Ext line ext	Estensione oltre la linea di quota
+	Ext line fixed	Linee di estensione a lunghezza fissa
+	Ext line length	Lunghezza linee di estensione
+	Ext line lineweight	Spessore linee di estensione
+	Ext line offset	Offset dall'origine
+	Extended Trim	Taglia esteso
+	Fill angle	Angolo di riempimento
+	Fit	Adatta
+	Fraction format	Formato frazione
+	Fractional stacked	Frazionario sovrapposto
+	Generate Boundary	Genera contorno
+	Hide dim line 1	Nascondi linea di quota 1
+	Hide dim line 2	Nascondi linea di quota 2
+	Hide ext line 1	Nascondi linea di estensione 1
+	Hide ext line 2	Nascondi linea di estensione 2
+	Horizontal stacking	Sovrapposizione orizzontale
+	Import PDF...	Importa PDF...
+	Import and replace	Importa e sostituisci
+	Import: there is no file dialog here; run ALIASEDIT with the file's contents using its text parameter.	Importa: qui non c'è una finestra di selezione file; esegui ALIASEDIT con il contenuto del file nel suo parametro text.
+	Importing a file replaces your {n} aliases, and any changes not applied yet.	L'importazione di un file sostituisce i tuoi {n} alias e le modifiche non ancora applicate.
+	Import…	Importa…
+	Integral	Integrale
+	Items	Elementi
+	Jog angle	Angolo di spezzata
+	Justification	Giustificazione
+	Keep dim line with text	Mantieni la linea di quota con il testo
+	Keep my aliases	Mantieni i miei alias
+	Keyboard Shortcuts	Scorciatoie da tastiera
+	Keyboard Shortcuts...	Scorciatoie da tastiera...
+	Leader arrow	Freccia direttrice
+	Leading	Iniziali
+	Level spacing	Spaziatura livelli
+	Levels	Livelli
+	Line space distance	Distanza interlinea
+	Line space factor	Fattore interlinea
+	Line space style	Stile interlinea
+	Lines	Linee
+	Lines & Arrows	Linee e frecce
+	Lower tolerance	Tolleranza inferiore
+	Measurement	Misura
+	Menu Bar	Barra dei menu
+	Middle	Al centro
+	Middle center	Al centro
+	Middle left	Al centro a sinistra
+	Middle right	Al centro a destra
+	Misc	Varie
+	Modify Dimension Style: {style}	Modifica stile di quota: {style}
+	Modify...	Modifica...
+	Move text, add leader	Sposta il testo, aggiungi direttrice
+	Move text, no leader	Sposta il testo, senza direttrice
+	Multiple Insert	Inserimento multiplo
+	Needs Ctrl, Alt or a function key	Richiede Ctrl, Alt o un tasto funzione
+	New Dimension Style: {style}	Nuovo stile di quota: {style}
+	New UCS	Nuovo UCS
+	New style name	Nome del nuovo stile
+	New...	Nuovo...
+	Not stacked	Non sovrapposto
+	Obliquing	Inclinazione
+	Open 30	Aperta 30
+	Open arrow	Freccia aperta
+	Origin	Origine
+	Origin indicator	Indicatore di origine
+	Origin indicator 2	Indicatore di origine 2
+	Over Ext Line 1	Sopra la linea di estensione 1
+	Over Ext Line 2	Sopra la linea di estensione 2
+	Override Current Style: {style}	Sostituisci lo stile corrente: {style}
+	Override...	Sostituisci...
+	Overrides the dimension style. Right-click to use the style's value.	Sostituisce lo stile di quota. Fai clic destro per usare il valore dello stile.
+	Paste Table	Incolla tabella
+	Period	Punto
+	Pick center	Seleziona il centro
+	Prefix and suffix	Prefisso e suffisso
+	Preview of: {style}	Anteprima di: {style}
+	Preview of: {style} (overrides)	Anteprima di: {style} (sostituzioni)
+	Primary Units	Unità primarie
+	Quick Leader	Direttrice rapida
+	Raster Images	Immagini raster
+	Remove Style Overrides	Rimuovi sostituzioni di stile
+	Replaces the shortcut of {commands}	Sostituisce la scorciatoia di {commands}
+	Right angle	Angolo retto
+	Rotate items	Ruota elementi
+	Row elevation	Elevazione righe
+	Row spacing	Spaziatura righe
+	Rows	Righe
+	Run ALIASEDIT with the file's contents using its text parameter.	Esegui ALIASEDIT con il contenuto del file nel suo parametro text.
+	Save as New Style...	Salva come nuovo stile...
+	Save changes to block "{name}"?	Salvare le modifiche al blocco "{name}"?
+	Save to current style	Salva nello stile corrente
+	Select objects first	Seleziona prima gli oggetti
+	Set by text style "{style}", which has a fixed height. Give the style a height of 0 to use the dimension text height.	Impostato dallo stile di testo "{style}", che ha un'altezza fissa. Assegna allo stile un'altezza pari a 0 per usare l'altezza del testo di quota.
+	Small	Piccolo
+	Some of these dimensions take their text height from a fixed-height text style.	Alcune di queste quote prendono l'altezza del testo da uno stile di testo ad altezza fissa.
+	Start with	Inizia con
+	Style	Stile
+	Styles	Stili
+	Styles in use	Stili in uso
+	Suppress arrows	Sopprimi frecce
+	Symbols and Arrows	Simboli e frecce
+	Text alignment X	Allineamento testo X
+	Text alignment Y	Allineamento testo Y
+	Text and arrows	Testo e frecce
+	Text inside	Testo all'interno
+	Text inside align	Allineamento testo interno
+	Text movement	Spostamento del testo
+	Text offset	Offset del testo
+	Text outside align	Allineamento testo esterno
+	Text pos hor	Posizione orizzontale testo
+	Text pos vert	Posizione verticale testo
+	Text position X	Posizione testo X
+	Text position Y	Posizione testo Y
+	Text rotation	Rotazione testo
+	Text vertical position	Posizione verticale del testo
+	Tick size	Dimensione tratto
+	Tolerance height	Altezza tolleranza
+	Tolerance pos vert	Posizione verticale tolleranza
+	Tolerance precision	Precisione tolleranza
+	Tolerance zero suppression	Soppressione zeri tolleranza
+	Tolerances	Tolleranze
+	Top center	In alto al centro
+	Trailing	Finali
+	Turned off, a right-click while a command runs does what Right-Click Customization sets for Command mode.	Se disattivato, un clic destro durante un comando fa ciò che Personalizzazione pulsante destro imposta per la modalità Comando.
+	UCS	UCS
+	UCS Icon at Origin	Icona UCS sull'origine
+	Units	Unità
+	Upper tolerance	Tolleranza superiore
+	Use the style's value	Usa il valore dello stile
+	Variable	Variabile
+	With	Con
+	With no command running, a quick click repeats the last command or runs what was typed.	Senza comandi in corso, un clic rapido ripete l'ultimo comando o esegue ciò che è stato digitato.
+	World	Mondo
+	Write Block Pick	Selezione per Scrivi blocco
+	Xref	Xrif
+	Z	Z
+	{count} differences	{count} differenze
+	{n} more warnings; see the command line.	Altri {n} avvisi; vedi la riga di comando.
+	{property}: that value can't be used here.	{property}: quel valore non può essere usato qui.
+# Drawing Units dialog (from cadcraft#3628, by @icelyfire).
+	Drawing Units	Unità del disegno
+	Precision	Precisione
+	Insertion scale	Scala di inserimento
+	Units to scale inserted content	Unità per scalare il contenuto inserito
+	Sample output	Esempio di output
+	Decimal Degrees	Gradi decimali
+	Deg/Min/Sec	Gradi/min/sec
+	Grads	Gradi centesimali
+	Surveyor's Units	Unità topografiche
+	Unitless	Senza unità
+	Inches	Pollici
+	Feet	Piedi
+	Miles	Miglia
+	Millimeters	Millimetri
+	Centimeters	Centimetri
+	Meters	Metri
+	Kilometers	Chilometri
+	Microinches	Micropollici
+	Mils	Millesimi di pollice
+	Yards	Iarde
+	Angstroms	Angstrom
+	Nanometers	Nanometri
+	Microns	Micron
+	Decimeters	Decimetri
+	Decameters	Decametri
+	Hectometers	Ettometri
+	Gigameters	Gigametri
+	Astronomical Units	Unità astronomiche
+	Light Years	Anni luce
+	Parsecs	Parsec
+	US Survey Feet	Piedi topografici USA
+	US Survey Inch	Pollici topografici USA
+	US Survey Yard	Iarde topografiche USA
+	US Survey Mile	Miglia topografiche USA
+	AI Agents	Agenti IA
+	Drawing list	Elenco disegni
+	Scroll tabs left	Scorri le schede a sinistra
+	Scroll tabs right	Scorri le schede a destra
+	Exit	Esci

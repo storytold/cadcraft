@@ -1,7 +1,7 @@
 //! Plotter configurations: PLOTTERMANAGER / -PLOTTERMANAGER, and the device and paper a page
 //! setup or a plot uses.
 //!
-//! The built-in devices (`CADCraft PDF`, `CADCraft PNG`, `CADCraft SVG`) come first. They offer
+//! The built-in devices (`CADCraft PDF`, `CADCraft PNG`, `CADCraft JPEG`, `CADCraft SVG`) come first. They offer
 //! the standard ISO and ANSI/ARCH paper sizes with 5 mm (ISO) or quarter-inch (inch sizes)
 //! margins. User devices are `*.plotter.json` files ([`cadcraft_doc::PlotterConfig`],
 //! `docs/plotters.md`) in a folder the host provides through [`set_plotter_store`]. Without
@@ -10,7 +10,7 @@
 
 use std::sync::{Mutex, OnceLock};
 
-use cadcraft_doc::{DevicePaper, Orientation, PageSetup, PlotOutput, PlotterConfig};
+use cadcraft_doc::{DevicePaper, Drawing, Orientation, PageSetup, PlotOutput, PlotterConfig};
 use cadcraft_geom::{Bounds2, Vec2};
 use serde_json::{Value, json};
 
@@ -304,9 +304,10 @@ pub(crate) fn print_pdf(cmd: &str, printer: &str, paper: &str, copies: u64, titl
 const MAX_DEVICES: usize = 1000;
 
 /// The built-in devices: name, output, description.
-const BUILTIN: [(&str, PlotOutput, &str); 3] = [
+const BUILTIN: [(&str, PlotOutput, &str); 4] = [
     ("CADCraft PDF", PlotOutput::Pdf, "Vector PDF"),
     ("CADCraft PNG", PlotOutput::Png, "Raster PNG image"),
+    ("CADCraft JPEG", PlotOutput::Jpg, "Raster JPEG image"),
     ("CADCraft SVG", PlotOutput::Svg, "Vector SVG image"),
 ];
 
@@ -394,6 +395,26 @@ pub(crate) fn device_paper<'a>(dev: &'a PlotterConfig, name: &str) -> Option<&'a
     dev.paper(name).or_else(|| dev.paper(cadcraft_render::paper_size(name)?.name))
 }
 
+/// Whether `page`'s sheet is one of the user's own size (#4080): its name names no paper of `dev`
+/// (without a device, no standard size) of the same size.
+pub fn custom_paper(dev: Option<&PlotterConfig>, page: &PageSetup) -> bool {
+    const SAME_MM: f64 = 0.5;
+    let (w, h) = (page.width_mm.min(page.height_mm), page.width_mm.max(page.height_mm));
+    let same = |a: f64, b: f64| (a.min(b) - w).abs() <= SAME_MM && (a.max(b) - h).abs() <= SAME_MM;
+    match dev {
+        Some(d) => !device_paper(d, &page.paper).is_some_and(|pp| same(pp.width, pp.height)),
+        None => !cadcraft_render::paper_size(&page.paper).is_some_and(|ps| same(ps.width_mm, ps.height_mm)),
+    }
+}
+
+/// Give `page` a sheet of the user's own size, `w` × `h` mm (named in that order, stored portrait),
+/// as PAGESETUP's `width` and `height` do; the orientation and margins stay as they are.
+pub fn set_custom_size(page: &mut PageSetup, w: f64, h: f64) {
+    page.paper = format!("User ({w:.2} x {h:.2} MM)");
+    page.width_mm = w.min(h);
+    page.height_mm = w.max(h);
+}
+
 /// The printer paper a sheet called `name`, `width_mm` × `height_mm`, is printed on: the paper of
 /// that name and size, else (a sheet named as another device or a standard size names it, "ISO
 /// A4 (210.00 x 297.00 MM)" for the printer's "A4") the printer's paper of the same size, a
@@ -409,13 +430,13 @@ fn printer_paper<'a>(dev: &'a PlotterConfig, name: &str, width_mm: f64, height_m
 
 /// A paper's stored portrait margins on the landscape sheet: the sheet's axes swap, so left and
 /// right become bottom and top (#1266).
-pub(crate) fn landscape_margins([l, b, r, t]: [f64; 4]) -> [f64; 4] {
+pub fn landscape_margins([l, b, r, t]: [f64; 4]) -> [f64; 4] {
     [t, l, b, r]
 }
 
 /// The inverse: a landscape page's margins on the stored portrait sheet, for a page that keeps
 /// its paper when its orientation turns (#1266).
-pub(crate) fn portrait_margins([l, b, r, t]: [f64; 4]) -> [f64; 4] {
+pub fn portrait_margins([l, b, r, t]: [f64; 4]) -> [f64; 4] {
     [b, r, t, l]
 }
 
@@ -468,7 +489,13 @@ fn page_device_by(cmd: &str, p: &Value, page: &mut PageSetup, lookup: fn(&str) -
     };
     let Some(dev) = dev else { return Ok(false) };
     let switched = !page.device.eq_ignore_ascii_case(&dev.name);
+    // A sheet of the user's own size stays as it is on a device that writes a file: size,
+    // orientation and margins; a printer prints only its own papers.
+    let keep = given.is_some() && p.get("paper").is_none() && !dev.system && custom_paper(find_device(&page.device).as_ref(), page);
     page.device = dev.name.clone();
+    if keep {
+        return Ok(false);
+    }
     if switched && p.get("landscape").is_none() {
         page.landscape = dev.orientation == Orientation::Landscape;
     }
@@ -495,24 +522,29 @@ fn page_device_by(cmd: &str, p: &Value, page: &mut PageSetup, lookup: fn(&str) -
     Ok(false)
 }
 
-/// The output a path's extension (any case) asks for: png, svg or pdf; other extensions ask for none.
+/// The output a path's extension (any case) asks for: png, jpg, svg or pdf; other extensions ask for none.
 fn path_output(path: &str) -> Option<PlotOutput> {
     PlotOutput::parse(&std::path::Path::new(path).extension()?.to_string_lossy())
 }
 
-/// Why `dev` cannot write the file `path`: the path's extension asks for another format than the
-/// device writes. `None` for a path the device can write (its own format, or an extension that
-/// names none).
-pub(crate) fn path_refusal(dev: &PlotterConfig, path: &str) -> Option<String> {
+/// A plot must not replace a drawing, even when the device or command fixes the format.
+/// A name with no extension is still allowed when the format is known.
+pub(crate) fn path_refusal(dev: Option<&PlotterConfig>, path: &str) -> Option<String> {
+    let file = std::path::Path::new(path.trim_end_matches([' ', '.']));
+    if file.extension().is_some() && cadcraft_doc::Format::from_path(file).is_some_and(cadcraft_doc::Format::is_drawing) {
+        return Some(format!("cannot plot to the drawing file `{path}`"));
+    }
+    let dev = dev?;
     let want = path_output(path)?;
     (dev.output != want).then(|| format!("plotter `{}` writes {}, but the path asks for {}", dev.name, dev.output.as_str(), want.as_str()))
 }
 
 /// The options PLOT / EXPORTPDF hand the plotter with `device` and the device's papers
 /// resolved: `device` (else the layout's page setup device) picks the output (`output`: pdf,
-/// png or svg; EXPORTPDF always writes PDF) and `resolution`; a paper of the device becomes
-/// `width`/`height`/`margins` (mm) and, when not given, the device's orientation. Plots
-/// without a device are unchanged.
+/// png, jpg or svg; EXPORTPDF always writes PDF) and `resolution`; a paper of the device becomes
+/// `width`/`height`/`margins` (mm) and, when not given, the device's orientation. Without a
+/// device the call's options pass through, except `output`: PLOT's path extension names it, and
+/// EXPORTPDF's is always pdf.
 pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
     let given = str_param(p, "device").map(str::trim);
     // The sheet plotted: `layout`, else the one sheet `layouts` names, else the current tab.
@@ -540,6 +572,10 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
     // The path's extension names the format, like EXPORT, unless a device is given; a given
     // device that writes another format is refused. EXPORTPDF always writes PDF.
     let by_path = if cmd == "exportpdf" { None } else { str_param(p, "path").and_then(path_output) };
+    let chosen = dev.as_ref().filter(|_| cmd == "plot" && given.is_some_and(|n| !n.is_empty()));
+    if let Some(why) = str_param(p, "path").and_then(|path| path_refusal(chosen, path)) {
+        return Err(bad(cmd, why));
+    }
     // A path whose extension names no format (or has none) would hold a PDF under that name:
     // refuse it, as EXPORT does, unless `output` or a device says what to write.
     if cmd == "plot"
@@ -550,13 +586,8 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
     {
         return Err(bad(
             cmd,
-            format!("can't tell the format of `{path}`: give a path ending in .png, .svg or .pdf, or set `output` to png, svg or pdf"),
+            format!("can't tell the format of `{path}`: give a path ending in .png, .jpg, .svg or .pdf, or set `output` to png, jpg, svg or pdf"),
         ));
-    }
-    if let (Some(_), Some(dev), true) = (by_path, &dev, given.is_some_and(|n| !n.is_empty()))
-        && let Some(why) = str_param(p, "path").and_then(|path| path_refusal(dev, path))
-    {
-        return Err(bad(cmd, why));
     }
     // An `output` that says another format than the path's extension is refused too, as a device
     // that does is: either way the file would not hold what its name says.
@@ -566,7 +597,9 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
         return Err(bad(cmd, format!("`output` is {}, but the path asks for {}", asked.as_str(), want.as_str())));
     }
     let (Some(dev), Some(o)) = (dev, out.as_object_mut()) else {
-        if let (Some(want), Some(o)) = (by_path, out.as_object_mut()) {
+        // EXPORTPDF writes PDF whatever `output` the call carries, with or without a device.
+        let output = if cmd == "exportpdf" { Some(PlotOutput::Pdf) } else { by_path };
+        if let (Some(want), Some(o)) = (output, out.as_object_mut()) {
             o.insert("output".into(), json!(want.as_str()));
         }
         return Ok(out);
@@ -615,6 +648,10 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
     }
     if let Some(pp) = paper {
         o.remove("paper");
+        // A layout's offset turns with the named media. Device dimensions alone are always portrait.
+        if layout.is_some() {
+            o.insert("devicePaper".into(), json!(pp.name));
+        }
         o.insert("width".into(), json!(pp.width));
         o.insert("height".into(), json!(pp.height));
         // The paper's margins belong to its stored portrait sheet; the plot draws on the sheet in
@@ -623,8 +660,11 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
             Some(pg) => pg.landscape,
             None => dev.orientation == Orientation::Landscape,
         });
-        let [l, b, r, t] = pp.margins;
-        o.insert("margins".into(), json!(if landscape { [t, l, b, r] } else { [l, b, r, t] }));
+        // Margins given with the call win over the paper's, as in PAGESETUP.
+        if p.get("margins").and_then(Value::as_array).is_none_or(|m| m.len() != 4) {
+            let [l, b, r, t] = pp.margins;
+            o.insert("margins".into(), json!(if landscape { [t, l, b, r] } else { [l, b, r, t] }));
+        }
         if p.get("landscape").is_none() && layout.is_none() {
             o.insert("landscape".into(), json!(landscape));
         }
@@ -646,22 +686,88 @@ pub(crate) fn plot_transparency(s: &Session, p: &Value) -> Option<bool> {
 
 fn run_plotwindow(s: &mut Session, p: &Value) -> Result<Value> {
     let (a, b) = (point_req("plotwindow", p, "p1")?, point_req("plotwindow", p, "p2")?);
-    set_plot_window(s, a, b)
+    let tab = s.space().tab_name().to_string();
+    set_plot_window(s, a, b, &tab)
 }
 
-fn set_plot_window(s: &mut Session, a: Vec2, b: Vec2) -> Result<Value> {
-    let w = Bounds2::new(a, b);
-    if !(w.width() > 0.0 && w.height() > 0.0) {
+/// The twist (radians) a plot of Model turns by (#3401): the Model tab's live view's, whatever tab
+/// or viewport is active, else the saved view's. The Plot dialog squares its default window to it.
+pub fn view_twist(s: &Session) -> f64 {
+    let Ok(st) = s.state() else { return 0.0 };
+    let turn = match st.live_model_view() {
+        Some(v) => Drawing::model_plot_twist(v.twist, v.center),
+        None => st.doc.active_model_view_twist(),
+    };
+    turn.map_or(0.0, |(t, _)| t)
+}
+
+/// A window's twist (degrees) in radians, as the plotter turns the drawing by it: within one turn,
+/// and 0 where the plotter takes it for none, so the window and the drawing turn alike.
+pub(crate) fn window_twist(degrees: f64) -> f64 {
+    Drawing::model_plot_twist(degrees.rem_euclid(360.0).to_radians(), Vec2::ZERO).map_or(0.0, |(t, _)| t)
+}
+
+/// The twist (radians) of the view on screen, which a picked plot window is square to (#3401):
+/// the active MSPACE viewport's, else the shown tab's. On a layout's sheet that is the sheet's,
+/// whatever twist the Model tab has.
+pub(crate) fn screen_twist(s: &Session) -> f64 {
+    let t = s.state().map_or(0.0, |st| st.view().twist);
+    if t.is_finite() { t } else { 0.0 }
+}
+
+/// Whether a plot window (in the frame of a view turned by `twist`) has an area a plot can use.
+/// Turning leaves rounding of a few ulps of the coordinates, so a turned window's sides must also
+/// clear that; an unturned one keeps the plain floor.
+pub(crate) fn has_area(w: &Bounds2, twist: f64) -> bool {
+    let size = w.min.x.abs().max(w.min.y.abs()).max(w.max.x.abs()).max(w.max.y.abs());
+    let tol = if twist == 0.0 { 1e-9 } else { 1e-9_f64.max(4.0 * f64::EPSILON * size) };
+    w.min.is_finite() && w.max.is_finite() && w.width() > tol && w.height() > tol && w.width().is_finite() && w.height().is_finite()
+}
+
+/// [`sheet_window`] when a plot can use it. A turned pick must have an area in its own view, where a
+/// flat one would be widened by the turn. An unturned window may be as small as one a file stores.
+pub(crate) fn sheet_area(a: Vec2, b: Vec2, twist: f64) -> Option<Bounds2> {
+    let w = sheet_window(a, b, twist);
+    let seen = twist == 0.0 || has_area(&Bounds2::new(a.rotate(twist), b.rotate(twist)), twist);
+    let sized = |v: f64| v.is_finite() && v > 0.0;
+    (seen && w.min.is_finite() && w.max.is_finite() && sized(w.width()) && sized(w.height())).then_some(w)
+}
+
+/// The rectangle of a layout's sheet around a window picked in a view turned by `twist` (radians).
+/// A sheet plots unturned, so all that the picked window holds is inside.
+pub fn sheet_window(a: Vec2, b: Vec2, twist: f64) -> Bounds2 {
+    if twist == 0.0 {
+        return Bounds2::new(a, b);
+    }
+    Bounds2::from_points(Bounds2::new(a.rotate(twist), b.rotate(twist)).corners().map(|p| p.rotate(-twist)))
+}
+
+/// Keep the window `a`..`b` for the Plot dialog, with the tab it was picked on: `first_tab` is the tab
+/// of the first corner. When the shown tab is another by the second corner, no tab owns the window.
+fn set_plot_window(s: &mut Session, a: Vec2, b: Vec2, first_tab: &str) -> Result<Value> {
+    // The window as the view shows it; kept as its lower-left and upper-right corners.
+    let t = screen_twist(s);
+    let w = Bounds2::new(a.rotate(t), b.rotate(t));
+    let (lo, hi) = (w.min.rotate(-t), w.max.rotate(-t));
+    // The window must have an area on screen, and also in the window the plot rebuilds from these
+    // corners and the twist in degrees, so PLOT never refuses a window kept here.
+    let tp = window_twist(t.to_degrees());
+    let rebuilt = Bounds2::new(lo.rotate(tp), hi.rotate(tp));
+    if !(has_area(&w, t) && lo.is_finite() && hi.is_finite() && has_area(&rebuilt, tp)) {
         return Err(bad("plotwindow", "the window needs a width and a height"));
     }
-    s.plot_window = Some(w);
-    Ok(json!({ "window": [[w.min.x, w.min.y], [w.max.x, w.max.y]] }))
+    let now = s.space().tab_name().to_string();
+    s.plot_window_tab = if now == first_tab { now } else { String::new() };
+    s.plot_window = Some(([lo, hi], t));
+    Ok(json!({ "window": [[lo.x, lo.y], [hi.x, hi.y]], "twist": t.to_degrees() }))
 }
 
 /// PLOTWINDOW: two corners picked in the drawing, with the window's rectangle following the cursor.
 #[derive(Default)]
 struct PlotWindowM {
     first: Option<Vec2>,
+    /// The tab that was shown when the first corner was picked.
+    first_tab: String,
 }
 
 impl Interactive for PlotWindowM {
@@ -680,19 +786,23 @@ impl Interactive for PlotWindowM {
         match (i, self.first) {
             (Input::Point(p), None) => {
                 self.first = Some(p);
+                self.first_tab = s.space().tab_name().to_string();
                 Ok(Step::Continue)
             }
             (Input::Point(p), Some(a)) => {
-                set_plot_window(s, a, p)?;
+                set_plot_window(s, a, p, &self.first_tab)?;
                 Ok(Step::Done)
             }
             (Input::Cancel, _) => Ok(Step::Cancel),
             _ => Ok(Step::Continue),
         }
     }
-    fn preview(&self, _s: &Session, c: Vec2) -> Vec<cadcraft_doc::EntityKind> {
+    fn preview(&self, s: &Session, c: Vec2) -> Vec<cadcraft_doc::EntityKind> {
         let Some(a) = self.first else { return Vec::new() };
-        let corners = [a, Vec2::new(c.x, a.y), c, Vec2::new(a.x, c.y), a];
+        // The rectangle as the view shows it: square to the screen in a turned view.
+        let t = screen_twist(s);
+        let (p, q) = (a.rotate(t), c.rotate(t));
+        let corners = [p, Vec2::new(q.x, p.y), q, Vec2::new(p.x, q.y), p].map(|v| v.rotate(-t));
         corners
             .windows(2)
             .filter_map(|w| match w {
@@ -708,14 +818,14 @@ impl Interactive for PlotWindowM {
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::new("plotwindow", "Plot Window", run_plotwindow)
-            .params("{p1: [x,y], p2: [x,y]} (typed: two corners): the window the Plot dialog's \"Window <\" plots, kept in the session")
+            .params("{p1: [x,y], p2: [x,y]} (typed: two corners): the window the Plot dialog's \"Window <\" plots, kept in the session with the twist of the view it was picked in; returns {window, twist (degrees)}: pass both to PLOT, as in a turned view the corners alone are another rectangle")
             .enabled(has_doc)
             .noundo()
             .interactive(|_| Ok(Box::new(PlotWindowM::default()))),
         CommandSpec::new("plottermanager", "Plotter Manager...", run_plottermanager)
             .menu(&["File", "Plotter Manager..."])
             .params(
-                "{action?: list (default)|get|new|set|delete|load|save, name?: device, from?: device to copy (new), output?: pdf|png|svg, description?, resolution?: dpi, orientation?: portrait|landscape, defaultPaper?, paper?: {name, width, height (mm), margins?: [l,b,r,t] mm} (set: add or replace), removePaper?: name (set), text? (load), path? (save: native only; without it returns `text`)} (typed: option prompts)",
+                "{action?: list (default)|get|new|set|delete|load|save, name?: device, from?: device to copy (new), output?: pdf|png|jpg|svg, description?, resolution?: dpi, orientation?: portrait|landscape, defaultPaper?, paper?: {name, width, height (mm), margins?: [l,b,r,t] mm} (set: add or replace), removePaper?: name (set), text? (load), path? (save: native only; without it returns `text`)} (typed: option prompts)",
             )
             .enabled(always)
             .noundo()
@@ -773,7 +883,7 @@ fn edit_device(cmd: &str, c: &mut PlotterConfig, p: &Value) -> Result<()> {
         c.description = d.chars().take(1000).collect();
     }
     if let Some(o) = p.get("output") {
-        c.output = o.as_str().and_then(PlotOutput::parse).ok_or_else(|| bad(cmd, "`output` must be pdf, png or svg"))?;
+        c.output = o.as_str().and_then(PlotOutput::parse).ok_or_else(|| bad(cmd, "`output` must be pdf, png, jpg or svg"))?;
     }
     if let Some(r) = p.get("resolution") {
         let r = r.as_u64().filter(|r| (50..=2400).contains(r)).ok_or_else(|| bad(cmd, "`resolution` must be 50-2400 dpi"))?;
@@ -878,7 +988,7 @@ fn run_plottermanager(_s: &mut Session, p: &Value) -> Result<Value> {
                 None => {
                     // A copy of the built-in device for the output: the standard papers.
                     let output = match p.get("output") {
-                        Some(o) => o.as_str().and_then(PlotOutput::parse).ok_or_else(|| bad(cmd, "`output` must be pdf, png or svg"))?,
+                        Some(o) => o.as_str().and_then(PlotOutput::parse).ok_or_else(|| bad(cmd, "`output` must be pdf, png, jpg or svg"))?,
                         None => PlotOutput::Pdf,
                     };
                     let (b, o, _) = BUILTIN.iter().find(|(_, o, _)| *o == output).copied().unwrap_or(("CADCraft PDF", PlotOutput::Pdf, ""));
@@ -1004,11 +1114,11 @@ impl Interactive for PlotterManagerM {
     fn prompt(&self, _s: &Session) -> Prompt {
         match &self.stage {
             Stage::Option => Prompt::new("Enter a plotter option", KW).kw(OPTIONS).default("?"),
-            Stage::NewName => Prompt::new("Enter a name for the new plotter", Accept::TEXT),
-            Stage::NewOutput(_) => Prompt::new("Enter the output", KW).kw(&["Pdf", "PNg", "Svg"]).default("Pdf"),
-            Stage::Delete => Prompt::new("Enter the plotter to delete", Accept::TEXT),
-            Stage::PaperDevice => Prompt::new("Enter the plotter to add a paper size to", Accept::TEXT),
-            Stage::PaperName(_) => Prompt::new("Enter the paper name", Accept::TEXT),
+            Stage::NewName => Prompt::new("Enter a name for the new plotter", Accept::TEXT).quoted_name(),
+            Stage::NewOutput(_) => Prompt::new("Enter the output", KW).kw(&["Pdf", "PNg", "Jpg", "Svg"]).default("Pdf"),
+            Stage::Delete => Prompt::new("Enter the plotter to delete", Accept::TEXT).quoted_name(),
+            Stage::PaperDevice => Prompt::new("Enter the plotter to add a paper size to", Accept::TEXT).quoted_name(),
+            Stage::PaperName(_) => Prompt::new("Enter the paper name", Accept::TEXT).quoted_name(),
             Stage::PaperSize(..) => Prompt::new("Enter the paper width,height in mm", Accept::TEXT),
         }
     }

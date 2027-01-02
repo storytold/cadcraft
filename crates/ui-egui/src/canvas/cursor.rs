@@ -1,9 +1,8 @@
 use super::{CadApp, Color32, Pos2, Rect, Shape, SnapCycle, SnapHit, Stroke, Tokens, Vec2, Xf, pos2, snap, vec2};
 
-pub(super) fn draw_snap_marker(p: &egui::Painter, at: Pos2, hit: &SnapHit) {
-    let t = Tokens::get();
+pub(super) fn draw_snap_marker(p: &egui::Painter, at: Pos2, hit: &SnapHit, color: Color32) {
     let s = crate::theme::snap_marker_half();
-    let st = Stroke::new(2.0, t.snap);
+    let st = Stroke::new(2.0, color);
     use snap::mode;
     match hit.mode {
         mode::END => {
@@ -79,10 +78,10 @@ pub(super) fn draw_tracking(
     track: Option<&snap::tracking::Track>,
     far: f64,
     ucs: f64,
+    color: Color32,
 ) {
     use snap::tracking::{Acquired, PathShape};
-    let t = Tokens::get();
-    let st = Stroke::new(1.0, t.snap);
+    let st = Stroke::new(1.0, color);
     for a in acquired {
         let c = xf.to_screen(a.at());
         if let Acquired::Parallel { .. } = a {
@@ -113,7 +112,7 @@ pub(super) fn draw_tracking(
                 (0..=96).map(|i| xf.to_screen(e.at_param(t0 - span + span * f64::from(i) / 48.0))).collect()
             }
         };
-        p.extend(Shape::dotted_line(&pts, t.snap, 6.0, 1.0));
+        p.extend(Shape::dotted_line(&pts, color, 6.0, 1.0));
         let (distance, angle) = (cadcraft_engine::units::format_distance(path.from.dist(tr.point), 2, 4), tooltip_angle(path.from, tr.point, ucs));
         tips.push(if path.name == "Polar" {
             crate::tf!("Polar: {distance} < {angle}°", distance = distance, angle = angle)
@@ -134,7 +133,10 @@ pub(super) fn draw_tracking(
 
 /// The rubber-band and snap-adjusted cursor point for the current prompt (the engine's
 /// `Session::snap_cursor`: object snaps, acquiring tracking points, grid, tracking paths, ortho).
-pub(super) fn effective_point(app: &mut CadApp, raw: Vec2, xf: &Xf, ctx: &egui::Context) -> Vec2 {
+/// `shift` is the Shift of the press this point is for (the live modifier when hovering): it
+/// overrides ortho, so a Shift click keeps it even when Shift was let go before the button.
+/// Returns the point and, while a TK run waits, the point before the run held it on its axis.
+pub(super) fn effective_point(app: &mut CadApp, raw: Vec2, xf: &Xf, ctx: &egui::Context, shift: bool) -> (Vec2, Option<Vec2>) {
     let prompt = app.session.current_prompt();
     let wants_point = prompt.as_ref().is_some_and(cadcraft_engine::pointmod::accepts);
     let base = prompt.as_ref().and_then(|p| p.base);
@@ -142,13 +144,14 @@ pub(super) fn effective_point(app: &mut CadApp, raw: Vec2, xf: &Xf, ctx: &egui::
     let corner = prompt.as_ref().is_some_and(|p| p.corner);
     app.canvas.snap = None;
     app.canvas.track = None;
+    app.canvas.grid = None;
     if !wants_point || app.session.pending_window.is_some() {
         if !wants_point {
             app.session.tracking.clear();
         }
-        return raw;
+        return (raw, None);
     }
-    let (now, shift) = ctx.input(|i| (i.time, i.modifiers.shift));
+    let now = ctx.input(|i| i.time);
     let q =
         snap::tracking::CursorQuery { base, deferred, corner, aperture: app.session.settings.aperture / xf.scale, tol: 6.0 / xf.scale, now, shift };
     let r = app.session.snap_cursor(raw, &q);
@@ -157,7 +160,28 @@ pub(super) fn effective_point(app: &mut CadApp, raw: Vec2, xf: &Xf, ctx: &egui::
     }
     app.canvas.snap = r.snap;
     app.canvas.track = r.track;
-    r.point
+    app.canvas.grid = r.grid;
+    (r.point, r.before_run)
+}
+
+/// Where the crosshair is drawn for the pointer at `hover`: on the grid point snap mode holds the
+/// cursor on at a point prompt, so it steps from grid point to grid point; at the pointer otherwise.
+pub(super) fn crosshair_at(app: &CadApp, xf: &Xf, hover: Pos2) -> Pos2 {
+    app.canvas.grid.map(|g| xf.to_screen(g)).filter(|p| p.is_finite()).unwrap_or(hover)
+}
+
+/// Where the crosshair is drawn ([`crosshair_at`]) and its ink, taken from the surface under
+/// that centre: the painted sheet `paper` or the `surround`, or the theme's crosshair colour
+/// with no sheet.
+pub(super) fn crosshair_spot(app: &CadApp, xf: &Xf, hover: Pos2, paper: Option<Rect>, t: &Tokens, surround: Color32) -> (Pos2, Color32) {
+    let at = crosshair_at(app, xf, hover);
+    let ink = match paper {
+        None => t.crosshair,
+        Some(paper) if paper.contains(at) => crate::theme::crosshair_color(t.paper),
+        Some(_) if surround == crate::theme::SHEET_SURROUND => crate::theme::crosshair_color(surround),
+        Some(_) => crate::theme::contrasting_ink(surround),
+    };
+    (at, ink)
 }
 
 fn tooltip(p: &egui::Painter, at: Pos2, text: &str) {
@@ -181,6 +205,11 @@ fn snap_cycle(app: &mut CadApp, raw: Vec2, ap: f64) -> Option<usize> {
         *c = Some(c.map_or(SnapCycle { anchor: raw, index: 1 }, |c| SnapCycle { index: c.index + 1, ..c }));
     }
     c.map(|c| c.index)
+}
+
+/// Where a click at `p` carries the TK run that asks for its next point; `p` itself without one.
+pub(super) fn on_run(app: &CadApp, p: Vec2) -> Vec2 {
+    app.session.tracking_run(p).map_or(p, |(_, next)| next)
 }
 
 /// The cursor under a one-pick object snap override (`Session::snap_override`: END, NON…) or
@@ -212,11 +241,13 @@ pub(super) fn override_cursor(app: &mut CadApp, raw: Vec2, xf: &Xf) {
     let p = match (hit, app.canvas.snap) {
         (Some(h), _) => {
             app.canvas.snap = Some(h);
-            h.point
+            // At TK's "Next point" the snap keeps its marker, and the click carries the run along its axis.
+            on_run(app, h.point)
         }
         (None, Some(_)) => {
             app.canvas.snap = None;
-            raw
+            // A typed snap that finds nothing is looked for again where the click is.
+            if over.is_some_and(|mode| mode != 0) { raw } else { on_run(app, raw) }
         }
         (None, None) => return,
     };
@@ -231,11 +262,24 @@ fn pickbox_half(pickbox: f64) -> Option<f32> {
     (half.is_finite() && half >= 1.0).then_some(half)
 }
 
+/// How far the crosshair's arms reach from the cursor in the drawing area `rect`: along the
+/// horizontal, along the vertical and along an isometric axis. CURSORSIZE is a percentage of the
+/// area's height; at 100 the arms run out to the edges of the area wherever the cursor is (the
+/// horizontal one is as long as the width, which a window wider than it is tall needs).
+fn crosshair_reach(rect: Rect, percent: f64) -> (f32, f32, f32) {
+    let len = (rect.height() * percent as f32 / 100.0).max(12.0);
+    if percent >= 100.0 {
+        let diagonal = rect.size().length();
+        return (rect.width().max(len), rect.height().max(len), diagonal.max(len));
+    }
+    (len, len, len)
+}
+
 /// Draws the canvas cursor at `at`: the full crosshair with pickbox when idle, crosshair lines
 /// only at point prompts, and the pickbox square alone at command object-selection prompts.
 pub(super) fn draw_crosshair(app: &CadApp, p: &egui::Painter, rect: Rect, at: Pos2, pickbox: bool, ink: Color32) {
     let st = Stroke::new(1.0, ink);
-    let len = (rect.height() * app.session.settings.cursorsize as f32 / 100.0).max(12.0);
+    let (len_x, len_y, len_iso) = crosshair_reach(rect, app.session.settings.cursorsize);
     let picking_in_cmd = pickbox && app.session.current_prompt().is_some_and(|pr| pr.picks_objects());
     let pb = if pickbox { pickbox_half(app.session.settings.pickbox).or(picking_in_cmd.then_some(1.5)) } else { None };
     let gap = pb.unwrap_or(0.0);
@@ -247,14 +291,14 @@ pub(super) fn draw_crosshair(app: &CadApp, p: &egui::Painter, rect: Rect, at: Po
         if app.session.settings.isodraft {
             for a in cadcraft_engine::snap::iso::cursor_axes(&app.session.settings) {
                 let dir = vec2(a.cos() as f32, -(a.sin() as f32));
-                p.line_segment([at - dir * len, at - dir * gap], st);
-                p.line_segment([at + dir * gap, at + dir * len], st);
+                p.line_segment([at - dir * len_iso, at - dir * gap], st);
+                p.line_segment([at + dir * gap, at + dir * len_iso], st);
             }
         } else {
-            p.line_segment([pos2(at.x - len, at.y), pos2(at.x - gap, at.y)], st);
-            p.line_segment([pos2(at.x + gap, at.y), pos2(at.x + len, at.y)], st);
-            p.line_segment([pos2(at.x, at.y - len), pos2(at.x, at.y - gap)], st);
-            p.line_segment([pos2(at.x, at.y + gap), pos2(at.x, at.y + len)], st);
+            p.line_segment([pos2(at.x - len_x, at.y), pos2(at.x - gap, at.y)], st);
+            p.line_segment([pos2(at.x + gap, at.y), pos2(at.x + len_x, at.y)], st);
+            p.line_segment([pos2(at.x, at.y - len_y), pos2(at.x, at.y - gap)], st);
+            p.line_segment([pos2(at.x, at.y + gap), pos2(at.x, at.y + len_y)], st);
         }
     }
     if let Some(pb) = pb {
