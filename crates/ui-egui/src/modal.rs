@@ -29,8 +29,8 @@ pub(crate) struct SavePrompt {
 
 /// The pending CAD operation owns the question's lifetime. A close can immediately ask again
 /// for the next drawing, and a save can ask a second, different question in the same pass.
-/// Enter never answers on its own (`close_on_enter(false)` and `Initial::Keep`), matching the
-/// close prompt; Escape picks the `Cancel` choice.
+/// Enter never answers on its own (`close_on_enter(false)` and `Initial::Keep`); Escape picks the
+/// `Cancel` choice.
 pub(crate) fn save_choice<T: Copy>(
     ui: &mut Ui,
     key: &'static str,
