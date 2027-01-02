@@ -31,9 +31,13 @@ fn middle_id() -> egui::Id {
     egui::Id::unique("cc_middle_click_time")
 }
 
-/// Takes a middle click's paste out of `events`. On Linux that click, used to pan, also pastes the primary selection (whatever
-/// text was last highlighted anywhere). A paste that was asked for stays: Ctrl+V, or the answer a Paste command `awaits`.
+/// Takes a middle click's paste out of `events`, for the web build. In a browser on Linux that click, used to pan, also pastes
+/// the primary selection (whatever text was last highlighted anywhere) as a Paste. The desktop app gets another event,
+/// `MiddleClickPaste`, which only a text box reads. A paste that was asked for stays: Ctrl+V, or the answer a Paste command `awaits`.
 fn drop_middle_click_paste(ctx: &egui::Context, awaits: bool, events: &mut Vec<egui::Event>) {
+    if !cfg!(any(target_arch = "wasm32", test)) {
+        return;
+    }
     // A middle click that is pressed, held or let go in this frame, or a moment ago.
     let (middle, now) =
         ctx.input(|i| (i.pointer.button_down(egui::PointerButton::Middle) || i.pointer.button_released(egui::PointerButton::Middle), i.time));
@@ -157,7 +161,8 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
     // Taking this window's events without cloning avoids copying a clipboard-sized payload.
     let shift = ctx.input(|i| i.modifiers.shift);
     let mut own = ctx.input_mut(|i| std::mem::take(&mut i.events));
-    drop_middle_click_paste(ctx, app.paste.wait.is_some(), &mut own);
+    // `sent` too: a late answer is still one after the command has fallen back to its own objects.
+    drop_middle_click_paste(ctx, !app.paste.sent.is_empty(), &mut own);
     let mut last_hash = ctx.data(|d| d.get_temp::<u64>(text_id()));
     let local_copy = ctx.data(|d| d.get_temp::<LocalCopy>(local_copy_id()));
     let mut kept = Vec::with_capacity(own.len());
