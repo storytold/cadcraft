@@ -75,12 +75,14 @@ pub struct DevicePaper {
     pub name: String,
     pub width: f64,
     pub height: f64,
-    pub margins: [f64; 4],
+    /// `None` (`null` in JSON) while the printable area is unknown: a system printer that has
+    /// not reported it yet. A missing field is no margins, as before.
+    pub margins: Option<[f64; 4]>,
 }
 
 impl Default for DevicePaper {
     fn default() -> Self {
-        DevicePaper { name: String::new(), width: 210.0, height: 297.0, margins: [0.0; 4] }
+        DevicePaper { name: String::new(), width: 210.0, height: 297.0, margins: Some([0.0; 4]) }
     }
 }
 
@@ -89,23 +91,21 @@ impl DevicePaper {
     /// (portrait), margins 0..=1000 mm that leave a printable area (else none), a name of at
     /// most [`MAX_PLOTTER_NAME`] characters. A sheet wider than tall is stored turned 90° and
     /// its margins turn with it, so the printable area the caller measured against the sheet it
-    /// named is the one the stored portrait paper holds.
+    /// named is the one the stored portrait paper holds. Unknown margins stay unknown.
     pub fn sanitized(mut self) -> DevicePaper {
         let side = |v: f64| if v.is_finite() { v.clamp(1.0, MAX_PAPER_MM) } else { 1.0 };
         let (w, h) = (side(self.width), side(self.height));
-        for m in &mut self.margins {
-            *m = if m.is_finite() { m.clamp(0.0, 1000.0) } else { 0.0 };
-        }
-        if w > h {
-            let [l, b, r, t] = self.margins;
-            self.margins = [b, r, t, l];
-        }
         self.width = w.min(h);
         self.height = w.max(h);
-        let [l, b, r, t] = self.margins;
-        if l + r >= self.width || b + t >= self.height {
-            self.margins = [0.0; 4];
-        }
+        self.margins = self.margins.map(|margins| {
+            let mut margins = margins.map(|m| if m.is_finite() { m.clamp(0.0, 1000.0) } else { 0.0 });
+            if w > h {
+                let [l, b, r, t] = margins;
+                margins = [b, r, t, l];
+            }
+            let [l, b, r, t] = margins;
+            if l + r >= self.width || b + t >= self.height { [0.0; 4] } else { margins }
+        });
         self.name = clean_name(&self.name);
         if self.name.is_empty() {
             self.name = format!("User ({:.2} x {:.2} MM)", self.width, self.height);
@@ -246,9 +246,9 @@ mod tests {
             resolution: 1_000_000,
             default_paper: "nope".into(),
             papers: vec![
-                DevicePaper { name: "A3 borderless".into(), width: 420.0, height: 297.0, margins: [0.0; 4] },
+                DevicePaper { name: "A3 borderless".into(), width: 420.0, height: 297.0, margins: Some([0.0; 4]) },
                 DevicePaper { name: "a3-BORDERLESS".into(), ..DevicePaper::default() },
-                DevicePaper { name: String::new(), width: f64::NAN, height: 1e12, margins: [f64::INFINITY, 9e9, -1.0, 5.0] },
+                DevicePaper { name: String::new(), width: f64::NAN, height: 1e12, margins: Some([f64::INFINITY, 9e9, -1.0, 5.0]) },
             ],
             ..PlotterConfig::default()
         };
@@ -259,17 +259,32 @@ mod tests {
         assert_eq!(back.default_paper, "A3 borderless");
         assert_eq!(back.papers[1].width, 1.0);
         assert_eq!(back.papers[1].height, MAX_PAPER_MM);
-        assert_eq!(back.papers[1].margins, [0.0, 1000.0, 0.0, 5.0], "hostile margins clamped");
-        let wide = DevicePaper { margins: [150.0, 0.0, 100.0, 0.0], ..DevicePaper::default() }.sanitized();
-        assert_eq!(wide.margins, [0.0; 4], "margins wider than the paper are dropped");
-        let turned = DevicePaper { name: "Banner".into(), width: 400.0, height: 200.0, margins: [150.0, 0.0, 150.0, 0.0] }.sanitized();
+        assert_eq!(back.papers[1].margins, Some([0.0, 1000.0, 0.0, 5.0]), "hostile margins clamped");
+        let wide = DevicePaper { margins: Some([150.0, 0.0, 100.0, 0.0]), ..DevicePaper::default() }.sanitized();
+        assert_eq!(wide.margins, Some([0.0; 4]), "margins wider than the paper are dropped");
+        let turned = DevicePaper { name: "Banner".into(), width: 400.0, height: 200.0, margins: Some([150.0, 0.0, 150.0, 0.0]) }.sanitized();
         assert_eq!((turned.width, turned.height), (200.0, 400.0), "portrait");
-        assert_eq!(turned.margins, [0.0, 150.0, 0.0, 150.0], "margins turn with the sheet");
+        assert_eq!(turned.margins, Some([0.0, 150.0, 0.0, 150.0]), "margins turn with the sheet");
         assert!(back.paper("a3 BORDERLESS").is_some());
         assert!(PlotterConfig::from_file_text("{}").is_err());
         assert!(PlotterConfig::from_file_text(r#"{"cadcraftPlotter": 1}"#).is_err(), "needs a name");
         assert!(PlotterConfig::from_file_text(r#"{"cadcraftPlotter": 9, "name": "x"}"#).is_err());
         assert_eq!(plotter_file_name("../a/b:c").as_deref(), Some("___a_b_c.plotter.json"));
         assert_eq!(plotter_file_name("  "), None);
+    }
+
+    #[test]
+    fn unknown_margins_stay_unknown_and_missing_ones_mean_no_margins() {
+        let c = PlotterConfig {
+            name: "Copied printer".into(),
+            papers: vec![DevicePaper { name: "Wide".into(), width: 400.0, height: 200.0, margins: None }],
+            ..PlotterConfig::default()
+        };
+        let text = c.to_file_text();
+        let back = PlotterConfig::from_file_text(&text).unwrap();
+        assert_eq!(back.papers[0].margins, None, "{text}");
+        let old =
+            PlotterConfig::from_file_text(r#"{"cadcraftPlotter": 1, "name": "x", "papers": [{"name": "A4", "width": 210, "height": 297}]}"#).unwrap();
+        assert_eq!(old.papers[0].margins, Some([0.0; 4]), "a file without margins has none, as before");
     }
 }

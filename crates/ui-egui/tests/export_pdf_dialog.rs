@@ -55,7 +55,7 @@ const A3: &str = "ISO A3 (297.00 x 420.00 MM)";
 
 /// A printer that has A4, and a paper of its own size under the name of a standard one.
 fn printers() -> Vec<PlotterConfig> {
-    let paper = |name: &str, width, height| DevicePaper { name: name.into(), width, height, margins: [5.0; 4] };
+    let paper = |name: &str, width, height| DevicePaper { name: name.into(), width, height, margins: Some([5.0; 4]) };
     let papers = vec![paper("A4", 210.0, 297.0), paper(A3, 290.0, 410.0)];
     vec![PlotterConfig { name: "Office".into(), default_paper: "A4".into(), papers, system: true, ..PlotterConfig::default() }]
 }

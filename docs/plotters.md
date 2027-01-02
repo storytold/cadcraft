@@ -77,6 +77,9 @@ spooler of craft-libs:
 - A CUPS queue without a PPD (a driverless queue the system made on the fly) is left out. A
   paper the printer no longer offers is refused rather than printed on its default paper; on
   Windows craft-print refuses a sheet size the driver has no paper for.
+- A paper whose printable area the printer has not given yet has unknown margins, `null` in
+  PLOTTERMANAGER's `get`, not margins of 0. A page setup that takes such a paper keeps its own
+  margins, and a plot on it sends none.
 - The list is made in the background and kept for 5 seconds; dialogs never wait for it, and a
   command naming a printer waits for the first listing for up to 10 seconds. A listing that
   runs past a minute is no longer waited for, and no other starts until it ends. On Windows a
@@ -113,7 +116,8 @@ spooler of craft-libs:
   40 megapixels and 16384 pixels a side; a sheet past that is drawn at a lower resolution, and the plot says which.
 - `orientation` (`portrait` or `landscape`) is used when a page setup switches to the device.
 - Paper sizes are in millimetres on the portrait sheet. `margins` are left, bottom, right and
-  top, in mm.
+  top, in mm; `null` when they are not known (a copy of a printer's paper whose printable area
+  the printer had not given), and no margins when the field is missing.
 
 Reading fixes hostile values:
 

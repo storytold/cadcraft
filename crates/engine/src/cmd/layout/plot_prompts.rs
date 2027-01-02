@@ -370,7 +370,10 @@ impl PlotM {
         // The page's margins are on the sheet as it lies; the paper's on its portrait sheet.
         let margins = if page.landscape { portrait_margins(page.margins_mm) } else { page.margins_mm };
         let differs = |a: f64, b: f64| (a - b).abs() > 1e-6;
-        differs(paper.width, page.width_mm) || differs(paper.height, page.height_mm) || paper.margins.iter().zip(margins).any(|(a, b)| differs(*a, b))
+        // A paper whose printable area is not known yet leaves the page its margins.
+        differs(paper.width, page.width_mm)
+            || differs(paper.height, page.height_mm)
+            || paper.margins.is_some_and(|m| m.iter().zip(margins).any(|(a, b)| differs(*a, b)))
     }
 
     /// The paper to pass on: the answered one, or the default when it is not the paper the page
@@ -385,11 +388,17 @@ impl PlotM {
 
     /// The margins of a layout that keeps its paper while its orientation turns, on the turned
     /// sheet: a page setup turns them with the sheet, so a plot does too. `None` when nothing
-    /// turns or the paper is passed on (its margins then come with it).
+    /// turns or the paper is passed on with its margins. A device's paper whose printable area
+    /// is not known yet brings none: the page keeps its margins, turned, as the page setup does.
     fn turned_margins(&self, s: &Session) -> Option<[f64; 4]> {
         let page = self.page(s)?;
         let landscape = self.landscape(s);
-        if landscape == page.landscape || self.paper_to_send(s).is_some() {
+        if landscape == page.landscape {
+            return None;
+        }
+        if let Some(name) = self.paper_to_send(s)
+            && !self.device(s).is_some_and(|d| device_paper(&d, &name).is_some_and(|pp| pp.margins.is_none()))
+        {
             return None;
         }
         Some(if landscape { landscape_margins(page.margins_mm) } else { portrait_margins(page.margins_mm) })

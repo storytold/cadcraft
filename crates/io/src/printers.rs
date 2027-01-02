@@ -41,7 +41,8 @@ pub struct PpdPaper {
     pub name: String,
     pub width: f64,
     pub height: f64,
-    /// Printable area: lower-left x, y and upper-right x, y (points).
+    /// Printable area: lower-left x, y and upper-right x, y (points). `None` while it is not
+    /// known: a driverless queue's paper whose margins have not been read yet.
     pub imageable: Option<[f64; 4]>,
 }
 
@@ -125,7 +126,9 @@ pub fn parse_ppd(text: &str) -> Ppd {
     for (keyword, label) in pages.into_iter().chain(extra) {
         let key = keyword.to_ascii_lowercase();
         let Some([width, height]) = dimensions.remove(&key) else { continue };
-        ppd.papers.push(PpdPaper { name: paper_name(keyword, label), imageable: areas.remove(&key), keyword: keyword.into(), width, height });
+        // A paper the PPD gives no printable area for has no margins, as before: the PPD was read.
+        let imageable = Some(areas.remove(&key).unwrap_or([0.0, 0.0, width, height]));
+        ppd.papers.push(PpdPaper { name: paper_name(keyword, label), imageable, keyword: keyword.into(), width, height });
     }
     ppd
 }
@@ -168,15 +171,15 @@ fn system_device(name: &str, description: &str, default_paper: String, papers: V
 }
 
 /// The device a CUPS queue becomes, with the PPD's papers. `description` is the spooler's name
-/// for the printer; empty, the PPD's nickname.
+/// for the printer; empty, the PPD's nickname. A paper without a printable area has unknown
+/// margins.
 pub fn printer_config(name: &str, description: &str, ppd: &Ppd) -> PlotterConfig {
     let papers: Vec<DevicePaper> = ppd
         .papers
         .iter()
         .map(|p| {
-            let margins = p.imageable.map_or([0.0; 4], |[llx, lly, urx, ury]| {
-                [llx / PT_PER_MM, lly / PT_PER_MM, (p.width - urx) / PT_PER_MM, (p.height - ury) / PT_PER_MM]
-            });
+            let margins =
+                p.imageable.map(|[llx, lly, urx, ury]| [llx / PT_PER_MM, lly / PT_PER_MM, (p.width - urx) / PT_PER_MM, (p.height - ury) / PT_PER_MM]);
             DevicePaper { name: p.name.clone(), width: p.width / PT_PER_MM, height: p.height / PT_PER_MM, margins }
         })
         .collect();
@@ -198,12 +201,12 @@ pub fn windows_config(name: &str, paper: (f64, f64), printable: (f64, f64, f64, 
     let standard = cadcraft_render::PAPER_SIZES.iter().find(|s| same(s));
     let default_name = standard.map_or_else(|| format!("Printer default ({short:.0} x {long:.0} mm)"), |s| s.name.to_string());
     // The sheet as the driver gives it: a landscape one is stored turned, with its margins.
-    let mut papers = vec![DevicePaper { name: default_name.clone(), width: w, height: h, margins }];
+    let mut papers = vec![DevicePaper { name: default_name.clone(), width: w, height: h, margins: Some(margins) }];
     papers.extend(cadcraft_render::PAPER_SIZES.iter().filter(|s| !same(s)).map(|s| DevicePaper {
         name: s.name.into(),
         width: s.width_mm,
         height: s.height_mm,
-        margins: s.margins_mm(),
+        margins: Some(s.margins_mm()),
     }));
     system_device(name, "", default_name, papers)
 }
@@ -368,7 +371,10 @@ where
                     Some(Probe::Margins(guard)) => {
                         let name = &guard.key;
                         let Some(ppd) = CachedCatalog::get(name) else { continue };
-                        for (index, p) in ppd.papers.iter().enumerate() {
+                        // A sheet measured by an earlier listing kept its printable area when the
+                        // catalog was saved again: ask only for the others, so each listing goes on
+                        // where the last one ran out of time.
+                        for (index, p) in ppd.papers.iter().enumerate().filter(|(_, p)| p.imageable.is_none()) {
                             if Instant::now() >= deadline {
                                 break;
                             }
@@ -653,8 +659,23 @@ mod tests {
             refresh("*PaperDimension D: 600 800\n*PaperDimension A/New label: 600 800\n*PaperDimension B: 610 800\n*PaperDimension C: 600 810", None);
         assert_eq!(next.papers.iter().filter(|p| p.imageable.is_some()).count(), 1);
         assert!(next.papers.iter().any(|p| p.keyword == "A" && p.imageable == Some(area)));
-        let measured = refresh("*PaperDimension A: 600 800", Some([0.; 4]));
-        assert_ne!(measured.papers[0].imageable.unwrap(), area);
+        // The next listing asks only for the sheets not measured yet, and A keeps its area.
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = std::sync::Arc::clone(&asked);
+        let mut found = probe_driverless_queues(
+            &queues,
+            std::time::Duration::from_secs(5),
+            1,
+            |_| craft_print::cups::parse_ppd_media("*PaperDimension D: 600 800\n*PaperDimension A: 600 800\n*PaperDimension B: 610 800"),
+            move |_, key, _, _| {
+                log.lock().unwrap().push(key.to_string());
+                Some([1.; 4])
+            },
+        );
+        let last = found.remove(&queues[0]).unwrap();
+        assert_eq!(*asked.lock().unwrap(), ["D", "B"]);
+        assert!(last.papers.iter().all(|p| p.imageable.is_some()));
+        assert!(last.papers.iter().any(|p| p.keyword == "A" && p.imageable == Some(area)));
     }
 
     #[cfg(unix)]
@@ -721,7 +742,7 @@ mod tests {
         let dev = printer_config("TabQueue", "", &ppd);
         assert_eq!(dev.default_paper, "Saved A4");
         let a4 = dev.paper("Saved A4").unwrap();
-        assert!(a4.margins.iter().all(|m| (m - 5.0).abs() < 0.05), "{:?}", a4.margins);
+        assert!(a4.margins.is_some_and(|m| m.iter().all(|m| (m - 5.0).abs() < 0.05)), "{:?}", a4.margins);
     }
 
     #[cfg(unix)]
@@ -808,9 +829,9 @@ mod tests {
         assert_eq!(listed.len(), 5);
         assert!(listed[0].paper("A4").is_some(), "local PPD queue listed with papers");
         let awake_a4 = listed[1].paper("A4").unwrap();
-        assert!(awake_a4.margins.iter().all(|m| (m - 5.0).abs() < 0.05), "awake margins: {:?}", awake_a4.margins);
+        assert!(awake_a4.margins.is_some_and(|m| m.iter().all(|m| (m - 5.0).abs() < 0.05)), "awake margins: {:?}", awake_a4.margins);
         let slow_margin_a4 = listed[2].paper("A4").unwrap();
-        assert_eq!(slow_margin_a4.margins, [0.0; 4], "slow margin keeps catalog paper unmeasured");
+        assert_eq!(slow_margin_a4.margins, None, "slow margin keeps catalog paper unmeasured");
         assert!(listed[3].papers.is_empty() && listed[4].papers.is_empty(), "sleeping queues timed out without blocking");
 
         // A second listing while DriverlessAsleep1 is still stuck does not spawn a duplicate probe.
@@ -863,7 +884,7 @@ mod tests {
         let p = dev.paper(&dev.default_paper).unwrap();
         assert!(p.width < p.height, "stored portrait: {p:?}");
         // Turned back to the sheet the driver gave, the margins are where the driver put them.
-        let [ml, mb, mr, mt] = p.margins;
+        let [ml, mb, mr, mt] = p.margins.unwrap();
         let turned = [mt, ml, mb, mr];
         let given = [l, b, r, t].map(|v| v / PT_PER_MM);
         assert!(turned.iter().zip(given).all(|(a, g)| (a - g).abs() < 0.01), "{turned:?} vs {given:?}");
@@ -903,8 +924,8 @@ mod tests {
         assert_eq!(dev.default_paper, "A4");
         let a4 = dev.paper("A4").unwrap();
         assert!((a4.width - 209.9).abs() < 0.1 && (a4.height - 297.0).abs() < 0.1, "{a4:?}");
-        assert!(a4.margins.iter().all(|m| (m - 5.0).abs() < 0.05), "{:?}", a4.margins);
-        assert_eq!(dev.paper("US Letter (borderless)").unwrap().margins, [0.0; 4]);
+        assert!(a4.margins.is_some_and(|m| m.iter().all(|m| (m - 5.0).abs() < 0.05)), "{:?}", a4.margins);
+        assert_eq!(dev.paper("US Letter (borderless)").unwrap().margins, Some([0.0; 4]), "a PPD paper without a printable area has none");
         // The spooler's own name for the printer wins over the PPD's.
         assert_eq!(printer_config("Office_T120", "Plotter, 2nd floor", &ppd).description, "Plotter, 2nd floor");
     }
@@ -918,7 +939,7 @@ mod tests {
         let a4_name = cadcraft_render::paper_size("A4").unwrap().name;
         assert_eq!(dev.default_paper, a4_name);
         let a4 = dev.paper(a4_name).unwrap();
-        let [l, b, r, t] = a4.margins;
+        let [l, b, r, t] = a4.margins.unwrap();
         assert!((l - 6.35).abs() < 0.01 && (r - 6.35).abs() < 0.01, "{:?}", a4.margins);
         assert!((t - 4.233).abs() < 0.01 && (b - 4.233).abs() < 0.01, "{:?}", a4.margins);
         assert_eq!(dev.papers.iter().filter(|p| p.name == a4_name).count(), 1, "the standard A4 is not listed twice");
@@ -928,7 +949,7 @@ mod tests {
         let label = odd.paper(&odd.default_paper).unwrap();
         assert!(cadcraft_render::paper_size(&label.name).is_none(), "{}", label.name);
         assert!((label.width - 101.6).abs() < 0.1 && (label.height - 152.4).abs() < 0.1, "{label:?}");
-        assert_eq!(label.margins, [0.0; 4]);
+        assert_eq!(label.margins, Some([0.0; 4]));
     }
 
     #[test]

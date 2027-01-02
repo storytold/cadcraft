@@ -317,7 +317,7 @@ const NO_DEVICE: &str = "None";
 fn builtin(name: &str, output: PlotOutput, description: &str) -> PlotterConfig {
     let papers = cadcraft_render::PAPER_SIZES
         .iter()
-        .map(|p| DevicePaper { name: p.name.into(), width: p.width_mm, height: p.height_mm, margins: p.margins_mm() })
+        .map(|p| DevicePaper { name: p.name.into(), width: p.width_mm, height: p.height_mm, margins: Some(p.margins_mm()) })
         .collect();
     let default_paper = cadcraft_render::paper_size("A4").map(|p| p.name.to_string()).unwrap_or_default();
     PlotterConfig {
@@ -424,7 +424,7 @@ fn printer_paper<'a>(dev: &'a PlotterConfig, name: &str, width_mm: f64, height_m
     let near = |a: f64, b: f64| (a - b).abs() <= SAME_MM;
     let (w, h) = (width_mm.min(height_mm), width_mm.max(height_mm));
     let same = |pp: &&DevicePaper| near(pp.width.min(pp.height), w) && near(pp.width.max(pp.height), h);
-    let bordered = |pp: &&DevicePaper| pp.margins.iter().any(|m| *m > 0.0);
+    let bordered = |pp: &&DevicePaper| pp.margins.is_some_and(|m| m.iter().any(|m| *m > 0.0));
     device_paper(dev, name).filter(same).or_else(|| dev.papers.iter().filter(same).find(bordered)).or_else(|| dev.papers.iter().find(same))
 }
 
@@ -440,13 +440,16 @@ pub fn portrait_margins([l, b, r, t]: [f64; 4]) -> [f64; 4] {
     [b, r, t, l]
 }
 
-fn set_paper(page: &mut PageSetup, p: &DevicePaper) {
+/// Give `page` the paper `p`. `kept` is the page's margins on the portrait sheet before the call:
+/// a paper whose printable area is not known yet keeps them rather than taking none.
+fn set_paper(page: &mut PageSetup, p: &DevicePaper, kept: [f64; 4]) {
     page.paper = p.name.clone();
     page.width_mm = p.width;
     page.height_mm = p.height;
     // The paper keeps its margins for its stored portrait sheet; the page measures them against
     // the sheet in the orientation it names, so they turn with it (#1266).
-    page.margins_mm = if page.landscape { landscape_margins(p.margins) } else { p.margins };
+    let margins = p.margins.unwrap_or(kept);
+    page.margins_mm = if page.landscape { landscape_margins(margins) } else { margins };
 }
 
 /// The error for a device name not found, with the devices as listed now: it never waits for a
@@ -489,6 +492,8 @@ fn page_device_by(cmd: &str, p: &Value, page: &mut PageSetup, lookup: fn(&str) -
     };
     let Some(dev) = dev else { return Ok(false) };
     let switched = !page.device.eq_ignore_ascii_case(&dev.name);
+    // The page's margins on its portrait sheet, before a device change turns the page.
+    let kept = if page.landscape { portrait_margins(page.margins_mm) } else { page.margins_mm };
     // A sheet of the user's own size stays as it is on a device that writes a file: size,
     // orientation and margins; a printer prints only its own papers.
     let keep = given.is_some() && p.get("paper").is_none() && !dev.system && custom_paper(find_device(&page.device).as_ref(), page);
@@ -503,7 +508,7 @@ fn page_device_by(cmd: &str, p: &Value, page: &mut PageSetup, lookup: fn(&str) -
         let name = name.as_str().ok_or_else(|| bad(cmd, "`paper` must be a paper name"))?;
         return match device_paper(&dev, name) {
             Some(pp) => {
-                set_paper(page, pp);
+                set_paper(page, pp, kept);
                 Ok(true)
             }
             None if given.is_some() => {
@@ -515,7 +520,7 @@ fn page_device_by(cmd: &str, p: &Value, page: &mut PageSetup, lookup: fn(&str) -
     }
     if given.is_some() {
         if let Some(pp) = device_paper(&dev, &page.paper).or_else(|| dev.default_paper()) {
-            set_paper(page, pp);
+            set_paper(page, pp, kept);
         }
         return Ok(true);
     }
@@ -657,8 +662,11 @@ pub(crate) fn plot_options(s: &Session, p: &Value, cmd: &str) -> Result<Value> {
             Some(pg) => pg.landscape,
             None => dev.orientation == Orientation::Landscape,
         });
-        let [l, b, r, t] = pp.margins;
-        o.insert("margins".into(), json!(if landscape { [t, l, b, r] } else { [l, b, r, t] }));
+        // A paper whose printable area is not known yet sends no margins, so the page setup's
+        // are used.
+        if let Some([l, b, r, t]) = pp.margins {
+            o.insert("margins".into(), json!(if landscape { [t, l, b, r] } else { [l, b, r, t] }));
+        }
         if p.get("landscape").is_none() && layout.is_none() {
             o.insert("landscape".into(), json!(landscape));
         }
@@ -888,16 +896,14 @@ fn edit_device(cmd: &str, c: &mut PlotterConfig, p: &Value) -> Result<()> {
                 // margins.
                 // Naming the sheet landscape turns the stored portrait margins to it, whatever
                 // its new sides: sanitization turns them back for the stored (portrait) sheet.
-                Some(e) if w > h => {
-                    let [l, b, r, t] = e.margins;
-                    [t, l, b, r]
-                }
-                _ => existing.as_ref().map(|e| e.margins).unwrap_or([0.0; 4]),
+                Some(e) if w > h => e.margins.map(|[l, b, r, t]| [t, l, b, r]),
+                Some(e) => e.margins,
+                None => Some([0.0; 4]),
             },
             Some(m) => {
                 let a: Vec<f64> = m.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
                 match a[..] {
-                    [l, b, r, t] if a.iter().all(|v| v.is_finite() && (0.0..=1000.0).contains(v)) && l + r < w && b + t < h => [l, b, r, t],
+                    [l, b, r, t] if a.iter().all(|v| v.is_finite() && (0.0..=1000.0).contains(v)) && l + r < w && b + t < h => Some([l, b, r, t]),
                     _ => return Err(bad(cmd, "`paper.margins` must be [left, bottom, right, top] in mm, leaving a printable area")),
                 }
             }

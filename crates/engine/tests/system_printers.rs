@@ -25,10 +25,12 @@ fn printers() -> Vec<PlotterConfig> {
         description: "HP DesignJet T120".into(),
         default_paper: "Letter".into(),
         papers: vec![
-            DevicePaper { name: "Letter".into(), width: 215.9, height: 279.4, margins: [5.0; 4] },
-            DevicePaper { name: "Roll 24 in".into(), width: 609.6, height: 914.4, margins: [5.0; 4] },
-            DevicePaper { name: "A4 (borderless)".into(), width: 210.0, height: 297.0, margins: [0.0; 4] },
-            DevicePaper { name: "A4".into(), width: 210.0, height: 297.0, margins: [5.0; 4] },
+            DevicePaper { name: "Letter".into(), width: 215.9, height: 279.4, margins: Some([5.0; 4]) },
+            DevicePaper { name: "Roll 24 in".into(), width: 609.6, height: 914.4, margins: Some([5.0; 4]) },
+            DevicePaper { name: "A4 (borderless)".into(), width: 210.0, height: 297.0, margins: Some([0.0; 4]) },
+            DevicePaper { name: "A4".into(), width: 210.0, height: 297.0, margins: Some([5.0; 4]) },
+            // A paper the printer has not told its printable area for yet.
+            DevicePaper { name: "Tabloid".into(), width: 279.4, height: 431.8, margins: None },
         ],
         system: true,
         ..PlotterConfig::default()
@@ -148,6 +150,35 @@ fn only_a_printer_named_for_the_plot_prints() {
     let r = s.execute("plot", &json!({ "layouts": ["Layout1", "Layout2"], "device": "Office_T120" }));
     assert!(r.is_err(), "{r:?}");
     assert!(JOBS.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_paper_whose_margins_are_unknown_shows_them_so_and_keeps_the_page_setups() {
+    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut s = session();
+    let got = s.execute("plottermanager", &json!({ "action": "get", "name": "Office_T120" })).unwrap();
+    let tabloid = got["papers"].as_array().unwrap().iter().find(|p| p["name"] == "Tabloid").cloned().unwrap();
+    assert!(tabloid["margins"].is_null(), "shown as unknown, not as no margins: {tabloid}");
+
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "device": "Office_T120", "paper": "Letter", "landscape": false })).unwrap();
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "margins": [1, 2, 3, 4] })).unwrap();
+    let page = |s: &Session| s.doc().unwrap().layout("Layout1").unwrap().page.clone();
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "device": "Office_T120", "paper": "Tabloid" })).unwrap();
+    let chosen = page(&s);
+    assert_eq!((chosen.paper.as_str(), chosen.height_mm), ("Tabloid", 431.8));
+    assert_eq!(chosen.margins_mm, [1.0, 2.0, 3.0, 4.0], "the page setup keeps its margins");
+    // Turned with the same call, they turn with the sheet, as kept margins do.
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "device": "Office_T120", "paper": "Tabloid", "landscape": true })).unwrap();
+    assert_eq!(page(&s).margins_mm, cadcraft_engine::cmd::plotters::landscape_margins([1.0, 2.0, 3.0, 4.0]));
+    // A paper with known margins still brings its own.
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "device": "Office_T120", "paper": "Letter" })).unwrap();
+    assert_eq!(page(&s).margins_mm, [5.0; 4]);
+
+    // A plot on it sends no margins of the paper.
+    s.execute("plot", &json!({ "layout": "Model", "device": "Office_T120", "paper": "Tabloid" })).unwrap();
+    let job = JOBS.lock().unwrap().pop().unwrap();
+    assert_eq!(job.1, "Tabloid");
+    assert!(job.4.get("margins").is_none(), "{}", job.4);
 }
 
 #[test]

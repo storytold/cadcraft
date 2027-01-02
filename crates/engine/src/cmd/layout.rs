@@ -1005,19 +1005,16 @@ fn pagesetup_one(s: &mut Session, p: &Value) -> Result<Value> {
     let old_paper = cadcraft_render::paper_size(&page.paper).map(|ps| ps.name);
     let turned = p.get("landscape").and_then(Value::as_bool).filter(|l| *l != page.landscape);
     // The orientation first: a paper taken from a device turns its margins to the sheet the page
-    // names when `page_device` copies them.
+    // names when `page_device` copies them. A page that keeps its margins (its paper, or a
+    // device's paper whose printable area is not known yet) has them measured against the sheet's
+    // axes, so turning the orientation turns them too (#1266). A device's known margins and
+    // explicit margins replace them below.
     if let Some(l) = turned {
+        page.margins_mm = if l { super::plotters::landscape_margins(page.margins_mm) } else { super::plotters::portrait_margins(page.margins_mm) };
         page.landscape = l;
     }
     // A plotter's own papers (with their printable areas) come first.
     let device_paper = super::plotters::page_device(cmd, p, &mut page)?;
-    // A page that keeps its paper keeps its margins, and the margins are measured against the
-    // sheet's axes: turning the orientation turns them too (#1266). Explicit margins are already
-    // on the new sheet's axes.
-    if turned.is_some() && !device_paper && p.get("margins").is_none() {
-        page.margins_mm =
-            if page.landscape { super::plotters::landscape_margins(page.margins_mm) } else { super::plotters::portrait_margins(page.margins_mm) };
-    }
     if let Some(paper) = p.get("paper").filter(|_| !device_paper) {
         let n = paper.as_str().ok_or_else(|| bad(cmd, "`paper` must be a paper name"))?;
         let ps = cadcraft_render::paper_size(n).ok_or_else(|| {
