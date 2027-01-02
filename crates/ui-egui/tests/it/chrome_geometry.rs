@@ -127,15 +127,35 @@ fn layout_tabs_and_add_button_work_with_toolsets_shown_or_hidden() {
         h.get_by_role_and_label(egui::accesskit::Role::Tab, "Model").click();
         h.run_steps(3);
         assert_eq!(h.state().session.state().unwrap().space, cadcraft_engine::doc::Space::Model);
-        // There are two add buttons; exercise the one between Model and the paper-layout tabs.
-        let model = h.get_by_role_and_label(egui::accesskit::Role::Tab, "Model").rect();
-        h.get_all_by_label("New layout").find(|node| node.rect().left() > model.right()).unwrap().click();
+        // The only add button (#5607) also opens the layout it adds.
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "New layout").click();
         h.run_steps(3);
         assert_eq!(h.state().session.state().unwrap().space, cadcraft_engine::doc::Space::Paper("Layout3".into()));
         assert_eq!(h.state().session.doc().unwrap().layouts.len(), 3);
         h.get_by_role_and_label(egui::accesskit::Role::Tab, "Layout2").click();
         h.run_steps(3);
         assert_eq!(h.state().session.state().unwrap().space, cadcraft_engine::doc::Space::Paper("Layout2".into()));
+    }
+}
+
+#[test]
+fn one_add_layout_button_stays_put_when_the_tabs_overflow() {
+    use egui::accesskit::Role;
+    for width in [1200.0, 900.0] {
+        let mut h = harness(width, 560.0, 1.0, false);
+        let add = h.get_by_role_and_label(Role::Button, "New layout").rect();
+        for _ in 0..12 {
+            h.state_mut().run("layout.new", serde_json::json!({})).unwrap();
+        }
+        h.run_steps(5);
+        // The second list button only shows when some tabs are hidden.
+        assert_eq!(h.get_all_by_role_and_label(Role::Button, "Layout list").count(), 2, "{width}: the tabs must overflow");
+        assert_eq!(h.get_by_role_and_label(Role::Button, "New layout").rect(), add, "{width}: the add button moved");
+        assert!(add.right() <= h.get_by_role_and_label(Role::Tab, "Model").rect().left(), "{width}: the add button covers a tab");
+        h.get_by_role_and_label(Role::Button, "New layout").click();
+        h.run_steps(5);
+        assert_eq!(h.state().session.doc().unwrap().layouts.len(), 15, "{width}");
+        assert_eq!(h.state().session.state().unwrap().space, cadcraft_engine::doc::Space::Paper("Layout15".into()), "{width}");
     }
 }
 
