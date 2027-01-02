@@ -119,8 +119,12 @@ fn startup_runs_before_the_first_command_waits() {
 fn startup_waits_while_a_command_waits() {
     let mut a = setup(&[("acaddoc.lsp", "(setq person 7)")]);
     a.s.lisp_tick();
-    // A routine leaves CIRCLE waiting in a drawing it made.
-    lisp(&mut a.s, "(command \"_.NEW\") (command \"_.CIRCLE\")");
+    // CIRCLE waits in a new drawing that has had no startup step (no support folder while it is
+    // made: a routine cannot set this up, as it stops when it makes a drawing).
+    a.s.set_lisp_support_dir(None);
+    a.s.new_drawing(false);
+    a.s.start("circle").unwrap();
+    a.s.set_lisp_support_dir(Some(a.support.to_path_buf()));
     assert!(a.s.running.is_some(), "CIRCLE waits: {:?}", a.s.log);
     a.s.lisp_tick();
     assert!(a.s.lisp_var("PERSON").is_nil(), "from a frame");

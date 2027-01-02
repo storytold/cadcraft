@@ -197,7 +197,8 @@ impl Session {
     /// The prompt shown while modifiers are pending, built over the command's own prompt.
     pub(crate) fn overlay_prompt(&self, cmd: Prompt) -> Prompt {
         let point = Accept::POINT;
-        self.point_mods.iter().fold(cmd, |p, f| match *f {
+        let off_screen = cmd.off_screen;
+        let shown = self.point_mods.iter().fold(cmd, |p, f| match *f {
             Frame::From { base: None } => Prompt::new("Base point", point),
             Frame::From { base: Some(b) } => Prompt::new("<Offset>", point).base(b),
             Frame::Mid { first: None, .. } => Prompt::new("First point of mid", point),
@@ -210,7 +211,15 @@ impl Session {
             Frame::Angle { .. } | Frame::Snap { mode: 0 } => p,
             // "Endpoint of:", keeping the base and deferral PER/TAN need.
             Frame::Snap { mode } => Prompt { message: format!("{} of", snap_name(mode)), keywords: Vec::new(), default: None, ..p },
-        })
+        });
+        // The modifiers' own points are on the sheet the command's point is for.
+        shown.off_screen(off_screen)
+    }
+
+    /// The angle of the X axis a point typed now is read along ([`Session::typing_ucs`]).
+    fn typing_axis(&self) -> f64 {
+        let a = self.typing_ucs().0.rotation();
+        if a.is_finite() { a } else { 0.0 }
     }
 
     /// The object snap override for the next pick ([`Frame::Snap`]): `Some(0)` after `NON`,
@@ -239,7 +248,7 @@ impl Session {
     /// The step a click at `cursor` adds to the TK run, from its last point to the next one.
     pub fn tracking_run(&self, cursor: Vec2) -> Option<(Vec2, Vec2)> {
         let from = self.tracking_run_from()?;
-        Some((from, crate::snap::ortho_at(from, cursor, self.drafting_settings().ucs_angle)))
+        Some((from, crate::snap::ortho_at(from, cursor, self.typing_axis())))
     }
 
     /// The modifier `t` names at `prompt`, if any.
@@ -252,7 +261,7 @@ impl Session {
         let b = bare(t);
         if let Some(a) = b.strip_prefix('<') {
             // `<a`, `<<a`, `<<<a`, read like the angle of `@d<a`.
-            let angles = self.angle_settings();
+            let (_, angles) = self.typing_ucs();
             let ang = if a.starts_with('<') { angles.direction(&format!("<{a}"))? } else { angles.direction(a)? };
             let dir = Vec2::from_angle(ang);
             let base = prompt.base.unwrap_or(self.last_point);
@@ -308,7 +317,7 @@ impl Session {
             && self.parse_typed_point(t, self.last_point).is_none()
             && let Some(d) = crate::units::parse_distance(t)
         {
-            let ucs = self.drafting_settings().ucs_angle;
+            let ucs = self.typing_axis();
             let dir = (crate::snap::ortho_at(l, self.cursor, ucs) - l).normalized();
             // With the cursor on the tracking point itself: along the UCS X axis, which the point
             // tracking then keeps (world X would be cut short in a turned UCS).
@@ -490,7 +499,7 @@ impl Session {
                 }
                 Frame::Track { last, .. } => {
                     // Each point after the first goes straight across or up from the last one.
-                    let q = last.map_or(p, |l| crate::snap::ortho_at(l, p, self.drafting_settings().ucs_angle));
+                    let q = last.map_or(p, |l| crate::snap::ortho_at(l, p, self.typing_axis()));
                     self.push_modifier_height(Frame::Track { last: Some(q), z: self.entered_height().entered });
                     self.set_last_point_with_height(q, self.entered_height());
                     return Ok(Took::Modifier(depth));
@@ -507,7 +516,7 @@ impl Session {
                         snap_fallback: first.snap_fallback || second.snap_fallback,
                     });
                 }
-                Frame::Filter { keep, first: Some(f) } => p = keep.combine_in(&self.input_ucs(), f, p),
+                Frame::Filter { keep, first: Some(f) } => p = keep.combine_in(&self.typing_ucs().0, f, p),
                 Frame::Angle { base, dir } => p = base + dir * (p - base).dot(dir),
                 Frame::Snap { mode: 0 } => {}
                 Frame::Snap { mode } => {

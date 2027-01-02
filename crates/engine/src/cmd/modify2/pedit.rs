@@ -1361,6 +1361,10 @@ impl Interactive for PeditM {
                         Ok(joined) => joined,
                         Err(e) => {
                             self.history.truncate(before);
+                            // Back to the options: the same picks would only be refused again.
+                            self.join = SelectPhase::default();
+                            self.phase = PPhase::Main;
+                            s.set_selection(vec![h]);
                             return Err(e);
                         }
                     };

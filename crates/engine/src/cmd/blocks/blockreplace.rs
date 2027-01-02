@@ -105,6 +105,7 @@ fn referenced(d: &Drawing, name: &str) -> bool {
             EntityKind::Dimension(dm) => dm.block.iter().cloned().chain(override_arrows(dm)).collect(),
             EntityKind::Leader(l) => leader_override_arrows(l).collect(),
             EntityKind::MLeader(m) => m.block.iter().map(|b| b.block.clone()).collect(),
+            EntityKind::Unknown(u) => u.drawn_block().map(str::to_string).into_iter().collect(),
             _ => Vec::new(),
         }
     };

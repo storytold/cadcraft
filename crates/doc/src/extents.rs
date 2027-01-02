@@ -17,7 +17,7 @@ pub const STROKE_ADV_MAX: f64 = 6.0;
 
 /// Positions in `tags` of the groups outside application-defined `102 {` .. `102 }` groups, whose
 /// codes are the application's own and not the entity's.
-fn outside_app(tags: &[crate::RawTag]) -> impl Iterator<Item = usize> + '_ {
+pub(crate) fn outside_app(tags: &[crate::RawTag]) -> impl Iterator<Item = usize> + '_ {
     let mut in_app = false;
     tags.iter().enumerate().filter_map(move |(i, t)| {
         if t.code == 102 {
@@ -900,10 +900,19 @@ fn mtext_box_with(d: &Drawing, t: &crate::MText, ink: bool) -> Bounds2 {
         7..=9 => h,
         _ => 0.0,
     };
+    let (mut high, mut low) = (top + rise, top - h - fall);
+    // A text frame is drawn round the wrap width, the border offset (DXF 45) outside the text.
+    if let Some(frame) = t.background.as_ref().filter(|_| ink && t.framed()) {
+        if t.width > 0.0 && t.width.is_finite() && t.columns.is_none() {
+            x0 = x0.min(-anchor * t.width);
+            x1 = x1.max((1.0 - anchor) * t.width);
+        }
+        let gap = (frame.scale - 1.0).clamp(0.0, 4.0) * t.height;
+        (x0, x1, high, low) = (x0 - gap, x1 + gap, high + gap, low - gap);
+    }
     let o = t.insert.xy();
     // Tall glyphs and runs may rise above the block's top, and descenders and underlines fall below its bottom, without moving the attachment.
-    let pts = [Vec2::new(x0, top + rise), Vec2::new(x1, top + rise), Vec2::new(x1, top - h - fall), Vec2::new(x0, top - h - fall)]
-        .map(|p| o + p.rotate(t.rotation));
+    let pts = [Vec2::new(x0, high), Vec2::new(x1, high), Vec2::new(x1, low), Vec2::new(x0, low)].map(|p| o + p.rotate(t.rotation));
     Bounds2::from_points(pts)
 }
 
@@ -1180,10 +1189,12 @@ fn bounds_in<'a>(
         EntityKind::Text(t) if e.common.matches_layout_orientation() => {
             text_box(d, &crate::Text { rotation: 0.0, ..t.clone() }, drawn_text(&t.value))
         }
-        EntityKind::MText(t) if e.common.matches_layout_orientation() => mtext_box_with(d, &crate::MText { rotation: 0.0, ..t.clone() }, ink),
+        EntityKind::MText(t) if e.common.matches_layout_orientation() => {
+            mtext_box_with(d, &crate::MText { rotation: 0.0, ..e.mtext_as_drawn(t).into_owned() }, ink)
+        }
         EntityKind::Text(t) => text_box(d, t, drawn_text(&t.value)),
         EntityKind::AttDef(a) => text_box(d, &a.text, drawn_text(&a.tag)),
-        EntityKind::MText(t) => mtext_box_with(d, t, ink),
+        EntityKind::MText(t) => mtext_box_with(d, &e.mtext_as_drawn(t), ink),
         EntityKind::Insert(_) => insert_bounds(d, e, depth, blocks, in_drawing, count, frozen),
         EntityKind::Dimension(dm) => {
             let pts: Vec<Vec2> = match dm.kind {

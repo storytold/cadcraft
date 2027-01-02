@@ -13,6 +13,7 @@ use super::{Arc, Circle, Common, Ellipse, Entity, EntityKind, Handle, Hatch, Hat
 use crate::RawTag;
 use cadcraft_color::{Color, Rgb};
 use cadcraft_geom::{Bounds2, Mat3, PolyVertex, Vec2, Vec3};
+use std::collections::BTreeMap;
 
 /// Bytes of proxy graphics decoded at most from one entity. The chunks that push and pop matrices don't count: a move
 /// adds some ([`Unknown::transform_graphics_bytes`]), and must not change which chunks are read.
@@ -105,18 +106,79 @@ impl Unknown {
 }
 
 impl Unknown {
-    /// The `*D` block a dimension CADCraft keeps as read names (group 2 of its `AcDbDimension`
-    /// part): a LARGE_RADIAL_DIMENSION or an ARC_DIMENSION. AutoCAD draws a dimension from that
-    /// block, so CADCraft draws it from there too, and saving keeps it (#3438, #1161). `None`
-    /// for other records.
-    pub fn dimension_block(&self) -> Option<&str> {
-        self.dimension_block_tag().map(|i| self.tags[i].value.trim())
+    /// Whether this is a drawing view of the kind Autodesk Inventor saves: a block reference of
+    /// another class, carrying the groups of `AcDbBlockReference` (#5428).
+    pub fn is_view_reference(&self) -> bool {
+        self.dxf_type.eq_ignore_ascii_case("ACDBVIEWREPBLOCKREFERENCE")
     }
 
-    /// Give the block of a dimension CADCraft keeps as read ([`Unknown::dimension_block`]) its new
-    /// name `name`, also in the reference to it that draws the dimension.
-    pub fn set_dimension_block(&mut self, name: &str) {
-        let Some(i) = self.dimension_block_tag() else { return };
+    /// The block an entity CADCraft keeps as read is drawn from: the `*D` block of a
+    /// LARGE_RADIAL_DIMENSION or an ARC_DIMENSION (group 2 of its `AcDbDimension` part; AutoCAD
+    /// draws a dimension from that block, so CADCraft does too, #3438, #1161), or the block of a
+    /// drawing view (group 2 of its `AcDbBlockReference` part, #5428). Saving keeps the block.
+    /// `None` for other records.
+    pub fn drawn_block(&self) -> Option<&str> {
+        self.drawn_block_tag().map(|i| self.tags[i].value.trim())
+    }
+
+    /// The viewport a drawing view is drawn in: group 330 of its `AcDbViewRepBlockReference` part,
+    /// which the DWG library reads and writes as that viewport.
+    pub fn view_viewport(&self) -> Option<Handle> {
+        let at = self.view_viewport_tag()?;
+        Handle::parse_hex(self.tags.get(at)?.value.trim())
+    }
+
+    fn view_viewport_tag(&self) -> Option<usize> {
+        if !self.is_view_reference() {
+            return None;
+        }
+        // Outside application groups: a handle in one is that application's.
+        let mut at = crate::extents::outside_app(&self.tags).filter_map(|i| Some((i, self.tags.get(i)?)));
+        at.find(|(_, t)| t.code == 100 && t.value.trim() == "AcDbViewRepBlockReference")?;
+        at.take_while(|(_, t)| t.code != 100 && t.code < 1000).find(|(_, t)| t.code == 330).map(|(i, _)| i)
+    }
+
+    /// A drawing view copied with new handles follows its viewport when that is copied with it
+    /// (`copies`, old handle to new), and keeps naming it otherwise.
+    pub fn relink_view_viewport(&mut self, copies: &BTreeMap<Handle, Handle>) {
+        if let Some(&to) = self.view_viewport().and_then(|h| copies.get(&h)) {
+            self.set_view_viewport(to);
+        }
+    }
+
+    /// A drawing view copied into another drawing names no viewport: there the old handle can be
+    /// another viewport's.
+    pub fn forget_view_viewport(&mut self) {
+        self.set_view_viewport(Handle(0));
+    }
+
+    /// Make a drawing view name the viewport `to` (handle 0: none).
+    pub fn set_view_viewport(&mut self, to: Handle) {
+        let Some(at) = self.view_viewport_tag() else { return };
+        if let Some(t) = self.tags.get_mut(at) {
+            t.value = to.hex();
+        }
+    }
+
+    /// The groups of the subclass that names the drawn block: from its marker to the next one,
+    /// without what application groups hold.
+    pub fn drawn_block_part(&self) -> Option<impl Iterator<Item = &RawTag>> {
+        Some(self.drawn_block_places()?.filter_map(|i| self.tags.get(i)))
+    }
+
+    /// Where the groups of [`Unknown::drawn_block_part`] are.
+    fn drawn_block_places(&self) -> Option<impl Iterator<Item = usize> + '_> {
+        let marker = if self.is_view_reference() { "AcDbBlockReference" } else { "AcDbDimension" };
+        let mut own = crate::extents::outside_app(&self.tags).filter_map(|i| Some((i, self.tags.get(i)?)));
+        own.find(|(_, t)| t.code == 100 && t.value.trim() == marker)?;
+        // Extended data (1000 and up) follows the last subclass.
+        Some(own.take_while(|(_, t)| t.code != 100 && t.code < 1000).map(|(i, _)| i))
+    }
+
+    /// Give the block of an entity CADCraft keeps as read ([`Unknown::drawn_block`]) its new
+    /// name `name`, also in the reference to it that draws the entity.
+    pub fn set_drawn_block(&mut self, name: &str) {
+        let Some(i) = self.drawn_block_tag() else { return };
         let old = std::mem::replace(&mut self.tags[i].value, name.to_string());
         for g in &mut self.graphics {
             if let EntityKind::Insert(r) = &mut g.kind
@@ -127,10 +189,9 @@ impl Unknown {
         }
     }
 
-    fn dimension_block_tag(&self) -> Option<usize> {
-        let m = self.tags.iter().position(|t| t.code == 100 && t.value.trim() == "AcDbDimension")?;
-        let part = self.tags.iter().enumerate().skip(m + 1).take_while(|(_, t)| t.code != 100);
-        part.into_iter().find(|(_, t)| t.code == 2).filter(|(_, t)| !t.value.trim().is_empty()).map(|(i, _)| i)
+    fn drawn_block_tag(&self) -> Option<usize> {
+        let at = self.drawn_block_places()?.find(|&i| self.tags.get(i).is_some_and(|t| t.code == 2))?;
+        self.tags.get(at).is_some_and(|t| !t.value.trim().is_empty()).then_some(at)
     }
 
     /// Where the proxy graphics size group (92, or 160 in newer files) is, and the size it gives:
@@ -381,6 +442,13 @@ impl Unknown {
     }
 }
 
+impl crate::Block {
+    /// Whether the block is an xref or came with one: what it holds refers to that file.
+    pub fn from_xref(&self) -> bool {
+        self.xref_path.is_some() || self.name.contains('|')
+    }
+}
+
 /// Transforming the picture an OLE2FRAME is drawn by.
 impl Unknown {
     /// Transform an OLE2FRAME by `m`: its frame and OLE data ([`crate::ole_frame_transform`]) and its proxy graphics,
@@ -588,6 +656,49 @@ fn keeps(base: f64, moved: f64, sum: f64) -> bool {
 }
 
 impl crate::Drawing {
+    /// Whether a drawing view names viewport `viewport` as the one it is drawn in: one in model
+    /// space, or in a block referenced there (not an xref's, whose views name that file's handles).
+    pub fn viewport_has_views(&self, viewport: Handle) -> bool {
+        let mut stores = vec![&self.model];
+        let mut visited = std::collections::HashSet::new();
+        while let Some(store) = stores.pop() {
+            for e in store.iter() {
+                match &e.kind {
+                    EntityKind::Unknown(u) if u.view_viewport() == Some(viewport) => return true,
+                    EntityKind::Insert(i) => {
+                        if let Some(b) = self.block(&i.block)
+                            && !b.from_xref()
+                            && visited.insert(b.name.as_str())
+                        {
+                            stores.push(&b.entities);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        false
+    }
+
+    /// Whether `u` is a drawing view drawn in a viewport the drawing has.
+    pub fn view_is_shown(&self, u: &Unknown) -> bool {
+        u.view_viewport().is_some_and(|h| h.0 != 0 && self.entity(h).is_some_and(|e| matches!(e.kind, EntityKind::Viewport(_))))
+    }
+
+    /// Whether model-space object `e` belongs in viewport `viewport`, one that has views of its
+    /// own: all but a drawing view that names another viewport (#5428), also one that has been
+    /// erased since. The views can lie over each other in model space.
+    pub fn viewport_shows(&self, viewport: Handle, e: &Entity) -> bool {
+        let EntityKind::Unknown(u) = &e.kind else { return true };
+        u.view_viewport().is_none_or(|own| own.0 == 0 || own == viewport)
+    }
+
+    /// Whether viewport `e` draws what it looks at: its visibility flag is on, or a drawing view
+    /// names it. Inventor's drawings can have the viewports of their views hidden (#5428).
+    pub fn viewport_displays(&self, e: &Entity) -> bool {
+        e.common.visible || self.viewport_has_views(e.handle)
+    }
+
     /// Rename layer `old` to `new` where proxy graphics use it: in [`crate::Drawing::proxy_layers`],
     /// so saving finds the layer under its new name, and in the decoded graphics, which draw on
     /// it at once. RENAME calls it, LAYMRG for each merged layer (its graphics move to the

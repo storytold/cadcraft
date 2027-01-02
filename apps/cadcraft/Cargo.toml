@@ -30,9 +30,8 @@ chrono = { workspace = true }
 # Reads eframe's app.ron to tell whether a window state was saved (main.rs `saved_window`).
 # Already in Cargo.lock through eframe; same version so nothing is built twice.
 ron = "0.12"
-# Waits for wgpu's answers while the graphics start (src/renderer.rs) and, on macOS, for the
-# answer of a file dialog shown as a sheet (src/sheet.rs). MIT OR Apache-2.0, already in
-# Cargo.lock through eframe.
+# Waits for wgpu's answers while the graphics start (src/renderer.rs). MIT OR Apache-2.0, already
+# in Cargo.lock through eframe.
 pollster = "1"
 
 [build-dependencies]
@@ -49,9 +48,10 @@ xkbcommon-dl = { version = "0.4.2", features = ["x11"] }
 # View ▸ Theme ▸ System: the desktop's light/dark choice from the XDG desktop portal
 # (desktop_theme.rs). Already in Cargo.lock through accesskit; pinned to that version so nothing
 # is built twice.
-zbus = { version = "=5.19.2", default-features = false, features = ["async-io", "blocking-api"] }
+zbus = { version = "=5.19.3", default-features = false, features = ["async-io", "blocking-api"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+craft-dialogs = { workspace = true }
 craft-update = { workspace = true }
 # The ArtCraft Launcher's switch and the agent link (main.rs `agents`).
 craft-automation = { workspace = true, features = ["ui", "agents"] }
@@ -65,9 +65,6 @@ craft-quit = { git = "https://github.com/storytold/craft-libs", rev = "85856141f
 # View ▸ Accessibility ▸ Animation Effects ▸ Use System Setting: the system's Reduce motion
 # (system_animations.rs). Already in Cargo.lock through muda.
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSAccessibility"] }
-# The same winit eframe uses (the storytold fork, patched in the workspace).
-# `rwh_06`: the window handle a file dialog shown as a sheet attaches to (src/sheet.rs).
-winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 # Finder double-click, Open With, Dock drops and `open -a CADCraft plan.dxf` arrive as a
 # kAEOpenDocuments Apple event, which winit 0.30 doesn't handle (#158). Keep the Objective-C
 # handler behind a safe API, without relaxing the workspace's unsafe-code lint.

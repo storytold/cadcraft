@@ -99,9 +99,13 @@ pub(super) fn mtext_from(tags: &[Tag], c: &Common) -> MText {
             a => a,
         };
     }
-    let background = own.i(90).filter(|&m| (m & 0x03) != 0).map(|m| {
-        let mask = (m & 0x03) as u8;
-        let color = if let Some(tc) = own.i(421) {
+    // Group 90: 1 and 2 are the fill, 16 is the text frame.
+    let background = own.i(90).filter(|&m| (m & 0x13) != 0).map(|m| {
+        let mask = (m & 0x13) as u8;
+        // A frame alone has no fill colour, whatever groups 63 and 421 say.
+        let color = if mask & 0x03 == 0 {
+            None
+        } else if let Some(tc) = own.i(421) {
             Some(cadcraft_color::Color::True(cadcraft_color::Rgb::from_u32(tc as u32)))
         } else {
             own.i(63).map(|aci| cadcraft_color::Color::from_aci(aci as i16))
