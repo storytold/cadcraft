@@ -168,6 +168,17 @@ fn an_edit_in_place_saves_the_order_it_shows() {
     s.execute("refclose", &json!({"save": true})).unwrap();
     assert_eq!(in_block(&s), "CCLT");
 
+    // The same with the topmost object moved to a layout during the edit: it is still saved in the block.
+    let (mut s, reference) = open();
+    s.execute("refedit", &json!({"handle": reference})).unwrap();
+    let old = working(&s);
+    s.execute("chspace", &json!({"handles": hex(&old[2..])})).unwrap();
+    s.execute("circle", &json!({"center": [0, 0], "radius": 1})).unwrap();
+    let new: Vec<Handle> = working(&s).into_iter().filter(|h| !old.contains(h)).collect();
+    s.execute("draworder", &json!({"handles": hex(&new), "order": "under", "reference": hex(&old[1..2])})).unwrap();
+    s.execute("refclose", &json!({"save": true})).unwrap();
+    assert_eq!(in_block(&s), "CCLT");
+
     // A picture attached in the edit, and a text drawn over it.
     set_image_decoder(|b| cadcraft_io::raster::decode(b).map_err(|e| e.to_string()));
     let (mut s, reference) = open();
