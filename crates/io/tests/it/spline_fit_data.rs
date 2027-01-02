@@ -159,3 +159,24 @@ fn a_fit_only_spline_takes_its_end_tangents_with_their_length() {
         assert!(again.control.iter().zip(&r.control).all(|(a, b)| a.near(*b, 1e-12)));
     }
 }
+
+/// An end tangent's length shapes the curve, so a DWG brings back the same curve, not the one a unit
+/// tangent in that direction gives.
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn a_dwg_keeps_the_curve_of_a_fit_spline_whose_end_tangents_are_not_units() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let fit = [Vec2::new(0.0, 0.0), Vec2::new(4.0, 0.0), Vec2::new(8.0, 2.0), Vec2::new(12.0, 1.0)];
+    let opts = FitOptions { start_tangent: Some(Vec2::new(0.0, 3.0)), end_tangent: Some(Vec2::new(0.5, -0.5)), ..FitOptions::default() };
+    let sp = Spline::fit_with_end_derivatives(&fit, false, opts);
+    let mut d = Drawing::new_metric();
+    d.add(&Space::Model, Common::default(), EntityKind::Spline(sp.clone())).unwrap();
+    for version in [cadcraft_io::Version::R2000, cadcraft_io::Version::R2018] {
+        let dwg = cadcraft_io::write_with(&d, "t.dwg", &cadcraft_io::SaveOptions { version: Some(version), binary: false }).unwrap();
+        let back = cadcraft_io::read(&dwg, "t.dwg").unwrap();
+        let Some(EntityKind::Spline(r)) = back.model.iter().map(|e| e.kind.clone()).next() else { panic!("no spline") };
+        assert_eq!(r.fit.len(), fit.len(), "{version:?}");
+        assert_eq!(r.control.len(), sp.control.len(), "{version:?}");
+        assert!(r.control.iter().zip(&sp.control).all(|(a, b)| a.near(*b, 1e-6)), "{version:?}: {:?} vs {:?}", r.control, sp.control);
+    }
+}

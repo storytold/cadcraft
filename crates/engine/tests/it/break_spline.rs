@@ -3,7 +3,7 @@
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::{EntityKind, Handle};
-use cadcraft_engine::geom::{Line, Spline, Vec2};
+use cadcraft_engine::geom::{FitOptions, KnotParam, Line, Spline, Vec2};
 use serde_json::{Value, json};
 
 fn handle(v: &Value) -> Handle {
@@ -487,6 +487,201 @@ fn a_break_whose_removed_stretch_cannot_be_measured_is_refused() {
                 assert!(r.is_ok(), "knot {first_knot}, {from:?} to {to:?}: {r:?}");
                 assert_eq!(splines(&s).len(), left, "knot {first_knot}, {from:?} to {to:?}");
             }
+        }
+    }
+}
+
+/// Fit data that gives the piece's own curve: rebuilding from it, as every fit-point edit does,
+/// changes nothing.
+fn assert_fit_gives_the_piece(piece: &Spline) {
+    assert!(piece.fit.len() >= 2, "no fit points: {piece:?}");
+    let rebuilt = piece.refit(&piece.fit, false);
+    for (p, q) in samples(piece).into_iter().zip(samples(&rebuilt)) {
+        assert!(p.near(q, 1e-7), "rebuilding from the fit points moves {p:?} to {q:?}");
+    }
+}
+
+fn split_at(s: &mut Session, h: Handle, at: Vec2) -> (Value, Vec<Spline>) {
+    let r = s.execute("breakatpoint", &json!({ "handle": h.hex(), "at": [at.x, at.y] })).unwrap();
+    (r, splines(s))
+}
+
+/// The drawing's splines after a save and reopen, as DXF and (where the DWG bridge is built) DWG.
+fn reopened(s: &Session) -> Vec<(&'static str, Vec<Spline>)> {
+    #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+    cadcraft_io::dwg_worker::allow_in_process();
+    let files: &[&str] =
+        if cfg!(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))) { &["b.dxf"] } else { &["b.dxf", "b.dwg"] };
+    let back = |name: &&'static str| {
+        let read = cadcraft_io::read(&cadcraft_io::write(s.doc().unwrap(), name).unwrap(), name).unwrap();
+        let splines = read.model.iter().filter_map(|e| match &e.kind {
+            EntityKind::Spline(sp) => Some(sp.clone()),
+            _ => None,
+        });
+        (*name, splines.collect())
+    };
+    files.iter().map(back).collect()
+}
+
+const FIT: [[i32; 2]; 5] = [[10, 45], [30, 60], [50, 65], [70, 60], [90, 45]];
+
+#[test]
+fn both_pieces_of_a_spline_split_at_a_fit_point_keep_fit_points_that_give_their_curve() {
+    let at = Vec2::new(50.0, 65.0);
+    // With free ends and with a tangent at an end; at the prompts of both commands.
+    for tangent in [Value::Null, json!([1, 3])] {
+        for script in ["BREAKATPOINT 30,60 50,65\n", "BR 30,60 F 50,65 50,65\n"] {
+            let mut s = Session::new();
+            s.execute("spline", &json!({ "fit": FIT, "startTangent": tangent })).unwrap();
+            let orig = splines(&s).remove(0);
+            s.script(script).unwrap();
+            assert!(!s.log.iter().any(|l| l.contains("without fit points")), "{:?}", s.log);
+            // As drawn, and saved and read back: a file keeps a piece's fit points and its curve.
+            let mut cases = vec![("as drawn", splines(&s))];
+            cases.extend(reopened(&s));
+            for (how, pieces) in cases {
+                assert_split_keeps_the_curve(&orig, &pieces, at);
+                pieces.iter().for_each(assert_fit_gives_the_piece);
+                assert!(pieces[0].fit.last().zip(pieces[1].fit.first()).is_some_and(|(a, b)| a.near(*b, 1e-9)), "{how}: {pieces:?}");
+                // The drawn fit points are all there, the shared one on both pieces.
+                assert_eq!(pieces[0].fit.len() + pieces[1].fit.len(), orig.fit.len() + 1, "{how}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_split_between_fit_points_keeps_them_only_on_a_piece_they_give_and_says_so() {
+    // In the first span (the first piece is one span, which its ends and end tangents give) and in
+    // the second (neither piece's chord lengths fit its parameters).
+    for (span, kept) in [(0, vec![true, false]), (1, vec![false, false])] {
+        let mut s = Session::new();
+        let h = handle(&s.execute("spline", &json!({ "fit": FIT })).unwrap());
+        let orig = splines(&s).remove(0);
+        let at = orig.eval(0.4 * orig.knots[span + 3] + 0.6 * orig.knots[span + 4]);
+        let (r, pieces) = split_at(&mut s, h, at);
+        assert_split_keeps_the_curve(&orig, &pieces, at);
+        assert_eq!(pieces.iter().map(|p| !p.fit.is_empty()).collect::<Vec<_>>(), kept, "span {span}");
+        pieces.iter().filter(|p| !p.fit.is_empty()).for_each(assert_fit_gives_the_piece);
+        let without: Vec<&Value> = r["handles"].as_array().unwrap().iter().zip(&kept).filter(|(_, k)| !**k).map(|(h, _)| h).collect();
+        assert_eq!(r["withoutFitPoints"].as_array().unwrap().iter().collect::<Vec<_>>(), without, "{r}");
+        assert!(s.log.iter().any(|l| l.contains("without fit points")), "{:?}", s.log);
+    }
+}
+
+#[test]
+fn a_spline_edited_away_from_its_fit_points_hands_none_to_its_pieces() {
+    let mut s = Session::new();
+    let mut sp = Spline::from_fit_points(&FIT.map(|[x, y]| Vec2::new(f64::from(x), f64::from(y))));
+    sp.control[2].y += 5.0;
+    let h = s.add_entity(EntityKind::Spline(sp.clone())).unwrap();
+    // In the first span, where the piece's ends and end tangents alone would give its curve.
+    let at = sp.eval(0.5 * (sp.knots[3] + sp.knots[4]));
+    let (r, pieces) = split_at(&mut s, h, at);
+    assert_split_keeps_the_curve(&sp, &pieces, at);
+    assert!(pieces.iter().all(|p| p.fit.is_empty()), "{pieces:?}");
+    assert_eq!(r["withoutFitPoints"], r["handles"], "{r}");
+}
+
+#[test]
+fn a_corner_goes_to_the_pieces_of_a_split_once_whatever_the_spacing() {
+    // A fit point given twice is a corner of the curve.
+    let fit = [(0.0, 0.0), (10.0, 10.0), (50.0, 0.0), (50.0, 0.0), (60.0, 20.0)].map(|(x, y)| Vec2::new(x, y));
+    let same = |a: &[Vec2], b: &[Vec2]| a.len() == b.len() && a.iter().zip(b).all(|(p, q)| p.near(*q, 1e-9));
+    for knots in [KnotParam::Chord, KnotParam::SqrtChord, KnotParam::Uniform] {
+        let sp = Spline::fit_with(&fit, false, FitOptions { knots, ..FitOptions::default() });
+        // Split at the corner: each piece ends on it, with no repeat of it.
+        let mut s = Session::new();
+        let h = s.add_entity(EntityKind::Spline(sp.clone())).unwrap();
+        let (_, pieces) = split_at(&mut s, h, fit[2]);
+        assert_split_keeps_the_curve(&sp, &pieces, fit[2]);
+        pieces.iter().for_each(assert_fit_gives_the_piece);
+        assert!(same(&pieces[0].fit, &fit[..3]) && same(&pieces[1].fit, &fit[3..]), "{knots:?}: {pieces:?}");
+    }
+    // Split elsewhere: the piece that holds the corner keeps it a corner.
+    let sp = Spline::fit_with(&fit, false, FitOptions::default());
+    let mut s = Session::new();
+    let h = s.add_entity(EntityKind::Spline(sp.clone())).unwrap();
+    let (_, pieces) = split_at(&mut s, h, fit[1]);
+    assert_split_keeps_the_curve(&sp, &pieces, fit[1]);
+    pieces.iter().for_each(assert_fit_gives_the_piece);
+    assert!(same(&pieces[0].fit, &fit[..2]) && same(&pieces[1].fit, &fit[1..]), "{pieces:?}");
+}
+
+#[test]
+fn a_two_point_piece_of_a_square_root_or_uniform_spline_gives_its_curve_after_a_save() {
+    // Two fit points say nothing of their spacing, so a reader takes it for chord length. With a
+    // tangent at both ends that is the same curve.
+    let fit = FIT.map(|[x, y]| Vec2::new(f64::from(x), f64::from(y)));
+    for knots in [KnotParam::SqrtChord, KnotParam::Uniform] {
+        let sp = Spline::fit_with(&fit, false, FitOptions { knots, start_tangent: Some(Vec2::new(1.0, 3.0)), ..FitOptions::default() });
+        let mut s = Session::new();
+        let h = s.add_entity(EntityKind::Spline(sp.clone())).unwrap();
+        let at = sp.eval(0.5 * (sp.knots[3] + sp.knots[4]));
+        let (_, pieces) = split_at(&mut s, h, at);
+        assert_eq!(pieces[0].fit.len(), 2, "{knots:?}: {pieces:?}");
+        for (how, back) in reopened(&s) {
+            assert_split_keeps_the_curve(&sp, &back, at);
+            assert_eq!(back[0].fit.len(), 2, "{knots:?} {how}: {back:?}");
+            assert_fit_gives_the_piece(&back[0]);
+        }
+    }
+}
+
+#[test]
+fn fit_points_kept_on_a_piece_give_it_to_a_billionth_of_the_spline_at_its_ends_too() {
+    // A straight spline one unit long whose first control point was moved a little off its fit
+    // point: the fit points no longer give the curve by that much, most of it at the start. From
+    // too little to matter, where the pieces keep them, to plainly off, where they don't.
+    let mut kept = 0;
+    for off in [1.0e-11, 1.0e-10, 0.3e-9, 0.9e-9, 1.2e-9, 1.5e-9, 3.0e-9, 1.0e-8] {
+        let mut sp = Spline::from_fit_points(&[Vec2::ZERO, Vec2::X]);
+        sp.control[0].y = off;
+        let mut s = Session::new();
+        let h = s.add_entity(EntityKind::Spline(sp.clone())).unwrap();
+        let (lo, hi) = sp.domain();
+        let (_, pieces) = split_at(&mut s, h, sp.eval(0.5 * (lo + hi)));
+        for piece in pieces.iter().filter(|p| !p.fit.is_empty()) {
+            let rebuilt = piece.refit(&piece.fit, false);
+            let moved = samples(piece).into_iter().zip(samples(&rebuilt)).map(|(p, q)| p.dist(q)).fold(0.0, f64::max);
+            assert!(moved <= 1e-9, "moved off by {off}: rebuilding from the kept fit points moves the piece by {moved}");
+            kept += 1;
+        }
+    }
+    assert!(kept > 0, "no piece kept fit points, so nothing was checked");
+}
+
+#[test]
+fn a_fit_point_near_an_uncut_end_stays_on_the_piece_whatever_the_size_of_the_spline() {
+    // The second fit point is 1.4 from the first, and the spline is 2e10 long: a billionth of it
+    // is more than that, but it is not the cut and not the end.
+    let fit = [(0.0, 0.0), (1.0, 1.0), (1e10, 0.0), (2e10, 0.0)].map(|(x, y)| Vec2::new(x, y));
+    let sp = Spline::fit_with(&fit, false, FitOptions::default());
+    let mut s = Session::new();
+    let h = s.add_entity(EntityKind::Spline(sp)).unwrap();
+    let (_, pieces) = split_at(&mut s, h, fit[2]);
+    assert_eq!(pieces[0].fit.len(), 3, "{pieces:?}");
+    assert!(pieces[0].fit.iter().any(|p| p.near(fit[1], 1e-9)), "{pieces:?}");
+}
+
+#[test]
+fn a_two_point_piece_with_a_tangent_at_one_end_only_gives_its_curve_after_a_save() {
+    // Cut in the first span, the first piece has a free start and the cut's tangent; cut in the
+    // last, the last piece has the cut's tangent and a free end. Chord-length spacing, which a
+    // reader takes a two-point spline for, so the reopened piece is the same curve.
+    let fit = FIT.map(|[x, y]| Vec2::new(f64::from(x), f64::from(y)));
+    let sp = Spline::fit_with(&fit, false, FitOptions::default());
+    for (span, piece) in [(0, 0), (sp.control.len() - 4, 1)] {
+        let mut s = Session::new();
+        let h = s.add_entity(EntityKind::Spline(sp.clone())).unwrap();
+        let at = sp.eval(0.4 * sp.knots[span + 3] + 0.6 * sp.knots[span + 4]);
+        let (_, pieces) = split_at(&mut s, h, at);
+        assert_eq!(pieces[piece].fit.len(), 2, "span {span}: {pieces:?}");
+        assert_fit_gives_the_piece(&pieces[piece]);
+        for (how, back) in reopened(&s) {
+            assert_split_keeps_the_curve(&sp, &back, at);
+            assert_eq!(back[piece].fit.len(), 2, "span {span} {how}: {back:?}");
+            assert_fit_gives_the_piece(&back[piece]);
         }
     }
 }

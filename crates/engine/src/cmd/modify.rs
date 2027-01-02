@@ -141,11 +141,11 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("break", "Break", run_break)
             .menu(&["Modify", "Break"])
             .alias(&["br"])
-            .params("{handle, p1, p2} → {handles: the object (kept, reshaped) then the new pieces; none when nothing is left}")
+            .params("{handle, p1, p2} → {handles: the object (kept, reshaped) then the new pieces; none when nothing is left, withoutFitPoints?: the pieces of a spline split at one point that could not keep fit points without changing the curve}")
             .interactive(|_| Ok(Box::new(BreakM::default()))),
         CommandSpec::new("breakatpoint", "Break At Point", run_breakat)
             .menu(&["Modify", "Break At Point"])
-            .params("{handle, at} → {handles: the object (kept, reshaped) then the new piece}")
+            .params("{handle, at} → {handles: the object (kept, reshaped) then the new piece, withoutFitPoints?: the pieces of a spline split at one point that could not keep fit points without changing the curve}")
             .interactive(|_| Ok(Box::new(BreakAtPointM::default()))),
         CommandSpec::new("join", "Join", run_join)
             .menu(&["Modify", "Join"])

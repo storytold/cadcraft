@@ -5,12 +5,32 @@ use super::{
 };
 use crate::cmd::curves;
 
+/// What a break left: the object (kept, reshaped) then the new pieces, and those of them that are
+/// splines without fit points though the one split at a point had them.
+pub(crate) struct Broken {
+    handles: Vec<Handle>,
+    without_fit: Vec<Handle>,
+}
+
+impl Broken {
+    fn json(&self) -> Value {
+        let hex = |hs: &[Handle]| hs.iter().map(|h| h.hex()).collect::<Vec<_>>();
+        let mut r = json!({ "handles": hex(&self.handles) });
+        if !self.without_fit.is_empty() {
+            r["withoutFitPoints"] = json!(hex(&self.without_fit));
+        }
+        r
+    }
+}
+
 /// Break `h` between two points (or at one point when p1 == p2).
-pub(crate) fn break_entity(s: &mut Session, h: Handle, p1: Vec2, p2: Vec2) -> Result<Vec<Handle>> {
+pub(crate) fn break_entity(s: &mut Session, h: Handle, p1: Vec2, p2: Vec2) -> Result<Broken> {
     if crate::cmd::curves::is_locked(s, h) {
         return Err(EngineError::Other("The object is on a locked layer.".into()));
     }
     let e = s.doc()?.entity(h).map(|e| (**e).clone()).ok_or_else(|| EngineError::Other("no such object".into()))?;
+    // Which pieces (by place in `pieces`) lost the spline's fit points.
+    let mut lost_fit: Vec<usize> = Vec::new();
     let pieces: Vec<EntityKind> = match &e.kind {
         EntityKind::Line(l) => {
             let ln = Line::new(l.a.xy(), l.b.xy());
@@ -79,7 +99,7 @@ pub(crate) fn break_entity(s: &mut Session, h: Handle, p1: Vec2, p2: Vec2) -> Re
                     // One point: the outline opens at its start vertex and splits at the point;
                     // at the start vertex itself it stays whole and closed.
                     if lo < tol || lo > total - tol {
-                        return Ok(vec![h]);
+                        return Ok(Broken { handles: vec![h], without_fit: Vec::new() });
                     }
                     vec![lwpoly(sub_polyline(&segs, &widths, 0.0, lo), false), lwpoly(sub_polyline(&segs, &widths, lo, total), false)]
                 } else {
@@ -103,16 +123,37 @@ pub(crate) fn break_entity(s: &mut Session, h: Handle, p1: Vec2, p2: Vec2) -> Re
                 v
             }
         }
-        // An open spline is cut by knot insertion, so each piece follows the original exactly; the
+        // An open spline is cut by knot insertion, so each piece follows the original exactly. Split
+        // at one point, a piece keeps fit points where they give that same curve; otherwise the
         // pieces are control-point splines, without fit data (as TRIM leaves them). A closed
         // spline, or one that is invalid or has weights that aren't positive, is left alone.
         EntityKind::Spline(sp) if !sp.closed && sp.is_valid() && weights_positive(sp) => match break_spline(sp, p1, p2) {
-            Some(v) => v.into_iter().map(EntityKind::Spline).collect(),
+            Some(mut v) => {
+                if let [a, b] = v.as_mut_slice()
+                    && a.domain().1 == b.domain().0
+                    && !sp.fit.is_empty()
+                {
+                    // The original is checked against its own fit data once, for both pieces.
+                    let kept = sp.pieces_with_fit(&[(*a).clone(), (*b).clone()]);
+                    for (i, (piece, with_fit)) in [a, b].into_iter().zip(kept).enumerate() {
+                        match with_fit {
+                            Some(with_fit) => *piece = with_fit,
+                            None => lost_fit.push(i),
+                        }
+                    }
+                }
+                v.into_iter().map(EntityKind::Spline).collect()
+            }
             None => return Err(EngineError::Other("Cannot break that object.".into())),
         },
         _ => return Err(EngineError::Other("Cannot break that object.".into())),
     };
-    replace_with_pieces(s, h, pieces)
+    let handles = replace_with_pieces(s, h, pieces)?;
+    let without_fit: Vec<Handle> = lost_fit.iter().filter_map(|i| handles.get(*i).copied()).collect();
+    if !without_fit.is_empty() {
+        s.echo(format!("{} of {} pieces left without fit points: they would change the curve.", without_fit.len(), handles.len()));
+    }
+    Ok(Broken { handles, without_fit })
 }
 
 /// A finite positive weight for every control point (or no weights: a plain B-spline).
@@ -240,15 +281,13 @@ pub(super) fn run_break(s: &mut Session, p: &Value) -> Result<Value> {
     let h = targets(s, p)?.first().copied().ok_or_else(|| bad("break", "`handle` is required"))?;
     let p1 = point_req("break", p, "p1")?;
     let p2 = point_param(p, "p2").unwrap_or(p1);
-    let r = break_entity(s, h, p1, p2)?;
-    Ok(json!({ "handles": r.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
+    Ok(break_entity(s, h, p1, p2)?.json())
 }
 
 pub(super) fn run_breakat(s: &mut Session, p: &Value) -> Result<Value> {
     let h = targets(s, p)?.first().copied().ok_or_else(|| bad("breakatpoint", "`handle` is required"))?;
     let at = point_req("breakatpoint", p, "at")?;
-    let r = break_entity(s, h, at, at)?;
-    Ok(json!({ "handles": r.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
+    Ok(break_entity(s, h, at, at)?.json())
 }
 
 /// A saved selection can span layouts. JOIN can work in a space other than the current
