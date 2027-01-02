@@ -507,6 +507,7 @@ fn adopt(d: &mut Drawing, e: &Entity, renames: &Renames) -> Entity {
     if let EntityKind::Dimension(dm) = &mut e.kind {
         dm.assoc.clear();
     }
+    e.kind.forget_view_viewport();
     crate::cmd::merge::rename_object_blocks(&mut e, renames);
     e
 }

@@ -52,6 +52,7 @@ fn a_chain_of_cubics_imports_as_those_cubics() {
     let points =
         [(0.0, 50.0), (10.0, 20.0), (20.0, 20.0), (30.0, 50.0), (40.0, 80.0), (50.0, 80.0), (60.0, 50.0), (65.0, 30.0), (75.0, 30.0), (90.0, 50.0)];
     follows(&found[0], &points);
+    assert!(found[0].is_bezier_chain(), "{:?}", found[0].knots);
 }
 
 #[test]
@@ -104,7 +105,9 @@ fn saved_and_reopened(name: &str) {
         EntityKind::Spline(s) => Some(s.clone()),
         _ => None,
     });
-    follows(&found.expect("a spline"), &CHAIN_POINTS);
+    let found = found.expect("a spline");
+    follows(&found, &CHAIN_POINTS);
+    assert!(found.is_bezier_chain(), "{:?}", found.knots);
 }
 
 #[test]

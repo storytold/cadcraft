@@ -503,8 +503,13 @@ pub(crate) fn transparency_from_dxf(v: i64) -> Option<u8> {
     u8::try_from(100u32.saturating_sub(opaque).min(90)).ok()
 }
 
-/// An xdata string cut to the 255 bytes a `1000` group may hold, at a character boundary.
-pub(crate) fn xdata_str(s: &str) -> &str {
+/// An xdata string cut to the 255 bytes a `1000` group may hold, at a character boundary. Whole
+/// for the DWG bridge: a DWG holds more from 2007, and before it the writer cuts by the bytes in
+/// the file's code page and says so (`dxf_write::cut_long_xdata`).
+pub(crate) fn xdata_str(s: &str, bridge: bool) -> &str {
+    if bridge {
+        return s;
+    }
     let mut end = s.len().min(255);
     while !s.is_char_boundary(end) {
         end -= 1;

@@ -12,8 +12,9 @@ fn spline_offset_tol(size: f64, dist: f64) -> f64 {
 }
 
 /// Points of the smooth curve OFFSET draws through a spline's parallel curve when no spline
-/// follows it: at least [`FALLBACK_POINTS`], and [`FALLBACK_POINTS_PER_SPAN`] for each knot span
-/// of a long one, at most [`MAX_FALLBACK_POINTS`].
+/// follows it: [`FALLBACK_POINTS`], and on a chain of Béziers (an imported SVG path)
+/// [`FALLBACK_POINTS_PER_SPAN`] for each knot span of a long one, at most
+/// [`MAX_FALLBACK_POINTS`].
 const FALLBACK_POINTS: usize = 40;
 const FALLBACK_POINTS_PER_SPAN: usize = 8;
 const MAX_FALLBACK_POINTS: usize = 2000;
@@ -99,11 +100,15 @@ pub(crate) fn offset_kind(k: &EntityKind, dist: f64, side: Vec2, gap: i64) -> Op
             let size = sp.bounds();
             let tol = spline_offset_tol(size.min.dist(size.max), dist);
             // At a corner, or past the centre of a bend, the parallel curve is not smooth: a
-            // spline through evenly spread points of it smooths it over, with more points the
-            // more knot spans the spline has. A closed spline stays closed (periodic) both ways,
-            // smooth across its start point.
-            let spans = sp.knots.windows(2).filter(|w| matches!(w, [a, b] if b > a)).count();
-            let most = (spans * FALLBACK_POINTS_PER_SPAN).clamp(FALLBACK_POINTS, MAX_FALLBACK_POINTS);
+            // spline through evenly spread points of it smooths it over, on a chain of Béziers
+            // with more points the more curves it has. A closed spline stays closed (periodic)
+            // both ways, smooth across its start point.
+            let most = if sp.is_bezier_chain() {
+                let spans = sp.knots.windows(2).filter(|w| matches!(w, [a, b] if b > a)).count();
+                (spans * FALLBACK_POINTS_PER_SPAN).clamp(FALLBACK_POINTS, MAX_FALLBACK_POINTS)
+            } else {
+                FALLBACK_POINTS
+            };
             Some(EntityKind::Spline(
                 sp.offset(d, tol).unwrap_or_else(|| cadcraft_geom::Spline::from_fit(&decimate(&offset_points(&pts, d, sp.closed), most), sp.closed)),
             ))

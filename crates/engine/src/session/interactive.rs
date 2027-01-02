@@ -68,7 +68,10 @@ impl Session {
         self.last_polar = None;
         self.pick_hint = None;
         if self.running.is_some() {
+            // As in `start`: a paste its cancellation starts is not the one the expectation is for.
+            let expects = self.paste_expects.take();
             self.cancel();
+            self.paste_expects = expects;
         }
         self.lisp_autoload_before("command")?;
         self.commands_started = self.commands_started.wrapping_add(1);

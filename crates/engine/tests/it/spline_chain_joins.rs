@@ -1,6 +1,7 @@
 //! A spline that is a chain of Béziers (an imported SVG path: every join a knot three times over)
 //! keeps its curves under OFFSET, even where its joins turn a little because the file's numbers
 //! are rounded. SPLINEDIT Close keeps the original curves, and Open removes the closing span.
+//! Other splines, whatever their knots, keep what those commands did before.
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::EntityKind;
@@ -143,50 +144,118 @@ fn open_keeps_the_curves_of_a_closed_chain() {
     follows(&open, &source);
 }
 
+/// Splines with knots of their own that are not chains of Béziers: a quadratic with knots off
+/// the even spacing, an unclamped one, and a cubic with one join a knot twice over.
+fn not_chains() -> Vec<Spline> {
+    let v = Vec2::new;
+    let control = vec![v(0.0, 0.0), v(3.0, 5.0), v(6.0, 1.0), v(8.0, -2.0), v(10.0, 3.0)];
+    let quadratic = Spline { degree: 2, knots: vec![0.0, 0.0, 0.0, 0.3, 0.5, 1.0, 1.0, 1.0], control: control.clone(), ..Spline::default() };
+    let unclamped = Spline { degree: 2, knots: (0..8).map(f64::from).collect(), control: control.clone(), ..Spline::default() };
+    let mut double = control;
+    double.push(v(12.0, 0.0));
+    let double = Spline { degree: 3, knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0], control: double, ..Spline::default() };
+    let out = vec![quadratic, unclamped, double];
+    for sp in &out {
+        assert!(sp.is_valid() && !sp.is_bezier_chain(), "{sp:?}");
+        assert_ne!(sp.knots, Spline::from_control(sp.control.clone(), sp.degree).knots);
+    }
+    out
+}
+
+/// Open keeps the curve only of a chain of Béziers: any other closed spline without fit points,
+/// whatever its knots, is rebuilt from its control points without the repeated closing one, so
+/// the span back to the start is gone and the ends are apart.
 #[test]
 fn open_removes_the_last_span_of_an_already_closed_spline_with_nonuniform_knots() {
     let v = Vec2::new;
-    let source = Spline {
+    let quadratic = Spline {
         degree: 2,
         knots: vec![0.0, 0.0, 0.0, 0.3, 1.0, 1.0, 1.0],
         control: vec![v(0.0, 0.0), v(3.0, 5.0), v(6.0, 1.0), v(0.0, 0.0)],
         closed: true,
         ..Spline::default()
     };
-    let mut s = Session::new();
-    let h = s.add_entity(EntityKind::Spline(source.clone())).unwrap();
-    s.execute("splinedit", &json!({ "handle": h.hex(), "option": "open" })).unwrap();
-    let open = last_spline(&s);
-    assert!(!open.closed && open.is_valid());
-    let (lo, hi) = open.domain();
-    assert!(hi < source.domain().1);
-    assert!(!open.eval(lo).near(open.eval(hi), 1e-9));
-    for i in 0..=10 {
-        let t = lo + (hi - lo) * f64::from(i) / 10.0;
-        assert!(open.eval(t).near(source.eval(t), 1e-9));
+    // The others loop back to their first control point, the knots clamped or not, one knot more
+    // for the closing point.
+    let more = [
+        vec![0.0, 0.0, 0.0, 0.3, 0.5, 0.8, 1.0, 1.0, 1.0],
+        (0..9).map(f64::from).collect(),
+        vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 3.0, 3.0, 3.0, 3.0],
+    ];
+    let looped = not_chains().into_iter().zip(more).map(|(mut source, knots)| {
+        let first = source.control[0];
+        source.control.push(first);
+        source.knots = knots;
+        source.closed = true;
+        source
+    });
+    for source in std::iter::once(quadratic).chain(looped) {
+        assert!(source.is_valid() && !source.is_bezier_chain(), "{source:?}");
+        let mut s = Session::new();
+        let h = s.add_entity(EntityKind::Spline(source.clone())).unwrap();
+        s.execute("splinedit", &json!({ "handle": h.hex(), "option": "open" })).unwrap();
+        let open = last_spline(&s);
+        let trimmed = source.control[..source.control.len() - 1].to_vec();
+        assert_eq!(open, Spline::from_control(trimmed, source.degree), "from {source:?}");
+        let (lo, hi) = open.domain();
+        assert!(!open.closed && open.is_valid() && !open.eval(lo).near(open.eval(hi), 1e-9));
+        // Opening it again changes nothing.
+        s.execute("splinedit", &json!({ "handle": h.hex(), "option": "open" })).unwrap();
+        assert_eq!(last_spline(&s), open);
     }
-    s.execute("splinedit", &json!({ "handle": h.hex(), "option": "open" })).unwrap();
-    assert_eq!(last_spline(&s), open);
 }
 
-/// Without clamped knots the first and last control points are not on the curve: Close joins
-/// the curve's own ends, as it does for any other spline.
+/// Close keeps the curve only of a chain of Béziers: any other spline without fit points,
+/// unclamped knots or not, is rebuilt from its control points and the first one again, which
+/// joins the ends of the curve, as it did before chains were kept.
 #[test]
 fn close_of_a_spline_with_unclamped_knots_joins_the_ends_of_the_curve() {
     let v = Vec2::new;
-    let source = Spline {
+    let unclamped = Spline {
         degree: 2,
         knots: (0..7).map(f64::from).collect(),
         control: vec![v(0.0, 0.0), v(2.0, 4.0), v(6.0, 2.0), v(8.0, 0.0)],
         ..Spline::default()
     };
-    assert!(source.is_valid());
+    for source in std::iter::once(unclamped).chain(not_chains()) {
+        assert!(source.is_valid() && !source.is_bezier_chain(), "{source:?}");
+        let mut s = Session::new();
+        let h = s.add_entity(EntityKind::Spline(source.clone())).unwrap();
+        s.execute("splinedit", &json!({ "handle": h.hex(), "option": "close" })).unwrap();
+        let closed = last_spline(&s);
+        let mut control = source.control.clone();
+        control.push(source.control[0]);
+        assert_eq!(closed, Spline { closed: true, ..Spline::from_control(control, source.degree) }, "from {source:?}");
+        let (lo, hi) = closed.domain();
+        assert!(closed.is_valid() && closed.eval(lo).near(closed.eval(hi), 1e-9), "{:?} and {:?}", closed.eval(lo), closed.eval(hi));
+    }
+}
+
+/// The copy OFFSET makes of `source` by `distance` towards `side`.
+fn offset_copy(source: &Spline, distance: f64, side: [f64; 2]) -> Spline {
     let mut s = Session::new();
     let h = s.add_entity(EntityKind::Spline(source.clone())).unwrap();
-    s.execute("splinedit", &json!({ "handle": h.hex(), "option": "close" })).unwrap();
-    let closed = last_spline(&s);
-    assert!(closed.closed && closed.is_valid());
-    let (lo, hi) = closed.domain();
-    assert!(closed.eval(lo).near(closed.eval(hi), 1e-9), "{:?} and {:?}", closed.eval(lo), closed.eval(hi));
-    follows(&closed, &source);
+    s.execute("offset", &json!({ "handle": h.hex(), "distance": distance, "side": side })).unwrap();
+    let copy = last_spline(&s);
+    assert_ne!(&copy, source);
+    copy
+}
+
+/// Where no spline follows the parallel curve, only a chain of Béziers gets more points the more
+/// curves it has; any other spline gets the smooth curve through 41 points it always got.
+#[test]
+fn offset_adds_fallback_points_for_its_spans_only_on_a_chain() {
+    // A wave through 41 fit points, offset past the centre of its bends.
+    let wave: Vec<Vec2> = (0..=40).map(|i| Vec2::new(f64::from(i) * 50.0, if i % 2 == 0 { 0.0 } else { 30.0 })).collect();
+    let source = Spline::from_fit_points(&wave);
+    assert!(!source.is_bezier_chain());
+    assert!(source.offset(40.0, 0.2).is_none() && source.offset(-40.0, 0.2).is_none());
+    let copy = offset_copy(&source, 40.0, [1000.0, 300.0]);
+    assert!(copy.is_valid() && copy.fit.len() <= 41, "{} points", copy.fit.len());
+    // A long chain whose joins are corners.
+    let source = chain(100, 0.3);
+    assert!(source.is_bezier_chain());
+    assert!(source.offset(1.0, 1e-2).is_none());
+    let copy = offset_copy(&source, 1.0, [15.0, 20.0]);
+    assert!(copy.is_valid() && copy.fit.len() > 41, "{} points", copy.fit.len());
 }

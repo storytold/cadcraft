@@ -29,6 +29,7 @@ pub mod raster;
 /// Open → save → reopen comparison and the real-file corpus harness (gaps FF1, FF5).
 pub mod roundtrip;
 pub mod svg;
+mod svg_curves;
 mod svg_read;
 
 /// Multilines and their styles (MLINE, MLINESTYLE).

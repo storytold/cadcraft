@@ -125,13 +125,15 @@ pub(crate) fn valid_block_name(n: &str) -> bool {
     !n.trim().is_empty() && n.len() <= 255 && !n.starts_with('*') && !n.chars().any(|c| "<>/\\\":;?*|,=`".contains(c))
 }
 
-/// The block an entity draws, if any: a block reference's block, a dimension's block or a
-/// multileader's block content.
+/// The block an entity draws, if any: a block reference's block, a dimension's block, a
+/// multileader's block content, or a drawing view's block.
 pub(crate) fn referenced_block(e: &Entity) -> Option<String> {
     match &e.kind {
         EntityKind::Insert(i) => Some(i.block.clone()),
         EntityKind::Dimension(dm) => dm.block.clone(),
         EntityKind::MLeader(m) => m.block.as_ref().map(|b| b.block.clone()),
+        // A drawing view kept as read is a reference to its block (#5428).
+        EntityKind::Unknown(u) if u.is_view_reference() => u.drawn_block().map(str::to_string),
         _ => None,
     }
 }

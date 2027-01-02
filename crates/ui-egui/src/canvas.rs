@@ -214,6 +214,9 @@ pub struct CanvasState {
     /// Explicit zoom on the next canvas paint. File opens keep their own fits
     /// on the drawing so another tab can't consume them.
     pub zoom_pending: bool,
+    /// The fit the last canvas paint made: the drawing, the canvas size it was made for and the
+    /// view it left. The next paint makes it again if the size has changed and the view has not.
+    first_fit: Option<(u64, (f64, f64), cadcraft_engine::View)>,
     pub build_ms: f64,
     pub draw_ms: f64,
     hover_at: Option<Pos2>,
@@ -1392,6 +1395,32 @@ pub(crate) fn focus_opened(app: &mut CadApp, ctx: &egui::Context) {
     }
 }
 
+/// Make the fit a newly shown drawing asks for. egui can lay a window's first frame out twice,
+/// and the menu bar can be a fraction of a point taller the second time, which leaves the canvas
+/// that much shorter than it was fitted for. So a size that changed by the next paint fits once
+/// more.
+fn fit_when_due(app: &mut CadApp, size: (f64, f64)) {
+    let again = app
+        .canvas
+        .first_fit
+        .take()
+        .is_some_and(|(doc, fitted_for, view)| fitted_for != size && app.session.state().is_ok_and(|st| st.uid == doc && st.view() == view));
+    let due = app.canvas.zoom_pending || app.session.state().is_ok_and(|st| st.first_frame_fit_pending());
+    if !(due || again) {
+        return;
+    }
+    app.canvas.zoom_pending = false;
+    // Fitting once more is the same fit, not a view of its own for ZOOM Previous.
+    let history = if due { None } else { app.session.state().ok().map(|st| st.view_history.clone()) };
+    let made = matches!(app.session.fit_on_first_frame(), Ok(None));
+    if let (Some(history), Ok(st)) = (history, app.session.state_mut()) {
+        st.view_history = history;
+    }
+    if due && made {
+        app.canvas.first_fit = app.session.state().ok().map(|st| (st.uid, size, st.view()));
+    }
+}
+
 /// Draw the drawing area and handle its input (zoom and pan, picking, the crosshair) for this
 /// frame.
 ///
@@ -1413,11 +1442,9 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     settle_before_click(app, ui, full);
     let painter = ui.painter_at(rect);
     app.canvas.rect = Some(rect);
-    app.session.viewport_px = (f64::from(rect.width()).max(1.0), f64::from(rect.height()).max(1.0));
-    if app.canvas.zoom_pending || app.session.state().is_ok_and(|st| st.first_frame_fit_pending()) {
-        app.canvas.zoom_pending = false;
-        let _ = app.session.fit_on_first_frame();
-    }
+    let size = (f64::from(rect.width()).max(1.0), f64::from(rect.height()).max(1.0));
+    app.session.viewport_px = size;
+    fit_when_due(app, size);
     // A running IMAGEADJUST shows on its images before it is kept.
     images::set_preview(ui.ctx(), app.session.image_adjust());
     let Ok(st) = app.session.state() else { return };

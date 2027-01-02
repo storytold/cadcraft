@@ -10,13 +10,14 @@ mod paste;
 pub(crate) use cells::{recalc, restyle_tables, tablestyle_cell_style};
 use fit::{edit_tables, rows_resized_by};
 pub(crate) use fit::{fit_all_rows, fit_rows, refit_text_style};
-pub use paste::{MAX_PASTE_CELLS, is_tsv_table, parse_tsv};
+pub use paste::{MAX_PASTE_CELLS, is_tsv_table, parse_tsv, tsv_over_limit};
 
 use cadcraft_doc::{EntityKind, Handle, Table, TableCell};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
 use super::helpers::v3;
+use super::props::LeftOut;
 use super::{CommandSpec, bad, point_req, size_param, str_param};
 
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
@@ -240,6 +241,7 @@ fn table_handle(s: &Session, p: &Value, id: &str) -> Result<Handle> {
 /// refitting.
 fn edit(s: &mut Session, p: &Value, id: &str, f: impl FnOnce(&mut Table) -> std::result::Result<Vec<usize>, String>) -> Result<Value> {
     let h = table_handle(s, p, id)?;
+    LeftOut::refuse(s, h)?;
     let mut t = match s.doc()?.entity(h).map(|e| &e.kind) {
         Some(EntityKind::Table(t)) => t.clone(),
         _ => return Err(bad(id, "object is not a table")),

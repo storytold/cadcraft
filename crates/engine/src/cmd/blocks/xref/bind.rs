@@ -468,6 +468,7 @@ fn bind_one(
                 let mut e = (**e).clone();
                 // Loaded objects keep source links for REFEDIT. Once bound they are host objects.
                 roomtag::cut(&mut e);
+                e.kind.forget_view_viewport();
                 rename_refs(&mut e, &get);
                 store.push(e);
             }
@@ -693,9 +694,10 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize, copied: &mut Ha
             }
             let mut map: HashMap<(Sym, String), String> = HashMap::new();
             for (s, n) in used.into_inner() {
-                // A file can lack the style its tables or multileaders name, or a linetype its objects
-                // name: they keep the name, as with XREF Bind.
-                if matches!(s, Sym::Linetype | Sym::MLeaderStyle | Sym::TableStyle) && !taken(d, s, &n) {
+                // A file can lack the style its tables or multileaders name, a linetype its objects
+                // name, or a block its dimensions, views or references name: they keep the name, as
+                // with XREF Bind.
+                if matches!(s, Sym::Linetype | Sym::MLeaderStyle | Sym::TableStyle | Sym::Block) && !taken(d, s, &n) {
                     continue;
                 }
                 let to = xbind_in(d, s, &n, depth + 1, copied)?;
@@ -715,6 +717,7 @@ fn xbind_in(d: &mut Drawing, sym: Sym, name: &str, depth: usize, copied: &mut Ha
                 .map(|e| {
                     let mut e = (**e).clone();
                     roomtag::cut(&mut e);
+                    e.kind.forget_view_viewport();
                     rename_refs(&mut e, &get);
                     e
                 })

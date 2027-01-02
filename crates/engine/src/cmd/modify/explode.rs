@@ -144,8 +144,8 @@ fn referred_names(d: &cadcraft_doc::Drawing) -> HashSet<String> {
             EntityKind::Leader(l) => leader_override_arrows(l).collect(),
             _ => Vec::new(),
         };
-        // A dimension kept as read is saved with the name of its block.
-        let kept = if let EntityKind::Unknown(u) = &e.kind { u.dimension_block().map(str::to_string) } else { None };
+        // A dimension or drawing view kept as read is saved with the name of its block.
+        let kept = if let EntityKind::Unknown(u) = &e.kind { u.drawn_block().map(str::to_string) } else { None };
         names.extend(crate::cmd::blocks::referenced_block(e).into_iter().chain(kept).chain(arrows).map(|n| n.to_ascii_uppercase()));
     }
     names.retain(|n| n.starts_with("*E"));
@@ -165,6 +165,28 @@ fn block_objects<'a>(d: &cadcraft_doc::Drawing, e: &Entity, blk: &'a cadcraft_do
         Some(items) => items.into_iter().map(Cow::Owned).collect(),
         None => blk.entities.iter().map(|be| Cow::Borrowed(&**be)).collect(),
     }
+}
+
+/// Whether exploding reference `e` would move a drawing view of its block, which can't be moved:
+/// such a reference stays whole (#5428). For an associative array that is also so when an item of
+/// it, which EXPLODE replaces by the objects of the source block, moves a view of that block, or
+/// when the array reference itself is moved and the source block holds a view.
+fn moves_a_view(d: &cadcraft_doc::Drawing, e: &Entity) -> bool {
+    let EntityKind::Insert(ins) = &e.kind else { return false };
+    let Some(blk) = d.block(&ins.block) else { return false };
+    let moved = |m: &Mat3| [m.a - 1.0, m.b, m.c, m.d - 1.0, m.e, m.f].iter().any(|v| v.abs() > 1e-9);
+    let holds_view = |b: &cadcraft_doc::Block| b.entities.iter().any(|be| matches!(&be.kind, EntityKind::Unknown(u) if u.is_view_reference()));
+    let outer = moved(&ins.transform(blk.base.xy()));
+    if outer && holds_view(blk) {
+        return true;
+    }
+    let Some(p) = d.array_params(e) else { return false };
+    blk.entities.iter().any(|item| match &item.kind {
+        EntityKind::Insert(i) if i.block.eq_ignore_ascii_case(&p.source) => {
+            d.block(&i.block).is_some_and(|b| holds_view(b) && (outer || moved(&i.transform(b.base.xy()))))
+        }
+        _ => false,
+    })
 }
 
 /// Whether reference `e` draws nothing but references that it skews.
@@ -236,6 +258,9 @@ fn explode_block_ref(d: &cadcraft_doc::Drawing, e: &Entity, ins: &cadcraft_doc::
         return None;
     }
     let blk = d.block(&ins.block)?;
+    if moves_a_view(d, e) {
+        return None;
+    }
     let m = ins.transform(blk.base.xy());
     let stretched = m.similarity_scale().is_none();
     let mut out = Vec::new();
@@ -254,7 +279,11 @@ fn explode_block_ref(d: &cadcraft_doc::Drawing, e: &Entity, ins: &cadcraft_doc::
         kept = false;
         let mut pieces = stretched.then(|| stretched_pieces(&be, &m)).flatten().unwrap_or_else(|| {
             let mut ne = (*be).clone();
+            if let EntityKind::Hatch(h) = &mut ne.kind {
+                h.keep_lines_for(d, &m);
+            }
             ne.kind.transform(&m);
+            crate::cmd::hatch::mark_changed_lines(&mut ne, &m);
             vec![ne]
         });
         for ne in &mut pieces {
@@ -263,6 +292,10 @@ fn explode_block_ref(d: &cadcraft_doc::Drawing, e: &Entity, ins: &cadcraft_doc::
                 crate::cmd::array::by_block(e, ne);
             }
             inherit_from_reference(d, e, ne, is_proxy_block(blk));
+            // Out of an xref, a view would name a viewport of that file.
+            if blk.from_xref() {
+                ne.kind.forget_view_viewport();
+            }
         }
         out.append(&mut pieces);
     }
@@ -555,7 +588,9 @@ pub(crate) fn explode_kind(d: &cadcraft_doc::Drawing, e: &Entity) -> Option<Vec<
         EntityKind::Tolerance(t) => Some(crate::cmd::tolerance::explode(d, e, t)),
         // A proxy explodes into the picture its file carries, as ordinary objects (the link to the
         // application's own object is gone). Layer 0 and ByBlock in that picture are the proxy's.
-        EntityKind::Unknown(u) if !u.graphics.is_empty() => Some(
+        // A view shown in a viewport stays whole: as plain objects it would leave that viewport and
+        // show in those of other views (#5428).
+        EntityKind::Unknown(u) if !u.graphics.is_empty() && !d.view_is_shown(u) => Some(
             u.graphics
                 .iter()
                 .map(|g| {
@@ -597,8 +632,18 @@ pub(super) fn explode(s: &mut Session, hs: &[Handle]) -> Result<Vec<Handle>> {
         .count();
     // A reference with nothing in it but nested ones that it skews is left whole, and said so.
     let whole = hs.iter().filter(|h| !crate::cmd::curves::is_locked(s, **h) && d.entity(**h).is_some_and(|e| only_skewed(d, e))).count();
+    let one = |e: &Entity| !matches!(&e.kind, EntityKind::Insert(i) if minserted(i)) && moves_a_view(d, e);
+    let with_views = hs.iter().filter(|h| !crate::cmd::curves::is_locked(s, **h) && d.entity(**h).is_some_and(|e| one(e))).count();
+    let shown = |e: &Entity| matches!(&e.kind, EntityKind::Unknown(u) if d.view_is_shown(u));
+    let shown_views = hs.iter().any(|h| !crate::cmd::curves::is_locked(s, *h) && d.entity(*h).is_some_and(|e| shown(e)));
     for _ in 0..grids {
         s.echo("The object is minserted.");
+    }
+    if shown_views {
+        s.echo("A drawing view shown in a layout viewport can't be exploded.");
+    }
+    for _ in 0..with_views {
+        s.echo("A block reference that would move a drawing view in it can't be exploded.");
     }
     for _ in 0..spatial {
         s.echo("A multileader with leader points off its landing's plane can't be exploded.");
@@ -743,7 +788,12 @@ pub(crate) fn explode_proxies(s: &mut Session, how: ProxyAs) -> Result<usize> {
         let hs: Vec<Handle> = s
             .doc()?
             .space(&space)
-            .map(|st| st.iter().filter(|e| matches!(&e.kind, EntityKind::Unknown(u) if !u.graphics.is_empty())).map(|e| e.handle).collect())
+            // A drawing view has a picture too, but is no proxy (#5428).
+            .map(|st| {
+                let proxy =
+                    |e: &&std::sync::Arc<Entity>| matches!(&e.kind, EntityKind::Unknown(u) if !u.graphics.is_empty() && !u.is_view_reference());
+                st.iter().filter(proxy).map(|e| e.handle).collect()
+            })
             .unwrap_or_default();
         if hs.is_empty() {
             continue;
