@@ -329,7 +329,7 @@ impl Used {
                 self.table_styles.insert(up(&t.style));
             }
             EntityKind::MLine(m) => {
-                self.mline_styles.insert(up(&m.style));
+                self.mline_styles.insert(up(m.style.trim()));
             }
             _ => {}
         }

@@ -238,7 +238,7 @@ pub fn usable_mline_style_name(name: &str) -> bool {
 
 /// Whether a multiline in the drawing (its layouts and blocks included) uses style `name`.
 pub fn mline_style_in_use(d: &cadcraft_doc::Drawing, name: &str) -> bool {
-    let uses = |e: &std::sync::Arc<Entity>| matches!(&e.kind, EntityKind::MLine(m) if m.style.eq_ignore_ascii_case(name));
+    let uses = |e: &std::sync::Arc<Entity>| matches!(&e.kind, EntityKind::MLine(m) if m.style.trim().eq_ignore_ascii_case(name.trim()));
     d.model.iter().any(uses) || d.layouts.iter().any(|l| l.entities.iter().any(uses)) || d.blocks.values().any(|b| b.entities.iter().any(uses))
 }
 
@@ -658,7 +658,12 @@ fn mledit_pair(s: &mut Session, tool: Tool, ha: Handle, pa: Vec2, hb: Handle, pb
             }
             let na = trim_at(&a, k, xa, a_before).ok_or_else(|| other("Nothing would be left of the first multiline."))?;
             let nb = trim_at(&b, u, xb, b_before).ok_or_else(|| other("Nothing would be left of the second multiline."))?;
-            let same = na.style.eq_ignore_ascii_case(&nb.style) && na.def == nb.def && na.justification == nb.justification && na.scale == nb.scale;
+            // Without the description: a multiline read from DXF carries none, one drawn here carries the table's.
+            let look = |x: &MLineStyle| MLineStyle { description: String::new(), ..x.clone() };
+            let same = na.style.trim().eq_ignore_ascii_case(nb.style.trim())
+                && look(&na.def) == look(&nb.def)
+                && na.justification == nb.justification
+                && na.scale == nb.scale;
             // One multiline round the corner when the two run on from one into the other.
             let merged = match (a_before, b_before) {
                 (true, false) if same => Some((na.clone(), nb.clone())),

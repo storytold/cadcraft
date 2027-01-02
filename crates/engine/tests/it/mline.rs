@@ -1,7 +1,7 @@
 //! Multilines (#510): the MLINE entity with its style's elements, MLSTYLE, MLEDIT, and the
 //! edits, grips, snaps, selection and rendering every object gets.
 
-use cadcraft_doc::{EntityKind, Handle, MLine, MLineStyle, Space};
+use cadcraft_doc::{Common, EntityKind, Handle, MLine, MLineJust, MLineStyle, Space};
 use cadcraft_engine::Session;
 use cadcraft_engine::snap::{self, mode};
 use cadcraft_geom::Vec2;
@@ -275,6 +275,51 @@ fn mledit_asks_again_after_a_locked_pick() {
     s.cmdline("").unwrap();
     assert!(s.doc().unwrap().entity(free).is_none(), "joined into the first one");
     assert_eq!(mline(&s, a).points(), vec![Vec2::new(0.0, 0.0), Vec2::new(20.0, 0.0), Vec2::new(20.0, 10.0)]);
+}
+
+/// A multiline read from DXF carries its style without the description (the table keeps it) and
+/// may name the style with surrounding spaces; one drawn in the session carries the full style.
+/// The corner joint still makes one multiline of the two.
+#[test]
+fn mledit_corner_joins_a_read_multiline_with_a_drawn_one() {
+    let mut s = Session::new();
+    let elements = json!([{"offset": 0.5}, {"offset": -0.5}]);
+    s.execute("mlstyle", &json!({"name": "Wall", "description": "Exterior wall", "elements": elements})).unwrap();
+    let read = {
+        let d = s.doc_mut().unwrap();
+        let def = MLineStyle { description: String::new(), ..d.mline_style("Wall").unwrap().clone() };
+        let mut m = MLine::new(&def, &[Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0)], false, MLineJust::Zero, 1.0);
+        m.style = " Wall ".into();
+        d.add(&Space::Model, Common::default(), EntityKind::MLine(m)).unwrap()
+    };
+    let drawn = h(&s.execute("mline", &json!({"points": [[12, 2], [12, 10]], "style": "Wall", "justification": "zero", "scale": 1})).unwrap());
+    assert_eq!(mline(&s, drawn).def.description, "Exterior wall");
+    s.execute("mledit", &json!({"tool": "cj", "first": read.hex(), "p1": [2, 0], "second": drawn.hex(), "p2": [12, 8]})).unwrap();
+    assert_eq!(s.doc().unwrap().model.len(), 1);
+    assert_eq!(mline(&s, read).points(), vec![Vec2::new(0.0, 0.0), Vec2::new(12.0, 0.0), Vec2::new(12.0, 10.0)]);
+}
+
+/// The same through a real DXF read: a multiline in a style with a description is saved and
+/// reopened, then joined round a corner with one drawn in the session in that style.
+#[test]
+fn mledit_corner_joins_a_multiline_read_from_dxf_with_a_drawn_one() {
+    let mut src = Session::new();
+    let elements = json!([{"offset": 0.5}, {"offset": -0.5}]);
+    src.execute("mlstyle", &json!({"name": "Wall", "description": "Exterior wall", "elements": elements})).unwrap();
+    src.execute("mline", &json!({"points": [[0, 0], [10, 0]], "style": "Wall", "justification": "zero", "scale": 1})).unwrap();
+    let dxf = cadcraft_io::write_dxf(src.doc().unwrap());
+
+    let mut s = Session::new();
+    s.open_drawing(cadcraft_io::read_dxf(dxf.as_bytes()).unwrap(), "walls.dxf", None);
+    let d = s.doc().unwrap();
+    assert_eq!(d.mline_style("Wall").unwrap().description, "Exterior wall", "the table keeps the description");
+    let read = d.model.iter().find(|e| matches!(e.kind, EntityKind::MLine(_))).unwrap().handle;
+    let drawn = h(&s.execute("mline", &json!({"points": [[12, 2], [12, 10]], "style": "Wall", "justification": "zero", "scale": 1})).unwrap());
+    assert_ne!(mline(&s, read).def.description, mline(&s, drawn).def.description, "the two carry different descriptions");
+    s.execute("mledit", &json!({"tool": "cj", "first": read.hex(), "p1": [2, 0], "second": drawn.hex(), "p2": [12, 8]})).unwrap();
+    let mlines = s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, EntityKind::MLine(_))).count();
+    assert_eq!(mlines, 1, "merged into one multiline");
+    assert_eq!(mline(&s, read).points(), vec![Vec2::new(0.0, 0.0), Vec2::new(12.0, 0.0), Vec2::new(12.0, 10.0)]);
 }
 
 #[test]

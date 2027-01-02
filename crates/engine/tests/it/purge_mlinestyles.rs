@@ -149,3 +149,42 @@ fn numbers_in_dimension_overrides_name_what_they_use() {
     assert!(d.block("45").is_some(), "{r}");
     assert_eq!((r["purged"]["textstyles"].clone(), r["purged"]["linetypes"].clone()), (json!(["Spare"]), json!(["Spare"])), "{r}");
 }
+
+/// A multiline that names its style with surrounding spaces (as some files do) still uses it:
+/// PURGE and MLSTYLE keep it, so its description is not lost when the drawing is saved.
+#[test]
+fn a_padded_style_reference_keeps_the_style() {
+    let mut s = session();
+    let d = s.doc_mut().unwrap();
+    let spare = d.mline_styles.iter().find(|t| t.name == "Spare").cloned().unwrap();
+    let mut kind = mline(&spare);
+    if let EntityKind::MLine(m) = &mut kind {
+        m.style = " Spare ".into();
+    }
+    d.add(&Space::Model, Common::default(), kind).unwrap();
+    assert!(s.execute("mlstyle", &json!({ "delete": "Spare" })).is_err());
+    let r = s.execute("purge", &json!({ "type": "mlinestyles" })).unwrap();
+    assert!(styles(&s).iter().any(|n| n == "Spare"), "{r}");
+}
+
+/// A drawing too big for PURGE's scan keeps every style: the multiline that uses one may lie past
+/// the limit, and the table holds the only copy of the style's description.
+#[test]
+fn a_drawing_too_big_to_scan_keeps_its_styles() {
+    let mut s = Session::new();
+    let d = s.doc_mut().unwrap();
+    d.mline_styles.push(MLineStyle { name: "Late".into(), description: "Kept".into(), ..MLineStyle::default() });
+    // One definition under many names: millions of objects for the scan, thousands in memory.
+    let mut filler = Block::new("Filler");
+    for i in 0..10_000 {
+        filler.entities.push(Entity::new(Handle(0x1000 + i), mline(&MLineStyle::default())));
+    }
+    let filler = Arc::new(filler);
+    for i in 0..501 {
+        d.blocks.insert(format!("F{i:03}"), filler.clone());
+    }
+    // Sorted after every filler, so past the limit.
+    d.blocks.insert("Z".into(), block("Z", &MLineStyle { name: "Late".into(), ..MLineStyle::default() }, 0x9000));
+    s.execute("purge", &json!({ "type": "mlinestyles" })).unwrap();
+    assert!(s.doc().unwrap().mline_styles.iter().any(|t| t.name == "Late" && t.description == "Kept"));
+}
