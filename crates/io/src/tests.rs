@@ -7262,3 +7262,41 @@ fn a_lone_table_style_variable_referenced_by_xdata_stays_in_the_dwg_bridge() {
         assert!(dxf_records(&dxf_pairs(&bridge), "DICTIONARYVAR").is_empty(), "the last reference was removed");
     }
 }
+
+/// Issue #3017: a file cut inside a group code / value pair ends with a code (here `21`) that no
+/// value follows. The pairs before the cut are complete, so the drawing opens with them and a
+/// read note says the file was truncated, instead of being refused with "unexpected end of file".
+#[test]
+fn dxf_cut_inside_a_group_code_pair_opens_the_pairs_before_it() {
+    let mut cut = String::from("0\nSECTION\n2\nENTITIES\n");
+    for i in 0..23 {
+        cut += &format!("0\nLINE\n8\n0\n10\n{i}\n20\n0\n11\n{i}\n21\n10\n");
+    }
+    cut += "0\nLINE\n8\n0\n10\n23\n20\n0\n11\n23\n21";
+    let crlf = cut.replace('\n', "\r\n");
+    for cut in [cut.as_str(), &format!("{cut}\n"), &crlf, &format!("{crlf}\r\n")] {
+        let d = read_dxf(cut.as_bytes()).unwrap();
+        assert_eq!(d.entity_count(), 24, "{cut:?}");
+        assert!(d.read_notes.iter().any(|n| n.starts_with("DXF: the file was cut inside a group code / value pair")), "{:?}", d.read_notes);
+        // The cut LINE keeps the pairs that had arrived; its missing last value defaults.
+        match &d.model.last().map(|e| &e.kind) {
+            Some(EntityKind::Line(l)) => assert_eq!((l.b.x, l.b.y), (23.0, 0.0), "{cut:?}"),
+            other => panic!("the cut record is a LINE, not {other:?}"),
+        }
+    }
+
+    // The control: the same drawing whole reads without the cut note.
+    let mut whole = String::from("0\nSECTION\n2\nENTITIES\n");
+    for i in 0..24 {
+        whole += &format!("0\nLINE\n8\n0\n10\n{i}\n20\n0\n11\n{i}\n21\n10\n");
+    }
+    whole += "0\nENDSEC\n0\nEOF\n";
+    let whole = read_dxf(whole.as_bytes()).unwrap();
+    assert_eq!(whole.entity_count(), 24);
+    assert!(!whole.read_notes.iter().any(|n| n.starts_with("DXF: the file was cut")), "{:?}", whole.read_notes);
+
+    // A cut inside a binary DXF's value can't be told from a complete pair, so it stays refused.
+    let binary = crate::write_with(&whole, "x.dxf", &crate::SaveOptions { binary: true, ..Default::default() }).unwrap();
+    let at = (40..binary.len() - 1).find(|&at| craft_dxf::parse(&binary[..at]).is_err()).expect("some cut of the binary DXF fails to parse");
+    assert!(read_dxf(&binary[..at]).is_err(), "a binary cut at {at} must not open");
+}
