@@ -4,7 +4,7 @@
 //! tangents), so AutoCAD, which rebuilds a spline from its fit data, gets the same curve.
 
 use cadcraft_doc::{Common, Drawing, EntityKind, Space};
-use cadcraft_geom::{FitOptions, KnotParam, Spline, Vec2};
+use cadcraft_geom::{FitOptions, KnotParam, Spline, Vec2, Vec3};
 
 /// The tags after the AcDbSpline marker, up to the next entity.
 fn spline_tags(text: &str) -> &str {
@@ -214,4 +214,143 @@ fn a_closed_fit_list_ending_with_its_first_point_survives_a_save() {
         // Read back with the same points, so a refit keeps the kink where it closes.
         assert_eq!(read_spline(&bytes).fit, fit);
     }
+}
+
+/// A DWG's fit data is the fit points and the end tangents, with no mark of open or closed: a list
+/// that ends with its first point is a closed spline's there. An open spline with such a list is
+/// saved by its control points instead, so it comes back open with the same curve, and the save
+/// says that its fit points were left out. Every other spline keeps its fit points.
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn a_dwg_keeps_an_open_spline_that_ends_where_it_starts_open() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let (a, b, c) = (Vec2::ZERO, Vec2::new(10.0, 5.0), Vec2::new(5.0, 10.0));
+    let free = FitOptions::default();
+    let start = FitOptions { start_tangent: Some(Vec2::X), ..free };
+    // A closed spline whose curve has a corner where it closes, with no fit point given twice there.
+    let mut cornered = Spline::fit_with(&[a, b, c, a], false, free);
+    (cornered.closed, cornered.fit) = (true, vec![a, b, c]);
+    // The name, the spline, and whether a DWG keeps its fit points.
+    let cases = [
+        ("free ends", Spline::fit_with(&[a, b, c, a], false, free), false),
+        ("three points", Spline::fit_with(&[a, b, a], false, free), false),
+        ("a start tangent", Spline::fit_with(&[a, b, c, a], false, start), false),
+        ("open, ends elsewhere", Spline::fit_with(&[a, b, c], false, free), true),
+        ("closed", Spline::fit_with(&[a, b, c], true, free), true),
+        ("closed, a fit point twice", Spline::fit_with(&[a, a, b, c], true, free), true),
+        ("closed with a corner", cornered, true),
+    ];
+    for (name, sp, keeps_fit) in cases {
+        let mut d = Drawing::new_metric();
+        d.add(&Space::Model, Common::default(), EntityKind::Spline(sp.clone())).unwrap();
+        for version in [cadcraft_io::Version::R2000, cadcraft_io::Version::R2018] {
+            let options = cadcraft_io::SaveOptions { version: Some(version), binary: false };
+            let dwg = cadcraft_io::write_with(&d, "a.dwg", &options).unwrap();
+            let back = cadcraft_io::read(&dwg, "a.dwg").unwrap();
+            let Some(EntityKind::Spline(r)) = back.model.iter().map(|e| e.kind.clone()).next() else { panic!("no spline") };
+            assert_eq!(r.closed, sp.closed, "{name}, {version:?}");
+            assert_eq!(cadcraft_io::dwg_notes(&d, version).is_empty(), keeps_fit, "{name}, {version:?}: a note exactly when fit points are left out");
+            if keeps_fit {
+                assert_eq!(r.fit, sp.fit, "{name}, {version:?}");
+            }
+            // A DWG that keeps the fit data does not keep the curve: one that its fit data does not
+            // give is rebuilt, as before.
+            if name == "closed with a corner" {
+                continue;
+            }
+            let (lo, hi) = sp.domain();
+            let (rlo, rhi) = r.domain();
+            for i in 0..=20 {
+                let t = f64::from(i) / 20.0;
+                let (p, q) = (sp.eval(lo + (hi - lo) * t), r.eval(rlo + (rhi - rlo) * t));
+                assert!(p.near(q, 1e-6), "{name}, {version:?}: the curve moved from {p:?} to {q:?}");
+            }
+        }
+        // A DXF says open or closed itself, and keeps the fit points of every one.
+        let options = cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2018), binary: false };
+        let r = read_spline(&cadcraft_io::write_with(&d, "a.dxf", &options).unwrap());
+        assert_eq!((r.closed, &r.fit), (sp.closed, &sp.fit), "{name}, DXF");
+    }
+}
+
+/// The contents of an xref are not saved with the drawing, so a spline there loses nothing and the
+/// save has no note on it; the same spline in a block of the drawing has one.
+#[test]
+fn the_note_on_fit_points_counts_no_spline_of_an_xref() {
+    let (a, b, c) = (Vec2::ZERO, Vec2::new(10.0, 5.0), Vec2::new(5.0, 10.0));
+    let mut d = Drawing::new_metric();
+    let spline = cadcraft_doc::Entity::new(d.new_handle(), EntityKind::Spline(Spline::fit_with(&[a, b, c, a], false, FitOptions::default())));
+    let mut block = cadcraft_doc::Block::new("part");
+    block.entities.push(spline);
+    d.blocks.insert("part".into(), std::sync::Arc::new(block));
+    let version = cadcraft_io::Version::R2018;
+    assert!(!cadcraft_io::dwg_notes(&d, version).is_empty(), "a block of the drawing");
+    d.blocks.get_mut("part").map(std::sync::Arc::make_mut).unwrap().xref_path = Some("part.dwg".into());
+    assert_eq!(cadcraft_io::dwg_notes(&d, version), Vec::<String>::new(), "an xref");
+}
+
+/// A `*D` block that nothing uses is not written again, so a spline in it is not saved at all and
+/// the save has no note on it. A block that is written has the note: one an insert uses, and one a
+/// dimension still names, which is written as it was read.
+#[test]
+fn the_note_on_fit_points_counts_no_spline_of_a_block_that_is_not_written() {
+    let (a, b, c) = (Vec2::ZERO, Vec2::new(10.0, 5.0), Vec2::new(5.0, 10.0));
+    let mut unused = Drawing::new_metric();
+    let spline = cadcraft_doc::Entity::new(unused.new_handle(), EntityKind::Spline(Spline::fit_with(&[a, b, c, a], false, FitOptions::default())));
+    let mut block = cadcraft_doc::Block::new("*D7");
+    block.entities.push(spline);
+    unused.blocks.insert("*D7".into(), std::sync::Arc::new(block));
+    let version = cadcraft_io::Version::R2018;
+    // What the file holds: the splines in the blocks of the drawing as saved and read again.
+    let written = |d: &Drawing| {
+        let options = cadcraft_io::SaveOptions { version: Some(version), binary: false };
+        let back = cadcraft_io::read(&cadcraft_io::write_with(d, "a.dxf", &options).unwrap(), "a.dxf").unwrap();
+        back.blocks.values().flat_map(|b| b.entities.iter()).filter(|e| matches!(e.kind, EntityKind::Spline(_))).count()
+    };
+    assert_eq!(written(&unused), 0, "a dimension block nothing uses is not written");
+    assert_eq!(cadcraft_io::dwg_notes(&unused, version), Vec::<String>::new(), "a dimension block nothing uses");
+    let insert = cadcraft_doc::Insert { block: "*D7".into(), ..cadcraft_doc::Insert::default() };
+    let dimension = cadcraft_doc::Dimension {
+        kind: cadcraft_doc::DimKind::Linear { rotation: 0.0 },
+        defpt: Vec3::new(10.0, 3.0, 0.0),
+        text_mid: Vec3::ZERO,
+        p13: Vec3::ZERO,
+        p14: Vec3::new(10.0, 0.0, 0.0),
+        p15: Vec3::ZERO,
+        p16: Vec3::ZERO,
+        text: String::new(),
+        style: "Standard".into(),
+        measurement: 0.0,
+        text_rotation: 0.0,
+        user_text_pos: false,
+        block: Some("*D7".into()),
+        overrides: Default::default(),
+        assoc: Vec::new(),
+        marks: Default::default(),
+        insertion_point: Vec3::ZERO,
+    };
+    for (user, what) in [(EntityKind::Insert(insert), "an insert uses"), (EntityKind::Dimension(dimension), "a dimension names")] {
+        let mut d = unused.clone();
+        d.add(&Space::Model, Common::default(), user).unwrap();
+        assert_eq!(written(&d), 1, "the block {what} is written");
+        assert!(!cadcraft_io::dwg_notes(&d, version).is_empty(), "the block {what}");
+    }
+}
+
+/// A DWG of another program states a closed fit spline by its first fit point again at the end,
+/// with no end tangents (`issue234/poly_self_intersection.dwg` among the DWG library's fixtures has
+/// one). Such a record opens as a closed spline, whatever wrote it.
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn a_dwg_fit_list_that_ends_with_its_first_point_opens_closed() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let fit = [Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::new(10.0, 8.0), Vec2::new(0.0, 8.0), Vec2::ZERO];
+    // That record, made from a DXF with these fit points and no tangents by the converter alone.
+    let mut d = Drawing::new_metric();
+    d.add(&Space::Model, Common::default(), EntityKind::Spline(Spline::fit_with(&fit, false, FitOptions::default()))).unwrap();
+    let options = cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2000), binary: false };
+    let dxf = cadcraft_io::write_with(&d, "a.dxf", &options).unwrap();
+    let back = cadcraft_io::read(&craft_dwg::dxf_to_dwg(&dxf).unwrap(), "a.dwg").unwrap();
+    let Some(EntityKind::Spline(r)) = back.model.iter().map(|e| e.kind.clone()).next() else { panic!("no spline") };
+    assert!(r.closed, "closed by its fit points");
 }

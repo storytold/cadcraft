@@ -48,6 +48,47 @@ fn same2(a: (f64, f64), b: (f64, f64)) -> bool {
     same(a.0, b.0) && same(a.1, b.1)
 }
 
+/// Whether a DWG's fit data would make the open spline `s` a closed one. Fit data in a DWG is the
+/// fit points and the end tangents, with no mark of open or closed: the DWG bridge, like the files
+/// of other programs it reads, takes a list of three points or more that ends with its first point,
+/// exactly, for a closed spline's. So such a spline is saved by its control points instead.
+pub(super) fn dwg_fit_reads_closed(s: &cadcraft_geom::Spline) -> bool {
+    !s.closed && s.fit.len() >= 3 && s.fit.first() == s.fit.last()
+}
+
+/// The fit points of `s` as the file holds them. A DWG keeps a spline's fit data or its control
+/// points, not both: one that [`dwg_fit_reads_closed`] goes to the DWG bridge without its fit data,
+/// so the DWG keeps its control points and with them its curve.
+fn written_fit(s: &cadcraft_geom::Spline, bridge: bool) -> &[Vec2] {
+    if bridge && dwg_fit_reads_closed(s) { &[] } else { &s.fit }
+}
+
+/// The note of [`super::dwg_notes`] on the splines a DWG keeps without their fit points
+/// ([`dwg_fit_reads_closed`]). Counted in what the writer saves: the drawing as before a block edit
+/// in progress, without the contents of xrefs ([`crate::dxf_xref::saved_view`]) and without the
+/// dimension blocks that nothing uses, which are not written. A block that a dimension is still
+/// written with ([`super::blocks::DimBlockPlan::reuse`]) is saved as it was read, and counts.
+pub(super) fn dwg_fit_note(d: &Drawing) -> Option<String> {
+    let committed = d.committed();
+    let d: &Drawing = &committed;
+    let open = |e: &&Entity| matches!(&e.kind, EntityKind::Spline(s) if dwg_fit_reads_closed(s));
+    let plan = super::blocks::dim_block_plan(d);
+    let with_a_dimension: std::collections::HashSet<String> = plan.reuse.values().map(|b| b.name.to_ascii_uppercase()).collect();
+    let written = |name: &str| !plan.skip.contains(name) || with_a_dimension.contains(name);
+    let saved = d.blocks.values().filter(|b| b.xref_path.is_none() && !crate::dxf_xref::dependent(&b.name) && written(&b.name.to_ascii_uppercase()));
+    let spaces = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).chain(saved.map(|b| &b.entities));
+    match spaces.flat_map(|space| space.iter().map(|e| e.as_ref())).filter(open).count() {
+        0 => None,
+        1 => Some(
+            "DWG: the fit points of 1 open spline that ends where it starts were not saved, as fit points in a DWG cannot say that such a spline is open. Its curve is the same. Save the drawing as DXF to keep its fit points."
+                .into(),
+        ),
+        n => Some(format!(
+            "DWG: the fit points of {n} open splines that end where they start were not saved, as fit points in a DWG cannot say that such a spline is open. Their curves are the same. Save the drawing as DXF to keep their fit points."
+        )),
+    }
+}
+
 fn polyface(w: &mut W, d: &Drawing, e: &Entity, m: &cadcraft_doc::PolyfaceMesh, owner: &str, paper: bool, cx: &Ctx) {
     let faces: Vec<&[i32; 4]> = m.faces.iter().filter(|f| m.face3d(f).is_some()).collect();
     let max = usize::try_from(i16::MAX).unwrap_or(usize::MAX);
@@ -237,10 +278,11 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         EntityKind::Spline(s) => {
             w.s(0, "SPLINE");
             common(w, e, owner, paper, "AcDbSpline");
+            let fit = written_fit(s, cx.bridge);
             // A fit spline's square-root (64) or uniform (128) knot spacing: a DWG keeps fit data
             // without knots, so the DWG writer stores it from here (chord, 0, is its default).
             let spacing = match s.fit_opts.knots {
-                _ if s.fit.is_empty() => 0,
+                _ if fit.is_empty() => 0,
                 cadcraft_geom::KnotParam::Chord => 0,
                 cadcraft_geom::KnotParam::SqrtChord => 64,
                 cadcraft_geom::KnotParam::Uniform => 128,
@@ -254,17 +296,17 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
             // curve's own. The reader drops one closing point, so it goes after a list that ends
             // with the first point already (a kink where it closes) too; only three points ending
             // so, which the reader keeps as they are, go without it.
-            let ends_at_first = s.fit.first().zip(s.fit.last()).is_some_and(|(a, b)| a.near(*b, 1e-12));
-            let closing = s.closed && s.fit.len() > 2 && !(s.fit.len() == 3 && ends_at_first);
+            let ends_at_first = fit.first().zip(fit.last()).is_some_and(|(a, b)| a.near(*b, 1e-12));
+            let closing = s.closed && fit.len() > 2 && !(fit.len() == 3 && ends_at_first);
             w.i(70, flags);
             w.i(71, s.degree as i64);
             w.i(72, s.knots.len() as i64);
             w.i(73, s.control.len() as i64);
-            w.i(74, (s.fit.len() + usize::from(closing)) as i64);
+            w.i(74, (fit.len() + usize::from(closing)) as i64);
             w.f(42, 1e-10);
             w.f(43, 1e-10);
             // Fit data: tolerance and end tangents (the knot spacing is in group 70).
-            if !s.fit.is_empty() {
+            if !fit.is_empty() {
                 w.f(44, s.fit_opts.tolerance);
                 let (lo, hi) = s.domain();
                 let seam = |t: f64| Some(s.unit_tangent(t)).filter(|d| *d != Vec2::ZERO);
@@ -286,7 +328,7 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
                     w.f(41, *wt);
                 }
             }
-            for f in s.fit.iter().chain(s.fit.first().filter(|_| closing)) {
+            for f in fit.iter().chain(fit.first().filter(|_| closing)) {
                 w.p(11, f.to3(0.0));
             }
         }
