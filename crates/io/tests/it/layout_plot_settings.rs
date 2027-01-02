@@ -1,6 +1,6 @@
 //! Original synthetic plot subclasses covering the Autodesk DXF Reference's PLOTSETTINGS fields.
 
-use cadcraft_doc::{Drawing, NamedView};
+use cadcraft_doc::{Drawing, NamedView, PageSetup};
 use cadcraft_io::{SaveOptions, Version, read, write, write_dxf, write_with};
 use std::collections::BTreeMap;
 
@@ -133,6 +133,59 @@ fn every_layout_keeps_all_plot_settings_in_dxf_and_dwg() {
             }
         }
     }
+}
+
+#[test]
+fn model_page_setup_survives_a_dxf_round_trip() {
+    let mut drawing = Drawing::new_metric();
+    let page = PageSetup {
+        device: "CADCraft PDF".into(),
+        paper: "ISO A3 (297.00 x 420.00 MM)".into(),
+        width_mm: 297.0,
+        height_mm: 420.0,
+        margins_mm: [5.0, 6.0, 7.0, 8.0],
+        landscape: true,
+        plot_area: "window".into(),
+        plot_window: [1.0, 2.0, 300.0, 200.0],
+        scale_to_fit: true,
+        plot_style_table: "monochrome.ctb".into(),
+        center: true,
+        lineweights: false,
+        show_plot_styles: true,
+        plot_transparency: true,
+        paper_mm: Some(true),
+        ..PageSetup::default()
+    };
+    drawing.model_page = Some(page.clone());
+    let reopened = read(write_dxf(&drawing).as_bytes(), "model-page.dxf").unwrap();
+    let got = reopened.model_page.as_ref().expect("the DXF keeps the Model page setup");
+    assert_eq!(got.device, "CADCraft PDF");
+    assert_eq!(got.paper, page.paper);
+    assert_eq!((got.width_mm, got.height_mm), (297.0, 420.0));
+    assert_eq!(got.margins_mm, page.margins_mm);
+    assert!(got.landscape && got.scale_to_fit && got.center && got.show_plot_styles);
+    assert!(!got.lineweights);
+    assert_eq!(got.plot_area, "window");
+    assert_eq!(got.plot_window, page.plot_window);
+    assert_eq!(got.plot_style_table, "monochrome.ctb");
+}
+
+#[test]
+fn imported_model_page_maps_unsupported_plot_areas_to_extents() {
+    let mut drawing = Drawing::new_metric();
+    // A DXF Model layout's plot type 3 ("view") or 5 ("layout"/missing) is no model-space plot
+    // area; the page keeps the file's value, while the Model page a plot starts from is extents.
+    for area in ["view", "layout"] {
+        drawing.model_page = Some(PageSetup { plot_area: area.into(), ..PageSetup::default() });
+        let reopened = read(write_dxf(&drawing).as_bytes(), "model-area.dxf").unwrap();
+        assert_eq!(reopened.model_page.as_ref().unwrap().plot_area, area, "the file keeps its own value");
+        assert_eq!(cadcraft_render::paper::model_page(&reopened).plot_area, "extents", "Model starts from the extents: {area}");
+    }
+    // A supported area is kept.
+    drawing.model_page = Some(PageSetup { plot_area: "window".into(), plot_window: [1.0, 2.0, 300.0, 200.0], ..PageSetup::default() });
+    let reopened = read(write_dxf(&drawing).as_bytes(), "model-area.dxf").unwrap();
+    let page = cadcraft_render::paper::model_page(&reopened);
+    assert_eq!((page.plot_area.as_str(), page.plot_window), ("window", [1.0, 2.0, 300.0, 200.0]));
 }
 
 #[test]
