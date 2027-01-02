@@ -485,10 +485,11 @@ impl Interactive for MredoM {
     }
 }
 
-/// Copy the objects of `hs` to the clipboard, each once however often `hs` lists it.
+/// Copy the objects of `hs` to the clipboard, each once however often `hs` lists it, in their draw order.
 fn copy_to_clip(s: &mut Session, hs: &[Handle], base: Option<Vec2>) -> Result<usize> {
     let d = s.doc()?;
     let mut seen = std::collections::HashSet::new();
+    let hs = super::helpers::in_draw_order(d, hs);
     let ents: Vec<Entity> = hs.iter().filter(|h| seen.insert(**h)).filter_map(|h| d.entity(*h).map(|e| (**e).clone())).collect();
     let mut cache = BlockBoundsCache::default();
     let b = ents.iter().fold(Bounds2::EMPTY, |acc, e| acc.union(&entity_bounds_cached(d, e, 0, &mut cache)));
