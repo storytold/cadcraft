@@ -32,15 +32,16 @@ fn middle_id() -> egui::Id {
 }
 
 /// Takes a middle click's paste out of `events`. On Linux that click, used to pan, also pastes the primary selection (whatever
-/// text was last highlighted anywhere). Ctrl+V is never a middle click, so a real paste is not affected.
-fn drop_middle_click_paste(ctx: &egui::Context, events: &mut Vec<egui::Event>) {
+/// text was last highlighted anywhere). A paste that was asked for stays: Ctrl+V, or the answer a Paste command `awaits`.
+fn drop_middle_click_paste(ctx: &egui::Context, awaits: bool, events: &mut Vec<egui::Event>) {
     // A middle click that is pressed, held or let go in this frame, or a moment ago.
     let (middle, now) =
         ctx.input(|i| (i.pointer.button_down(egui::PointerButton::Middle) || i.pointer.button_released(egui::PointerButton::Middle), i.time));
     if middle {
         ctx.data_mut(|d| d.insert_temp(middle_id(), now));
     }
-    if ctx.data(|d| d.get_temp::<f64>(middle_id())).is_some_and(|t| now - t < MIDDLE_PASTE_S) {
+    let asked = awaits || ctx.input(|i| i.modifiers.command);
+    if !asked && ctx.data(|d| d.get_temp::<f64>(middle_id())).is_some_and(|t| now - t < MIDDLE_PASTE_S) {
         events.retain(|e| !matches!(e, egui::Event::Paste(_)));
     }
 }
@@ -156,7 +157,7 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
     // Taking this window's events without cloning avoids copying a clipboard-sized payload.
     let shift = ctx.input(|i| i.modifiers.shift);
     let mut own = ctx.input_mut(|i| std::mem::take(&mut i.events));
-    drop_middle_click_paste(ctx, &mut own);
+    drop_middle_click_paste(ctx, app.paste.wait.is_some(), &mut own);
     let mut last_hash = ctx.data(|d| d.get_temp::<u64>(text_id()));
     let local_copy = ctx.data(|d| d.get_temp::<LocalCopy>(local_copy_id()));
     let mut kept = Vec::with_capacity(own.len());
@@ -811,7 +812,8 @@ mod middle_click_tests {
         };
         let paste = || egui::Event::Paste("text selected elsewhere".into());
         // Whether the frame at `time` with these events leaves anything of the paste.
-        let mut frame = |time, events| {
+        let mut frame = |time, modifiers, events: Vec<egui::Event>| {
+            let events = std::iter::once(egui::Event::ModifiersChanged(modifiers)).chain(events).collect();
             ctx.begin_pass(egui::RawInput { time: Some(time), events, ..Default::default() });
             let actions = shortcut_actions(&mut app, &ctx, Vec::new());
             let pasted = !actions.is_empty() || ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
@@ -819,9 +821,11 @@ mod middle_click_tests {
             out.textures_delta.clear();
             pasted
         };
-        assert!(!frame(1.0, vec![middle(true), paste()]), "the click's own paste");
-        assert!(!frame(1.1, vec![middle(false)]));
-        assert!(!frame(1.2, vec![paste()]), "the browser's late paste");
-        assert!(frame(5.0, vec![paste()]), "a Ctrl+V afterwards");
+        let (plain, ctrl) = (egui::Modifiers::NONE, egui::Modifiers::COMMAND);
+        assert!(!frame(1.0, plain, vec![middle(true), paste()]), "the click's own paste");
+        assert!(!frame(1.1, plain, vec![middle(false)]));
+        assert!(!frame(1.2, plain, vec![paste()]), "the browser's late paste");
+        assert!(frame(1.3, ctrl, vec![paste()]), "a Ctrl+V just after the click");
+        assert!(frame(5.0, plain, vec![paste()]), "a paste long afterwards");
     }
 }
