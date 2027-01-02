@@ -1035,6 +1035,9 @@ pub(in crate::cmd) fn set_arc_text(t: &mut ArcText, p: &Value, style: Option<&st
         t.set_font(font);
         used.push("font");
     }
+    if str_param(p, "bigFont").is_some_and(|font| t.set_big_font(font)) {
+        used.push("bigFont");
+    }
     if let Some(align) = str_param(p, "justify").and_then(|v| serde_json::from_value(json!(v.to_ascii_lowercase())).ok()) {
         t.align = align;
         used.push("justify");

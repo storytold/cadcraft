@@ -419,14 +419,29 @@ fn arc_text_groups(c: &Ctx, texts: &[&ArcText]) -> Vec<Group> {
     let choice = |key, label, list, on: fn(&ArcText) -> Value| c.choice(key, label, Kind::Choice, options(list), of(texts, on));
     let flag = |key, label, on: fn(&ArcText) -> bool| c.row(key, label, Kind::Bool, of(texts, move |t| json!(on(t))));
     let distance = |key, label, v: fn(&ArcText) -> f64| c.row(key, label, Kind::Distance, of(texts, move |t| json!(v(t))));
+    let shut = |row: Row, why: &str| Row { note: Some(why.to_string()), ..row.read_only() };
     let mut spacing = distance("letterSpacing", "Letter spacing", |t| t.spacing);
     if texts.iter().any(|t| t.align == ArcTextAlign::Fit) {
-        spacing = Row { note: Some("Fit sets the spacing from the length of the arc".to_string()), ..spacing.read_only() };
+        spacing = shut(spacing, "Fit sets the spacing from the length of the arc");
+    }
+    // Offsets that place nothing as the text runs now.
+    let mut left = distance("leftOffset", "Left offset", |t| t.left_offset);
+    if texts.iter().any(|t| !t.align.uses_left_offset()) {
+        left = shut(left, "Only Fit and Left use the left offset");
+    }
+    let mut right = distance("rightOffset", "Right offset", |t| t.right_offset);
+    if texts.iter().any(|t| !t.align.uses_right_offset()) {
+        right = shut(right, "Only Fit and Right use the right offset");
+    }
+    let mut big_font = c.row("bigFont", "Big font", Kind::Text, of(texts, |t| json!(t.big_font)));
+    if texts.iter().any(|t| t.font.trim().is_empty()) {
+        big_font = shut(big_font, "The style's big font is used until the text has a font of its own");
     }
     let text = vec![
         c.row("text", "Contents", Kind::Text, of(texts, |t| json!(t.value))).quick(),
         c.choice("style", "Style", Kind::TextStyle, c.text_styles(), of(texts, |t| json!(t.style))).quick(),
         c.row("font", "Font", Kind::Text, of(texts, |t| json!(t.font))),
+        big_font,
         choice("justify", "Justification", ARC_TEXT_JUSTIFY, |t| json!(t.align)).quick(),
         distance("height", "Height", |t| t.height).quick(),
         c.row("widthFactor", "Width factor", Kind::Number, of(texts, |t| json!(t.width_factor))),
@@ -438,8 +453,8 @@ fn arc_text_groups(c: &Ctx, texts: &[&ArcText]) -> Vec<Group> {
         choice("direction", "Letter tops", ARC_TEXT_DIRECTIONS, |t| json!(if t.inward { "inward" } else { "outward" })),
         flag("reversed", "Reversed order", |t| t.reversed),
         distance("arcOffset", "Offset from arc", |t| t.offset),
-        distance("leftOffset", "Left offset", |t| t.left_offset),
-        distance("rightOffset", "Right offset", |t| t.right_offset),
+        left,
+        right,
     ];
     let geometry = vec![
         distance("centerX", "Center X", |t| t.center.x),

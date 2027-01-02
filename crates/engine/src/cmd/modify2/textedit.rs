@@ -135,6 +135,8 @@ pub(crate) fn set_text(s: &mut Session, h: Handle, text: &str) -> Result<()> {
     match &mut k {
         EntityKind::Text(t) => t.value = text.to_string(),
         EntityKind::AttDef(a) => a.text.value = text.to_string(),
+        // Blank, there would be nothing left to see or pick.
+        EntityKind::ArcText(_) if text.trim().is_empty() => return Err(other("The text is empty.")),
         EntityKind::ArcText(t) => t.value = text.to_string(),
         EntityKind::MText(t) => t.contents = text.replace('\n', "\\P"),
         EntityKind::MLeader(m) if m.text.is_some() => {

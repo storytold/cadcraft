@@ -28,7 +28,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("properties.set", "Set Properties", run_set).params(
             "{handles?, layer?, color?, linetype?, lineweight?, ltscale?, thickness?, transparency?: \"ByLayer\" | \"ByBlock\" | 0..90, visible?, annotative?, \
              <geometry fields: radius, center, start, end, text, height, rotation…>, text: style?, justify?, oblique?, backwards?, upsideDown?, positionX/Y/Z?, alignmentX/Y?, \
-             text along an arc: text?, style?, font?, height?, widthFactor?, letterSpacing?, justify?: fit | left | right | center, side?: convex | concave, \
+             text along an arc: text?, style?, font?, bigFont? (with a font of its own), height?, widthFactor?, letterSpacing?, justify?: fit | left | right | center, side?: convex | concave, \
              direction?: outward | inward, reversed?, bold?, italic?, underline?, arcOffset?, leftOffset?, rightOffset?, centerX/Y/Z?, radius?, startAngle?, endAngle?, \
              mtext: style?, justify?, lineSpacing?, lineSpacingDistance?, lineSpacingStyle?: atLeast | exactly, positionX/Y/Z?, \
              dimension: dimStyle?, textOverride?, textRotation?, textPositionX/Y?, prefix?, suffix?, altPrefix?, altSuffix?, dimScale?, precision?, \

@@ -22,7 +22,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 "{handle? (default the selection: one arc, for a new text along it, or one text along an arc, to change it), \
                  text (required for a new one), justify?: fit (default) | left | right | center, side?: convex (default, outside the arc) | concave, \
                  direction?: outward (default, where the letter tops point) | inward, reversed?, style? (default TEXTSTYLE), \
-                 font? (its own font in place of the style's; \"\" for the style's), height? (default the style's, else TEXTSIZE), widthFactor?, \
+                 font? (its own font in place of the style's; \"\" for the style's), bigFont? (beside a font of its own), height? (default the style's, else TEXTSIZE), widthFactor?, \
                  letterSpacing? (not used by fit), arcOffset? (gap between the arc and the letters; default half the height), \
                  leftOffset? (fit and left), rightOffset? (fit and right), bold?, italic?, underline?, color?} \
                  → {handle, created, changed, unused? (settings kept that this justification doesn't use), ignored? (keys it doesn't take)}",
@@ -36,6 +36,7 @@ const SETTINGS: &[(&str, &str)] = &[
     ("text", "text"),
     ("style", "the name of a text style"),
     ("font", "the name of a font"),
+    ("bigFont", "the name of a big font, for a text with a font of its own"),
     ("height", "a positive number"),
     ("widthFactor", "a positive number"),
     ("letterSpacing", "a number"),
@@ -154,8 +155,8 @@ fn hidden(d: &Drawing, t: &ArcText) -> Option<&'static str> {
 fn uses(t: &ArcText, key: &str) -> bool {
     match key {
         "letterSpacing" => t.align != ArcTextAlign::Fit,
-        "leftOffset" => matches!(t.align, ArcTextAlign::Fit | ArcTextAlign::Left),
-        "rightOffset" => matches!(t.align, ArcTextAlign::Fit | ArcTextAlign::Right),
+        "leftOffset" => t.align.uses_left_offset(),
+        "rightOffset" => t.align.uses_right_offset(),
         _ => true,
     }
 }
@@ -484,7 +485,12 @@ impl Interactive for ArcTextM {
             // Enter keeps what is there. A new text without words is none.
             let nothing = self.text(s).is_none_or(|t| t.value.trim().is_empty());
             self.ask = None;
-            return Ok(if nothing && matches!(self.from, Some(Source::Arc(_))) { Step::Done } else { Step::Continue });
+            if nothing && matches!(self.from, Some(Source::Arc(_))) {
+                // The arc was picked for the text, not for the next command.
+                s.set_selection(Vec::new());
+                return Ok(Step::Done);
+            }
+            return Ok(Step::Continue);
         }
         match Self::answer(key, &word) {
             Ok(v) => self.set(s, key, v)?,

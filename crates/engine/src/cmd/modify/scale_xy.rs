@@ -59,7 +59,13 @@ fn scaled(d: &Drawing, mut kind: EntityKind, paper: bool, m: &Mat3, ucs_angle: f
             a.transform_multiline(&shift);
         }
         EntityKind::MText(t) => t.insert = m.apply(t.insert.xy()).to3(t.insert.z),
-        EntityKind::ArcText(t) => t.center = m.apply(t.center.xy()).to3(t.center.z),
+        EntityKind::ArcText(t) => {
+            t.center = m.apply(t.center.xy()).to3(t.center.z);
+            // Its arc is still one: the text stays on it. The letters keep their size, as a TEXT's do.
+            if x == y {
+                t.radius *= x;
+            }
+        }
         EntityKind::Insert(i) => {
             let relative = i.rotation - ucs_angle;
             let (sin, cos) = relative.sin_cos();

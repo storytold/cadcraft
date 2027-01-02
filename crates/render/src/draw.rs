@@ -77,7 +77,7 @@ pub(crate) fn entity(b: &mut Builder, ctx: &Ctx, e: &Entity) {
 /// read, so one with everything on layer 0 counts too.
 pub(crate) fn would_draw(ctx: &Ctx, e: &Entity, b: &Builder) -> bool {
     let skipped = match &e.kind {
-        EntityKind::Text(_) | EntityKind::MText(_) => !b.opts.text,
+        EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::ArcText(_) => !b.opts.text,
         EntityKind::Unknown(u) => u.graphics.is_empty() && !u.is_ole_frame(),
         _ => false,
     };

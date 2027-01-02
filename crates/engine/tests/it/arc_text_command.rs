@@ -219,6 +219,17 @@ fn the_preview_has_the_colour_of_the_text() {
     assert!(matches!(shown, cadcraft_engine::doc::color::Color::True(_)), "{shown:?}");
 }
 
+/// A big font goes with a font of the text's own, as in the file.
+#[test]
+fn a_big_font_is_taken_with_a_font() {
+    let (mut s, arc) = session();
+    let p = |font: Value| json!({ "handle": arc.hex(), "text": "ROAD", "font": font, "bigFont": "big.shx" });
+    let why = s.execute("arctext", &p(Value::Null)).unwrap_err().to_string();
+    assert!(why.contains("bigFont") && texts(&s).is_empty(), "{why}");
+    let h = handle(&s.execute("arctext", &p(json!("txt.shx"))).unwrap());
+    assert_eq!((get(&s, h).font.as_str(), get(&s, h).big_font.as_str()), ("txt.shx", "big.shx"));
+}
+
 /// A layer locked from elsewhere while the command asks is locked all the same.
 #[test]
 fn a_text_locked_meanwhile_is_not_changed() {
@@ -245,6 +256,7 @@ fn leaving_the_prompts_changes_nothing() {
     s.input(Input::Pick(vec![arc])).unwrap();
     s.input(Input::Enter).unwrap();
     assert!(s.current_prompt().is_none(), "no words, no text");
+    assert!(s.selection().is_empty(), "the next command does not start with the arc picked for this one");
     s.cmdline("ARCTEXT").unwrap();
     s.input(Input::Pick(vec![arc])).unwrap();
     s.cmdline("RING").unwrap();
