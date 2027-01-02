@@ -26,6 +26,16 @@ pub(crate) fn open_recent(app: &mut CadApp, params: &Value) -> Result<Value, Str
     result
 }
 
+fn require_self_contained(drawing: &cadcraft_doc::Drawing) -> Result<(), String> {
+    // This single-file transfer does not upload external image or drawing bytes.
+    if has_external_files(drawing) {
+        return Err(
+            "DXF references external images or drawings; make a self-contained drawing before provider save (external files are not uploaded)".into(),
+        );
+    }
+    Ok(())
+}
+
 fn capture(app: &mut CadApp, save_as: bool) -> Result<Value, String> {
     let host = app.file_providers.clone();
     let state = app.session.state().map_err(|e| e.to_string())?;
@@ -35,13 +45,8 @@ fn capture(app: &mut CadApp, save_as: bool) -> Result<Value, String> {
     if state.block_unsaved() {
         return Err("save or discard Block Editor changes before saving with a provider".into());
     }
-    let drawing = state.drawing();
-    // This single-file transfer does not upload external image or drawing bytes.
-    if has_external_files(drawing) {
-        return Err(
-            "DXF references external images or drawings; make a self-contained drawing before provider save (external files are not uploaded)".into(),
-        );
-    }
+    let source = state.drawing();
+    require_self_contained(source)?;
     let mut name = host.bound_filename(state.uid).unwrap_or_else(|| match state.title.rsplit_once('.') {
         Some((_, extension)) if extension.eq_ignore_ascii_case("dxf") => state.title.clone(),
         Some((stem, extension)) if extension.eq_ignore_ascii_case("dwg") => format!("{stem}.dxf"),
@@ -51,6 +56,10 @@ fn capture(app: &mut CadApp, save_as: bool) -> Result<Value, String> {
         name = "Drawing.dxf".into();
     }
     let drawing = file::drawing_to_save(&app.session).map_err(|e| e.to_string())?;
+    // A host hook can introduce external references on the save copy alone.
+    if !std::sync::Arc::ptr_eq(source, &drawing) {
+        require_self_contained(&drawing)?;
+    }
     let bytes = match file::write_as() {
         Some(writer) => writer(&drawing, &name, &SaveAs::default())?,
         None => (file::io().ok_or("file formats are unavailable")?.write)(&drawing, &name)?,
