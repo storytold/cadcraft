@@ -36,7 +36,7 @@ const MAX_LEN: usize = 64;
 /// Commands whose built-in key is handled outside the shortcut table and stays as it is: the
 /// clipboard keys, Shift ones included, arrive as clipboard events, Delete belongs to the command
 /// line, Cmd+Q to the macOS app menu, and Cmd+Shift+F12 always restores the interface.
-const FIXED: &[&str] = &["copyclip", "cutclip", "pasteclip", "copybase", "pasteblock", "erase.selection", "ui.quit", "restoreinterface"];
+const FIXED: &[&str] = &["copyclip", "cutclip", "pasteclip", "copybase", "pasteblock", "pastespec", "erase.selection", "ui.quit", "restoreinterface"];
 
 /// The dialog name in `UiState::dialog`.
 pub const DIALOG: &str = "shortcuts";

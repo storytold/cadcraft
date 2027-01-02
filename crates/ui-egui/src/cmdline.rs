@@ -90,7 +90,7 @@ pub fn entry_frame(app: &CadApp) -> Option<crate::dyninput::Frame> {
         return None;
     }
     let p = app.session.current_prompt().filter(cadcraft_engine::pointmod::accepts)?;
-    let ucs = app.session.input_ucs();
+    let (ucs, _) = app.session.typing_ucs();
     Some(crate::dyninput::Frame { base: p.base, cartesian: st.dynpi_cartesian || p.xy, absolute: st.dynpi_absolute, ucs })
 }
 
@@ -531,6 +531,8 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
         || crate::keys::recording(ctx)
         || crate::mtext_editor::editing(app).is_some()
         || app.session.settings_dialog().is_some()
+        // It opens before this runs, and takes the keyboard only once it is drawn.
+        || app.paste_special.is_some()
         || crate::layers::delete_alert_open(app)
     {
         app.cmd.preedit.clear();
@@ -540,26 +542,22 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
     // Only a payload that can never fit is dropped here; whether the rest fits depends on the
     // buffer after the events before it in this batch, so the event loop checks that.
     let mut rejected_paste = false;
-    let mut events = ctx.input(|i| {
+    let events = ctx.input(|i| {
         i.events
             .iter()
-            .filter(|e| {
-                if matches!(e, egui::Event::Paste(t) if t.len() > MAX_PASTED_BUFFER_BYTES) {
+            .enumerate()
+            .filter_map(|(at, event)| {
+                if matches!(event, egui::Event::Paste(t) if t.len() > MAX_PASTED_BUFFER_BYTES) {
                     rejected_paste = true;
-                    false
+                    None
                 } else {
-                    true
+                    Some((at, event.clone()))
                 }
             })
-            .cloned()
             .collect::<Vec<_>>()
     });
     if rejected_paste {
         app.session.echo("Clipboard text is too long for the command line (64 KiB limit)");
-    }
-    // With nothing focused, Escape is the window's cancel, which the runtime keeps out of egui's events.
-    if crate::framework::window_cancel_pending(ctx) {
-        events.push(egui::Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
     }
     let selection = app.session.selection();
     app.cmd.watch_selection(&selection);
@@ -575,7 +573,8 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
     options_still_fit(app);
     // Numbers and points: the keypad's decimal key is a decimal point, a prompt taking text keeps its comma.
     let mut keypad = crate::NumpadDecimal::default();
-    for mut ev in events {
+    let mut used_escapes = Vec::new();
+    for (at, mut ev) in events {
         // An earlier key opened a dialog the command waits on: the rest of the frame's keys are
         // the dialog's (a second Enter would close it before it is drawn).
         if app.session.settings_dialog().is_some() {
@@ -589,7 +588,13 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
         // Space types a space where the caret is inside an unclosed LISP expression, whatever comes
         // after the caret (`(+ 1|2)`), as it does when the whole entry is one.
         let space_is_text = app.session.space_is_text(&app.cmd.buffer) || app.session.space_is_text(&app.cmd.buffer[..app.cmd.caret()]);
-        // The options menu takes the arrows, Enter and Escape; typing closes it.
+        // Escape is handled per press so a dialog can still use a later, unclaimed press.
+        if let egui::Event::Key { key: Key::Escape, pressed: true, repeat, .. } = ev {
+            let used = !repeat && keyboard_escape(app, ctx) && !esc_owned(app, ctx);
+            used_escapes.extend(used.then_some(at));
+            continue;
+        }
+        // The options menu takes the arrows and Enter; typing closes it.
         if app.cmd.options.is_some() {
             let space = matches!(&ev, egui::Event::Text(t) if t == " ") && !space_is_text;
             match &ev {
@@ -603,10 +608,6 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
                     if let Some(k) = app.cmd.options.as_ref().and_then(|m| m.current()).map(str::to_owned) {
                         pick_option(app, k);
                     }
-                    continue;
-                }
-                egui::Event::Key { key: Key::Escape, pressed: true, .. } => {
-                    app.cmd.options = None;
                     continue;
                 }
                 egui::Event::Key { key: Key::ArrowUp, pressed: true, modifiers, .. } if !modifiers.any() => {
@@ -656,12 +657,6 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
             egui::Event::Ime(_) => {}
             egui::Event::Key { key, pressed: true, repeat, modifiers, .. } => match key {
                 Key::Enter => submit(app),
-                // A held Esc's repeats reach no one: the window's cancel comes once per press.
-                // Asked at the key: an Enter before it in the same pass can open a dialog that reads Esc.
-                Key::Escape => {
-                    let reaches = esc_reaches_open(app, ctx);
-                    escape_with(app, reaches);
-                }
                 Key::Backspace => {
                     let press = KeyPress { repeat, plain: !(modifiers.alt || modifiers.ctrl || modifiers.command) };
                     let erase = backspace_erases(
@@ -722,7 +717,35 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
         }
         app.cmd.note_typing();
     }
+    finish_keyboard_escapes(app, ctx, used_escapes);
     app.cmd.forget_stale_first(dyn_frame(app).is_some());
+}
+
+/// Remove only the Escape presses handled by the drawing, leaving later presses available.
+fn finish_keyboard_escapes(app: &mut CadApp, ctx: &egui::Context, used_escapes: Vec<usize>) {
+    if !used_escapes.is_empty() {
+        crate::framework::note_taken_escape(ctx);
+        ctx.input_mut(|input| {
+            for at in used_escapes.into_iter().rev() {
+                input.events.remove(at);
+            }
+        });
+    }
+    // With nothing focused, Escape is the window's Cancel intent, kept out of egui's events.
+    while app.session.settings_dialog().is_none() && crate::framework::window_cancel_pending(ctx) {
+        if !keyboard_escape(app, ctx) || esc_owned(app, ctx) || !crate::framework::take_window_cancel(ctx) {
+            break;
+        }
+        crate::framework::note_taken_escape(ctx);
+    }
+}
+
+fn keyboard_escape(app: &mut CadApp, ctx: &egui::Context) -> bool {
+    if app.cmd.options.take().is_some() {
+        return true;
+    }
+    let reaches = esc_reaches_open(app, ctx);
+    escape_with(app, reaches)
 }
 
 /// The Delete key at the command line: erase the character after the caret. With nothing typed
@@ -763,10 +786,10 @@ pub(crate) fn esc_owned(app: &CadApp, ctx: &egui::Context) -> bool {
 /// Whether an Esc may reach the drawings being opened in the background (#3830): not one that
 /// something else reads. That is decided from what was up before the frame's menus, popups and
 /// focused widgets took this Esc and closed ([`CadApp::esc_owned`]), and from what is up now (a
-/// dialog an Enter earlier in this pass opened); the selection cycling list and a list grip's
-/// choices mark the Esc they close on as used.
+/// dialog an Enter earlier in this pass opened). The selection cycling list and a list grip's
+/// choices consume the press they close on before it can reach the command line.
 fn esc_reaches_open(app: &CadApp, ctx: &egui::Context) -> bool {
-    !app.esc_owned && !esc_owned(app, ctx) && !app.canvas.esc_used
+    !app.esc_owned && !esc_owned(app, ctx)
 }
 
 /// Whether nothing but the opens would take an Esc: no command, LISP routine or held paste,
@@ -786,22 +809,26 @@ fn nothing_else(app: &CadApp) -> bool {
 /// opened, whatever that drawing has running, selected or typed, and leaves it as it is. With
 /// nothing focused, Esc is the window's cancel, given once per press (never for key repeats).
 pub(crate) fn start_page_escape(app: &mut CadApp, ctx: &egui::Context) {
-    if crate::framework::window_cancel_pending(ctx) && esc_reaches_open(app, ctx) {
-        app.cancel_opening();
+    if esc_reaches_open(app, ctx)
+        && (ctx.input(|input| crate::framework::fresh_escape(&input.events).is_some()) || crate::framework::window_cancel_pending(ctx))
+        && app.cancel_opening()
+    {
+        crate::framework::take_fresh_escape(ctx);
     }
 }
 
 /// [`escape`]; with `may_cancel_open` false (an Esc a dialog, menu or popup also reads) it leaves
-/// the drawings being opened alone.
-fn escape_with(app: &mut CadApp, may_cancel_open: bool) {
-    let only_the_opens = may_cancel_open && nothing_else(app);
-    if only_the_opens && app.cancel_opening() {
-        return;
+/// the drawings being opened alone. Returns whether there was anything to cancel.
+fn escape_with(app: &mut CadApp, may_cancel_open: bool) -> bool {
+    let nothing_else = nothing_else(app);
+    if may_cancel_open && nothing_else && app.cancel_opening() {
+        return true;
     }
     app.paste.cancel();
     app.cmd.clear_entry();
     app.cmd.preedit.clear();
     app.session.cancel();
+    !nothing_else
 }
 
 pub fn submit(app: &mut CadApp) {

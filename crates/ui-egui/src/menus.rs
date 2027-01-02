@@ -182,6 +182,9 @@ fn route_ui_subsystems(app: &mut CadApp, id: &str, params: &Value) -> Option<Res
     if let Some(r) = crate::wblock::route(app, id, params) {
         return Some(r);
     }
+    if let Some(r) = crate::paste_special::route(app, id, params) {
+        return Some(r);
+    }
     if let Some(r) = crate::layout_template::route(app, id, params) {
         return Some(r);
     }
@@ -403,17 +406,25 @@ const NO_THAI_FONT: &str = if cfg!(target_arch = "wasm32") {
     "No Thai font is installed, so the interface stays in English. Install one (Noto Sans Thai or Loma) and restart CADCraft to use Thai."
 };
 
-fn run_language_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
-    if id != "ui.language" {
-        return None;
-    }
-    let Some(preference) = params.get("lang").and_then(Value::as_str).and_then(crate::i18n::Preference::parse) else {
-        return Some(Err(format!("language must be {}", crate::i18n::Preference::codes())));
-    };
-    app.ui.interface_language = preference;
-    let shown = app.language();
-    if shown != preference.resolve(&app.system_languages) {
-        app.set_status(match preference.resolve(&app.system_languages) {
+pub(crate) const NO_JAPANESE_FONT: &str = if cfg!(target_arch = "wasm32") {
+    "This web build has no Japanese font that covers the interface, so it stays in English. Use the desktop app for Japanese."
+} else if cfg!(windows) {
+    "CADCraft found no Japanese font that covers the interface, so it stays in English. Install one (Yu Gothic or Meiryo) and restart CADCraft to use Japanese."
+} else if cfg!(target_os = "macos") {
+    "CADCraft found no Japanese font that covers the interface, so it stays in English. Install one (Hiragino Sans) and restart CADCraft to use Japanese."
+} else {
+    "CADCraft found no Japanese font that covers the interface, so it stays in English. Install one (Noto Sans CJK JP or IPA Gothic) and restart CADCraft to use Japanese."
+};
+
+/// Warn in the status bar when the chosen interface language cannot be shown for lack of a
+/// font, so every route that sets it (`ui.language`, Options, `ui.set`) says why the
+/// interface stays English instead of failing silently.
+pub(crate) fn warn_if_language_font_missing(app: &mut CadApp) {
+    let requested = app.ui.interface_language.resolve(&app.system_languages);
+    // A language without a catalog yet (Dutch, European Portuguese) shows English for lack of
+    // strings, not of a font, so no font message applies.
+    if requested != "en" && crate::i18n::has_catalog(requested) && app.language() == "en" {
+        app.set_status(match requested {
             "ko" => {
                 "No font covers the Korean interface, so it stays in English. Install a Hangul font (Malgun Gothic or Nanum Gothic), or build with a Hang/Kore craft-fonts face."
             }
@@ -426,10 +437,28 @@ fn run_language_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             "ta" => "No Tamil font is installed, so the interface stays in English. Install one (Noto Sans Tamil or Lohit Tamil, for example) to use Tamil.",
             "bn" => NO_BANGLA_FONT,
             "th" => NO_THAI_FONT,
+            "ja" => NO_JAPANESE_FONT,
             _ => "No Chinese font is installed, so the interface stays in English. Install one (Noto Sans CJK, for example) to use Chinese.",
         });
+    } else if app.status.as_ref().is_some_and(|(message, _)| message == NO_JAPANESE_FONT) {
+        app.status = None;
     }
-    Some(Ok(json!({"interfaceLanguage": preference.code(), "shown": shown})))
+}
+
+fn run_language_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    if id != "ui.language" {
+        return None;
+    }
+    let Some(preference) = params.get("lang").and_then(Value::as_str).and_then(crate::i18n::Preference::parse) else {
+        return Some(Err(format!("language must be {}", crate::i18n::Preference::codes())));
+    };
+    app.ui.interface_language = preference;
+    warn_if_language_font_missing(app);
+    let mut report = json!({"interfaceLanguage": preference.code(), "shown": app.language()});
+    if let Some(warning) = app.japanese_font_warning() {
+        report["languageWarning"] = json!(warning);
+    }
+    Some(Ok(report))
 }
 
 fn run_close_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
@@ -729,6 +758,7 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             Ok(Value::Null)
         }
         "ui.dialog.close" => {
+            app.window_colors_open = false;
             app.ui.dialog = None;
             Ok(Value::Null)
         }
@@ -1158,6 +1188,7 @@ pub(crate) fn builtin_shortcuts() -> Vec<(egui::KeyboardShortcut, &'static str)>
         (sc(cmd_shift, Key::C), "copybase"),
         (sc(cmd, Key::C), "copyclip"),
         (sc(cmd, Key::X), "cutclip"),
+        (sc(Modifiers::COMMAND | Modifiers::ALT, Key::V), "pastespec"),
         (sc(cmd_shift, Key::V), "pasteblock"),
         (sc(cmd, Key::V), "pasteclip"),
         (sc(cmd, Key::Num1), "ui.panel.properties"),

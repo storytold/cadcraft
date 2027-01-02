@@ -1091,3 +1091,54 @@ fn join_options_ignore_missing_partners_in_the_block_editor() {
         assert_eq!(joined["joined"], 1);
     }
 }
+
+/// #5626: a Join refused for a closed polyline goes back to the options, not to its selection
+/// where every Enter repeats the refusal.
+#[test]
+fn a_join_refused_for_a_closed_polyline_returns_to_the_options() {
+    let mut s = Session::new();
+    let square = pline(&mut s, json!([[0, 0], [10, 0], [10, 10]]), true);
+    let line = h(&s.execute("line", &json!({ "points": [[0, 0], [-5, 0]] })).unwrap());
+    let handle = |hex: &str| Handle::parse_hex(hex).unwrap();
+    let before = polys(&s);
+
+    s.set_selection(vec![handle(&square)]);
+    s.cmdline("PEDIT").unwrap();
+    let options = s.prompt_text();
+    s.cmdline("J").unwrap();
+    s.input(Input::Pick(vec![handle(&line)])).unwrap();
+    let mark = s.log_mark();
+    s.input(Input::Enter).unwrap();
+    assert!(s.log_since(mark).iter().any(|m| m.contains("closed polyline")), "{:?}", s.log_since(mark));
+    assert_eq!(s.prompt_text(), options);
+    assert_eq!(polys(&s), before);
+    // Another Join works once the polyline is open, with nothing kept from the refused one.
+    s.cmdline("O").unwrap();
+    s.cmdline("J").unwrap();
+    s.input(Input::Pick(vec![handle(&line)])).unwrap();
+    s.cmdline("").unwrap();
+    assert_eq!(s.doc().unwrap().model.len(), 1, "the line is joined in");
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none());
+}
+
+/// #5626: after a script whose last line ran into the refusal, PEDIT waits at its options, so one
+/// more Enter ends it; the JSON form refuses too, and neither changes anything.
+#[test]
+fn a_script_join_on_a_closed_polyline_is_not_left_at_the_selection() {
+    let mut s = Session::new();
+    let square = pline(&mut s, json!([[0, 0], [10, 0], [10, 10]]), true);
+    let line = h(&s.execute("line", &json!({ "points": [[0, 0], [-5, 0]] })).unwrap());
+    let before = polys(&s);
+    assert!(s.execute("pedit", &json!({ "handle": square, "option": "join", "handles2": [line] })).is_err());
+    assert_eq!((polys(&s), s.doc().unwrap().model.len()), (before.clone(), 2));
+
+    s.set_selection(vec![Handle::parse_hex(&square).unwrap()]);
+    let mark = s.log_mark();
+    s.script("PEDIT\nJ\nALL\n\n").unwrap();
+    let refused = s.log_since(mark).iter().filter(|m| m.contains("closed polyline")).count();
+    assert_eq!(refused, 1, "{:?}", s.log_since(mark));
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!((polys(&s), s.doc().unwrap().model.len()), (before, 2));
+}

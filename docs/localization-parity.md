@@ -65,7 +65,7 @@ plus native review by a human; extending the catalog to the remaining English-on
 | Russian | ru | 2,277 catalog rows (2026-12-08); marked UI literals in the scanned modules covered | dialogs and tooltips yes; Linux desktop, AppStream and MIME strings; command reference searchable in Russian | Cyrillic: yes (bundled egui fonts) | original catalog by @pechnikov2026-star (#624); remaining rows by @supersfera-online; seven wording corrections and a native-speaker proofreading of the added rows by @JaffarSk24 | current gap list of marked literals covered; English-only interface gaps remain | native review + shared English-only UI work |
 | Portuguese (Brazil) | pt-BR | 1,243 catalog rows; 112 strings added since fall back to English (covered the reference catalog and every marked UI literal when it landed) | dialogs and tooltips yes; command reference searchable in Portuguese | Latin: yes (bundled egui fonts; accented letters tested) | catalog by @WladmirJunior, completed with AI assistance by @RicSchonfelder; terminology reviewed by a native speaker (@ffishman) | complete when it landed; 112 strings added since fall back to English | line-by-line proofreading + shared English-only UI work |
 | Indonesian | id | 0 (0%) | 0% | Latin: yes | no | none | 3–5 h |
-| Japanese | ja | 0 (0%) | 0% | CJK glyphs render; IME pending; no vertical text | no | none | 4–6 h |
+| Japanese | ja | 2,905 catalog rows | dialogs and tooltips yes | CJK glyphs render; IME pending; no vertical text | native review pending | partial | native review |
 | German | de | 1,031 catalog rows; 284 strings fall back to English | dialogs and tooltips yes; command reference searchable in German | Latin: yes (bundled egui fonts cover ä ö ü Ä Ö Ü ß; long strings will need layout checks) | no native review | partial | 1–2 h |
 | Greek | el | 1,330 catalog rows; 34 strings fall back to English | Menus, dialogs, tooltips, drawing prompts, command labels and contextual headings; English fallback for uncatalogued UI | Greek script; bundled egui glyph check added | Original AI-assisted translation by @Camthalion77, independent native review pending | complete when it landed; 34 strings added since fall back to English | native proofreading and platform layout review |
 | Korean | ko | 1,235 catalog rows; 124 strings fall back to English | dialogs, tooltips, Options and translated command-reference labels | UI requires catalog-covering installed or optional craft-fonts Hang/Kore face; English fallback without one; IME fixes still pending | original AI-assisted translation; independent native proofreading pending | complete when it landed; 124 strings added since fall back to English | native review + platform layout/IME validation |
@@ -82,11 +82,11 @@ plus native review by a human; extending the catalog to the remaining English-on
 Other languages shipped: Ukrainian, Brazilian Portuguese, German, Czech, Russian, French, Italian, Korean, Swedish, Hungarian, Turkish, Bosnian, Georgian and Vietnamese. The per-language cells above keep the counts of the dated audit that wrote them (2026-10-24 or earlier, as stated); only the row totals in "What CADCraft has" and the Vietnamese and Georgian rows are from 2026-11-07, except the Czech row, counted 2026-11-28, and the Russian row, counted 2026-11-28. The English-fallback counts have not been re-measured since 2026-10-24.
 Czech, Swedish, Hungarian, Brazilian Portuguese and Bosnian (1,442 rows, AI-assisted, not yet native-reviewed) cover the reference catalog and every marked UI literal; engine diagnostics and uncatalogued text
 remain English. AutoCAD for Mac ships 7
-non-English languages (zh-Hans, es, fr, ja, de, ko, it); of those, CADCraft now ships German and Korean,
+non-English languages (zh-Hans, es, fr, ja, de, ko, it); of those, CADCraft now ships German, Korean and Japanese,
 and additionally Ukrainian, which AutoCAD for Mac doesn't ship.
 
-**Total to put the languages at `full`:** about 62–102 Opus 5.5 hours, summed from the table's estimates (catalog extension 4–6 h,
-three languages not started (hi, id, ja) 10–16 h, closing the gaps of the lagging catalogs 15–30 h,
+**Total to put the languages at `full`:** about 58–96 Opus 5.5 hours, summed from the table's estimates (catalog extension 4–6 h,
+two languages not started (hi, id) 6–10 h, closing the gaps of the lagging catalogs 15–30 h,
 complex-script shaping and RTL 30–45 h), plus native-speaker review for
 each language, which needs humans. Translations parallelise fully once the catalog exists.
 

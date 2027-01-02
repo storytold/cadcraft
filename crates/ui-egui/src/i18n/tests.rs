@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use super::*;
 use crate::{CadApp, Services};
 use cadcraft_engine::Session;
-use serde_json::json;
+use serde_json::{Value, json};
 
 fn placeholders(text: &str) -> BTreeSet<&str> {
     text.split('{').skip(1).filter_map(|s| s.split_once('}').map(|(key, _)| key)).collect()
@@ -207,6 +207,7 @@ fn missing_marked_ui_literals(language: &str) -> BTreeSet<String> {
         "mtext_editor",
         "layers",
         "laywalkdlg",
+        "paste_special",
         "managers",
         "bedit",
         "palettes",
@@ -392,12 +393,12 @@ fn assert_unrecognized_locale_tags() {
 }
 
 fn assert_auto_locale_precedence() {
-    assert_eq!(Preference::Auto.resolve(&["ja-JP".into(), "pt-BR".into()]), "pt-BR");
+    assert_eq!(Preference::Auto.resolve(&["ja-JP".into(), "pt-BR".into()]), "ja");
     assert_eq!(Preference::Auto.resolve(&["pl-PL".into(), "pt-BR".into()]), "pl");
     assert_eq!(Preference::Auto.resolve(&["fr-FR".into(), "pt-BR".into()]), "fr");
     assert_eq!(Preference::Auto.resolve(&["es-ES".into(), "pt-BR".into()]), "es");
     let locales = vec!["ja-JP".into(), "uk-UA".into(), "en-US".into()];
-    assert_eq!(Preference::Auto.resolve(&locales), "uk");
+    assert_eq!(Preference::Auto.resolve(&locales), "ja");
     assert_eq!(Preference::English.resolve(&locales), "en");
     assert_eq!(Preference::Auto.resolve(&["en-US".into(), "uk-UA".into()]), "en");
     assert_eq!(Preference::Auto.resolve(&[]), "en");
@@ -419,7 +420,7 @@ fn assert_preference_resolution(preference: Preference) {
     // A chosen language wins over the system's; Auto takes the first system language there is.
     assert_eq!(preference.resolve(&["uk-UA".into()]), preference.code());
     if preference != Preference::English && LANGUAGES.iter().any(|l| l.code == preference.code() && !l.source.is_empty()) {
-        assert_eq!(Preference::Auto.resolve(&["ja-JP".into(), preference.code().into(), "en-US".into()]), preference.code());
+        assert_eq!(Preference::Auto.resolve(&["da-DK".into(), preference.code().into(), "en-US".into()]), preference.code());
     }
 }
 
@@ -697,7 +698,7 @@ fn plot_dialog_follows_the_interface_language() {
 #[test]
 fn interface_fonts_cover_every_letter_in_each_catalog() {
     for language in translated() {
-        let extra_font = ["ko", "zh", "zh-TW", "ar", "he", "vi", "ka", "ta", "bn", "th"].contains(&language.code);
+        let extra_font = ["ko", "zh", "zh-TW", "ar", "he", "vi", "ka", "ta", "bn", "th", "ja"].contains(&language.code);
         if extra_font && !crate::theme::can_show(language.code) {
             continue;
         }
@@ -1012,6 +1013,89 @@ fn thai_takes_one_form_and_needs_a_thai_font() {
     }
 }
 
+/// Japanese has one form for every count, and shows only with a font that has its characters;
+/// only the Japanese interface loads one, so the picker writes 日本語 there and Japanese in every
+/// other. Without a font the interface stays English and choosing Japanese says why.
+#[test]
+fn japanese_takes_one_form_and_needs_a_japanese_font() {
+    assert_eq!(Preference::parse("ja"), Some(Preference::Japanese));
+    assert_eq!(Preference::Japanese.native_name(), "日本語");
+    for tag in ["ja", "ja-JP", "ja_JP.UTF-8", "JA-jp"] {
+        assert_eq!(locale_language(tag), Some("ja"), "{tag}");
+    }
+    with_language("ja", || {
+        for n in [1, 5] {
+            assert_eq!(count(n, "{n} commit", "{n} commits"), format!("{n} コミット"));
+        }
+        assert_eq!(t("Layers"), "画層");
+        assert_eq!(menu("Dimension"), "寸法");
+    });
+    assert_eq!(with_language("en", || Preference::Japanese.name()), "Japanese");
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let r = app.run("ui.language", json!({"lang": "ja"})).unwrap();
+    let shown = crate::theme::can_show("ja");
+    let displayed = if shown { "ja" } else { "en" };
+    assert_eq!(r["interfaceLanguage"], "ja");
+    assert_eq!(r["shown"], displayed);
+    let warning = if shown { Value::Null } else { json!(crate::menus::NO_JAPANESE_FONT) };
+    assert_eq!(r["languageWarning"], warning);
+    assert_eq!(with_language("ja", || Preference::Japanese.name()), if shown { "日本語" } else { "Japanese" });
+    if !shown {
+        assert!(app.status.as_ref().is_some_and(|(s, _)| s.contains("Japanese font")));
+    }
+
+    let ctx = egui::Context::default();
+    for route in ["ui.set", "options"] {
+        app.run("ui.language", json!({"lang": "en"})).unwrap();
+        assert_eq!(app.ui.interface_language, Preference::English, "{route}");
+        app.status = None;
+        let params = json!({ "interfaceLanguage": "ja" });
+        let reply = if route == "ui.set" {
+            let (request, _) = crate::ControlRequest::new("ui.set", params);
+            let crate::control::Outcome::Done(reply) = crate::control::handle(&mut app, &ctx, &request) else {
+                panic!("expected a ui.set reply");
+            };
+            assert_eq!(reply["ok"], true);
+            reply["result"].clone()
+        } else {
+            app.run("options", params).unwrap()
+        };
+        assert_eq!(app.ui.interface_language, Preference::Japanese, "{route}");
+        assert_eq!(app.language(), displayed, "{route}");
+        assert_eq!(reply["interfaceLanguage"], "ja", "{route}");
+        assert_eq!(reply["shownLanguage"], displayed, "{route}");
+        assert_eq!(reply["languageWarning"], warning, "{route}");
+        assert_eq!(app.status.as_ref().is_some_and(|(s, _)| s.contains("Japanese font")), !shown, "{route}: {:?}", app.status);
+    }
+
+    let replay = app.run("options", json!({"shownLanguage": "de", "languageWarning": "stale", "interfaceLanguage": "ja"})).unwrap();
+    assert_eq!(replay["shownLanguage"], displayed);
+    assert_eq!(replay["languageWarning"], warning);
+
+    let mut restored = CadApp::new(Session::new(), Services::default());
+    restored.load_prefs(&app.prefs_json());
+    let snapshot = crate::control::inspect(&restored, &ctx);
+    assert_eq!(snapshot["ui"]["interfaceLanguage"], "ja");
+    assert_eq!(snapshot["shownLanguage"], displayed);
+    assert_eq!(snapshot["languageWarning"], warning);
+}
+
+#[test]
+fn auto_continues_to_the_next_locale_when_japanese_cannot_be_shown() {
+    let locales = ["ja_JP.UTF-8".into(), "de-DE".into()];
+    assert_eq!(Preference::Auto.resolve_with(&locales, |code| code != "ja"), "de");
+    assert_eq!(Preference::Auto.resolve_with(&locales[..1], |code| code != "ja"), "en");
+    assert_eq!(Preference::Auto.resolve_with(&locales, |_| true), "ja");
+    assert_eq!(Preference::Japanese.resolve_with(&locales, |code| code != "ja"), "ja");
+
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.system_languages = locales.to_vec();
+    let result = app.run("ui.language", json!({"lang": "auto"})).unwrap();
+    assert_eq!(result["shown"], if crate::theme::can_show("ja") { "ja" } else { "de" });
+    assert_eq!(result["languageWarning"], Value::Null);
+    assert_eq!(app.ui.interface_language, Preference::Auto);
+}
+
 /// Vietnamese has one form for every count, and shows only with an interface font that has its
 /// tone-marked letters; without one it stays English and says why.
 #[test]
@@ -1158,6 +1242,23 @@ fn dutch_and_european_portuguese_registration_and_plurals() {
 }
 
 #[test]
+fn a_language_without_a_catalog_reports_english_as_shown_and_no_font_warning() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    for code in ["nl", "pt-PT"] {
+        app.status = None;
+        let reply = app.run("ui.language", json!({ "lang": code })).unwrap();
+        assert_eq!(reply["interfaceLanguage"], code);
+        assert_eq!(reply["shown"], "en", "{code}");
+        assert_eq!(app.language(), "en", "{code}");
+        assert!(reply.get("languageWarning").is_none(), "{code}");
+        assert!(app.status.is_none(), "{code}: {:?}", app.status);
+        let options = app.run("options", json!({ "interfaceLanguage": code })).unwrap();
+        assert_eq!(options["shownLanguage"], "en", "{code}");
+        assert!(options.get("languageWarning").is_none(), "{code}");
+    }
+}
+
+#[test]
 fn finnish_locales_preferences_and_plural_forms() {
     for tag in ["fi", "fi-FI", "fi_FI.UTF-8", "FI-fi", " fi-FI "] {
         assert_eq!(locale_language(tag), Some("fi"), "{tag}");
@@ -1170,7 +1271,7 @@ fn finnish_locales_preferences_and_plural_forms() {
     assert_eq!(Preference::parse("fi"), Some(Preference::Finnish));
     assert_eq!(Preference::Finnish.name(), "Suomi");
     assert_eq!(Preference::Finnish.resolve(&["en-US".into()]), "fi");
-    assert_eq!(Preference::Auto.resolve(&["ja-JP".into(), "fi-FI".into(), "en-US".into()]), "fi");
+    assert_eq!(Preference::Auto.resolve(&["da-DK".into(), "fi-FI".into(), "en-US".into()]), "fi");
     let mut app = CadApp::new(Session::new(), Services::default());
     app.ui.interface_language = Preference::Finnish;
     let mut restored = CadApp::new(Session::new(), Services::default());

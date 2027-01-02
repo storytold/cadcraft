@@ -875,6 +875,81 @@ mod tests {
         egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE }
     }
 
+    /// Two presses in one pass are two: the first cancels LINE and the second the open.
+    #[test]
+    fn a_second_escape_in_the_same_pass_cancels_the_open() {
+        let dir = temp("esc-twice");
+        let a = dir.join("a.dxf");
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        app_frame(&mut app, &ctx, Vec::new());
+        ctx.memory_mut(|m| m.request_focus(crate::framework::drawing_id()));
+        app_frame(&mut app, &ctx, Vec::new());
+        app.opening.start_with(&a, slow);
+        let _ = app.cmdline("line");
+        app_frame(&mut app, &ctx, vec![esc_key(true), esc_key(false), esc_key(true), esc_key(false)]);
+        assert!(!app.session.prompting(), "the first cancelled LINE");
+        assert!(!app.opening.busy(), "the second cancelled the open");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Drawing Window Colors (Options) leaves the Esc that cancels an open, over a drawing or the Start page, and closes on
+    /// the next one.
+    #[test]
+    fn the_escape_that_cancels_the_open_leaves_the_colors_window() {
+        let dir = temp("esc-colors");
+        let a = dir.join("a.dxf");
+        for start_tab in [false, true] {
+            let mut app = CadApp::new(Session::new(), Services::default());
+            app.ui.start_tab = start_tab;
+            let ctx = egui::Context::default();
+            crate::framework::install_headless(&ctx);
+            app_frame(&mut app, &ctx, Vec::new());
+            app.ui.dialog = Some("options:display".into());
+            app.window_colors_open = true;
+            app_frame(&mut app, &ctx, Vec::new());
+            app.opening.start_with(&a, slow);
+            assert!(app.window_colors_open);
+            app_frame(&mut app, &ctx, vec![esc_key(true), esc_key(false)]);
+            assert!(!app.opening.busy(), "Esc cancelled the open (Start page {start_tab})");
+            assert!(app.window_colors_open, "and left the window (Start page {start_tab})");
+            app_frame(&mut app, &ctx, vec![esc_key(true), esc_key(false)]);
+            assert!(!app.window_colors_open, "the next one closed it (Start page {start_tab})");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn colors_takes_the_first_unclaimed_escape_in_the_batch() {
+        let dir = temp("esc-colors-batch");
+        let path = dir.join("a.dxf");
+        for (start_tab, drawing_focus) in [(false, true), (false, false), (true, false)] {
+            let mut app = CadApp::new(Session::new(), Services::default());
+            app.ui.start_tab = start_tab;
+            let ctx = egui::Context::default();
+            crate::framework::install_headless(&ctx);
+            app.ui.dialog = Some("options:display".into());
+            app.window_colors_open = true;
+            app_frame(&mut app, &ctx, Vec::new());
+            if drawing_focus {
+                ctx.memory_mut(|m| m.request_focus(crate::framework::drawing_id()));
+                app_frame(&mut app, &ctx, Vec::new());
+            }
+            app.opening.start_with(&path, slow);
+            if !start_tab {
+                let _ = app.cmdline("line");
+            }
+            let presses = || [esc_key(true), esc_key(false)];
+            let events = (0..if start_tab { 2 } else { 3 }).flat_map(|_| presses()).collect();
+            app_frame(&mut app, &ctx, events);
+            assert!(!app.session.prompting(), "the drawing's first Escape cancelled LINE");
+            assert!(!app.opening.busy(), "the next Escape cancelled Open");
+            assert!(!app.window_colors_open, "the unclaimed press closed Colors");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The Esc that closes one of the app's dialogs that read it (plain windows, not modals) or
     /// stops recording a shortcut is theirs: the open keeps going. A dialog that doesn't read Esc
     /// (Find) leaves it to the open.

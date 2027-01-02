@@ -1,7 +1,7 @@
 use super::{Drawing, Group, MLeaderStyle, TableStyle, W, dxf_ext};
 
 /// A TABLESTYLE object (DXF Reference, OBJECTS: TABLESTYLE): margins, title/header
-/// suppression and per row type (data, column header, title) text and border settings.
+/// suppression and per row type (data, title, column header) text and border settings.
 pub(super) fn table_style_obj(w: &mut W, d: &Drawing, s: &TableStyle, h: &str, dict: &str) {
     w.s(0, "TABLESTYLE");
     w.s(5, h);
@@ -15,18 +15,15 @@ pub(super) fn table_style_obj(w: &mut W, d: &Drawing, s: &TableStyle, h: &str, d
     w.f(41, s.margin);
     w.i(280, i64::from(!s.title));
     w.i(281, i64::from(!s.header));
-    // Data, column header and title cell styles; CADCraft's complete cell styles in xdata.
     for kind in crate::dxf_table::CELL_TYPES {
         let cs = s.cell_style(kind);
         let style = if d.text_style(&cs.text_style).is_some() { cs.text_style.clone() } else { "Standard".to_string() };
         w.t.extend(crate::dxf_table::cell_type_tags(&cs, &style));
     }
-    let x = crate::dxf_table::cell_styles_xdata(s);
-    if !x.is_empty() {
-        w.s(1001, dxf_ext::APP);
-        for c in x {
-            w.s(1000, c);
-        }
+    w.s(1001, dxf_ext::APP);
+    w.s(1000, crate::dxf_table::ROW_ORDER);
+    for c in crate::dxf_table::cell_styles_xdata(s) {
+        w.s(1000, c);
     }
 }
 
@@ -126,7 +123,7 @@ pub(super) fn scale_list(w: &mut W, scales: &[(&cadcraft_doc::AnnoScale, String)
         w.s(330, dict);
         w.s(100, "AcDbScale");
         w.i(70, 0);
-        w.s(300, dxf_ext::xdata_str(&s.name));
+        w.s(300, dxf_ext::xdata_str(&s.name, false));
         w.f(140, s.paper_units);
         w.f(141, s.drawing_units);
         w.i(290, i64::from(cadcraft_doc::same_factor(s.factor(), 1.0)));

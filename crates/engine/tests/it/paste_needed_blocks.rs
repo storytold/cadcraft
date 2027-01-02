@@ -110,7 +110,7 @@ fn kept_picture(d: &Drawing, h: Handle) -> Vec<f64> {
     let e = d.entity(h).unwrap();
     let EntityKind::Unknown(u) = &e.kind else { panic!("not kept") };
     let drawn = drawn(d, e);
-    assert_eq!(lengths(d, u.dimension_block().unwrap()), drawn);
+    assert_eq!(lengths(d, u.drawn_block().unwrap()), drawn);
     drawn
 }
 
