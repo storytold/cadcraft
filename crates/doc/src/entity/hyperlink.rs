@@ -148,6 +148,35 @@ pub fn set_hyperlink_in(xdata: &mut Vec<RawTag>, link: Option<&Hyperlink>) {
     }
 }
 
+/// Longest address [`web_address`] accepts, in bytes.
+pub const MAX_WEB_ADDRESS: usize = 2048;
+
+/// A link target as a URI: 7-bit printable ASCII, other bytes percent-encoded. `None` unless
+/// [`craft_pdf::safe_url`] accepts it (web links with a host, mail links with an address):
+/// links to files, network shares, scripts and other apps are none. A web address written
+/// without a scheme (`www.example.com/plan`) links over `https://`; any other target without one
+/// (`example.com:8080/x`, `sheet2.pdf`) and other schemes (`ftp:`, `tel:`) are left out.
+pub fn web_address(url: &str) -> Option<String> {
+    let url = url.trim();
+    let url = match url.get(..4) {
+        Some(start) if start.eq_ignore_ascii_case("www.") => format!("https://{url}"),
+        _ => url.to_owned(),
+    };
+    if url.is_empty() || url.len() > MAX_WEB_ADDRESS || !craft_pdf::safe_url(&url) {
+        return None;
+    }
+    let mut out = String::with_capacity(url.len());
+    for b in url.bytes() {
+        match b {
+            0x21..=0x7E => out.push(char::from(b)),
+            _ => {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        }
+    }
+    Some(out)
+}
+
 impl Common {
     /// The object's hyperlink.
     pub fn hyperlink(&self) -> Option<Hyperlink> {

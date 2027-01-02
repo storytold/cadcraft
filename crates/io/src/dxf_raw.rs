@@ -3406,7 +3406,11 @@ fn plan_unknown(
                     {
                         continue;
                     }
-                    let remapped = u.with_proxy_tables(read_order, written_order).map(|tags| Unknown { tags, ..u.clone() });
+                    let mut remapped = u.with_proxy_tables(read_order, written_order).map(|tags| Unknown { tags, ..u.clone() });
+                    // A view or dimension names its block: under the name the block is written with.
+                    if let Some(to) = u.drawn_block().and_then(|b| renames.user.get(&up(b)).or_else(|| renames.dim.get(&up(b)))) {
+                        remapped.get_or_insert_with(|| u.clone()).set_drawn_block(to);
+                    }
                     let t = unknown_entity(remapped.as_ref().unwrap_or(u), e, &owner, paper);
                     if !t.is_empty() {
                         pending.push((sec.to_string(), t));

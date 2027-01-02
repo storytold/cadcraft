@@ -13,7 +13,7 @@
 
 use super::{Builder, Ctx, Ink, ink, max_scale};
 use cadcraft_color::{Color, Rgb};
-use cadcraft_doc::library::{PatternLine, effective_hatch_pattern_scale, pattern_for};
+use cadcraft_doc::library::{PatternLine, drawn_lines as library_lines, effective_hatch_pattern_scale};
 use cadcraft_doc::{Drawing, Entity, Gradient, Hatch};
 use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Vec2, point_in_polygon};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -641,11 +641,7 @@ pub const SOLID_COVERAGE: f64 = 2.0;
 /// The line families a hatch draws with: the lines its file defined (as its author's CAD drew
 /// them), else the library's pattern of that name as drawn in `d`, else ANSI31.
 fn lines_of(d: &Drawing, h: &Hatch) -> Vec<PatternLine> {
-    if h.pattern_lines.is_empty() {
-        pattern_for(d, &h.pattern).or_else(|| pattern_for(d, "ANSI31")).map(|p| p.lines).unwrap_or_default()
-    } else {
-        h.pattern_lines.iter().take(MAX_PATTERN_LINES).cloned().collect()
-    }
+    if h.pattern_lines.is_empty() { library_lines(d, &h.pattern) } else { h.pattern_lines.iter().take(MAX_PATTERN_LINES).cloned().collect() }
 }
 
 /// True when, at `px` hatch units per pixel, the pattern covers its area on screen, so drawing

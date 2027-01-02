@@ -775,6 +775,7 @@ dependencies = [
  "chrono",
  "clap",
  "craft-automation",
+ "craft-dialogs",
  "craft-nightly",
  "craft-quit",
  "craft-update",
@@ -844,6 +845,7 @@ dependencies = [
  "craft-cfb",
  "craft-dxf",
  "craft-image-codecs",
+ "craft-pdf",
  "serde",
  "serde_json",
  "thiserror 2.0.30",
@@ -866,6 +868,7 @@ dependencies = [
  "craft-docpath",
  "craft-dxf",
  "craft-mime",
+ "js-sys",
  "libc",
  "log",
  "rstar",
@@ -933,6 +936,7 @@ name = "cadcraft-mcp"
 version = "0.22.1"
 dependencies = [
  "cadcraft-engine",
+ "cadcraft-io",
  "cadcraft-render",
  "clap",
  "craft-automation",

@@ -30,6 +30,7 @@ struct TableWritePlan<'a> {
 fn write_tables(w: &mut W, plan: TableWritePlan<'_>) -> (HashMap<String, String>, usize) {
     let d = plan.d;
     let version = plan.version;
+    let bridge = plan.cx.bridge;
     let cx = plan.cx;
     let ext = plan.ext;
     // ---------------- TABLES ----------------
@@ -82,7 +83,7 @@ fn write_tables(w: &mut W, plan: TableWritePlan<'_>) -> (HashMap<String, String>
         }
     }
     w.s(0, "ENDTAB");
-    write_layer_table(w, d, &mut cx.layer_states);
+    write_layer_table(w, d, &mut cx.layer_states, bridge);
     // STYLE. Linetype shapes from a shape file that isn't a text style get an unnamed shape
     // style record (70 bit 1) naming the file.
     let mut shape_files: Vec<String> = Vec::new();
@@ -116,7 +117,7 @@ fn write_tables(w: &mut W, plan: TableWritePlan<'_>) -> (HashMap<String, String>
         if file != s.font {
             w.s(1001, dxf_ext::APP);
             w.s(1000, "FONT");
-            w.s(1000, dxf_ext::xdata_str(&s.font));
+            w.s(1000, dxf_ext::xdata_str(&s.font, bridge));
         }
     }
     let mut shape_handles: HashMap<String, String> = HashMap::new();
@@ -178,7 +179,7 @@ fn write_tables(w: &mut W, plan: TableWritePlan<'_>) -> (HashMap<String, String>
             for (key, value) in xdata {
                 if let Some(value) = value {
                     w.s(1000, key);
-                    w.s(1000, dxf_ext::xdata_str(value));
+                    w.s(1000, dxf_ext::xdata_str(value, bridge));
                 }
             }
         }
@@ -219,7 +220,7 @@ fn write_tables(w: &mut W, plan: TableWritePlan<'_>) -> (HashMap<String, String>
 
 /// The LAYER table; when the drawing has layer states AutoCAD can hold, the table's extension
 /// dictionary holds them (written with the objects, [`crate::dxf_layer_states`]).
-fn write_layer_table(w: &mut W, d: &Drawing, states: &mut crate::dxf_layer_states::Plan) {
+fn write_layer_table(w: &mut W, d: &Drawing, states: &mut crate::dxf_layer_states::Plan, bridge: bool) {
     let xdict = (!states.is_empty()).then(|| states.xdict.clone());
     let th = table_head_x(w, "LAYER", d.layers.len(), xdict.as_deref());
     states.table.clone_from(&th);
@@ -256,7 +257,7 @@ fn write_layer_table(w: &mut W, d: &Drawing, states: &mut crate::dxf_layer_state
             // The first string is the layer standard's name, unused here.
             w.s(1001, dxf_ext::LAYER_DESCRIPTION_APP);
             w.s(1000, "");
-            w.s(1000, dxf_ext::xdata_str(&l.description));
+            w.s(1000, dxf_ext::xdata_str(&l.description, bridge));
         }
     }
     w.s(0, "ENDTAB");

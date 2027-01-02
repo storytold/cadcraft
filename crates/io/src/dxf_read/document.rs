@@ -704,12 +704,22 @@ pub(super) fn count_skipped(skipped: &mut std::collections::BTreeMap<String, usi
 
 /// Count records outside sections and check the delimiters that `section_slices` leaves out.
 /// A cut between complete pairs parses successfully, even in the middle of a section.
+/// Count unreadable numbers in the same pass, before a reader can take them as zero.
 pub(super) fn check_sections(tags: &[Tag], skipped: &mut std::collections::BTreeMap<String, usize>, notes: &mut Vec<String>) {
     let mut inside = false;
     let mut missing_endsec = false;
     let mut eof = false;
     let mut n = 0usize;
-    for t in tags.iter().filter(|t| t.code == 0) {
+    let mut invalid = 0usize;
+    let mut first = None;
+    for (i, t) in tags.iter().enumerate() {
+        if t.is_invalid() {
+            invalid += 1;
+            first.get_or_insert((t.code, i + 1));
+        }
+        if t.code != 0 {
+            continue;
+        }
         match t.str_ref().map(str::trim_end) {
             Some("SECTION") => {
                 missing_endsec |= inside;
@@ -722,6 +732,12 @@ pub(super) fn check_sections(tags: &[Tag], skipped: &mut std::collections::BTree
         }
     }
     count_skipped(skipped, "(no section)", n);
+    if let Some((code, position)) = first {
+        let noun = if invalid == 1 { "number" } else { "numbers" };
+        notes.push(format!(
+            "The DXF file had {invalid} unreadable {noun}, starting at group {code} (tag {position}). Some values may have been read as zero."
+        ));
+    }
     // A single cut can remove both markers. Report it once, without guessing how much was lost.
     if !eof {
         notes.push("The DXF file had no EOF marker. The drawing may be incomplete.".into());

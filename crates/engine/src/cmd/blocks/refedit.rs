@@ -96,6 +96,7 @@ fn to_host(to_world: &Mat3, e: &Entity, h: Handle) -> Entity {
     let mut c = e.clone();
     c.handle = h;
     c.kind.transform(to_world);
+    crate::cmd::hatch::mark_changed_lines(&mut c, to_world);
     c
 }
 
@@ -104,6 +105,7 @@ fn to_block(inv: &Mat3, e: &Entity, h: Handle) -> Entity {
     let mut c = e.clone();
     c.handle = h;
     c.kind.transform(inv);
+    crate::cmd::hatch::mark_changed_lines(&mut c, inv);
     c
 }
 
@@ -882,8 +884,11 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
         if !not_saved.is_empty() {
             out["notSaved"] = json!(not_saved);
         }
-        let notes = w.notes.iter().map(|note| format!("{}: {note}", x.file)).collect();
-        crate::cmd::file::report_dwg_notes(s, &mut out, notes);
+        if !w.notes.is_empty() {
+            // Keep each warning on one line, without changing the path returned in `file`.
+            let label = x.file.replace(char::is_control, "�");
+            crate::cmd::file::report_dwg_notes(s, &mut out, w.notes.into_iter().map(|n| format!("{label}: {n}")).collect());
+        }
     }
     Ok(out)
 }
@@ -1225,6 +1230,7 @@ fn put_edit(nd: &Drawing, r: &RefEdit, attached: &HashSet<Handle>, x: &XrefSourc
         if source.is_none() {
             added.push(e.handle);
             super::roomtag::cut(&mut e);
+            e.kind.forget_view_viewport();
         }
         rename_into_source(&mut e, &prefix, &mut wanted);
         let was = had.get(&e.handle);
@@ -1446,6 +1452,7 @@ fn bring_symbol(host: &Drawing, src: &mut Drawing, prefix: &str, sym: Sym, name:
                     for e in b.entities.iter() {
                         let mut e = (**e).clone();
                         e.handle = src.new_handle();
+                        e.kind.forget_view_viewport();
                         rename_into_source(&mut e, prefix, wanted);
                         store.push(e);
                     }

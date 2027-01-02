@@ -426,6 +426,7 @@
 	List	列表
 	List Blocks	列出块
 	List Dimension Styles	列出标注样式
+	List Drawings	列出图形
 	List Fonts	列出字体
 	List Groups	列出编组
 	List Layer States	列出图层状态
@@ -935,6 +936,7 @@
 	Switch between model space in a viewport and paper space	在视口中的模型空间与图纸空间之间切换
 	Symmetric	对称
 	Synchronize Attributes	同步属性
+	Synchronize Viewports	同步视口
 	Toggle PICKADD (off: each pick replaces the selection)	切换 PICKADD（关闭：每次点击替换当前选择）
 	Toggle PICKADD (on: picks add to the selection)	切换 PICKADD（开启：点击会添加到选择集）
 	TOP	俯视
@@ -1078,6 +1080,7 @@
 	DWG Reference...	DWG 参照...
 	Data Link...	数据链接...
 	Hyperlink	超链接
+	Open Hyperlink...	打开超链接...
 	Multiline Style...	多线样式...
 	Scale List...	比例列表...
 	Run Script...	运行脚本...

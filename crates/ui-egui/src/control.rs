@@ -20,7 +20,7 @@
 //!   unless `fit` is false or a `window` is given; on the dark canvas unless `background` is
 //!   `white`, `paper` or `#rrggbb`; `plot_style` names a plot style table, which plots on white
 //!   unless `background` is given, or is `none`; replies `pngBase64`)
-//! - `app.open {path}`, `app.save {path?}`, `app.quit`
+//! - `app.open {path}`, `app.save {path?, version?, binary?, portableFonts?, overwrite?}`, `app.quit`
 //! - `control.methods`: this list, with params and a description; `ping`: replies `"pong"`
 
 use std::sync::Arc;
@@ -245,7 +245,11 @@ const METHODS: &[(&str, &str, &str)] = &[
     ("ui.screenshot", "{path?}", "PNG of the window (needs a presented frame)."),
     ("ui.render", "{path?, width?, height?, fit?, window?, background?, plot_style?}", "Headless render of the drawing; replies pngBase64."),
     ("app.open", "{path}", "Open a drawing."),
-    ("app.save", "{path?}", "Save the drawing (Save As with a path)."),
+    (
+        "app.save",
+        "{path?, version?, binary?, portableFonts?, overwrite?}",
+        "Omit path to save in place. version, binary and portableFonts require a file path. A changed or locked drawing requires overwrite: true.",
+    ),
     ("app.quit", "", "Quit without the unsaved-changes prompt."),
     ("control.methods", "", "This list."),
     ("ping", "", "Replies \"pong\"."),
@@ -340,7 +344,8 @@ fn key_from(name: &str) -> Option<egui::Key> {
 pub fn handle(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -> Outcome {
     // An open that fails for an agent queues no alert: the window may be unattended.
     app.opening.unattended = true;
-    let out = handle_request(app, ctx, req);
+    // Cover app.save, engine.execute and commands entered through the command line alike.
+    let out = app.with_control_input(|app| handle_request(app, ctx, req));
     app.opening.unattended = false;
     // A command the request ran may have asked for a bar (MENUBAR, TOOLBAR, RESTOREINTERFACE): apply it before
     // the next request, so a later query or `ui.set` sees the bars as they are now.
@@ -599,7 +604,10 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
             wrap(app.run("open", json!({"path": path})))
         }
         // Never `null` params: those mean a user's Save, which may pick a file or ask.
-        "app.save" => wrap(app.run(if s("path").is_some() { "saveas" } else { "qsave" }, if p.is_null() { json!({}) } else { p.clone() })),
+        "app.save" => match cadcraft_engine::cmd::file::app_save_command(p) {
+            Ok(id) => wrap(app.run(id, if p.is_null() { json!({}) } else { p.clone() })),
+            Err(e) => err(e),
+        },
         "app.quit" => {
             // Programmatic calls never open dialogs: quit without the unsaved-changes prompt.
             app.quit_confirmed = true;

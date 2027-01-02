@@ -203,8 +203,9 @@ pub(in crate::cmd) fn object_blocks(e: &cadcraft_doc::Entity) -> Vec<String> {
     match &e.kind {
         EntityKind::Dimension(dm) => out.extend(override_arrows(dm)),
         EntityKind::Leader(l) => out.extend(leader_override_arrows(l)),
-        // A dimension kept as read draws, and is saved with, the block it names (#3438).
-        EntityKind::Unknown(u) => out.extend(u.dimension_block().map(str::to_string)),
+        // A dimension or drawing view kept as read draws, and is saved with, the block it names
+        // (#3438, #5428).
+        EntityKind::Unknown(u) => out.extend(u.drawn_block().map(str::to_string)),
         _ => {}
     }
     out

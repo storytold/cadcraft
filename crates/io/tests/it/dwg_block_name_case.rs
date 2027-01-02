@@ -413,3 +413,15 @@ fn an_xref_takes_the_layers_of_its_own_to_its_new_name() -> TestResult {
     assert_eq!(colors, [Some(Color::Index(3)), Some(Color::Index(1))]);
     Ok(())
 }
+
+/// Data kept under a name two blocks share goes with one of them in the file, so the note counts
+/// its shortened text once.
+#[test]
+fn a_shortened_text_of_a_shared_name_is_noted_once() {
+    let mut d = siblings();
+    let long = ForeignExtra { xdata: vec![raw(1001, "ACME"), raw(1000, &"x".repeat(300))], ..ForeignExtra::default() };
+    Arc::make_mut(&mut d.foreign).records.insert(("BLOCK_RECORD".into(), "TAG".into()), long);
+    let notes = dwg_notes(&d, Version::R2004);
+    let cut: Vec<_> = notes.iter().filter(|n| n.contains("shortened")).collect();
+    assert!(matches!(cut.as_slice(), [note] if note.matches("BLOCK_RECORD").count() == 1), "{notes:?}");
+}
