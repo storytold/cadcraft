@@ -118,6 +118,55 @@ fn hostile_saved_profiles_are_capped_and_skipped() {
     assert_eq!(c.session.settings.pickbox, 9.0);
 }
 
+/// What is kept can be saved, exported and read back: settings past that are refused.
+#[test]
+fn a_profile_holds_no_more_than_its_file_does() {
+    let mut a = app();
+    let long = "図".repeat(1000);
+    a.run("options", json!({"QNEWTEMPLATE": long})).unwrap();
+    a.run("options.profile", json!({"action": "add", "name": "Long path"})).unwrap();
+    let mut b = app();
+    b.load_profile(&a.profile_json());
+    b.run("options.profile", json!({"action": "set", "name": "Long path"})).unwrap();
+    assert_eq!(b.run("options", json!({})).unwrap()["QNEWTEMPLATE"], long, "a path counts in characters");
+
+    a.run("options", json!({"dimDefaults": {"DIMPOST": "x".repeat(300_000)}})).unwrap();
+    for p in [
+        json!({"action": "add", "name": "Big"}),
+        json!({"action": "copy", "name": FIRST, "newName": "Big"}),
+        json!({"action": "export"}),
+        json!({"action": "set", "name": "Long path"}),
+    ] {
+        let why = a.run("options.profile", p.clone()).unwrap_err();
+        assert!(why.contains("too large"), "{p}: {why}");
+    }
+    assert_eq!(a.run("options.profile", json!({})).unwrap(), json!({"current": FIRST, "profiles": [FIRST, "Long path"]}));
+}
+
+/// A profile of the longest name keeps it, and only one that has to be numbered loses its end.
+#[test]
+fn an_imported_profile_keeps_its_whole_name() {
+    let name = "N".repeat(64);
+    let text = json!({"format": "cadcraft-profile", "version": 1, "name": name, "settings": {"PICKBOX": 8}}).to_string();
+    let mut a = app();
+    for whole in [true, false] {
+        let got = a.run("options.profile", json!({"action": "import", "text": text})).unwrap()["name"].clone();
+        assert_eq!(got == name, whole, "{got}");
+    }
+}
+
+/// What the larger pick box had highlighted is looked up again.
+#[test]
+fn switching_to_the_defaults_refreshes_the_drawing() {
+    let mut a = app();
+    a.run("options", json!({"PICKBOX": 9})).unwrap();
+    a.run("options.profile", json!({"action": "add", "name": "Plain"})).unwrap();
+    a.run("options.profile", json!({"action": "reset", "name": "Plain"})).unwrap();
+    let before = a.session.state().unwrap().revision;
+    a.run("options.profile", json!({"action": "set", "name": "Plain"})).unwrap();
+    assert_ne!(a.session.state().unwrap().revision, before);
+}
+
 /// With `CADCRAFT_OPTIONS_SHOTS` set to a folder, the dialog is rendered there for a look.
 const SHOTS: &str = "CADCRAFT_OPTIONS_SHOTS";
 
@@ -217,6 +266,23 @@ fn a_profile_file_from_elsewhere_is_held_to_what_a_profile_is() {
     a.run("options", json!({"QNEWTEMPLATE": "/home/me/mine.dwt"})).unwrap();
     let text = a.run("options.profile", json!({"action": "export"})).unwrap()["text"].to_string();
     assert!(text.contains("PICKBOX") && !text.contains("mine.dwt") && !text.contains("SAVEFILEPATH"), "{text}");
+}
+
+/// Automation can rename the profile a question is about: the answer must not go to another one.
+#[test]
+fn a_question_about_a_profile_that_is_gone_is_dropped() {
+    let mut a = app();
+    a.run("options.profile", json!({"action": "add", "name": "Night"})).unwrap();
+    menus::activate(&mut a, "options");
+    a.ui.dialog = Some("options:profiles".into());
+    let mut h = harness(a);
+    click(&mut h, "Night");
+    click(&mut h, "Rename...");
+    h.get_by_role_and_label(Role::TextInput, "New name:");
+    h.state_mut().run("options.profile", json!({"action": "rename", "name": "Night", "newName": "Evening"})).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_label("New name:").is_none());
+    assert_eq!(h.state().profiles.names(), [FIRST, "Evening"]);
 }
 
 #[test]

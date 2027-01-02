@@ -135,7 +135,9 @@ fn settings_of(v: &Value) -> Option<(Value, Vec<String>)> {
         let usable = match super::parse_ui(k, v, &mut super::UiChanges::default()) {
             Ok(true) => true,
             // The engine's: `set` checks the value, here only that it is a small one.
-            Ok(false) => is_profile_var(k) && !v.is_object() && !v.is_array() && v.as_str().is_none_or(|s| s.len() <= super::MAX_PATH_CHARS),
+            Ok(false) => {
+                is_profile_var(k) && !v.is_object() && !v.is_array() && v.as_str().is_none_or(|s| s.chars().count() <= super::MAX_PATH_CHARS)
+            }
             Err(_) => false,
         };
         if usable {
@@ -155,6 +157,17 @@ pub fn snapshot(app: &CadApp) -> Value {
     };
     m.retain(|k, _| !named(NOT_IN_PROFILE, k) && !named(DRAWING_VARS, k));
     Value::Object(m)
+}
+
+/// `settings`, unless they are more than a profile file holds: what is kept can be exported, read
+/// back and saved with the others.
+fn bounded(settings: Value) -> Result<Value, String> {
+    // Room for the longest name and the lines around the settings.
+    let most = MAX_FILE - 2048;
+    if serde_json::to_string_pretty(&settings).map_or(usize::MAX, |s| s.len()) > most {
+        return Err(format!("options.profile: the settings are too large for a profile (at most {} KB)", MAX_FILE / 1024));
+    }
+    Ok(settings)
 }
 
 /// Make `settings` the live settings: the defaults, then each setting that is still valid; the
@@ -283,7 +296,7 @@ pub fn run(app: &mut CadApp, p: &Value) -> Result<Value, String> {
         "set" => {
             let name = existing(app, p, "name")?;
             if name != app.profiles.current {
-                let mine = snapshot(app);
+                let mine = bounded(snapshot(app))?;
                 let theirs = app.profiles.saved.remove(&name).unwrap_or_else(|| json!({}));
                 let old = std::mem::replace(&mut app.profiles.current, name);
                 app.profiles.saved.insert(old, mine);
@@ -293,13 +306,13 @@ pub fn run(app: &mut CadApp, p: &Value) -> Result<Value, String> {
         }
         "add" => {
             let name = fresh(app, p, "name")?;
-            let s = snapshot(app);
+            let s = bounded(snapshot(app))?;
             app.profiles.saved.insert(name, s);
         }
         "copy" => {
             let from = existing(app, p, "name")?;
             let name = fresh(app, p, "newName")?;
-            let s = settings(app, &from);
+            let s = bounded(settings(app, &from))?;
             app.profiles.saved.insert(name, s);
         }
         "rename" => {
@@ -328,6 +341,7 @@ pub fn run(app: &mut CadApp, p: &Value) -> Result<Value, String> {
             };
             if name == app.profiles.current {
                 super::run_json(app, &json!({ "reset": true }))?;
+                super::reset_safety();
             } else {
                 app.profiles.saved.insert(name, json!({}));
             }
@@ -337,7 +351,7 @@ pub fn run(app: &mut CadApp, p: &Value) -> Result<Value, String> {
                 Some(_) => existing(app, p, "name")?,
                 None => app.profiles.current.clone(),
             };
-            let text = file_text(&name, settings(app, &name));
+            let text = file_text(&name, bounded(settings(app, &name))?);
             let Some(path) = path_param(p)? else { return Ok(json!({ "name": name, "text": text })) };
             let folder = write_file(path, &text).map_err(|e| format!("options.profile: {e}"))?;
             let mut reply = json!({ "name": name, "path": path });
@@ -367,15 +381,15 @@ pub fn run(app: &mut CadApp, p: &Value) -> Result<Value, String> {
                 // The file's own name; one a profile already has gets a number.
                 None => {
                     let base = v.get("name").and_then(Value::as_str).and_then(|n| valid_name(n).ok()).unwrap_or_else(|| "Imported".into());
-                    let base: String = base.chars().take(MAX_NAME - 5).collect();
+                    let short: String = base.chars().take(MAX_NAME - 5).collect();
                     let free = (1..=MAX_PROFILES + 1)
-                        .map(|i| if i == 1 { base.clone() } else { format!("{base} ({i})") })
+                        .map(|i| if i == 1 { base.clone() } else { format!("{short} ({i})") })
                         .find(|n| app.profiles.find(n).is_none())
                         .ok_or("options.profile: no free profile name")?;
                     fresh(app, &json!({ "name": free }), "name")?
                 }
             };
-            app.profiles.saved.insert(name.clone(), s);
+            app.profiles.saved.insert(name.clone(), bounded(s)?);
             let mut out = list(app);
             out["name"] = json!(name);
             return Ok(with_ignored(out, &ignored));

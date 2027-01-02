@@ -83,6 +83,21 @@ fn autosave_save_version_and_right_click_in_options() {
     let r = b.run("options", json!({"reset": true})).unwrap();
     assert_eq!((r["timeSensitiveRightClick"].clone(), r["saveVersion"].clone()), (json!(true), json!("2018")));
 
+    // A profile put back to the defaults has automatic saves and backups on, whether it is current
+    // then or later; the folder is not the profile's to reset.
+    let profile = |b: &mut CadApp, action: &str, name: &str| b.run("options.profile", json!({"action": action, "name": name})).unwrap();
+    b.run("options", json!({"SAVETIME": 0, "ISAVEBAK": 0})).unwrap();
+    profile(&mut b, "add", "Other");
+    profile(&mut b, "reset", "Other");
+    profile(&mut b, "set", "Other");
+    assert_eq!((autosave::savetime(), autosave::isavebak()), (autosave::DEFAULT_SAVETIME, true));
+    profile(&mut b, "set", "Default");
+    assert_eq!((autosave::savetime(), autosave::isavebak()), (0, false), "each profile has its own");
+    profile(&mut b, "reset", "Default");
+    assert_eq!((autosave::savetime(), autosave::isavebak()), (autosave::DEFAULT_SAVETIME, true));
+    assert_eq!(autosave::savefilepath(), "/tmp/cc-autosave");
+    a.run("options", json!({"SAVETIME": 25})).unwrap();
+
     // The tabs show the settings.
     let ctx = egui::Context::default();
     cadcraft_ui_egui::framework::install_headless(&ctx);

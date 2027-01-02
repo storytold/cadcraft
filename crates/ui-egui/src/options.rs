@@ -785,10 +785,21 @@ fn reset_ui(app: &mut CadApp) {
     reset_interface_settings(app);
 }
 
+/// Automatic saves and backups on, as they are at first. OPTIONS' own reset leaves them alone.
+fn reset_safety() {
+    cadcraft_engine::autosave::set_savetime(cadcraft_engine::autosave::DEFAULT_SAVETIME);
+    cadcraft_engine::autosave::set_isavebak(true);
+}
+
 /// Every preference a profile holds back to its default. The bars, the panels and the rest of the
-/// interface's state stay.
+/// interface's state stay, and so does the folder for automatic saves, which the host chooses.
 fn reset_preferences(app: &mut CadApp) {
+    let before = app.session.settings.clone();
     cadcraft_engine::cmd::options::reset(&mut app.session);
+    if app.session.settings != before {
+        app.session.touch();
+    }
+    reset_safety();
     let d = crate::UiState::default();
     let ui = &mut app.ui;
     ui.theme = d.theme;

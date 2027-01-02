@@ -67,6 +67,14 @@ pub(super) fn profiles(app: &CadApp, ui: &mut egui::Ui, action: &mut Option<Acti
     let mut st = load(&ctx);
     let names = app.profiles.names();
     let current = &app.profiles.current;
+    // The profile a question was about can be renamed or deleted by automation meanwhile.
+    if st.selected.as_ref().is_some_and(|s| !names.contains(s)) {
+        st.selected = None;
+        if !matches!(st.ask, None | Some(Ask::New(_))) {
+            st.ask = None;
+            st.focus_list = true;
+        }
+    }
     let sel = st.selected.clone().filter(|s| names.contains(s)).unwrap_or_else(|| current.clone());
     if st.ask.is_some() && !crate::framework::overlay_open(app, &ctx) && crate::framework::take_fresh_escape(&ctx) {
         answered(&ctx, &mut st);
