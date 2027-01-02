@@ -84,6 +84,8 @@ fn profiles_are_added_switched_renamed_deleted_exported_and_imported() {
     assert!(text.contains("\"format\": \"cadcraft-profile\"") && text.contains("\"PICKBOX\": 7.0"), "{text}");
     let r = a.run("options.profile", json!({"action": "import", "path": file.to_string_lossy()})).unwrap();
     assert_eq!(r["name"], "Studio (2)");
+    // Importing only adds the profile: what is in use waits for Set Current.
+    assert_eq!((a.profiles.current.as_str(), a.session.settings.pickbox), (FIRST, 3.0));
     let r = a.run("options.profile", json!({"action": "import", "text": text, "name": "Site"})).unwrap();
     assert_eq!(r["name"], "Site");
     let exported = a.run("options.profile", json!({"action": "export", "name": "Site"})).unwrap();
@@ -332,6 +334,7 @@ fn the_profiles_tab_drives_every_action() {
     assert!(dir.join("dialog.json").is_file());
     click(&mut h, "Import...");
     assert!(h.state().profiles.names().contains(&"Evening (2)".to_string()), "{:?}", h.state().profiles.names());
+    assert_eq!(h.state().profiles.current, "Evening", "importing does not switch to the profile");
     let done = h.get_by_label("Imported as \"Evening (2)\"");
     assert_ne!(done.accesskit_node().live(), egui::accesskit::Live::Off, "announced");
 
