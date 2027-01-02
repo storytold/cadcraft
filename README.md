@@ -21,6 +21,94 @@
   A fast, open-source CAD workflow: the command line, object snaps, layers,
   dimensions, hatches, blocks and DXF drawings you already know. It runs natively on macOS,
   Windows, Linux and FreeBSD, and in the browser via WebAssembly.<br>
+
+
+- **الخطوط:** يعتمد دعم النص العربي على توفر خط عربي: لا يُضمَّن خط Noto Sans Arabic إلا في النسخ المُعدّة بضبط `CRAFT_FONTS_DIR` وقت البناء، والنسخة الافتراضية لا تضمّنه، والخط الداخلي بلا حروف عربية. فإذا لم يظهر النص العربي، ثبّت خطًا عربيًا — ويمكن إضافة خطوط إضافية بامتدادات `.ttf` / `.otf` / `.ttc` / `.otc` بتثبيتها في مجلد خطوط النظام (في ويندوز: `C:\Windows\Fonts`) أو في مجلد يُضاف من **Options ▸ Fonts**، ثم إعادة تشغيل CADCraft؛ إذ تُفحص الخطوط مرة واحدة عند بدء التشغيل، ولا تُقرأ خطوط `.shx` بعد.
+- **Fonts:** Arabic text support depends on an Arabic font being available: Noto Sans Arabic is embedded only in builds configured with `CRAFT_FONTS_DIR` at build time, a default build does not embed it, and the built-in stroke font has no Arabic letters. If Arabic text does not render, install an Arabic font — extra `.ttf` / `.otf` / `.ttc` / `.otc` fonts installed in the system font folder (on Windows: `C:\Windows\Fonts`) or in a folder added under **Options ▸ Fonts**. Restart CADCraft after adding fonts; they are scanned once at startup, and `.shx` fonts are not read yet.
+
+
+### إصلاحات هذه النسخة / Fixes in this version
+
+تم تلافي أخطاء ظهرت في النسخة الأخرى، مثل عدم فاعلية بعض الأوامر، ومشاكل التقريب بالماوس (Zoom)، كما أُضيفت خاصية اليد لإمساك الورقة والتحرك بسلاسة (**Pan**).
+
+Issues seen in the other version have been addressed, such as commands not taking effect and problems with mouse zoom, and a hand tool has been added to grab the sheet and move around smoothly (**Pan**).
+
+
+### تخفيف الملف وتنظيفه / Lightening and cleaning up files
+
+بعد استخدام الملف بكثرة يمكن تخفيفه لتسهيل نقله ومشاركته، باستخدام أوامر **Cleanup** مثل **Purge** و**Overkill** و**Audit** و**Flatten**.
+
+After heavy use, a file can be lightened to make it easier to transfer and share, using **Cleanup** commands such as **Purge**, **Overkill**, **Audit** and **Flatten**.
+
+
+### ليسبات الكهرباء والتصميم والحصر / Electrical, design and quantity LISP tools
+
+تتضمن النسخة ليسبات للكهرباء والتصميم والحصر، مثل **ELEC** و**QTY** و**BOQ** لحصر الكميات والمستلزمات وأطوال الكابلات والمواسير والأسلاك، و**SLDGEN / SG** لإنشاء المخطط الأحادي (Single Line Diagram)، و**LAYL** لتوزيع الإضاءة. تُحمَّل الليسبات بأمر **APPLOAD**.
+
+This version includes LISP tools for electrical work, design and quantity take-off, such as **ELEC**, **QTY** and **BOQ** for quantities, materials/supplies and cable, conduit/pipe and wire lengths, **SLDGEN / SG** for generating a single-line diagram (SLD), and **LAYL** for lighting layout. Load the LISP files with the **APPLOAD** command.
+
+
+### لماذا هذه النسخة؟ / Why this version?
+
+نسخة معدلة تهدف إلى سهولة الاستخدام، خفيفة، وتساعد في فتح ملفات الكاد القديمة بصيغ **DXF/DWG**. هذا لا يعني توافقًا كاملًا مع كل الملفات أو كل عناصر الرسومات، ويُنصح دائمًا بتجربتها على نسخ من الرسومات قبل العمل على الأصول.
+
+A modified version aimed at ease of use: lightweight, and helpful for opening older CAD files in **DXF/DWG** formats. This does not mean full compatibility with every file or every drawing element, and it is always recommended to try it on copies of your drawings before working on the originals.
+
+
+## CADCraft Elec
+
+> نسخة تجريبية معدلة من CADCraft مفتوح المصدر، تضيف أدوات للكهرباء والإحداثيات.
+>
+> **Download CADCraft Pixel Fix18 (experimental, Windows):** [release page](https://github.com/alraaid-pixel/cadcraft/releases/tag/v0.22.3-elec4-fix6) · [Portable ZIP](https://github.com/alraaid-pixel/cadcraft/releases/download/v0.22.3-elec4-fix6/CADCraft-Pixel-Portable-Public.zip) · [Setup ZIP](https://github.com/alraaid-pixel/cadcraft/releases/download/v0.22.3-elec4-fix6/CADCraft-Pixel-Setup.zip). The electrical LISP tools are included in these packages; there is no separate LISP download in this repository.  **تحميل CADCraft Pixel Fix18 (تجريبي، ويندوز):** من [صفحة الإصدار](https://github.com/alraaid-pixel/cadcraft/releases/tag/v0.22.3-elec4-fix6)، وتشمل الحزم أدوات الليسب الكهربائية، ولا يوجد تحميل منفصل لليسبات في هذا المستودع.  An experimental modified version of the open-source CADCraft, adding electrical and coordinate tools.
+
+### إمكانيات المشروع
+
+- تبويب **Electrical** لأدوات الكهرباء: لوحات وبريكرات وكابلات وأعمدة إنارة وتأريض.
+- توزيع إضاءة داخلية بأمر **LAYL**.
+- إحداثيات بأمر **COR** باختيارات **Center / Corners / Total**.
+- تنظيف الرسم بأوامر **Purge / Overkill**.
+- خصائص التحديد وإعدادات **DIMSTYLE**.
+- دعم الخطوط العربية والإنجليزية (تتطلب العربية توفر خط عربي؛ انظر قسم الخطوط أعلاه).
+- عرض **Side by Side** لمقارنة الرسومات جنبًا إلى جنب.
+
+### Project capabilities
+
+- An **Electrical** tab with electrical tools: panels, breakers, cables, lighting poles and earthing/grounding.
+- Indoor lighting layout with the **LAYL** command.
+- Coordinates with the **COR** command, with **Center / Corners / Total** options.
+- Drawing cleanup with **Purge / Overkill**.
+- Selection properties and **DIMSTYLE** settings.
+
+
+### كيفية إضافة خطوط / How to add fonts
+
+1. ثبّت الخط في مجلد خطوط النظام (في ويندوز: `C:\Windows\Fonts`)، أو ضعه في أي مجلد وأضف ذلك المجلد من **Options ▸ Fonts**. لا تستخدم مجلد `fonts` بجوار الملف التنفيذي؛ فالبرنامج لا يبحث فيه.
+2. استخدم ملفات خطوط بامتدادات `.ttf` أو `.otf` أو `.ttc`؛ ولا تُقرأ خطوط `.shx` بعد.
+3. أعد تشغيل CADCraft ليفحص الخطوط الجديدة (تُفحص الخطوط مرة واحدة عند بدء التشغيل).
+4. اختر الخط من **Text Style**.
+
+1. Install the font in the system font folder (on Windows: `C:\Windows\Fonts`), or put it in any folder and add that folder under **Options ▸ Fonts**. Do not use a `fonts` folder next to the executable — CADCraft does not search there.
+2. Use `.ttf`, `.otf` or `.ttc` font files; `.shx` fonts are not read yet.
+3. Restart CADCraft so it scans the new fonts (fonts are scanned once at startup).
+4. Choose the font from **Text Style**.
+- Arabic and English font support (Arabic requires an available Arabic font; see Fonts above).
+- **Side by Side** view for comparing drawings.
+
+> تنبيه: الصور التالية لقطات فعلية من CADCraft Pixel Fix18 على Windows.
+>
+> Note: The images below are actual screenshots of CADCraft Pixel Fix18 on Windows.
+
+![General view — actual CADCraft Pixel Fix18 screenshot on Windows](docs/elec-screenshots/01-general-view.jpg)
+
+![Electrical ribbon — actual CADCraft Pixel Fix18 screenshot on Windows](docs/elec-screenshots/02-electrical-ribbon.jpg)
+
+![Library menu — actual CADCraft Pixel Fix18 screenshot on Windows](docs/elec-screenshots/03-library-menu.jpg)
+
+
+
+
+
+
   <i>By the ArtCraft team.</i>
 </p>
 
@@ -547,3 +635,21 @@ Forks and modified versions must remove them.
 </p>
 
 Tool Sets, Layers, and Properties can be regrouped, split, floated within the app window, closed, and reopened. The drawing canvas stays visible and cannot be closed or turned into a tab. Drag a panel header to a target edge or another header. Its context menu offers Float panel, Move to group, and Close panel. Existing panel toggles reopen panels at their saved location; Reset Panel Layout restores the app layout. Floating panels remain inside the current app window.
+
+## Known issues / ملاحظات معروفة
+
+Some issues have appeared in the following areas:
+
+- Selection, including multi-selection and Shift unselection (deselecting with Shift)
+- Hatch menus and options
+- Font choices in the toolbar
+
+Fixes are in progress, and a corrected version will be published after trial.
+
+ظهرت بعض المشكلات في المجالات التالية:
+
+- التحديد، بما في ذلك التحديد المتعدد وإلغاء التحديد باستخدام مفتاح Shift
+- قوائم وخيارات التظليل (Hatch)
+- اختيارات الخطوط في شريط الأدوات
+
+الإصلاحات جارية، وسيتم نشر نسخة مصححة بعد التجربة.
