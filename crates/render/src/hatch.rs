@@ -13,7 +13,7 @@
 
 use super::{Builder, Ctx, Ink, ink, max_scale};
 use cadcraft_color::{Color, Rgb};
-use cadcraft_doc::library::{PatternLine, effective_hatch_pattern_scale, pattern_for};
+use cadcraft_doc::library::{PatternLine, drawn_lines as library_lines, effective_hatch_pattern_scale};
 use cadcraft_doc::{Drawing, Entity, Gradient, Hatch};
 use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Vec2, point_in_polygon};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,6 +37,7 @@ pub(super) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, h: &Hatch, rgb: Ink, 
     let (loops, region, coarser) = drawn_region(h, tol, b.opts.coarser_hatches, b.opts.fill && (solid || h.background.is_some()));
     let tris = region.map(|(tris, whole)| {
         b.list.truncated |= !whole;
+        b.list.left_out |= !whole;
         tris
     });
     if solid {
@@ -67,6 +68,7 @@ pub(super) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, h: &Hatch, rgb: Ink, 
         if let Some(loops) = resampled {
             let (again, whole) = super::fill::triangulate_evenodd_whole(&loops);
             b.list.truncated |= !whole;
+            b.list.left_out |= !whole;
             tris = again;
         }
         b.tris(ctx, ink(bg, layer_color, ctx.block_color), &tris);
@@ -265,27 +267,59 @@ pub fn fill_loop_indices(h: &Hatch, tol: f64) -> Vec<(usize, Vec<Vec2>)> {
 /// [`fill_loop_indices`], and whether the island style was applied: false when the loops are too many
 /// to test (`MAX_ISLAND_WORK`), and all are kept.
 pub fn styled_loops(h: &Hatch, tol: f64) -> (Vec<(usize, Vec<Vec2>)>, bool) {
+    let (loops, styled, _) = styled_loops_with_budget(h, tol, true);
+    (loops, styled)
+}
+
+/// As in [`styled_loops`], also reporting whether the unique boundaries exhausted
+/// the shared point budget and later arcs may have become chords. If keep_spent
+/// is false, return no loops on exhaustion so a retry skips classification.
+pub fn styled_loops_with_budget(h: &Hatch, tol: f64, keep_spent: bool) -> (Vec<(usize, Vec<Vec2>)>, bool, bool) {
     // One point budget for all the loops: many short arcs across loops must not add up unbounded.
     let mut budget = cadcraft_geom::MAX_TESSELLATED_POINTS;
-    // Source loops that are the same boundary up to start vertex and winding are tessellated once and
-    // share that tessellation, so a duplicate cannot be sampled coarser than its twin by the shared
-    // budget and then escape `dedup_roles`. Each keeps its own role: a repeat in the same role still
-    // collapses, and an outer loop still cancels against the same boundary as an island. An exact
-    // repeat goes here (the flags: seen as an island, as an outer loop), as `dedup_roles` stops looking
-    // for them once its budget is spent, sooner the finer the arcs are sampled.
-    let mut tessellated: std::collections::HashMap<Vec<[u64; 3]>, (Vec<Vec2>, [bool; 2])> = std::collections::HashMap::new();
-    let roled: Vec<(usize, bool, Vec<Vec2>)> = h
-        .loops
-        .iter()
-        .enumerate()
-        .filter_map(|(i, l)| {
-            let (pts, [island, outer]) = tessellated
-                .entry(canonical_key(&l.vertices))
-                .or_insert_with(|| (Polyline { vertices: l.vertices.clone(), closed: true }.tessellate_within(tol, &mut budget), [false; 2]));
-            let seen = if l.outer { outer } else { island };
-            (!std::mem::replace(seen, true)).then(|| (i, l.outer, pts.clone()))
-        })
-        .collect();
+    let mut spent = false;
+    let roled = sample_loops(h, |p| {
+        let (pts, refused) = p.tessellate_within_noted(tol, &mut budget);
+        spent |= refused;
+        Some(pts)
+    })
+    .unwrap_or_default();
+    if spent && !keep_spent {
+        return (Vec::new(), false, true);
+    }
+    let (loops, styled) = apply_style(h, roled);
+    (loops, styled, spent)
+}
+
+/// Apply the same deduplication and island-style rules as [`styled_loops`] for area measurement.
+/// Return `None` if the curves cannot be sampled without flattening arcs to chords.
+pub fn styled_loops_preserving_arcs(h: &Hatch, tol: f64) -> Option<(Vec<(usize, Vec<Vec2>)>, bool)> {
+    let mut budget = cadcraft_geom::MAX_TESSELLATED_POINTS;
+    let roled = sample_loops(h, |p| p.tessellate_preserving_arcs(tol, &mut budget))?;
+    Some(apply_style(h, roled))
+}
+
+fn sample_loops(h: &Hatch, mut sample: impl FnMut(Polyline) -> Option<Vec<Vec2>>) -> Option<Vec<(usize, bool, Vec<Vec2>)>> {
+    use std::collections::hash_map::Entry;
+
+    // Exact copies share their samples even if `dedup_roles` runs out of comparisons.
+    // Keep each role so an outer loop can still cancel a matching island.
+    let mut tessellated = std::collections::HashMap::new();
+    let mut roled = Vec::new();
+    for (i, l) in h.loops.iter().enumerate() {
+        let (pts, [island, outer]) = match tessellated.entry(canonical_key(&l.vertices)) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert((sample(Polyline { vertices: l.vertices.clone(), closed: true })?, [false; 2])),
+        };
+        let seen = if l.outer { outer } else { island };
+        if !std::mem::replace(seen, true) {
+            roled.push((i, l.outer, pts.clone()));
+        }
+    }
+    Some(roled)
+}
+
+fn apply_style(h: &Hatch, roled: Vec<(usize, bool, Vec<Vec2>)>) -> (Vec<(usize, Vec<Vec2>)>, bool) {
     let loops: Vec<(usize, Vec<Vec2>)> = dedup_roles(roled).into_iter().map(|(i, _, l)| (i, l)).collect();
     let max_depth = match h.style {
         1 => 1,
@@ -607,11 +641,7 @@ pub const SOLID_COVERAGE: f64 = 2.0;
 /// The line families a hatch draws with: the lines its file defined (as its author's CAD drew
 /// them), else the library's pattern of that name as drawn in `d`, else ANSI31.
 fn lines_of(d: &Drawing, h: &Hatch) -> Vec<PatternLine> {
-    if h.pattern_lines.is_empty() {
-        pattern_for(d, &h.pattern).or_else(|| pattern_for(d, "ANSI31")).map(|p| p.lines).unwrap_or_default()
-    } else {
-        h.pattern_lines.iter().take(MAX_PATTERN_LINES).cloned().collect()
-    }
+    if h.pattern_lines.is_empty() { library_lines(d, &h.pattern) } else { h.pattern_lines.iter().take(MAX_PATTERN_LINES).cloned().collect() }
 }
 
 /// True when, at `px` hatch units per pixel, the pattern covers its area on screen, so drawing
@@ -1385,5 +1415,59 @@ mod dedup_budget_tests {
         let mut loops = vec![a, b, tri.clone(), tri];
         dedup_polygons(&mut loops);
         assert_eq!(loops.len(), 3);
+    }
+
+    fn test_hatch(loops: Vec<cadcraft_doc::HatchLoop>) -> Hatch {
+        Hatch {
+            pattern: "SOLID".into(),
+            solid: true,
+            loops,
+            scale: 1.0,
+            angle: 0.0,
+            associative: false,
+            style: 1,
+            elevation: 0.0,
+            gradient: None,
+            origin: Vec2::ZERO,
+            background: None,
+            pattern_lines: Vec::new(),
+            pixel_size: None,
+        }
+    }
+
+    #[test]
+    fn preserving_arcs_dedups_unit_circle_across_arc_segmentations() {
+        let two_halves = vec![PolyVertex::with_bulge(Vec2::new(1.0, 0.0), 1.0), PolyVertex::with_bulge(Vec2::new(-1.0, 0.0), 1.0)];
+        let step = std::f64::consts::TAU / 36.0;
+        let bulge = (step / 4.0).tan();
+        let thirty_six: Vec<PolyVertex> = (0..36)
+            .map(|i| {
+                let a = step * i as f64;
+                PolyVertex::with_bulge(Vec2::new(a.cos(), a.sin()), bulge)
+            })
+            .collect();
+        let h = test_hatch(vec![
+            cadcraft_doc::HatchLoop { vertices: two_halves, outer: true, boundary_flags: None, sources: Vec::new() },
+            cadcraft_doc::HatchLoop { vertices: thirty_six, outer: true, boundary_flags: None, sources: Vec::new() },
+        ]);
+        assert_eq!(styled_loops(&h, 1e-3).0.len(), 1, "drawing deduplicates the two circles");
+        assert_eq!(styled_loops_preserving_arcs(&h, 1e-3).unwrap().0.len(), 1, "preserving_arcs must also deduplicate the two circles");
+    }
+
+    #[test]
+    fn exact_budget_fit_without_refusal_is_not_reported_spent() {
+        // 2,000,000 straight segments consume 2 points each = exactly MAX_TESSELLATED_POINTS (4,000,000),
+        // without refusing a single segment.
+        let n = cadcraft_geom::MAX_TESSELLATED_POINTS / 2;
+        let mut vertices = Vec::with_capacity(n);
+        for i in 0..n - 1 {
+            vertices.push(PolyVertex::new(Vec2::new(i as f64, 0.0)));
+        }
+        vertices.push(PolyVertex::new(Vec2::new(0.0, 1.0)));
+        let h = test_hatch(vec![cadcraft_doc::HatchLoop { vertices, outer: true, boundary_flags: None, sources: Vec::new() }]);
+        let (loops, styled, spent) = styled_loops_with_budget(&h, 1e-3, false);
+        assert!(!spent, "exact fit without refusing a segment must not report spent");
+        assert!(styled);
+        assert_eq!(loops.len(), 1);
     }
 }

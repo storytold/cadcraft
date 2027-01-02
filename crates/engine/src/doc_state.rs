@@ -47,6 +47,10 @@ pub struct DocState {
     pub selection_windowed: std::collections::HashSet<Handle>,
     pub previous_selection: Vec<Handle>,
     pub path: Option<String>,
+    /// Pin the resolved drawing path for the lifetime of this file binding. A successful
+    /// save can change the target without changing the spelling, e.g. through a symlink.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) lock_target: std::sync::OnceLock<std::path::PathBuf>,
     pub title: String,
     pub saved: Arc<Drawing>,
     pub revision: u64,
@@ -138,6 +142,12 @@ impl Clone for ViewportDoc {
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl DocState {
+    /// Changes when entering or leaving the block editor, even though the document UID stays
+    /// the same. UI drafts tied to a drawing must also check this context.
+    pub fn editor_epoch(&self) -> u64 {
+        self.editor_epoch
+    }
+
     pub fn new(mut doc: Drawing, title: &str, path: Option<String>) -> Self {
         // A document opened from a copy of another (a comparison, a recovered copy) is a drawing
         // of its own: new handles in one don't move the other's.
@@ -155,6 +165,8 @@ impl DocState {
             selection_windowed: std::collections::HashSet::new(),
             previous_selection: Vec::new(),
             path,
+            #[cfg(not(target_arch = "wasm32"))]
+            lock_target: std::sync::OnceLock::new(),
             title: title.into(),
             revision: 1,
             regens: 0,

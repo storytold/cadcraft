@@ -41,6 +41,18 @@ fn a_long_routine_in_a_script_draws_before_the_save() {
     assert_eq!(v["counts"]["Circle"], 1, "{v}");
 }
 
+/// NEW ends the routine without failing the run: what follows it in the routine is not run, and
+/// the next line of the script is.
+#[test]
+fn a_routine_that_makes_a_drawing_ends_without_failing_the_run() {
+    let script = r#"(progn (command "_.NEW") (princ "not run"))\n(princ "next line")"#;
+    let out = cli(&["run", "--metric", "--script", script]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{:?}: {err}", out.status);
+    assert!(err.contains("Another drawing became current"), "{err}");
+    assert!(!err.lines().any(|l| l == "not run") && err.lines().any(|l| l == "next line"), "{err}");
+}
+
 /// Read the changed entity again instead of trusting the list returned by entmod.
 #[test]
 fn entmod_applies_appended_common_groups() {
