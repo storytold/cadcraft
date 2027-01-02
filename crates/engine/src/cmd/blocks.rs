@@ -249,7 +249,7 @@ pub(crate) fn make_block(s: &mut Session, name: &str, base: Vec2, hs: &[Handle],
     let store = d.space(&space);
     let mut ents = Vec::with_capacity(hs.len());
     let mut locked_layers = 0usize;
-    for &h in hs {
+    for h in super::helpers::in_draw_order(d, hs) {
         let Some(e) = store.and_then(|st| st.get(h)) else {
             let why = if d.entity(h).is_some() {
                 format!("object {} is not in the current space", h.hex())

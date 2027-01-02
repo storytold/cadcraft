@@ -11,8 +11,8 @@ mod set;
 pub(crate) mod xdata;
 
 pub use matchprop::MatchProps;
-pub(in crate::cmd) use set::LeftOut;
 use set::run_set;
+pub(in crate::cmd) use set::{LeftOut, working_set};
 
 use cadcraft_color::Color;
 use cadcraft_doc::{EntityKind, Lineweight, TableStyle, Transparency};
@@ -204,7 +204,7 @@ fn run_get(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "count": ents.len(), "objects": ents }))
 }
 
-fn parse_color(v: &Value) -> Option<Color> {
+pub(super) fn parse_color(v: &Value) -> Option<Color> {
     v.as_str()
         .and_then(Color::parse)
         .or_else(|| v.as_i64().filter(|i| (0..=256).contains(i)).and_then(|i| i16::try_from(i).ok()).map(Color::from_aci))

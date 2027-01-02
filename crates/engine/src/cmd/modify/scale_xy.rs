@@ -322,8 +322,7 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
         }
         edits.insert(h, EntityKind::Hatch(fill));
     }
-    // Copies are drawn in the order of `handles`, so a copied hatch keeps its place in the
-    // selection. Drop only the hatches this command does not scale itself.
+    // Drop only the hatches this command does not scale itself.
     handles.retain(|h| edits.contains_key(h));
     let before = (!copy).then(|| std::sync::Arc::new(d.clone()));
     if let Some(before) = &before {

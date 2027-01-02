@@ -405,6 +405,12 @@ impl LeftOut {
         Err(crate::EngineError::Other(why.into()))
     }
 
+    /// Counts what `other` left out too.
+    pub(in crate::cmd) fn join(&mut self, other: &LeftOut) {
+        self.locked += other.locked;
+        self.outside += other.outside;
+    }
+
     /// Counts `e` when it can't be edited; whether it was counted.
     fn leaves(&mut self, d: &Drawing, working: Option<&std::collections::HashSet<Handle>>, h: Handle, e: &Entity) -> bool {
         if working.is_some_and(|w| !w.contains(&h)) {
@@ -460,7 +466,7 @@ impl LeftOut {
 
 /// The working set while a reference is edited in place, once: `RefEdit::is_working` searches a
 /// list.
-fn working_set(d: &Drawing) -> Option<std::collections::HashSet<Handle>> {
+pub(in crate::cmd) fn working_set(d: &Drawing) -> Option<std::collections::HashSet<Handle>> {
     d.refedit.as_ref().map(|r| r.items.iter().map(|i| i.copy).collect())
 }
 

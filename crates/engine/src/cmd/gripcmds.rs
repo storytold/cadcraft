@@ -586,23 +586,29 @@ pub(super) fn stretch_grips(s: &mut Session, hot: &[(Handle, usize)], others: &[
     let had = d.groups.len();
     let mut out = Vec::new();
     let mut copies = Vec::new();
+    let mut made = Vec::new();
     for (h, mut ne) in edits {
         if copy {
             let Some(sp) = d.space_of(h) else { continue };
             crate::assoc::refresh_copy(&mut ne, d);
             let nh = d.new_handle();
-            if let Some(st) = d.space_mut(&sp) {
-                super::blocks::roomtag::cut(&mut ne);
-                st.push(Entity { handle: nh, ..ne });
-                copies.push((h, nh));
-                out.push(nh);
-            }
+            super::blocks::roomtag::cut(&mut ne);
+            made.push((super::helpers::place(d, h), sp, Entity { handle: nh, ..ne }));
+            copies.push((h, nh));
+            out.push(nh);
         } else {
             d.modify_entity(h, |e| {
                 e.kind = ne.kind;
                 e.common.anno_moves = ne.common.anno_moves;
             })?;
             out.push(h);
+        }
+    }
+    // The copies lie on each other as their originals do.
+    made.sort_by_key(|(at, ..)| *at);
+    for (_, sp, ne) in made {
+        if let Some(st) = d.space_mut(&sp) {
+            st.push(ne);
         }
     }
     super::blocks::roomtag::relink(d, &copies);

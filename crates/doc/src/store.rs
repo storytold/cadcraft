@@ -279,6 +279,12 @@ impl EntityStore {
         let above = items.get(i + 1).or_else(|| self.chunks.get(pos + 1).and_then(|c| c.items.first()));
         Some((below.map(|e| e.handle), above.map(|e| e.handle)))
     }
+    /// How high `h` is in the draw order: of two objects here, the one with the larger answer is
+    /// drawn over the other. The answers hold until the next change.
+    pub fn place(&self, h: Handle) -> Option<(usize, usize)> {
+        let pos = self.chunk_pos(self.chunk_id(h)?)?;
+        Some((pos, item_pos(&self.chunks.get(pos)?.items, h)?))
+    }
     /// Move `h` directly above (`above`) or under `anchor` in the draw order. False (and nothing
     /// moves) when either is absent or they are the same object.
     pub fn move_next_to(&mut self, h: Handle, anchor: Handle, above: bool) -> bool {
