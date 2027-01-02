@@ -495,7 +495,7 @@ fn caps(ui: &mut egui::Ui, style: &mut MLineStyle, typed: &mut Typed) {
         for (label, value) in rows {
             ui.label(label);
             for (end, c) in ends.into_iter().zip([&mut style.start_caps, &mut style.end_caps]) {
-                ui.checkbox(value(c), "").accessible_name(format!("{label}, {end}"));
+                Checkbox::new(Bind::bound(value(c))).show(ui).response.accessible_name(format!("{label}, {end}"));
             }
             ui.end_row();
         }
