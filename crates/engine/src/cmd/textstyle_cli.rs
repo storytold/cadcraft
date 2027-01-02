@@ -50,6 +50,13 @@ fn yes(text: Option<&str>, default: bool) -> Result<bool> {
     }
 }
 
+/// An obliquing angle (radians) in degrees as shown: up to four decimals, as the width factor,
+/// without trailing zeros.
+fn oblique_text(radians: f64) -> String {
+    // Adding 0 turns -0 into 0.
+    format!("{}", (radians.to_degrees() * 1e4).round() / 1e4 + 0.0)
+}
+
 /// A style's settings in one line, as `?` lists them.
 pub(super) fn listing(st: &TextStyle) -> String {
     let mut generation: Vec<&str> = Vec::new();
@@ -65,12 +72,12 @@ pub(super) fn listing(st: &TextStyle) -> String {
     let generation = if generation.is_empty() { "Normal".to_string() } else { generation.join(", ") };
     let annotative = if st.annotative { "  Annotative" } else { "" };
     format!(
-        "Style name: \"{}\"  Font files: {}  Height: {:.4}  Width factor: {:.4}  Obliquing angle: {:.0}  Generation: {generation}{annotative}",
+        "Style name: \"{}\"  Font files: {}  Height: {:.4}  Width factor: {:.4}  Obliquing angle: {}  Generation: {generation}{annotative}",
         st.name,
         st.font,
         st.height,
         st.width_factor,
-        st.oblique.to_degrees()
+        oblique_text(st.oblique)
     )
 }
 
@@ -131,11 +138,17 @@ enum Ask {
 struct DashStyle {
     ask: Ask,
     style: TextStyle,
+    /// The obliquing angle in degrees, once one is typed.
+    oblique: Option<f64>,
 }
 
 impl DashStyle {
     fn finish(&self, s: &mut Session) -> Result<Step> {
         let st = &self.style;
+        // An existing style is sent an angle only when one was typed: its stored radians don't
+        // always survive the way to degrees and back, and a changed style redraws its dimensions.
+        let existing = s.doc()?.text_style(&st.name).is_some();
+        let oblique = self.oblique.or_else(|| (!existing).then(|| st.oblique.to_degrees()));
         super::props::run_style(
             s,
             &json!({
@@ -145,7 +158,7 @@ impl DashStyle {
                 "bigFont": st.big_font,
                 "height": st.height,
                 "widthFactor": st.width_factor,
-                "oblique": st.oblique.to_degrees(),
+                "oblique": oblique,
                 "backwards": st.backwards,
                 "upsideDown": st.upside_down,
                 "vertical": st.vertical,
@@ -178,16 +191,16 @@ impl Interactive for DashStyle {
         let dist = |v: f64| crate::units::format_distance(v, lu, lp);
         let yes_no = |b: bool| if b { "Yes" } else { "No" };
         match self.ask {
-            Ask::Name => Prompt::new("Enter name of text style", Accept::TEXT).kw(&["?"]).default(st.name.clone()),
+            Ask::Name => Prompt::new("Enter name of text style", Accept::TEXT).quoted_name().kw(&["?"]).default(st.name.clone()),
             Ask::ListPattern => Prompt::new("Enter text style(s) to list", Accept::TEXT).default("*"),
-            Ask::Font => Prompt::new("Specify full font name or font filename (TTF or SHX)", Accept::TEXT).default(st.font.clone()),
+            Ask::Font => Prompt::new("Specify full font name or font filename (TTF or SHX)", Accept::TEXT).quoted_name().default(st.font.clone()),
             Ask::Height => Prompt::new("Specify height of text", Accept::TEXT).kw(&["Annotative"]).default(dist(st.height)),
             // Asked after Annotative was picked: Enter says yes.
             Ask::Annotative => Prompt::new("Create annotative text style?", Accept::TEXT).kw(&["Yes", "No"]).default("Yes"),
             Ask::Orientation => Prompt::new("Match text orientation to layout?", Accept::TEXT).kw(&["Yes", "No"]).default("No"),
             Ask::PaperHeight => Prompt::new("Specify paper text height", Accept::TEXT).default(dist(st.height)),
-            Ask::Width => Prompt::new("Specify width factor", Accept::TEXT).default(format!("{:.4}", st.width_factor)),
-            Ask::Oblique => Prompt::new("Specify obliquing angle", Accept::TEXT).default(format!("{:.0}", st.oblique.to_degrees())),
+            Ask::Width => Prompt::new("Specify width factor", Accept::NUMBER).default(format!("{:.4}", st.width_factor)),
+            Ask::Oblique => Prompt::new("Specify obliquing angle", Accept::NUMBER).default(oblique_text(st.oblique)),
             Ask::Backwards => Prompt::new("Display text backwards?", Accept::TEXT).kw(&["Yes", "No"]).default(yes_no(st.backwards)),
             Ask::UpsideDown => Prompt::new("Display text upside-down?", Accept::TEXT).kw(&["Yes", "No"]).default(yes_no(st.upside_down)),
             Ask::Vertical => Prompt::new("Vertical?", Accept::TEXT).kw(&["Yes", "No"]).default(yes_no(st.vertical)),
@@ -205,11 +218,13 @@ impl Interactive for DashStyle {
                 Some("?") => self.ask = Ask::ListPattern,
                 _ => {
                     let name = t.map_or_else(|| self.style.name.clone(), str::to_string);
-                    if name.len() > 255 || name.contains(['<', '>', '/', '\\', '"', ':', ';', '?', '*', '|', ',', '=', '`']) {
+                    let d = s.doc()?;
+                    // A style read from a file keeps the name it has; only a new name is checked.
+                    let invalid = || name.contains(['<', '>', '/', '\\', '"', ':', ';', '?', '*', '|', ',', '=', '`']);
+                    if name.len() > 255 || (d.text_style(&name).is_none() && invalid()) {
                         self.ask = Ask::Name;
                         return Err(other("Invalid text style name."));
                     }
-                    let d = s.doc()?;
                     match d.text_style(&name) {
                         Some(existing) => {
                             self.style = existing.clone();
@@ -245,6 +260,11 @@ impl Interactive for DashStyle {
                             && !normal.eq_ignore_ascii_case(cadcraft_fonts::BUILTIN_FONT)
                         {
                             s.echo(format!("Font {normal} is not installed; text is drawn with a substitute."));
+                        }
+                        // Only SHX fonts are asked about vertical text, so another font chosen here
+                        // ends it. Enter, or the same font again, keeps the style's setting.
+                        if !is_shx(&normal) && !normal.eq_ignore_ascii_case(&self.style.font) {
+                            self.style.vertical = false;
                         }
                         self.style.font = normal;
                     }
@@ -317,7 +337,7 @@ impl Interactive for DashStyle {
                 });
                 match angle {
                     Some(Some(a)) if a.abs() <= 85.0 => {
-                        self.style.oblique = a.to_radians();
+                        self.oblique = Some(a);
                         self.ask = Ask::Backwards;
                     }
                     Some(_) => {
@@ -336,7 +356,6 @@ impl Interactive for DashStyle {
                 self.ask = Ask::UpsideDown;
                 self.style.upside_down = yes(t, self.style.upside_down)?;
                 if !is_shx(&self.style.font) {
-                    self.style.vertical = false;
                     return self.finish(s);
                 }
                 self.ask = Ask::Vertical;

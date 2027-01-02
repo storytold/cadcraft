@@ -15,7 +15,7 @@ use cadcraft_geom::{Bounds2, Vec2};
 use cadcraft_render::{Sheet, paper, raster};
 use serde_json::Value;
 
-use crate::{IoError, PdfOptions, Result, pdf};
+use crate::{IoError, PdfOptions, PlotLoss, Result, pdf};
 
 /// Largest PNG or JPEG plot (pixels); larger sheets are drawn at a lower resolution.
 pub const MAX_PNG_PIXELS: f64 = 40.0e6;
@@ -31,8 +31,9 @@ pub fn plot(d: &Drawing, space: &Space, opts: &Value) -> Result<Vec<u8>> {
 }
 
 /// [`plot`], also returning what the plot draws short of what was asked because of a limit, one
-/// note each: an image's lower resolution ([`resolution_note`]) and dashed runs drawn continuous
-/// ([`crate::undashed_note`]).
+/// note each: an image's lower resolution ([`resolution_note`]), and what a render limit left
+/// out or drew continuous ([`crate::PlotLoss::notes`]). An SVG asked for a layout's extents, which it does not place, says so
+/// too.
 pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, Vec<String>)> {
     pdf::validate_plot_offset_json(opts)?;
     let output = opts.get("output").and_then(Value::as_str).map(str::to_ascii_lowercase);
@@ -59,18 +60,23 @@ pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, 
         }
         _ => d,
     };
+    // An SVG of a layout is its whole sheet or a window: extents asked for are told, not dropped silently.
+    let sheet_only = (space.is_paper()
+        && output.as_deref() == Some("svg")
+        && opts.get("layoutArea").and_then(Value::as_str).is_some_and(|a| a.eq_ignore_ascii_case("extents")))
+    .then(|| "an SVG plot of a layout shows its whole sheet, not its extents".to_string());
     let mut resolution = None;
-    let (bytes, undashed) = match output.as_deref() {
+    let (bytes, loss) = match output.as_deref() {
         None | Some("pdf") => pdf::plot_noted(d, space, opts)?,
         Some(o @ ("png" | "jpg" | "jpeg")) => {
-            let (bytes, undashed, note) = image(d, space, opts, o != "png", of_svg)?;
+            let (bytes, loss, note) = image(d, space, opts, o != "png", of_svg)?;
             resolution = note;
-            (bytes, undashed)
+            (bytes, loss)
         }
         Some("svg") => svg(d, space, opts, background)?,
         Some(other) => return Err(IoError::Unsupported(other.to_string())),
     };
-    Ok((bytes, resolution.into_iter().chain(crate::undashed_note(undashed)).collect()))
+    Ok((bytes, sheet_only.into_iter().chain(resolution).chain(loss.notes()).collect()))
 }
 
 /// The note for a PNG or JPEG plot (`format`) of `width` x `height` pixels drawn at `used` dpi because
@@ -118,9 +124,9 @@ fn fit_scale(b: &Bounds2, sheet: &Sheet, o: &PdfOptions) -> f64 {
     pdf::plot_scale(b, sheet, o.fit != Some(false), o.scale)
 }
 
-/// The PNG (or JPEG) plot, the dashed runs it drew continuous because of a dash limit, and the note
+/// The PNG (or JPEG) plot, what it left out or drew continuous (a [`PlotLoss`]), and the note
 /// for a resolution lowered to fit the size limits. With `of_svg` it shows a layout as [`svg`] plots it.
-fn image(d: &Drawing, space: &Space, opts: &Value, jpeg: bool, of_svg: bool) -> Result<(Vec<u8>, usize, Option<String>)> {
+fn image(d: &Drawing, space: &Space, opts: &Value, jpeg: bool, of_svg: bool) -> Result<(Vec<u8>, PlotLoss, Option<String>)> {
     let mut o = pdf::with_saved_setup(d, space, &PdfOptions::from_json(opts));
     let (sheet, mut page) = sheet(d, space, &o)?;
     if of_svg && o.window.is_none_or(|w| w.is_empty()) {
@@ -241,11 +247,11 @@ fn image(d: &Drawing, space: &Space, opts: &Value, jpeg: bool, of_svg: bool) -> 
         pm = raster::downscale_box(&pm, width, height, ss);
     }
     let bytes = if jpeg { raster::encode_jpeg(&pm, Some(used)) } else { raster::encode_png(&pm) };
-    Ok((bytes.ok_or_else(|| IoError::Format("render failed".into()))?, list.undashed, note))
+    Ok((bytes.ok_or_else(|| IoError::Format("render failed".into()))?, PlotLoss::of(&list), note))
 }
 
-/// The SVG plot and the dashed runs it drew continuous because of a dash limit.
-fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBackground) -> Result<(Vec<u8>, usize)> {
+/// The SVG plot and what it left out or drew continuous (a [`PlotLoss`]).
+fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBackground) -> Result<(Vec<u8>, PlotLoss)> {
     let o = pdf::with_saved_setup(d, space, &PdfOptions::from_json(opts));
     let (sheet, page) = sheet(d, space, &o)?;
     let window = o.window.filter(|w| !w.is_empty());
@@ -260,7 +266,7 @@ fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBack
         // Plot the layout with the same frame visibility as PDF and PNG.
         let list = cadcraft_render::build_plot(d, space, &ropts);
         let svg = crate::svg::export_plot_list(&list, Some(sheet.bounds()), None, background, lineweights.then_some(sheet.unit_mm));
-        return Ok((svg.into_bytes(), list.undashed));
+        return Ok((svg.into_bytes(), PlotLoss::of(&list)));
     }
     // Model space, or a layout's window, as plotted: the plot style table, lineweights, and the table's ends, joins and
     // fills at the plot scale on the device's paper (a layout's are already drawn).
@@ -323,7 +329,7 @@ fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBack
             background,
             lineweights.then_some(mm_per_unit),
         );
-        return Ok((svg.into_bytes(), list.undashed));
+        return Ok((svg.into_bytes(), PlotLoss::of(&list)));
     }
     // Under a twist a world window is a parallelogram in list coordinates: clip to
     // it with an SVG clipPath, not just the viewBox rectangle.
@@ -332,7 +338,7 @@ fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBack
         _ => None,
     };
     let svg = crate::svg::export_plot_list(&list, window_bounds, clip_poly.as_deref(), background, lineweights.then_some(mm_per_unit));
-    Ok((svg.into_bytes(), list.undashed))
+    Ok((svg.into_bytes(), PlotLoss::of(&list)))
 }
 
 #[cfg(test)]
@@ -484,6 +490,22 @@ mod tests {
             let off = png.iter().zip(&jpeg).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
             assert!(off < 64, "a pixel is off by {off}");
         }
+    }
+
+    /// SVG draws a layout's whole sheet when its extents are asked for, and the plot says so.
+    #[test]
+    fn an_svg_plot_of_a_layouts_extents_says_it_shows_the_sheet() {
+        let d = layout_drawing(false);
+        let notes = |space: &Space, output: &str, area: Value| {
+            plot_noted(&d, space, &json!({"output": output, "resolution": 50, "layoutArea": area})).unwrap().1
+        };
+        let sheet = Space::Paper("L1".into());
+        let n = notes(&sheet, "svg", json!("extents"));
+        assert!(n.len() == 1 && n[0].contains("whole sheet"), "{n:?}");
+        for (output, area) in [("svg", json!("layout")), ("svg", json!([[0, 0], [50, 50]])), ("png", json!("extents")), ("pdf", json!("extents"))] {
+            assert!(notes(&sheet, output, area.clone()).is_empty(), "{output} {area}");
+        }
+        assert!(notes(&Space::Model, "svg", json!("extents")).is_empty());
     }
 
     /// A sheet past the size limits is drawn at a lower resolution, and the plot says so.

@@ -55,6 +55,7 @@ impl CadApp {
             && !self.session.lisp_running()
             && !self.session.lisp_ran_in(stand_in.uid)
             && self.layout_template.is_none()
+            && self.paste_special.is_none()
             && self.cmd.history.len() == stand_in.entered
             && self.cmd.buffer.is_empty()
             && self.ui.dialog.is_none()

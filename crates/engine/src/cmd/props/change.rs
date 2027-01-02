@@ -300,7 +300,7 @@ fn ask_prompt(s: &Session, h: Handle, ask: Ask) -> Prompt {
         Ask::Radius => Prompt::new("Specify new circle radius", Accept::POINT_OR_NUMBER).default("no change").base_opt(at).distance(),
         Ask::TextPoint => Prompt::new("Specify new text insertion point", Accept::POINT).default("no change"),
         Ask::BlockPoint => Prompt::new("Specify new block insertion point", Accept::POINT).default("no change"),
-        Ask::Style => Prompt::new("Enter new text style", Accept::TEXT).default(text.map(|t| t.style.clone()).unwrap_or_default()),
+        Ask::Style => Prompt::new("Enter new text style", Accept::TEXT).quoted_name().default(text.map(|t| t.style.clone()).unwrap_or_default()),
         Ask::Height => Prompt::new("Specify new height", Accept::POINT_OR_NUMBER)
             .default(format!("{:.4}", text.map_or(0.0, |t| t.height)))
             .base_opt(at)

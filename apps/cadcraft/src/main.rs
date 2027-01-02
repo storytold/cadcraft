@@ -200,6 +200,16 @@ pub fn install_io() {
         },
         plot: |d, space, opts| cadcraft_io::plotter::plot_noted(d, space, opts).map_err(|e| e.to_string()),
     });
+    // The same, with a group for each layer when EXPORT asks for one (`layerGroups`).
+    cadcraft_engine::cmd::file::set_layered_io(|d, name, options| {
+        let background = match options.image.background {
+            cadcraft_engine::cmd::file::ImageBackground::Transparent => cadcraft_io::svg::SvgBackground::Transparent,
+            cadcraft_engine::cmd::file::ImageBackground::White => cadcraft_io::svg::SvgBackground::White,
+        };
+        let svg = cadcraft_io::svg::SvgOptions { background, true_size: options.image.true_size };
+        cadcraft_io::write_framed_noted_with_layers(d, name, None, cadcraft_io::svg::SvgLayerOptions { svg, layer_groups: options.layer_groups })
+            .map_err(|e| e.to_string())
+    });
     cadcraft_engine::cmd::file::set_image_decoder(|b| cadcraft_io::raster::decode(b).map_err(|e| e.to_string()));
     cadcraft_engine::cmd::file::set_write_as(|d, name, o| {
         cadcraft_io::write_with(d, name, &cadcraft_io::SaveOptions { version: o.version, binary: o.binary }).map_err(|e| e.to_string())
@@ -231,6 +241,7 @@ pub fn install_io() {
 
 fn services() -> Services {
     Services {
+        clipboard_picture: Some(Box::new(cadcraft_ui_egui::clipboard::system_picture)),
         pick_open: Some(Box::new(|| file_dialog(&Pick::Open).pick_file().map(|p| p.to_string_lossy().to_string()))),
         pick_plot_style_open: Some(Box::new(|| file_dialog(&Pick::PlotStyleOpen).pick_file().map(|p| p.to_string_lossy().to_string()))),
         pick_plot_style_save: Some(Box::new(|name: &str| {
@@ -809,8 +820,8 @@ fn main() -> eframe::Result {
             if vars.disable_updates == Switch::On {
                 app.disable_updates();
             }
-            // Native Wayland answers a clipboard request asynchronously; every other backend in the
-            // next frame (egui-winit).
+            // Native Wayland answers a clipboard request asynchronously; every other backend within
+            // two frames (egui-winit).
             #[cfg(all(unix, not(target_os = "macos")))]
             {
                 use eframe::egui_wgpu::wgpu::rwh::{HasDisplayHandle, RawDisplayHandle};

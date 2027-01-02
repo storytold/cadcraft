@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use cadcraft_engine::cmd::{LinkTarget, go_to_place, link_target_of};
-use craft_ui::dialog::{DialogId, DialogResult, PromptChoice, StandardPrompt};
+use craft::ui::dialog::{DialogId, DialogResult, PromptChoice, StandardPrompt};
 use serde_json::Value;
 
 use crate::CadApp;

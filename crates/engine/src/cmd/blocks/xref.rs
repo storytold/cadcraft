@@ -13,12 +13,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use cadcraft_doc::{Block, Drawing, EntityKind, EntityStore, Space, XrefStatus};
-use cadcraft_geom::Vec2;
+use cadcraft_geom::{Vec2, Vec3};
 use serde_json::{Value, json};
 
 use self::load::{Outcome, Sym};
 use super::{InsStage, InsertM, insert_with, valid_block_name};
-use crate::cmd::{CommandSpec, bad, bool_or, f64_or, point_param, point_value, str_param};
+use crate::cmd::{CommandSpec, bad, bool_or, f64_or, point_value, point3_value, str_param};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 pub(super) fn specs() -> Vec<CommandSpec> {
@@ -26,7 +26,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("xattach", "DWG Reference...", run_xattach)
             .menu(&["Insert", "DWG Reference..."])
             .alias(&["xa"])
-            .params("{path: DWG/DXF file (saved as given; a relative path is relative to this drawing's folder), name? (default: the file name), overlay?: bool, at?: [x,y] (default 0,0), scale?: number | [x, y], rotation? (degrees)} → {name, handle, file}")
+            .params("{path: DWG/DXF file (saved as given; a relative path is relative to this drawing's folder), name? (default: the file name), overlay?: bool, at?: [x,y] or [x,y,z] (default 0,0), scale?: number | [x, y], rotation? (degrees)} → {name, handle, file}")
             .interactive(|_| Ok(Box::new(XrefM::new("XATTACH", XStage::File { overlay: false })))),
         CommandSpec::new("xref", "Reference Manager", run_xref)
             .menu(&["Window", "Reference Manager"])
@@ -114,6 +114,20 @@ fn stem(path: &str) -> String {
         Some((stem, _)) if !stem.is_empty() => stem.to_string(),
         _ => file.to_string(),
     }
+}
+
+/// The name XATTACH gives the file at `path`: its own, or with `_1`, `_2`... when that is a block of
+/// the drawing or the xref of another file.
+fn free_name(d: &Drawing, path: &str) -> String {
+    let own = stem(path);
+    // Two files can differ only by case, except on Windows.
+    let same_file = |p: &str| if cfg!(windows) { p.eq_ignore_ascii_case(path.trim()) } else { p == path.trim() };
+    let usable = |n: &str| d.block(n).is_none_or(|b| b.xref_path.as_deref().is_some_and(same_file));
+    if usable(&own) {
+        return own;
+    }
+    // One more name than there are blocks: one of them is free.
+    (1..=d.blocks.len() + 1).map(|i| format!("{own}_{i}")).find(|n| usable(n)).unwrap_or(own)
 }
 
 /// The xrefs attached to `d` (not the nested ones that came with them).
@@ -248,7 +262,7 @@ fn run_xattach(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_param(p, "path").ok_or_else(|| bad("xattach", "`path` is required"))?.to_string();
     let name = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| stem(&path));
     let overlay = bool_or(p, "overlay", false) || str_param(p, "type").is_some_and(|t| t.eq_ignore_ascii_case("overlay"));
-    let at = point_param(p, "at").unwrap_or(Vec2::ZERO);
+    let at = p.get("at").map(|v| point3_value("xattach", "at", v)).transpose()?.flatten().unwrap_or(Vec3::ZERO);
     let scale = scale_param("xattach", p)?;
     let rotation = f64_or(p, "rotation", 0.0).to_radians();
     if !rotation.is_finite() {
@@ -581,9 +595,11 @@ impl Interactive for XrefM {
             XStage::PathNames => Prompt::new("Edit path for which xref(s)", Accept::TEXT),
             XStage::NewPath(names) => {
                 let old = names.first().and_then(|n| s.doc().ok()?.block(n)?.xref_path.clone()).unwrap_or_default();
-                Prompt::new(format!("Enter new path for \"{}\"", names.first().cloned().unwrap_or_default()), Accept::TEXT).default(old)
+                Prompt::new(format!("Enter new path for \"{}\"", names.first().cloned().unwrap_or_default()), Accept::TEXT).quoted_name().default(old)
             }
-            XStage::File { overlay } => Prompt::new(format!("Enter name of file to {}", if *overlay { "overlay" } else { "attach" }), Accept::TEXT),
+            XStage::File { overlay } => {
+                Prompt::new(format!("Enter name of file to {}", if *overlay { "overlay" } else { "attach" }), Accept::TEXT).quoted_name()
+            }
             XStage::Insert(m) => m.prompt(s),
         }
     }
@@ -650,7 +666,8 @@ impl Interactive for XrefM {
             XStage::File { overlay } => {
                 let overlay = *overlay;
                 let Some(path) = text(&i) else { return Ok(Step::Continue) };
-                let key = match attach(s, &stem(&path), &path, overlay) {
+                let name = if s.xattach_free_name { free_name(s.doc()?, &path) } else { stem(&path) };
+                let key = match attach(s, &name, &path, overlay) {
                     Ok(k) => k,
                     Err(e) => {
                         s.echo(match e {
@@ -660,6 +677,7 @@ impl Interactive for XrefM {
                         return Ok(Step::Continue);
                     }
                 };
+                s.attached_xref = Some(key.clone());
                 self.stage = XStage::Insert(Box::new(InsertM { name: Some(key), stage: InsStage::Point, ..InsertM::default() }));
                 Ok(Step::Continue)
             }

@@ -43,7 +43,10 @@ use entity::entity;
 pub(crate) use header::code_page;
 pub(crate) use sections::{GENERIC_APPLICATION, class_application, page_setups_foreign};
 
-struct W {
+struct W<'a> {
+    // DXF tag emission is infallible. The DWG bridge checks this result before encoding;
+    // recording the first error here validates only records that are actually emitted.
+    dwg_text: Option<&'a mut crate::Result<()>>,
     t: Vec<Tag>,
     next: u64,
     /// Handles the drawing's objects already hold: structural records skip them, so writing a
@@ -73,6 +76,16 @@ fn structural_start(d: &Drawing) -> u64 {
     d.handseed.max(0x100).max(highest.saturating_add(1)).saturating_add(0x1000)
 }
 
+/// The handles the records and objects of the file read have: no new record takes one, so that
+/// saving can give each back to its own ([`Foreign::keep_handles`]).
+///
+/// [`Foreign::keep_handles`]: cadcraft_doc::foreign::Foreign::keep_handles
+pub(crate) fn file_handles(d: &Drawing) -> impl Iterator<Item = u64> + '_ {
+    let f = &d.foreign;
+    let named = f.handles.keys().chain(f.targets.keys()).copied();
+    named.chain(f.objects.iter().map(|o| o.handle)).filter(|_| f.keep_handles).map(|h| h.0)
+}
+
 /// Every handle an object holds, plus the drawing's next one.
 pub(crate) fn entity_handles(d: &Drawing) -> impl Iterator<Item = u64> + '_ {
     let model = d.model.iter().map(|e| e.handle.0);
@@ -81,7 +94,7 @@ pub(crate) fn entity_handles(d: &Drawing) -> impl Iterator<Item = u64> + '_ {
     model.chain(layouts).chain(blocks).chain(std::iter::once(d.handseed))
 }
 
-impl W {
+impl W<'_> {
     fn s(&mut self, c: i32, v: impl Into<String>) {
         self.t.push(Tag::s(c, v));
     }
@@ -226,8 +239,86 @@ pub(crate) fn record_tags(d: &Drawing) -> Vec<Tag> {
     file_tags(d, Version::R2018, true).0
 }
 
+/// The drawing a DXF file is written from, when the current table style needs a record of its own.
+/// AutoCAD keeps that style in the variable dictionary (a DICTIONARYVAR `CTABLESTYLE`), not in
+/// HEADER (#3972). `None` when the kept dictionary's record takes it, or none is needed.
+fn with_table_style_variable(d: &Drawing) -> Option<Drawing> {
+    const DICTIONARY: &str = "AcDbVariableDictionary";
+    const VARIABLE: &str = "CTABLESTYLE";
+    let current = d.header.str(VARIABLE, "Standard");
+    let name = &d.table_styles.iter().find(|s| s.name.eq_ignore_ascii_case(current.trim()))?.name;
+    if crate::dxf_raw::current_table_style(&d.foreign, d).is_some() {
+        return None;
+    }
+    let is_key = |key: &str| key.trim().eq_ignore_ascii_case(DICTIONARY);
+    let kept = d.foreign.dictionary.iter().find(|(k, _)| is_key(k)).and_then(|(_, h)| d.foreign.objects.iter().position(|o| o.handle == *h));
+    let entry = |o: &ForeignObject| o.tags.iter().position(|t| t.code == 3 && t.value.trim().eq_ignore_ascii_case(VARIABLE));
+    // A reader takes "Standard" where no record names a table style.
+    let named =
+        kept.and_then(|i| d.foreign.objects.get(i)).and_then(|o| o.tags.get(entry(o)? + 1).filter(|t| matches!(t.code, 350 | 360))).and_then(|t| {
+            let listed = Handle::parse_hex(t.value.trim())?;
+            let record = d.foreign.objects.iter().find(|o| o.handle == listed)?;
+            record.tags.iter().find(|t| t.code == 1)
+        });
+    let names_a_style = named.is_some_and(|v| d.table_styles.iter().any(|s| s.name.eq_ignore_ascii_case(v.value.trim())));
+    if name.eq_ignore_ascii_case("Standard") && !names_a_style {
+        return None;
+    }
+    let mut out = d.clone();
+    let mut free = crate::dxf_clip::Free::new(d);
+    let record = free.take();
+    let group = |code, value: String| RawTag { code, value };
+    let f = Arc::make_mut(&mut out.foreign);
+    let listed = [group(3, VARIABLE.into()), group(350, record.hex())];
+    let dictionary = if let Some(i) = kept {
+        let o = f.objects.get_mut(i)?;
+        match entry(o) {
+            Some(at) if o.tags.get(at + 1).is_some_and(|t| matches!(t.code, 350 | 360)) => {
+                o.tags.get_mut(at + 1)?.value = record.hex();
+            }
+            // A key with no handle after it: the reader stops at the first such key.
+            Some(at) => o.tags.insert(at + 1, group(350, record.hex())),
+            None => {
+                let at = o.tags.iter().position(|t| t.code >= 1000).unwrap_or(o.tags.len());
+                o.tags.splice(at..at, listed);
+            }
+        }
+        o.handle
+    } else {
+        let (root, dictionary) = (free.take(), free.take());
+        let mut tags = vec![group(5, dictionary.hex()), group(330, root.hex()), group(100, "AcDbDictionary".into()), group(281, "1".into())];
+        tags.extend(listed);
+        f.targets.insert(root, ("NOD".to_string(), String::new()));
+        f.dictionary.retain(|(k, _)| !is_key(k));
+        f.dictionary.push((DICTIONARY.to_string(), dictionary));
+        f.objects.push(ForeignObject { handle: dictionary, kind: "DICTIONARY".to_string(), tags });
+        dictionary
+    };
+    let tags = vec![
+        group(5, record.hex()),
+        group(330, dictionary.hex()),
+        group(100, "DictionaryVariables".into()),
+        group(280, "0".into()),
+        group(1, name.clone()),
+    ];
+    f.objects.push(ForeignObject { handle: record, kind: "DICTIONARYVAR".to_string(), tags });
+    if !f.classes.iter().any(|c| c.iter().any(|t| t.code == 1 && t.value.trim().eq_ignore_ascii_case("DICTIONARYVAR"))) {
+        f.classes.push(vec![
+            group(1, "DICTIONARYVAR".into()),
+            group(2, "AcDbDictionaryVar".into()),
+            group(3, sections::GENERIC_APPLICATION.into()),
+            group(90, "0".into()),
+            group(280, "0".into()),
+            group(281, "0".into()),
+        ]);
+    }
+    Some(out)
+}
+
 fn file_tags(d: &Drawing, version: Version, old_visual_styles: bool) -> (Vec<Tag>, std::collections::HashSet<cadcraft_doc::Handle>) {
-    let (mut tags, kept, _) = sections::tags_kept_for(d, version, version, version < Version::R2004, false, old_visual_styles);
+    let styled = with_table_style_variable(d);
+    let d = styled.as_ref().unwrap_or(d);
+    let (mut tags, kept, _) = sections::tags_kept_for(d, version, version, version < Version::R2004, false, old_visual_styles, None);
     // Kept proxies in this version's layout (#3229). Not for the DWG bridge, whose writer reads
     // them in the layout of the DWG they came from.
     proxy::proxy_layout(&mut tags, version);
@@ -267,6 +358,7 @@ pub fn entity_sub_record(d: &Drawing, e: &Entity, index: usize) -> Option<(Strin
         return None;
     }
     let mut w = W {
+        dwg_text: None,
         t: Vec::new(),
         next: d.handseed.max(0x100).saturating_add(0x1000),
         used: HashSet::new(),
@@ -302,14 +394,19 @@ pub const DWG_MAX_LINETYPE_ELEMENTS: usize = 255;
 /// version's (MULTILEADER from 2007), and its linetypes have at most
 /// [`DWG_MAX_LINETYPE_ELEMENTS`] elements, and no two of its blocks have names that differ only
 /// in case ([`block_names`]).
-pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwritten) {
+pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> crate::Result<(String, craft_dwg::Unwritten)> {
     let renamed = block_names::apart(d);
     let d = renamed.as_ref().unwrap_or(d);
-    let (mut tags, _, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true, true);
+    let mut text_result = Ok(());
+    let (mut tags, _, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true, true, Some(&mut text_result));
+    text_result?;
     bridge_markers(&mut tags);
     crate::dxf_table::table_json_to_bridge(&mut tags, dwg);
+    if dwg >= Version::R2013 {
+        action_param_markers(&mut tags);
+    }
     crate::dxf_raw::seed_past_arbitrary_handles(&mut tags);
-    (craft_dxf::write_ascii(&tags), craft_dwg::Unwritten::new())
+    Ok((craft_dxf::write_ascii(&tags), craft_dwg::Unwritten::new()))
 }
 
 /// Version-specific DWG compatibility omissions, counted from the actual saved view.
@@ -317,7 +414,7 @@ pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwri
 pub fn dwg_compat_lost(d: &Drawing, version: Version) -> craft_dwg::Unwritten {
     let mut lost = craft_dwg::Unwritten::new();
     if version == Version::R2007 && d.foreign.objects.iter().any(legacy_visual_style) {
-        let (_, kept, _) = sections::tags_kept_for(d, Version::R2000, version, false, true, true);
+        let (_, kept, _) = sections::tags_kept_for(d, Version::R2000, version, false, true, true, None);
         let omitted = legacy_visualstyles_kept(d, &kept);
         if omitted != 0 {
             lost.insert("VISUALSTYLE".into(), omitted);
@@ -385,7 +482,7 @@ fn cut_data_notes(d: &Drawing, version: Version) -> Vec<String> {
     }
     // The writer decides which linetypes the file holds (an xref's own only when a layer uses
     // them) and which tables, so it does the counting.
-    let (mut tags, _, cut) = sections::tags_kept_for(d, Version::R2000, version, false, true, true);
+    let (mut tags, _, cut) = sections::tags_kept_for(d, Version::R2000, version, false, true, true, None);
     crate::dxf_table::table_json_to_bridge(&mut tags, version);
     let mut notes = match cut {
         0 => Vec::new(),
@@ -435,6 +532,36 @@ fn bridge_markers(tags: &mut [Tag]) {
     }
 }
 
+/// The parameters of an associative array start with a marker (90) that is 1 in a DWG since 2013 and
+/// 0 before. The DWG library writes the 0 of an older file into a newer one, so it gets a 1 here
+/// (#4786); only for the layout of an older file, the marker and then the name (1). A library with
+/// storytold/acadrust#43 does this itself, and this can go.
+fn action_param_markers(tags: &mut [Tag]) {
+    // Not inside an application's `102 {NAME` group, whose text is its own.
+    let mut in_group = false;
+    let mut in_xrecord = false;
+    for i in 0..tags.len() {
+        let Some([t, marker, next]) = tags.get_mut(i..).and_then(|rest| rest.first_chunk_mut::<3>()) else { return };
+        match t.code {
+            0 => {
+                in_group = false;
+                in_xrecord = t.str().trim().eq_ignore_ascii_case("XRECORD");
+            }
+            102 => in_group = t.str().trim().starts_with('{'),
+            100 if !in_xrecord
+                && !in_group
+                && t.str().trim() == "AcDbAssocActionParam"
+                && marker.code == 90
+                && marker.i64() == 0
+                && next.code == 1 =>
+            {
+                *marker = Tag::i(90, 1);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// One entity's DXF groups, as the writer stores them, without its `0` group: its type name
 /// and the groups of its record (an entity written as several records, a POLYLINE and its
 /// VERTEXes, gives its first). Handles of objects outside the entity (owner, styles) are left
@@ -444,6 +571,7 @@ pub fn entity_groups(d: &Drawing, e: &Entity) -> (String, Vec<Tag>) {
     // SEQEND), which are dropped below, so no walk over the drawing's handles is needed: AutoLISP
     // calls this once per entity, and that walk would make a loop over a drawing quadratic.
     let mut w = W {
+        dwg_text: None,
         t: Vec::new(),
         next: d.handseed.max(0x100).saturating_add(0x1000),
         used: HashSet::new(),

@@ -75,14 +75,14 @@ field. `engine.commands` returns a separate command catalog, not a list of addit
 
 | Method | Params | What it does |
 |---|---|---|
-| `cmdline.input` | `{text}` | Type a line at the command line exactly like a user. Starts commands by name/alias and answers prompts (points `x,y`, `@dx,dy`, `@d<a`, distances, keywords, empty = Enter). Spaces act as Enter except at text prompts. Put a name with spaces in double quotes (`"Wall Exit",Doors`; wildcards work inside them too; quotes that hold no name, a comma, or a space at either end, or are followed by text other than a comma, are read as typed, as one input, unless they hold a comma or are not closed: then a space inside them ends the input) where these commands ask for one: `-LAYER`, `LAYMCH`, `LAYMRG`, `LAYDEL`, `COPYTOLAYER`, `VPLAYER`, `-PURGE`, `-RENAME` and `SETVAR CLAYER`. |
+| `cmdline.input` | `{text}` | Type a line at the command line exactly like a user. Starts commands by name/alias and answers prompts (points `x,y`, `@dx,dy`, `@d<a`, distances, keywords, empty = Enter). Spaces act as Enter except at text prompts, where the whole line is one input; the exception is a prompt for one name (block, file, layout, style and similar): a closed double-quoted name followed by a space and more text there ends at its closing quote, and the rest answers the next prompts (`"two words" 0,0 1 1 0` at `-INSERT`'s block name). Put a name with spaces in double quotes (`"Wall Exit",Doors`; wildcards work inside them too; quotes that hold no name, a comma, or a space at either end, or are followed by text other than a comma, are read as typed, as one input, unless they hold a comma or are not closed: then a space inside them ends the input) where these commands ask for one: `-LAYER`, `LAYMCH`, `LAYMRG`, `LAYDEL`, `COPYTOLAYER`, `VPLAYER`, `-PURGE`, `-RENAME` and `SETVAR CLAYER`. |
 | `cmdline.script` | `{text}` | Run a multi-line script (like `.scr` files). |
 | `cmdline.key` | `{key: "enter"\|"escape"}` | Press Enter or Escape. Replies like `cmdline.input`: the state, `output`, and `error` when Enter was refused. |
 | `cmdline.state` | | Current prompt, keywords, accepted input kinds, history tail. |
 | `engine.execute` | `{command, params}` | Run any command with JSON parameters. Never opens a dialog. `command` is an alias of this method, with the same parameters and result. |
 | `engine.commands` | | Every command: id, label, menu path, shortcut, aliases, params doc, enabled. |
 | `drawing.inspect` | `{entities?, layers?, linetypes?, textStyles?, dimStyles?, blocks?, layouts?, limit?}` | Drawing summary (counts by type, extents, numbers of layers/styles/blocks/layouts, current layer, selection, view, undo, and what reading the file left out: `skipped` records by section, `readNotes` in words). `entities: true` adds up to `limit` entities (default 200) with handles and geometry; `layers: true`, `linetypes: true`, `textStyles: true`, `dimStyles: true`, `blocks: true`, `layouts: true` each add that full list. |
-| `ui.inspect` | | UI state, canvas rect, view, cursor and snap, performance counters (`uiFrames`, `passIndex` included); `closePrompt`: the drawing a "Save changes?" prompt is asking about (null when none); and actual egui keyboard focus (`focus.id`, `focus.label`, `focus.role`). |
+| `ui.inspect` | | UI state, canvas rect, view, cursor and snap, performance counters (`uiFrames`, `passIndex` included); `session.documents`: the open drawings, each with a `uid` that no other drawing gets while the app runs (a file closed and opened again gets a new one; a restarted app starts again at 1), and `active` on the current one; `closePrompt`: the drawing a "Save changes?" prompt is asking about (null when none); and actual egui keyboard focus (`focus.id`, `focus.label`, `focus.role`). |
 | `ui.elements` | `{label?, role?, focused?}` | Observed toolbar, tab, drafting and layer-palette controls from the latest UI frame. Filters match exactly. Each entry has its real egui `id`, label, role, rectangle `[x,y,width,height]`, enabled/visible/selected state and current focus. |
 | `ui.menu.list` / `ui.menu.invoke` | `{command}` | The menu tree; invoke an item like a click (interactive). |
 | `ui.pointer` | `{x, y, space?: "world"\|"screen", button?, action?: "click"\|"move"}` | Click in the drawing area (world coordinates by default). Right button = Enter. |
@@ -97,6 +97,10 @@ field. `engine.commands` returns a separate command catalog, not a list of addit
 | `app.open` / `app.save` / `app.quit` | `{path}` | File operations. |
 | `control.methods` | | Every method this server answers: `{method, params, description}`. Headless (`cadcraft-cli mcp`) lists only the methods it serves. |
 | `ping` | | Replies `"pong"`. A cheap health check. |
+
+When `ui.set` discards a shortcut reserved for Restore Interface, the command history names the first
+command that would have kept that chord. Loading preferences uses the same notice. Retries of the
+last reported binding for that chord are silent in the same window.
 
 To fit the entire model when opening drawings, call `engine.execute` with
 `{"command":"options","params":{"ZOOMONOPEN":1}}` before opening the file.
@@ -131,7 +135,9 @@ DXF bytes through `engine.execute` (one request per line):
 
 The `open` example assumes the app was started from the repository root; otherwise use a path
 to an existing drawing accessible to the app. `document.bytes` defaults to DXF and returns
-base64-encoded bytes in the result's `data` field. The `command` alias can be used identically:
+base64-encoded bytes in the result's `data` field. For drawing formats (DXF, DWG and DWT),
+it refreshes room labels in the serialized copy only and includes any room label warnings in
+`warnings`. The `command` alias can be used identically:
 
 ```json
 {"id":6,"method":"command","params":{"command":"document.bytes","params":{}}}
@@ -218,8 +224,8 @@ Shift-Tab to traverse controls and Enter/Space to activate them. The observed re
 the operating system's accessibility tree and does not establish physical input or screen-reader
 acceptance. Unregistered controls still report their actual focus ID, with a null label/role.
 
-The native host restores layout choices from `workspace-v4.json` and saves changes atomically.
-On first use it can read the newest earlier file (`workspace-v3.json` down to `workspace.json`)
+The native host restores layout choices from `workspace-v5.json` and saves changes atomically.
+On first use it can read the newest earlier file (`workspace-v4.json` down to `workspace.json`)
 without replacing it. The web host likewise
 reads the previous panel layout record if its versioned record is absent. Older builds keep
 their own saved arrangement, so downgrading and upgrading does not destroy the new layout.
@@ -236,7 +242,7 @@ file before restarting to resume saving workspace choices.
 
 Tool Sets, Layers, and Properties can be regrouped, split, floated within the app window, closed, and reopened. The drawing canvas stays visible and cannot be closed or turned into a tab. The document/session view is protected. Layouts, active tabs, panel visibility, and floating rectangles are saved with the app's existing UI preferences. These operations do not edit document contents.
 
-Panel IDs: `toolSets`, `layers`, `properties`, `externalReferences`, `textStyles`. The protected center is `canvas`.
+Panel IDs: `toolSets`, `layers`, `properties`, `externalReferences`, `textStyles`, `linetypes`. The protected center is `canvas`.
 
 `ui.dock` accepts `operation`; basic per-panel operations also require `panel`. The advanced `resizeSplit` operation below uses a split `path` instead of a panel. Basic operations are `open`, `close`, `activate`, `float` (with finite positive `rect: [x, y, width, height]`), or `move` (with `target` and `zone: center|tab|left|right|top|bottom|above|below`, default `center`). Center and tab group with the target; side zones split beside it; above and below add a group in a floating window. `open` and `activate` show a hidden panel at its last place and select it. `ui.dock.reset` restores the default arrangement. Invalid moves return an error without changing the layout.
 
@@ -253,6 +259,18 @@ either. Typed `XREF`/`XR` opens and activates it. **Window > Reference Manager**
 `ui.menu.invoke` with `xref`) opens it too, but closes it when it is present, as Window >
 QuickCalc does; closing leaves the running command and command-line input alone. `xref` with
 JSON parameters lists the references and never opens or closes the palette.
+
+The Linetype Manager (`linetypes`) opens with `LINETYPE`, `LT`, `LTYPE`, **Format > Linetype...**,
+**Window > Linetype Manager**, or `ui.panel.linetypes` in an active drawing workspace.
+It searches loaded definitions, previews simple and complex patterns independently of zoom,
+loads standard and .lin file patterns, and sets the current linetype and both linetype scales.
+JSON `linetype` calls remain engine calls: `{"define":{"name":"CUSTOM","description":"Custom","pattern":[10,-5,0]}}`
+creates a dash-gap-dot pattern in drawing units. Use `replace:true` to edit a definition; omit
+`pattern` for description-only edits (including complex patterns). Use
+`{"rename":{"from":"CUSTOM","to":"NEW"}}` or `{"delete":"CUSTOM"}` for unused definitions,
+with exact names rather than wildcards. Reserved and referenced definitions cannot be
+renamed or deleted through the manager. The panel's placement is stored with the workspace;
+version 3 layouts are imported without changing their saved files.
 
 The Text Style Manager (`textStyles`) is an on-demand palette. Typed `STYLE`/`ST`,
 **Window > Text Style Manager**, and `ui.panel.textstyles` raise the same panel in an active drawing.
@@ -307,13 +325,19 @@ Select a language with `engine.execute` and the UI command `ui.language`:
 {"id":1,"method":"engine.execute","params":{"command":"ui.language","params":{"lang":"uk"}}}
 ```
 
-Supported values are `auto`, `en`, `uk`, `pt-BR`, `de`, `es`, `cs`, `ru`, `fr`, `zh`, `zh-TW`, `it`, `ko`, `sv`, `ar`, `hu`, `tr`, `bs`, `el`, `ka`, `ta`, `nl`, `pt-PT` and `bn`.
+Supported values are `auto`, `en`, `uk`, `pt-BR`, `de`, `es`, `cs`, `ru`, `fr`, `zh`, `zh-TW`, `it`, `ko`, `ja`, `sv`, `ar`, `hu`, `tr`, `bs`, `el`, `ka`, `ta`, `nl`, `pt-PT` and `bn`.
 Chinese needs an installed CJK font, Arabic an installed Arabic font, Tamil an installed Tamil font
-or the `Taml` face from craft-fonts, Bangla an installed Bangla font or the `Beng` face; Korean needs a font covering the Korean interface from the
+or the `Taml` face from craft-fonts, Bangla an installed Bangla font or the `Beng` face, Japanese an installed Japanese font or the `Jpan` face; Korean needs a font covering the Korean interface from the
 optional craft-fonts input or the operating system; Georgian needs the `Geor` face from craft-fonts (an installed font
-does not count). Without a suitable font, the saved choice is
-retained and the result's `shown` is `en`. `ui.set` also accepts
-`{"interfaceLanguage":"uk"}`; `ui.inspect` reports the saved choice in its UI state.
+does not count). An explicit choice that needs an unavailable font stays saved and displays
+English, as does `nl` or `pt-PT`, whose catalogs this build does not carry yet (their replies report
+`en` as shown, without a warning). Auto skips Japanese when its font is unavailable and continues
+through the locale list. The `ui.language` reply reports the display language as `shown`. `ui.set` also accepts
+`{"interfaceLanguage":"ja"}`. The `ui.set`, `ui.inspect`, and `options` replies report the
+language displayed as `shownLanguage`. When Japanese is unavailable and the interface falls
+back to English, these replies and `ui.language` include `languageWarning` with the reason.
+`shownLanguage` and `languageWarning` are read-only and can be included when using a reply as
+input to `ui.set` or Options. `ui.inspect` reports the saved choice in `ui.interfaceLanguage`.
 Invalid choices leave the current language unchanged. Menus, command labels and prompt text
 returned by the control channel retain their English source text. See [localization.md](localization.md).
 
