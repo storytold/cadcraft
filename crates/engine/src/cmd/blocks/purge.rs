@@ -580,7 +580,10 @@ fn purge_kind(s: &mut Session, kind: Kind, names: &str, r: &mut Report) -> Resul
 }
 
 pub(in crate::cmd) fn run(s: &mut Session, p: &Value) -> Result<Value> {
-    let ty = str_param(p, "type").unwrap_or("all");
+    let ty = match p.get("type") {
+        None | Some(Value::Null) => "all",
+        Some(_) => str_param(p, "type").ok_or_else(|| bad("purge", "`type` must be text"))?,
+    };
     let (_, kind) = kind_of(ty).ok_or_else(|| bad("purge", format!("unknown type `{ty}`")))?;
     let names = str_param(p, "names").unwrap_or("*");
     let mut r = Report::default();
