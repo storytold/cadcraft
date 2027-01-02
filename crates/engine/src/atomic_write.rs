@@ -114,7 +114,12 @@ fn write_atomic_with_locked(path: &Path, permissions: Option<Permissions>, fill:
         if let Some(permissions) = permissions {
             #[cfg(unix)]
             let permissions = keep_group(&file, path, permissions);
-            file.set_permissions(permissions)?;
+            // A share mounted through GVfs has no modes to set: the server decides them.
+            if let Err(e) = file.set_permissions(permissions)
+                && e.kind() != io::ErrorKind::Unsupported
+            {
+                return Err(e);
+            }
         }
         fill(&mut file)?;
         file.flush()?;
