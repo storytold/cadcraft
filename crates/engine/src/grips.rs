@@ -74,6 +74,30 @@ fn poly_grip(p: &LwPolyline, index: usize) -> Option<PolyGrip> {
     None
 }
 
+/// The fit points of a spline that are one place with fit point `index`, which has a grip each: a
+/// fit point given twice in a row is a corner of the curve, and a closed spline's list can end
+/// with its first point again. They move as one (as SPLINEDIT's Fit data Move moves a corner), so
+/// the corner stays a corner and no fit point is left behind. `None` past the end of the list.
+fn same_fit_place(fit: &[Vec2], closed: bool, index: usize) -> Option<Vec<usize>> {
+    // The places as the fit takes them (`kinks` in the geometry crate): an entry is at the place
+    // of the one before it while it is at that place's first entry, and a closed list of more
+    // than three places that ends at its first has its closing point there.
+    let at = |place: &Vec<usize>| place.first().and_then(|i| fit.get(*i)).copied();
+    let mut places: Vec<Vec<usize>> = Vec::new();
+    for (i, q) in fit.iter().enumerate() {
+        match places.last_mut() {
+            Some(place) if at(place).is_some_and(|a| a.near(*q, 1e-12)) => place.push(i),
+            _ => places.push(vec![i]),
+        }
+    }
+    let round = closed && places.len() > 3 && places.first().and_then(at).zip(places.last().and_then(at)).is_some_and(|(a, b)| a.near(b, 1e-12));
+    if round {
+        let closing = places.pop()?;
+        places.first_mut()?.extend(closing);
+    }
+    places.into_iter().find(|place| place.contains(&index))
+}
+
 /// The shape after dragging grip `index` to `to` (STRETCH mode). `None` when the grip does not
 /// exist or the result would be degenerate.
 pub fn stretch_grip(kind: &EntityKind, index: usize, to: Vec2) -> Option<EntityKind> {
@@ -150,7 +174,9 @@ pub fn stretch_grip(kind: &EntityKind, index: usize, to: Vec2) -> Option<EntityK
                 }
             } else {
                 let mut fit = sp.fit.clone();
-                *fit.get_mut(index)? = to;
+                for i in same_fit_place(&fit, sp.closed, index)? {
+                    *fit.get_mut(i)? = to;
+                }
                 *sp = sp.refit(&fit, sp.closed);
             }
         }
@@ -370,9 +396,48 @@ fn stretch_polyline(polyline: &mut LwPolyline, before: &LwPolyline, index: usize
     Some(())
 }
 
+/// [`stretch_next`] for a spline with fit points, or `None` for another object. The fit points that move with the grip
+/// ([`same_fit_place`]) are looked up in `before`: in `cur` a grip dragged earlier can lie on them. And the fit list
+/// keeps the order it has in `before` through the drag, where a refit writes a closed list anew from its corner, so
+/// each grip of the drag finds its own fit points. [`settle_fit_lists`] writes the lists as a refit does afterwards.
+fn stretch_next_fit(d: &Drawing, before: &Entity, cur: &Entity, index: usize, to: Vec2, view: Option<f64>) -> Option<Option<Entity>> {
+    let (EntityKind::Spline(old), EntityKind::Spline(sp)) = (&before.kind, &cur.kind) else { return None };
+    // One shown at an annotation scale goes the usual way, grip by grip.
+    if old.fit.is_empty() || sp.fit.len() != old.fit.len() || d.anno_shown_scale_in(cur, view).is_some() {
+        return None;
+    }
+    let moved = || {
+        let mut fit = sp.fit.clone();
+        for i in same_fit_place(&old.fit, old.closed, index).filter(|_| to.is_finite())? {
+            *fit.get_mut(i)? = to;
+        }
+        // From the spline before the drag each time: a corner that two grips make on the way takes no end tangent,
+        // and the next refit would go on without the one the spline had.
+        let kind = EntityKind::Spline(cadcraft_geom::Spline { fit: fit.clone(), ..old.refit(&fit, old.closed) });
+        Some(Entity { kind, ..cur.clone() })
+    };
+    Some(moved())
+}
+
+/// The fit lists of the closed splines among `edits` as a refit writes them: [`stretch_next`] left them in the order they
+/// had before the drag, and a closed spline's is kept from where its curve starts.
+pub(crate) fn settle_fit_lists(edits: &mut [(cadcraft_doc::Handle, Entity)]) {
+    for (_, e) in edits {
+        if let EntityKind::Spline(sp) = &mut e.kind
+            && sp.closed
+            && !sp.fit.is_empty()
+        {
+            *sp = sp.refit(&sp.fit, true);
+        }
+    }
+}
+
 /// [`stretch_shown`] for one of several grips dragged together: `cur` is `before` with some of them dragged already, and
 /// `index` counts the grips of `before`. A polyline's grips are numbered anew when a segment of it loses its length.
 pub(crate) fn stretch_next(d: &Drawing, before: &Entity, cur: &Entity, index: usize, to: Vec2, view: Option<f64>) -> Option<Entity> {
+    if let Some(next) = stretch_next_fit(d, before, cur, index, to, view) {
+        return next;
+    }
     let (EntityKind::LwPolyline(old), EntityKind::LwPolyline(p)) = (&before.kind, &cur.kind) else {
         return stretch_shown(d, cur, index, to, view);
     };

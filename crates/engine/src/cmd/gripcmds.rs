@@ -561,6 +561,7 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
             None => out.push((h, n)),
         }
     }
+    crate::grips::settle_fit_lists(&mut out);
     out
 }
 
