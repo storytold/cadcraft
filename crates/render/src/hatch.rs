@@ -13,7 +13,7 @@
 
 use super::{Builder, Ctx, Ink, ink, max_scale};
 use cadcraft_color::{Color, Rgb};
-use cadcraft_doc::library::{PatternLine, effective_hatch_pattern_scale, pattern_for};
+use cadcraft_doc::library::{PatternLine, drawn_lines as library_lines, effective_hatch_pattern_scale};
 use cadcraft_doc::{Drawing, Entity, Gradient, Hatch};
 use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Vec2, point_in_polygon};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,6 +37,7 @@ pub(super) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, h: &Hatch, rgb: Ink, 
     let (loops, region, coarser) = drawn_region(h, tol, b.opts.coarser_hatches, b.opts.fill && (solid || h.background.is_some()));
     let tris = region.map(|(tris, whole)| {
         b.list.truncated |= !whole;
+        b.list.left_out |= !whole;
         tris
     });
     if solid {
@@ -67,6 +68,7 @@ pub(super) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, h: &Hatch, rgb: Ink, 
         if let Some(loops) = resampled {
             let (again, whole) = super::fill::triangulate_evenodd_whole(&loops);
             b.list.truncated |= !whole;
+            b.list.left_out |= !whole;
             tris = again;
         }
         b.tris(ctx, ink(bg, layer_color, ctx.block_color), &tris);
@@ -639,11 +641,7 @@ pub const SOLID_COVERAGE: f64 = 2.0;
 /// The line families a hatch draws with: the lines its file defined (as its author's CAD drew
 /// them), else the library's pattern of that name as drawn in `d`, else ANSI31.
 fn lines_of(d: &Drawing, h: &Hatch) -> Vec<PatternLine> {
-    if h.pattern_lines.is_empty() {
-        pattern_for(d, &h.pattern).or_else(|| pattern_for(d, "ANSI31")).map(|p| p.lines).unwrap_or_default()
-    } else {
-        h.pattern_lines.iter().take(MAX_PATTERN_LINES).cloned().collect()
-    }
+    if h.pattern_lines.is_empty() { library_lines(d, &h.pattern) } else { h.pattern_lines.iter().take(MAX_PATTERN_LINES).cloned().collect() }
 }
 
 /// True when, at `px` hatch units per pixel, the pattern covers its area on screen, so drawing

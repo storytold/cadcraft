@@ -89,7 +89,7 @@ pub struct Cache {
     dof: Dof,
     editing: Option<InlineEdit>,
     /// True on the frame the inline editor rendered, so `cmdline::keyboard` later in the same frame
-    /// does not also consume the Enter or Escape that just closed it (repeating `last_command`, e.g. Undo).
+    /// does not also handle Enter after it closes (repeating `last_command`, e.g. Undo).
     took_keyboard: bool,
 }
 
@@ -578,6 +578,7 @@ fn act_take(app: &mut CadApp, act: Option<Act>, ui: &mut egui::Ui) -> Option<()>
         return None;
     }
     app.canvas.param.took_keyboard = true;
+    let escape_blocked = crate::framework::editor_escape_blocked(app, ui.ctx());
     let mut done: Option<bool> = None;
     egui::Area::new(egui::Id::unique("dimcon_edit")).order(egui::Order::Foreground).fixed_pos(edit.at - vec2(0.0, 12.0)).show(ui.ctx(), |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
@@ -603,7 +604,12 @@ fn act_take(app: &mut CadApp, act: Option<Act>, ui: &mut egui::Ui) -> Option<()>
                 let triple = ui.input(|i| i.pointer.button_triple_clicked(egui::PointerButton::Primary));
                 let r = field.select_all(triple).show(ui);
                 r.response.labelled_by(label.id);
-                if r.escaped || crate::framework::field_escaped(ui.ctx(), te_id) {
+                // The press is used up here, so the command line does not also cancel on it.
+                let escaped = !escape_blocked && {
+                    let taken = crate::framework::take_fresh_escape(ui.ctx());
+                    taken || r.escaped || crate::framework::field_escaped(ui.ctx(), te_id)
+                };
+                if escaped {
                     done = Some(false);
                 } else if r.submitted || r.text_lost_focus {
                     let trimmed = edit.buf.trim();

@@ -30,7 +30,7 @@ use crate::CadApp;
 use crate::menus::{Entry, activate, entry_ui};
 
 /// Clipboard ▸ (AutoCAD's order).
-const CLIPBOARD: &[&str] = &["cutclip", "copyclip", "copybase", "pasteclip", "pasteblock", "pasteorig"];
+const CLIPBOARD: &[&str] = &["cutclip", "copyclip", "copybase", "pasteclip", "pasteblock", "pasteorig", "pastespec"];
 /// Isolate ▸ (object isolation commands).
 const ISOLATE: &[&str] = &["isolateobjects", "hideobjects", "unisolateobjects"];
 /// With a selection: commands that act on it, and its label when it differs from the command's.
@@ -144,6 +144,9 @@ pub fn entries(app: &CadApp) -> Vec<Vec<Entry>> {
         edit.extend(items(app, GROUP));
         push(&mut groups, edit);
         push(&mut groups, object_entries(app));
+        if crate::link_open::offered(app) {
+            push(&mut groups, items(app, &["hyperlink.open"]));
+        }
         push(&mut groups, items(app, SELECT));
     }
     push(&mut groups, items(app, VIEW));

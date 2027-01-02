@@ -159,7 +159,8 @@ sandbox as well if other programs can change these folders.
 | `query_entities {type?, layer?, selected?, brief?, window?, crossing?, xdata?, limit?, offset?}` | Filtered entities with handles and geometry. `selected: true` restricts results to the current selection in the active space; an empty selection returns no entities. Omitted/false queries all entities in that space. `brief: true` returns handle, type, layer and a minimal geometry — a block reference as `block`/`insert`/`rotation`/`scale` and `{TAG: value}` attributes (a map by tag: repeated tags keep the last value; a MINSERT adds `cols`/`rows` and the spacings), a line as its endpoints, TEXT/MTEXT as insertion point and plain string; other kinds, polylines included, keep full geometry. Filters combine before paging. `window` `[[x0,y0],[x1,y1]]` finds objects whose geometry is inside it or crosses it (`crossing: false`: entirely inside). `xdata: true` adds each entity's extended data (see [control-protocol.md](control-protocol.md#extended-data-xdata)); an application name or a list of names filters entities and their data to those applications. `count` is every match, `returned` the page (`offset`, `limit`, default 500). Without `brief`, each attribute of an insert in `geometry.attribs` carries `effectiveLayer`, the layer it is on (its own, else its definition's unless that is `0`, else the insert's); `layer` filters the entities' own layer, so an insert on `0` matches `0` whatever layer its attributes are on. |
 | `render {width?, height?, fit?, window?, background?, plot_style?}` | A PNG image of the drawing, or of just the area `window` `[[x0,y0],[x1,y1]]` (one sheet or room of a large drawing; 1600 px wide with the window's shape unless sized). `background`: `"dark"` (the canvas; the default without a plot style), `"white"` (the default with one, as a plot prints on paper), `"paper"` or `"#rrggbb"`; colour 7 is drawn white on a dark background and black on a light one, as on a plot. `plot_style`: a plot style table, e.g. `monochrome.ctb` (every colour black) or `grayscale.ctb`; `"none"` (or `""`) draws every object with its own properties, also in a layout that shows its own plot styles (without `plot_style` such a layout draws with its table, as on screen). An unknown value is refused. The result is an image content block (`content[0].type` is `"image"`), not text. |
 | `find_text {contains?, query?, layer?, tag?, block?, layout?, window?, limit?, offset?}` | The readable texts — TEXT, MTEXT without formatting codes, block attributes, multileaders — with text, insertion point, height, rotation, style, layer and handle; filtered by content (`contains`, or `query` as an alias; any case; both together only with the same value, else an error), layer, attribute tag or block (wildcards `*` `?` `#`, comma-separated lists; both keep attributes only), a layout (insertion points inside the model area its viewports that are on show, through their twist and clip; layer visibility, such as a layer frozen in a viewport, is not checked), and a window around the insertion points. An attribute's `layer` is the layer it is on (its own, else its definition's unless that is `0`, else the insert's), and the `layer` filter compares that same value, so the rows returned for a layer all report it. Read-only (the `texts` command). |
-| `new_drawing {metric?}`, `open {path}`, `save {path?}`, `cancel` | Files and Escape. `save` to a `.svg`, `.png`, `.jpg` or `.pdf` path exports: the drawing keeps its name and unsaved changes. |
+| `new_drawing {metric?}`, `open {path}`, `save {path?, version?, binary?, portableFonts?, overwrite?}`, `cancel` | Omit `path` to save in place. A null or empty path is refused. Save As needs a file path and takes `version` (2000, 2004, 2007, 2010, 2013 or 2018, as a number or string), `binary` and `portableFonts` as `execute saveas` does. A `.svg`, `.png`, `.jpg` or `.pdf` path exports and keeps the drawing's name and unsaved changes. Opening another copy reports the existing index. `open` warns about a fresh drawing lock held by another instance. |
+| `execute {"command": "document.list"}` | Lists each open drawing's `index`, `uid`, `path`, `title`, `modified` and `current`. Pass both `index` and `uid` in the params of `close` or `document.switch` to refuse the action if another drawing has taken its place. The `uid` is an opaque string. Each copy and each running window has its own identity. List the drawings again after a mismatch. `close` returns `{closed, discarded}`. |
 | `agent_folders` | The folders this session may open from (`read_folder`) and save to (`write_folder`), and whether files outside them are refused (`confined`). A headless session given several roots of a kind names the first there and lists them all in `read_folders` or `write_folders`. |
 | `screenshot`, `ui_inspect`, `ui_click {x, y}` | Only when connected to the app. |
 
@@ -172,9 +173,26 @@ moved. For a layer change, use `inspect_drawing {"layers": true}`. Retry only if
 confirm the edit did not run.
 
 Arguments are checked against each tool's input schema. An unknown tool, `arguments` that aren't an
-object, a missing required argument or one of the wrong type is a JSON-RPC error `-32602` (invalid
-params), so `command_line {}` never presses Enter by accident. A tool that runs and fails (a bad
-point, an unknown command) returns a result with `isError: true` and the message.
+object, a missing required argument, a wrong type or an unsupported `save` version is a JSON-RPC
+error `-32602` (invalid params), so `command_line {}` never presses Enter by accident.
+A tool that runs and fails (a bad point, an unknown command) returns a result with
+`isError: true` and the message.
+
+### Saving a locked drawing
+
+If another instance holds a fresh drawing lock, `save` refuses to write the file and names
+the holder. This also applies to `execute` with `qsave` or `saveas`, whether headless or
+connected to a window. A window ignores its own lock. Save to a different path to keep both
+copies. Pass `overwrite: true` only if you mean to replace the file despite the lock or a
+change on disk. The same permission is required if a lock is outside the allowed folders or a
+fresh lock cannot be read or decoded. In those cases the holder's details stay private.
+
+These are advisory checks before and after the drawing is prepared. They do not reserve
+the destination during the write. A drawing opened through a symbolic link gets its lock
+beside the target, and a copy beside the link as well, where an older version looks. This
+version cannot see a lock an older version keeps beside a link it was not given. When
+sharing a drawing with an older version, open the same path in both windows or save
+separate copies.
 
 ## A typical session
 

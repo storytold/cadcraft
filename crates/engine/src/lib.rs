@@ -62,7 +62,7 @@ pub use cadcraft_geom as geom;
 pub use cadcraft_render as render;
 pub use cmd::blocks::WblockPicks;
 pub use cmd::blocks::attedit::{AttributeRow, attributes};
-pub use cmd::hatch::{HatchPicks, PatternChoice, PickMode, pattern_choices, pattern_choices_in, register_drawing_patterns};
+pub use cmd::hatch::{HatchPicks, PatternChoice, PickMode, check_hatch_dialog_picks, pattern_choices, pattern_choices_in, register_drawing_patterns};
 pub use cmd::{CommandInfo, CommandSpec, command_specs, find_command};
 pub use cmd::{ImageAdjust, ImageSettings, LayerWalk, WalkLayer};
 pub use prompt::{Accept, AttribAsk, AttribEntry, DisplayOnly, Drag, EditorKind, Input, Interactive, Picker, Prompt, Step, TextEditor};
@@ -150,10 +150,40 @@ pub enum Origin {
     Program,
 }
 
+/// The Z of a point being entered, and whether the point names one: typed as a third number, or
+/// found on the object snapped to, or kept from the point it is relative to.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EnteredZ {
+    pub z: f64,
+    pub given: bool,
+}
+
+/// The numeric height and its provenance while a point is being entered or held as LASTPOINT.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PointHeight {
+    entered: EnteredZ,
+    /// A snap supplied only a numeric fallback, which cannot anchor a relative height.
+    snap_fallback: bool,
+}
+
+impl PointHeight {
+    fn supplied(z: f64) -> Self {
+        Self { entered: EnteredZ { z, given: true }, snap_fallback: false }
+    }
+}
+
 /// The editor session: open drawings, settings, the running command and the command log.
 pub struct Session {
     pub docs: Vec<DocState>,
     pub active: usize,
+    /// The drawing-lock instance this session writes its locks with (the window's autosaver);
+    /// `None` for a headless session, which holds no locks. Ignore our own locks (#4583).
+    pub lock_instance: Option<String>,
+    /// Scope document.list identities to this session even where there are no drawing locks.
+    pub(crate) document_session: std::sync::OnceLock<String>,
+    /// Who is asking to save. A window also serves control requests, so ownership of a
+    /// drawing lock alone cannot tell whether a person is choosing to save.
+    pub save_origin: Origin,
     /// Monotonic count of changes to the open drawings and the active one. A screenshot queued
     /// across a switch is rejected even when a later switch returns to the same drawing.
     pub doc_epoch: u64,
@@ -232,19 +262,23 @@ pub struct Session {
     pub(crate) last_paste_image: Option<Vec<u8>>,
     /// LASTPOINT.
     pub last_point: Vec2,
-    /// LASTPOINT's Z, as `(last_point, z)`: it holds only while `last_point` is still that point
-    /// (whatever sets `last_point` without a Z puts it back on z = 0). See [`Session::last_point3`].
-    last_point_z: (Vec2, f64),
+    /// LASTPOINT's Z and whether it was supplied, stored with its XY. Commands that write only
+    /// XY clear the stored height even when the coordinates match. See [`Session::last_point3`].
+    last_point_z: (Vec2, PointHeight),
     /// The Z of the point being entered: the third number of a typed point
-    /// ([`prompt::parse_point3_with`]) or an object snap's, in world coordinates; `None` for a
-    /// point given without one (typed `x,y`, or picked). See [`Session::point_z`].
-    point_z: Option<f64>,
+    /// ([`prompt::parse_point3_with`]) or an object snap's, in world coordinates, and whether it
+    /// names a height; `None` for a point given without one (typed `x,y`, or picked). See
+    /// [`Session::point_z`] and [`Session::point_height`].
+    point_z: Option<PointHeight>,
     /// How the point being entered was typed, `(vector, place)`: the numbers typed as a world
     /// vector ([`Session::parse_typed_displacement`]) and the point they name (what LASTPOINT
     /// gets). Set by the command line around the input; `None` for a picked point.
     point_typed: Option<(Vec2, Vec2)>,
     /// `point_typed` on its way from `Session::input` to `feed`, which takes it.
     feed_typed: Option<(Vec2, Vec2)>,
+    /// During a command's input handler, the byte length before an opening quote in a decoded name.
+    /// `Some(0)` means the entire name was quoted. `None` is ordinary input.
+    quoted_name_prefix_len: Option<usize>,
     /// The last point entered in the command the user is in, `(place, vector)`, when it was typed
     /// ([`Session::first_point_as_displacement`]). A transparent command running inside it
     /// leaves it alone.
@@ -265,6 +299,8 @@ pub struct Session {
     pub last_polar: Option<(f64, f64)>,
     /// Point modifiers pending at the current point prompt (`FROM`, `M2P`, `.x`, `<a`…).
     pub point_mods: Vec<pointmod::Frame>,
+    /// Fallback provenance for the modifier frames that hold heights, in their stack order.
+    point_mod_fallbacks: Vec<Option<pointmod::Frame>>,
     /// Cursor position in world coordinates (from the UI; used for direct distance entry).
     pub cursor: Vec2,
     /// The deferred tangent/perpendicular snap under the cursor, if any (from the UI; lets the
@@ -316,6 +352,9 @@ pub struct Session {
     /// upper-right corners as the view showed them, in drawing coordinates, and that view's twist
     /// in radians (in a turned view the corners are not the world box's, #3401).
     pub plot_window: Option<([cadcraft_geom::Vec2; 2], f64)>,
+    /// The tab (`Model` or a layout's name) both corners of `plot_window` were picked on; empty when
+    /// the tab was switched between the two corners, so no tab owns the window.
+    pub plot_window_tab: String,
     /// AutoLISP: each drawing's symbols and the routine running ([`lisp`]).
     lisp: lisp::LispState,
     /// How the last LISP run ended (its value or error message).
@@ -332,7 +371,7 @@ pub struct Session {
     pub wblock_picks: Option<cmd::blocks::WblockPicks>,
     /// The window's menu bar and tool bar as the UI shows them (it reports them every frame).
     pub bars_shown: cmd::interface::InterfaceBars,
-    /// The bars MENUBAR or TOOLBAR asked to change, for the UI to apply.
+    /// The bars MENUBAR, TOOLBAR or RESTOREINTERFACE asked to change, for the UI to apply.
     pub bars_request: cmd::interface::BarsRequest,
     /// The host has no file system (the web): a plotted or exported file a typed call gets back
     /// as base64 is not printed in the command history.
@@ -365,6 +404,9 @@ impl Session {
         Session {
             docs: Vec::new(),
             active: 0,
+            lock_instance: None,
+            document_session: Default::default(),
+            save_origin: Origin::Program,
             doc_epoch: 0,
             refedit_instances: 0,
             settings: Settings::default(),
@@ -395,10 +437,11 @@ impl Session {
             last_paste_table: None,
             last_paste_image: None,
             last_point: Vec2::ZERO,
-            last_point_z: (Vec2::ZERO, 0.0),
+            last_point_z: (Vec2::ZERO, PointHeight::default()),
             point_z: None,
             point_typed: None,
             feed_typed: None,
+            quoted_name_prefix_len: None,
             last_point_vec: None,
             area: 0.0,
             perimeter: 0.0,
@@ -406,6 +449,7 @@ impl Session {
             last_segment: None,
             last_polar: None,
             point_mods: Vec::new(),
+            point_mod_fallbacks: Vec::new(),
             cursor: Vec2::ZERO,
             cursor_deferred: None,
             ctrl_down: false,
@@ -427,6 +471,7 @@ impl Session {
             last_used: LastUsed::default(),
             clipboard_source: None,
             plot_window: None,
+            plot_window_tab: String::new(),
             lisp: lisp::LispState::default(),
             lisp_last: None,
             hatch_picks: None,
@@ -691,7 +736,7 @@ impl Session {
             .enumerate()
             .map(|(i, d)| {
                 serde_json::json!({
-                    "index": i, "title": d.title, "path": d.path, "dirty": d.is_dirty(),
+                    "index": i, "uid": d.uid, "title": d.title, "path": d.path, "dirty": d.is_dirty(),
                     "entities": d.doc.entity_count(), "active": i == self.active, "revision": d.revision,
                     "blockEditor": d.block_editor(),
                 })

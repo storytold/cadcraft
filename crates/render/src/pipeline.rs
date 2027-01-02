@@ -1,7 +1,7 @@
 use super::blocks::draws_past_box;
 use super::display::{DisplayList, Kind, NO_LAYER, PlotText, VIEWPORT_CONTENT};
-use super::draw::entity;
-use super::viewports::{MAX_VIEWPORTS, viewport};
+use super::draw::{entity, would_draw};
+use super::viewports::{MAX_VIEWPORTS, viewport, viewport_clip, viewport_shown, views_model};
 use super::{
     Bounds2, Builder, Color, Ctx, Cull, Drawing, Entity, EntityKind, Fade, Handle, Lineweight, MAX_DASH_ELEMENTS, MAX_DISPLAY_POINTS,
     MAX_DISPLAY_PRIMS, Mat3, Space, Vec2, paper, pen, plotstyle, point,
@@ -24,6 +24,10 @@ pub struct Options {
     /// sees it: a dashed line is hit across its gaps, and a small pattern on a long line makes
     /// millions of dashes.
     pub linetypes: bool,
+    /// Keep the true shape of circles, arcs, ellipses, splines and polyline arcs beside their
+    /// points ([`DisplayList::curve`]), for output with curves of its own (SVG). Off by default.
+    /// An incremental update of a list ([`crate::rebuild_changed`]) carries none over.
+    pub curves: bool,
     /// Highlighted (selected) handles are not special here; the canvas overlays them.
     pub fill: bool,
     pub lineweights: bool,
@@ -87,6 +91,7 @@ impl Default for Options {
             min_dash: 0.0,
             text: true,
             linetypes: true,
+            curves: false,
             fill: true,
             lineweights: false,
             view_height: 0.0,
@@ -135,6 +140,8 @@ pub(crate) fn top_ctx<'a>(d: &'a Drawing, xf: Mat3, top: Handle, frozen: &'a [St
         block_transparency: 0,
         block: None,
         dim_block: false,
+        views_of: None,
+        proxy: false,
     }
 }
 
@@ -231,6 +238,13 @@ pub(crate) fn build_space_within(
                     if plotting {
                         take_viewport_layers(&mut b.list);
                     }
+                } else if viewport_shown(d, e, vp) {
+                    // Past the limit neither its model space nor its border is drawn. A clipped
+                    // viewport has no border of its own: the clip boundary draws itself.
+                    let border = top_ctx(d, Mat3::IDENTITY, e.handle, &[], &[]);
+                    let lost = (vp.on && views_model(vp)) || (viewport_clip(d, e.handle, vp).is_none() && would_draw(&border, e, &b));
+                    b.list.truncated |= lost;
+                    b.list.left_out |= lost;
                 }
                 continue;
             }
@@ -268,6 +282,8 @@ fn twist_view(list: &mut DisplayList, opts: &Options) {
         return;
     }
     let c = opts.view_center;
+    // The kept curves are not turned: the turned points say the shape.
+    list.curves.clear();
     // An infinite line keeps two entries: its base point and its unit direction. The direction
     // turns as a vector, and neither entry is in the bounds (the builder never adds them).
     let mut role = vec![VertRole::Point; list.verts.len()];

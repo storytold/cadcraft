@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::{CommandSpec, bad, bool_or, f64_req, point_req, point_value, points_param, targets};
 
 use crate::units::{format_angle, format_distance};
-use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
+use crate::{Accept, Input, Interactive, PointHeight, Prompt, Result, Session, Step};
 
 mod arcs;
 mod loops;
@@ -237,21 +237,21 @@ fn dist_text(s: &Session, dist: f64, d: Vec3) -> String {
 
 /// A point parameter with its Z: the third number when given, else the Z of what is drawn
 /// there ([`z_at`]).
-fn point3_req(s: &Session, cmd: &str, p: &Value, key: &str) -> Result<Vec3> {
+fn point3_req(s: &Session, cmd: &str, p: &Value, key: &str) -> Result<(Vec3, PointHeight)> {
     let q = point_req(cmd, p, key)?;
     let z = p.get(key).and_then(|v| v.get(2)).and_then(Value::as_f64).filter(|z| z.is_finite());
-    Ok(Vec3::new(q.x, q.y, z.unwrap_or_else(|| z_at(s, q))))
+    Ok((q.to3(z.unwrap_or_else(|| z_at(s, q))), z.map_or_else(PointHeight::default, PointHeight::supplied)))
 }
 
 fn run_dist(s: &mut Session, p: &Value) -> Result<Value> {
-    let a = point3_req(s, "dist", p, "p1")?;
-    let b = point3_req(s, "dist", p, "p2")?;
+    let (a, height) = point3_req(s, "dist", p, "p1")?;
+    let (b, _) = point3_req(s, "dist", p, "p2")?;
     let d = b - a;
     if !d.len().is_finite() {
         return Err(bad("dist", "the distance is too large"));
     }
     s.distance = d.len();
-    s.last_point = a.xy();
+    s.set_last_point_with_height(a.xy(), height);
     // Top level: the world values, as ID's x, y, z are; `ucs` has what the message shows.
     let du = dist_delta(s, a, b);
     Ok(json!({
@@ -279,8 +279,8 @@ fn id_text(s: &Session, a: Vec3) -> String {
 }
 
 fn run_id(s: &mut Session, p: &Value) -> Result<Value> {
-    let a = point3_req(s, "id", p, "at")?;
-    s.last_point = a.xy();
+    let (a, height) = point3_req(s, "id", p, "at")?;
+    s.set_last_point_with_height(a.xy(), height);
     let u = s.input_ucs().to_ucs3(a);
     Ok(json!({ "x": a.x, "y": a.y, "z": a.z, "ucs": [u.x, u.y, u.z], "message": id_text(s, a) }))
 }
@@ -289,15 +289,16 @@ fn run_id(s: &mut Session, p: &Value) -> Result<Value> {
 /// elevation (ELEVATION) when there is none. Points come from the canvas in 2D; the object
 /// under a snapped point gives its Z back, as AutoCAD's ID and DIST report a snapped point's.
 pub(crate) fn z_at(s: &Session, p: Vec2) -> f64 {
-    let Ok(d) = s.pick_doc() else { return 0.0 };
-    let elevation = d.header.f64("ELEVATION", 0.0);
+    let elevation = s.pick_doc().map_or(0.0, |d| d.header.f64("ELEVATION", 0.0));
+    found_z(s, p).unwrap_or(if elevation.is_finite() { elevation } else { 0.0 })
+}
+
+/// [`z_at`] without the current elevation: `None` when no object there has a Z to read.
+pub(crate) fn found_z(s: &Session, p: Vec2) -> Option<f64> {
+    let d = s.pick_doc().ok()?;
     let ap = s.pixel_size() * s.settings.pickbox.max(1.0) * 1.5;
     let space = s.space();
-    crate::select::pick_in(&d, &space, s.viewport_frozen(), p, ap)
-        .and_then(|h| d.entity(h))
-        .and_then(|e| entity_z(e, p))
-        .filter(|z| z.is_finite())
-        .unwrap_or(if elevation.is_finite() { elevation } else { 0.0 })
+    crate::select::pick_in(&d, &space, s.viewport_frozen(), p, ap).and_then(|h| d.entity(h)).and_then(|e| entity_z(e, p)).filter(|z| z.is_finite())
 }
 
 /// The Z of `e` at the point of it nearest `p` (seen from above), when it has one there.
@@ -329,7 +330,7 @@ pub(crate) fn entity_z(e: &Entity, p: Vec2) -> Option<f64> {
         EntityKind::Circle(c) => Some(c.center.z),
         EntityKind::Arc(a) => Some(a.center.z),
         EntityKind::Ellipse(el) => Some(el.center.z),
-        EntityKind::Text(t) | EntityKind::AttDef(cadcraft_doc::Attrib { text: t, .. }) => Some(t.insert.z),
+        EntityKind::Text(t) | EntityKind::AttDef(cadcraft_doc::Attrib { text: t, .. }) => Some(t.justify_point3().z),
         EntityKind::MText(t) => Some(t.insert.z),
         EntityKind::Insert(i) => Some(i.insert.z),
         EntityKind::Face3d(f) => face_z(&f.corners, p).or_else(|| along(&f.corners, true)),
@@ -957,8 +958,8 @@ mod count;
 #[derive(Default)]
 pub(super) struct DistM {
     first: Option<Vec2>,
-    /// The Z the first point was given with ([`Session::point_z`]).
-    first_z: f64,
+    /// The height the first point was given with ([`Session::entered_height`]).
+    first_height: PointHeight,
     first_source: Option<crate::snap::ViewportPoint>,
     /// Multiple points: the points so far, the first included.
     multi: Option<Vec<Vec2>>,
@@ -1117,7 +1118,7 @@ impl Interactive for DistM {
         match (self.first, i) {
             (None, Input::Point(p)) => {
                 self.first = Some(p);
-                self.first_z = s.point_z();
+                self.first_height = s.entered_height();
                 self.first_source = s.picked_viewport;
                 Ok(Step::Continue)
             }
@@ -1130,8 +1131,7 @@ impl Interactive for DistM {
                 let (a, b) = (Vec3::new(a.x, a.y, za), Vec3::new(b.x, b.y, zb));
                 if !(b - a).len().is_finite() {
                     // The first point stays LASTPOINT, as after a measurement.
-                    s.last_point = first;
-                    s.last_point_z = (first, self.first_z);
+                    s.set_last_point_with_height(first, self.first_height);
                     return Err(bad("dist", "the distance is too large"));
                 }
                 let t = dist_text(s, (b - a).len(), dist_delta(s, a, b));
@@ -1140,8 +1140,7 @@ impl Interactive for DistM {
                 }
                 // As in AutoCAD, the second point doesn't become LASTPOINT: the first stays.
                 s.distance = (b - a).len();
-                s.last_point = first;
-                s.last_point_z = (first, self.first_z);
+                s.set_last_point_with_height(first, self.first_height);
                 Ok(Step::Done)
             }
             (Some(a), Input::Keyword(k)) if k == "Multiple points" => {

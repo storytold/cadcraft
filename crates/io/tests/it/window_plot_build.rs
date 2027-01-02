@@ -243,7 +243,7 @@ const OVERHANGING: [Overhanging; 9] = [
     }),
     ("the text of a dimension without a block", |_| {
         let dim = Dimension {
-            kind: DimKind::Ordinate { x_type: false },
+            kind: DimKind::Ordinate { x_type: false, rotation: 0.0 },
             defpt: Vec3::ZERO,
             text_mid: Vec3::ZERO,
             p13: Vec3::new(-12.0, 5.0, 0.0),

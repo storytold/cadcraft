@@ -4,7 +4,7 @@
 //!
 //! The open tab is part of the dialog name (`"options:selection"`), so `ui.set` can show any tab.
 
-use craft::ui::buttons::Button;
+use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::{Checkbox, Radio, RadioGroup};
 use craft::ui::contract::{Bind, Entry, Props, Show, ShowContainer, Sizing};
 use craft::ui::dialog::Dialog;
@@ -13,7 +13,7 @@ use craft::ui::form::{SliderField, SliderFieldLayout};
 use craft::ui::layout_components::Row;
 use craft::ui::style::TypeRole;
 use craft::ui::text::{NumberField, TextField};
-use egui::{Color32, Sense, Stroke, vec2};
+use egui::{Color32, Pos2, Rect, Sense, Shape, Stroke, vec2};
 use serde_json::{Map, Value, json};
 
 use crate::CadApp;
@@ -38,9 +38,17 @@ const MIN_WIDTH: f32 = 580.0;
 const PREFERRED_WIDTH: f32 = 784.0;
 const MIN_TAB_HEIGHT: f32 = 200.0;
 
+fn selected_tab(name: &str) -> &'static str {
+    name.strip_prefix("options:").and_then(|t| TABS.iter().find(|(id, _)| *id == t)).map_or("display", |(id, _)| *id)
+}
+
+pub(crate) fn shows_display(dialog: Option<&str>) -> bool {
+    dialog.is_some_and(|name| (name == "options" || name.starts_with("options:")) && selected_tab(name) == "display")
+}
+
 /// Show the Options dialog (`name` is `"options"` or `"options:<tab>"`).
 pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool) {
-    let tab = name.strip_prefix("options:").and_then(|t| TABS.iter().find(|(id, _)| *id == t)).map_or("display", |(id, _)| *id);
+    let tab = selected_tab(name);
     let mut changes = Map::new();
     // The All settings tab's edits run apart, so a refused value is shown in the tab.
     let mut edits = Map::new();
@@ -49,12 +57,13 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
     let mut start = None;
     let mut close = false;
     // Asked to close from outside (⌘W): the tab's own window, in front, goes first.
+    let closed_colors = !*open && tab == "display" && std::mem::take(&mut app.window_colors_open);
     let front = match tab {
         "selection" => Some(VISUAL_EFFECTS),
         "preferences" => Some(RIGHT_CLICK),
         _ => None,
     };
-    if !*open && front.and_then(|id| ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(id)))) == Some(true) {
+    if closed_colors || !*open && front.is_some_and(|id| ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(id))) == Some(true)) {
         *open = true;
     }
     // A centred tool needs a stable hit target from its first frame. Seed the
@@ -75,6 +84,9 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
     let tab_width = egui::Id::unique("cc_options_tab_width");
     let preferred = ctx.data(|d| d.get_temp::<f32>(tab_width)).unwrap_or(PREFERRED_WIDTH);
     let width = (ctx.content_rect().width() - 48.0).clamp(MIN_WIDTH, preferred);
+    // Read before the tabs draw: a picker on the Display tab closes itself on Escape while it is drawn.
+    let overlay_before = crate::framework::overlay_open(app, ctx);
+    let colors_were_open = app.window_colors_open;
     let dialog = Dialog::new(crate::tl!("Options")).opened(Bind::bound(open)).resizable(true).overlay(|layer| layer.size(vec2(width + 16.0, height)));
     crate::dialogs::placed_tool(ctx, egui::Id::unique("cc_options"), dialog, |ui| {
         ui.set_width(width);
@@ -131,6 +143,19 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
     });
     if close {
         *open = false;
+    }
+    if !*open || next_tab.is_some_and(|tab| tab != "display") {
+        app.window_colors_open = false;
+    }
+    // Drawing Window Colors is a sibling of Options too, drawn after it.
+    let mut colors_closed = closed_colors;
+    if *open && tab == "display" && app.window_colors_open {
+        app.window_colors_open = window_colors(app, ctx, !colors_were_open, overlay_before, &mut changes);
+        colors_closed = !app.window_colors_open;
+    }
+    // The keyboard goes back to the button that opened the window.
+    if colors_closed && let Some(button) = ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::unique(COLORS_BUTTON))) {
+        craft::ui::runtime::focus::request(ctx, craft::ui::runtime::focus::FocusTarget::Id(button));
     }
     // The customization dialogs are siblings of Options. Draw them after
     // the parent has finished so their controls receive the top layer's input.
@@ -283,8 +308,8 @@ fn preview_square(ui: &mut egui::Ui, side: f32, color: Color32) {
     p.rect_stroke(egui::Rect::from_center_size(rect.center(), vec2(side, side)), 0.0, Stroke::new(2.0, color), egui::StrokeKind::Middle);
 }
 
-/// Display tab: interface theme, animation preference and scale, drawing-area colours, crosshair size, history length and the system-cursor option; edits accumulate in `changes`.
-fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
+/// Display tab: interface theme, animation preference and scale, drawing-area colours (and the Drawing Window Colors window), crosshair size, history length and the system-cursor option; edits accumulate in `changes`.
+fn display(app: &mut CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
     grid(ui, "options_display", |ui| {
         let theme_caption = Text::new(crate::tl!("Interface theme")).show(ui);
         let current = app.ui.theme;
@@ -324,6 +349,14 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
 
         let paper_caption = Text::new(crate::tl!("Layout paper")).show(ui);
         color_row(ui, app.options.paper_background, Tokens::DARK.paper, "paperBackground", changes, paper_caption.id);
+        ui.end_row();
+
+        Text::new(crate::tl!("Drawing Window Colors")).show(ui);
+        let button = Button::new(crate::tl!("Colors...")).show(ui);
+        if button.clicked() {
+            app.window_colors_open = true;
+        }
+        ui.data_mut(|d| d.insert_temp(egui::Id::unique(COLORS_BUTTON), button.response.id));
         ui.end_row();
 
         let crosshair_caption = Text::new(crate::tl!("Crosshair size")).show(ui);
@@ -420,6 +453,184 @@ fn display(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
             ),
         );
     }
+}
+
+/// The id of the Colors... button (egui temp data), where the keyboard goes back when the window closes.
+const COLORS_BUTTON: &str = "cc_options_colors_button";
+
+/// Whether Drawing Window Colors still has to move the keyboard into itself (egui temp data).
+const WINDOW_COLORS_FOCUS: &str = "cc_options_window_colors_focus";
+
+/// The selected (context, interface element) in Drawing Window Colors (egui temp data).
+const WINDOW_COLORS_SELECTED: &str = "cc_options_window_colors_selected";
+
+/// The Drawing Window Colors contexts and their interface elements: (context, [(JSON name,
+/// element)]).
+const CONTEXTS: [(&str, &[(&str, &str)]); 2] = [
+    (
+        "2D model space",
+        &[
+            ("modelBackground", "Uniform background"),
+            ("crosshairColor", "Crosshairs"),
+            ("gridMajorColor", "Grid major lines"),
+            ("gridMinorColor", "Grid minor lines"),
+            ("autosnapColor", "Object snap marker"),
+            ("autotrackColor", "Tracking line"),
+        ],
+    ),
+    ("Sheet / layout", &[("layoutBackground", "Uniform background"), ("paperBackground", "Paper")]),
+];
+
+/// What an element shows while it has no colour of its own: the theme's, with the grid and
+/// crosshair following the user's model background.
+fn element_default(app: &CadApp, key: &str) -> Color32 {
+    let base = Tokens::of(crate::theme::active());
+    let model = app.options.model_background.map_or(base, |bg| base.with_model_background(bg));
+    match key {
+        "crosshairColor" => model.crosshair,
+        "gridMajorColor" => model.grid_major,
+        "gridMinorColor" => model.grid_minor,
+        "autosnapColor" => model.snap,
+        "autotrackColor" => model.track,
+        "layoutBackground" => base.layout_bg,
+        "paperBackground" => base.paper,
+        _ => base.canvas,
+    }
+}
+
+/// Drawing Window Colors (Options ▸ Display ▸ Colors...): a context, its interface elements and
+/// the selected element's colour, with a preview. Changes apply at once, as on the Options tabs. The keyboard goes to
+/// the window when it was just `opened`. The first Escape left by the drawing or an overlay closes
+/// the window: `overlay_before` is whether one was up before the Options dialog drew. Returns whether it
+/// stays open.
+fn window_colors(app: &CadApp, ctx: &egui::Context, opened: bool, overlay_before: bool, changes: &mut Map<String, Value>) -> bool {
+    use craft::ui::runtime::focus::FocusRequest;
+    let t = Tokens::get();
+    let sel_id = egui::Id::unique(WINDOW_COLORS_SELECTED);
+    let focus_id = egui::Id::unique(WINDOW_COLORS_FOCUS);
+    let (mut ci, mut ei) = ctx.data(|d| d.get_temp::<(usize, usize)>(sel_id).unwrap_or((0, 0)));
+    ci = ci.min(CONTEXTS.len() - 1);
+    ei = ei.min(CONTEXTS[ci].1.len().saturating_sub(1));
+    let shown = |key: &str| app.options.color(key).unwrap_or_else(|| element_default(app, key));
+    // A Display picker may already have closed on Escape by the time the window is drawn.
+    let mut close = !overlay_before && !crate::framework::overlay_open(app, ctx) && crate::framework::take_fresh_escape(ctx);
+    // A sizing pass registers no focus stops: keep asking until a real pass has.
+    let mut take_focus = opened || ctx.data(|d| d.get_temp::<bool>(focus_id).unwrap_or(false));
+    let mut open = true;
+    let dialog = Dialog::new(crate::tl!("Drawing Window Colors"))
+        .opened(Bind::bound(&mut open))
+        .resizable(true)
+        .overlay(|layer| layer.size(vec2(596.0, 460.0)));
+    crate::dialogs::placed_tool(ctx, egui::Id::unique("cc_window_colors"), dialog, |ui| {
+        ui.set_width(576.0);
+        let stop = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(170.0);
+                Text::new(crate::tl!("Context:")).show(ui);
+                egui::Frame::NONE.fill(t.field).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
+                    ui.set_width(160.0);
+                    for (i, (name, _)) in CONTEXTS.iter().enumerate() {
+                        let mut item = ToggleButton::new(crate::i18n::t(name), Bind::given(i == ci)).sizing(Sizing::Content);
+                        if take_focus && stop && i == ci {
+                            item = item.request_focus(FocusRequest::Take);
+                            take_focus = false;
+                        }
+                        if item.show(ui).clicks > 0 && i != ci {
+                            (ci, ei) = (i, 0);
+                        }
+                    }
+                });
+            });
+            let elements = CONTEXTS[ci].1;
+            ui.vertical(|ui| {
+                ui.set_width(190.0);
+                Text::new(crate::tl!("Interface element:")).show(ui);
+                egui::Frame::NONE.fill(t.field).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
+                    ui.set_width(180.0);
+                    for (i, (key, name)) in elements.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            let (r, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                            ui.painter().rect_filled(r, 1.0, shown(key));
+                            ui.painter().rect_stroke(r, 1.0, Stroke::new(1.0, t.border), egui::StrokeKind::Middle);
+                            if ToggleButton::new(crate::i18n::t(name), Bind::given(i == ei)).sizing(Sizing::Content).show(ui).clicks > 0 {
+                                ei = i;
+                            }
+                        });
+                    }
+                });
+            });
+            ui.vertical(|ui| {
+                let caption = Text::new(crate::tl!("Color:")).show(ui);
+                if let Some((key, _)) = elements.get(ei) {
+                    color_row(ui, app.options.color(key), element_default(app, key), key, changes, caption.id);
+                }
+                ui.add_space(8.0);
+                if Button::new(crate::tl!("Restore Element")).show(ui).clicked()
+                    && let Some((key, _)) = elements.get(ei)
+                {
+                    changes.insert((*key).into(), Value::Null);
+                }
+                if Button::new(crate::tl!("Restore all contexts")).show(ui).clicked() {
+                    for (key, _) in CONTEXTS.iter().flat_map(|(_, els)| els.iter()) {
+                        changes.insert((*key).into(), Value::Null);
+                    }
+                }
+            });
+        });
+        ui.add_space(6.0);
+        let caption = Text::new(crate::tl!("Preview:")).show(ui);
+        let (rect, image) = ui.allocate_exact_size(vec2(ui.available_width().max(560.0), 150.0), Sense::hover());
+        ui.ctx().accesskit_node_builder(image.id, |node| node.set_role(egui::accesskit::Role::Image));
+        image.labelled_by(caption.id);
+        preview(ui.painter(), rect, ci, &shown);
+        crate::dialogs::rule(ui);
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if Button::new(crate::tl!("Close")).show(ui).clicked() {
+                    close = true;
+                }
+            });
+        });
+    });
+    ctx.data_mut(|d| {
+        d.insert_temp(sel_id, (ci, ei));
+        d.insert_temp(focus_id, take_focus);
+    });
+    open && !close
+}
+
+/// The Drawing Window Colors preview: model space's grid, AutoSnap marker, AutoTrack vector and
+/// crosshair, or a layout's sheet on its background.
+fn preview(p: &egui::Painter, rect: Rect, context: usize, shown: &dyn Fn(&str) -> Color32) {
+    if context != 0 {
+        p.rect_filled(rect, 2.0, shown("layoutBackground"));
+        let sheet = Rect::from_center_size(rect.center(), vec2(180.0, 120.0));
+        p.rect_filled(sheet.translate(vec2(4.0, 4.0)), 0.0, Color32::from_black_alpha(110));
+        p.rect_filled(sheet, 0.0, shown("paperBackground"));
+        return;
+    }
+    p.rect_filled(rect, 2.0, shown("modelBackground"));
+    let (minor, major) = (shown("gridMinorColor"), shown("gridMajorColor"));
+    let line = |i: i32| Stroke::new(1.0, if i % 5 == 0 { major } else { minor });
+    let (mut x, mut i) = (rect.left() + 10.0, 0);
+    while x < rect.right() {
+        p.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], line(i));
+        (x, i) = (x + 12.0, i + 1);
+    }
+    let (mut y, mut i) = (rect.bottom() - 10.0, 0);
+    while y > rect.top() {
+        p.line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)], line(i));
+        (y, i) = (y - 12.0, i + 1);
+    }
+    let at = rect.center() + vec2(60.0, 0.0);
+    p.extend(Shape::dotted_line(&[Pos2::new(rect.left() + 20.0, at.y), Pos2::new(rect.right() - 20.0, at.y)], shown("autotrackColor"), 6.0, 1.0));
+    let marker = Rect::from_center_size(rect.center() - vec2(90.0, 0.0), vec2(12.0, 12.0));
+    p.rect_stroke(marker, 0.0, Stroke::new(2.0, shown("autosnapColor")), egui::StrokeKind::Middle);
+    let cross = Stroke::new(1.0, shown("crosshairColor"));
+    p.line_segment([Pos2::new(at.x - 50.0, at.y), Pos2::new(at.x + 50.0, at.y)], cross);
+    p.line_segment([Pos2::new(at.x, at.y - 50.0), Pos2::new(at.x, at.y + 50.0)], cross);
+    p.rect_stroke(Rect::from_center_size(at, vec2(8.0, 8.0)), 0.0, cross, egui::StrokeKind::Middle);
 }
 
 /// Open and Save preferences. Changes are applied by the OPTIONS command.
@@ -930,6 +1141,9 @@ fn preferences(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>
         }
         ui.end_row();
     });
+    if let Some(warning) = app.japanese_font_warning() {
+        hint(ui, warning);
+    }
     hint(ui, crate::tl!("An array that would create more objects than this is refused."));
     ui.add_space(6.0);
     ui.horizontal(|ui| {

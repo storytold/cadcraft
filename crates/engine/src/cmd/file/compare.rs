@@ -216,6 +216,7 @@ impl<'a> Signer<'a> {
             EntityKind::Insert(i) => Some(&i.block),
             EntityKind::MLeader(m) if self.frames.is_some() => m.block.as_ref().map(|b| b.block.as_str()),
             EntityKind::Dimension(dm) if self.frames.is_some() => dm.block.as_deref(),
+            EntityKind::Unknown(u) if u.is_view_reference() => u.drawn_block(),
             _ => None,
         }
     }
@@ -681,7 +682,7 @@ impl Interactive for CompareM {
         "COMPARE"
     }
     fn prompt(&self, _s: &Session) -> Prompt {
-        Prompt::new("Enter the drawing to compare with (an open drawing's name or a file path)", Accept::TEXT)
+        Prompt::new("Enter the drawing to compare with (an open drawing's name or a file path)", Accept::TEXT).quoted_name()
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         let Input::Text(t) = i else { return Ok(Step::Done) };
