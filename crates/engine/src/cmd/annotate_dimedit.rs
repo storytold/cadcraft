@@ -576,7 +576,7 @@ fn run_dimbreak(s: &mut Session, p: &Value) -> Result<Value> {
                 .iter()
                 .filter(|e| match &given {
                     Some(g) => g.contains(&e.handle),
-                    None => !matches!(e.kind, EntityKind::Dimension(_) | EntityKind::Text(_) | EntityKind::MText(_)),
+                    None => !matches!(e.kind, EntityKind::Dimension(_) | EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::ArcText(_)),
                 })
                 .take(MAX_BREAK_OBJECTS)
                 .map(|e| (e.handle, e.kind.prims()))

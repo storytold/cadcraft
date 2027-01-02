@@ -8,7 +8,7 @@ mod count;
 
 use std::ops::Range;
 
-use cadcraft_doc::{Attrib, Drawing, EntityKind, Handle, Insert, MText, MultilineAttrib, Text, mtext_literal};
+use cadcraft_doc::{ArcText, Attrib, Drawing, EntityKind, Handle, Insert, MText, MultilineAttrib, Text, mtext_literal};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
@@ -322,6 +322,7 @@ enum Slot<'a> {
     /// Single-line text: a TEXT or an attribute, with the multiline text of a multiline one.
     Single(&'a mut Text, Option<&'a mut MultilineAttrib>),
     Multi(&'a mut MText),
+    Arc(&'a mut ArcText),
     /// The text of a dimension or a table cell.
     Raw(&'a mut String),
 }
@@ -333,6 +334,7 @@ impl Slot<'_> {
             Slot::Single(_, Some(m)) => Some(&m.mtext.style),
             Slot::Single(t, None) => Some(&t.style),
             Slot::Multi(m) => Some(&m.style),
+            Slot::Arc(t) => Some(&t.style),
             Slot::Raw(_) => None,
         }
     }
@@ -349,6 +351,7 @@ impl Slot<'_> {
         match self {
             Slot::Raw(t) => change(t, Markup::MText),
             Slot::Multi(m) => change(&mut m.contents, Markup::MText),
+            Slot::Arc(t) => change(&mut t.value, Markup::Text),
             Slot::Single(t, Some(m)) => {
                 // A value edited since the multiline text was read stands in for it.
                 let mut contents = if t.value == m.read_as { m.mtext.contents.clone() } else { mtext_literal(&t.value) };
@@ -377,6 +380,7 @@ impl Slot<'_> {
             Slot::Single(_, Some(m)) => Some((m.mtext.insert.xy(), m.mtext.height)),
             Slot::Single(t, None) => Some((t.justify_point(), t.height)),
             Slot::Multi(m) => Some((m.insert.xy(), m.height)),
+            Slot::Arc(t) => Some((t.geom_arc().mid_point(), t.height)),
             Slot::Raw(_) => None,
         }
     }

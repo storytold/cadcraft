@@ -195,6 +195,30 @@ fn copy_props(src: &Entity, dst: &mut Entity, m: &MatchProps) {
             b.style.clone_from(&a.style);
             b.height = a.height;
         }
+        (EntityKind::ArcText(a), EntityKind::ArcText(b)) if m.text => {
+            b.style.clone_from(&a.style);
+            (b.height, b.width_factor) = (a.height, a.width_factor);
+            b.font.clone_from(&a.font);
+            b.big_font.clone_from(&a.big_font);
+            (b.bold, b.italic, b.underline) = (a.bold, a.italic, a.underline);
+            (b.kept.charset, b.kept.pitch) = (a.kept.charset, a.kept.pitch);
+        }
+        (EntityKind::Text(a), EntityKind::ArcText(b)) if m.text => {
+            b.set_style(&a.style);
+            (b.height, b.width_factor) = (a.height, a.width_factor);
+        }
+        (EntityKind::MText(a), EntityKind::ArcText(b)) if m.text => {
+            b.set_style(&a.style);
+            b.height = a.height;
+        }
+        (EntityKind::ArcText(a), EntityKind::Text(b)) if m.text => {
+            b.style.clone_from(&a.style);
+            (b.height, b.width_factor) = (a.height, a.width_factor);
+        }
+        (EntityKind::ArcText(a), EntityKind::MText(b)) if m.text => {
+            b.style.clone_from(&a.style);
+            b.height = a.height;
+        }
         (EntityKind::Hatch(a), EntityKind::Hatch(b)) if m.hatch => {
             b.pattern.clone_from(&a.pattern);
             b.solid = a.solid;

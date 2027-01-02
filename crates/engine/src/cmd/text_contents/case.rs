@@ -13,7 +13,7 @@ pub(super) fn spec() -> CommandSpec {
     CommandSpec::new("tcase", "Change Text Case", run)
         .menu(&["Tools", "Additional Tools", "Change Text Case"])
         .params(
-            "{handles? (default the selection; TEXT, MTEXT, attribute definitions' default values, the attributes of block references, \
+            "{handles? (default the selection; TEXT, MTEXT, text along an arc, attribute definitions' default values, the attributes of block references, \
              the text of dimensions and multileaders, and table cells), \
              case: \"sentence\" | \"lower\" | \"upper\" | \"title\" | \"toggle\"} \
              → {changed, ignored, locked}. Formatting codes, the symbols of a symbol font (gdt), constant and hidden attributes and \
@@ -117,6 +117,11 @@ fn change_kind(d: &Drawing, kind: &mut EntityKind, attmode: i64, case: Case) -> 
     match kind {
         EntityKind::Text(t) => edit(Slot::Single(t, None)),
         EntityKind::MText(m) => edit(Slot::Multi(m)),
+        // Drawn with a font of its own when it names one.
+        EntityKind::ArcText(t) => {
+            let symbols = if t.font.trim().is_empty() { symbols(&t.style) } else { symbol_font(&t.font) };
+            recase(Slot::Arc(t), symbols)
+        }
         EntityKind::AttDef(a) => edit(Slot::Single(&mut a.text, a.multiline.as_mut())),
         EntityKind::Insert(ins) => any_changed(attributes(ins, attmode).map(|(_, slot)| edit(slot))),
         EntityKind::MLeader(m) => {

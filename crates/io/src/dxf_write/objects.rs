@@ -130,6 +130,12 @@ pub(super) fn scale_list(w: &mut W, scales: &[(&cadcraft_doc::AnnoScale, String)
     }
 }
 
+/// The name a text style's `font` goes out under: the built-in font as `txt`, which every reader
+/// has, and a Linux font as its Windows one with portable fonts.
+pub(crate) fn style_font_file<'a>(d: &Drawing, font: &'a str) -> &'a str {
+    if font == cadcraft_fonts_name() { "txt" } else { cadcraft_fonts::windows::written_font(font, d.portable_fonts) }
+}
+
 pub(super) fn cadcraft_fonts_name() -> &'static str {
     "CADCraft Stroke"
 }

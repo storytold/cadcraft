@@ -11,8 +11,8 @@
 use std::collections::HashSet;
 
 use cadcraft_doc::{
-    Attrib, DimKind, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Image, Leader, Lineweight, MText, Text, Transparency, VAlign,
-    Viewport,
+    ArcText, ArcTextAlign, Attrib, DimKind, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Image, Leader, Lineweight, MText, Text,
+    Transparency, VAlign, Viewport,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -181,6 +181,7 @@ pub fn describe(d: &Drawing, handles: &[Handle], filter: Option<&str>) -> Descri
         groups.push(general(&c, &ents));
         let texts: Vec<&Text> = ents.iter().filter_map(|e| if let EntityKind::Text(t) = &e.kind { Some(t) } else { None }).collect();
         let mtexts: Vec<&MText> = ents.iter().filter_map(|e| if let EntityKind::MText(t) = &e.kind { Some(t) } else { None }).collect();
+        let arc_texts: Vec<&ArcText> = ents.iter().filter_map(|e| if let EntityKind::ArcText(t) = &e.kind { Some(t) } else { None }).collect();
         let dims: Vec<&Dimension> = ents.iter().filter_map(|e| if let EntityKind::Dimension(t) = &e.kind { Some(t) } else { None }).collect();
         // The sheet's own viewport has no scale or lock: beside other viewports (everything on a
         // layout selected) the rows are theirs.
@@ -196,6 +197,8 @@ pub fn describe(d: &Drawing, handles: &[Handle], filter: Option<&str>) -> Descri
             groups.extend(text_groups(&c, &ents, &texts));
         } else if mtexts.len() == ents.len() {
             groups.extend(mtext_groups(&c, &ents, &mtexts));
+        } else if arc_texts.len() == ents.len() {
+            groups.extend(arc_text_groups(&c, &arc_texts));
         } else if dims.len() == ents.len() {
             groups.extend(dimension_groups(&c, &ents, &dims));
         } else if leaders.len() == ents.len() {
@@ -402,6 +405,66 @@ fn text_groups(c: &Ctx, ents: &[&Entity], texts: &[&Text]) -> Vec<Group> {
         c.row("backwards", "Backwards", Kind::Bool, texts.iter().map(|t| json!(t.backwards))),
     ];
     vec![Group { name: "Text", rows: text }, Group { name: "Geometry", rows: geometry }, Group { name: "Misc", rows: misc }]
+}
+
+/// Where a text along an arc runs, as `properties.set` takes it, with the labels.
+const ARC_TEXT_JUSTIFY: &[(&str, &str)] = &[("fit", "Fit"), ("left", "Left"), ("right", "Right"), ("center", "Center")];
+const ARC_TEXT_SIDES: &[(&str, &str)] = &[("convex", "Outside"), ("concave", "Inside")];
+const ARC_TEXT_DIRECTIONS: &[(&str, &str)] = &[("outward", "Outward"), ("inward", "Inward")];
+
+fn arc_text_groups(c: &Ctx, texts: &[&ArcText]) -> Vec<Group> {
+    fn of<'a>(texts: &'a [&ArcText], f: impl Fn(&ArcText) -> Value + 'a) -> impl Iterator<Item = Value> + 'a {
+        texts.iter().map(move |t| f(t))
+    }
+    let choice = |key, label, list, on: fn(&ArcText) -> Value| c.choice(key, label, Kind::Choice, options(list), of(texts, on));
+    let flag = |key, label, on: fn(&ArcText) -> bool| c.row(key, label, Kind::Bool, of(texts, move |t| json!(on(t))));
+    let distance = |key, label, v: fn(&ArcText) -> f64| c.row(key, label, Kind::Distance, of(texts, move |t| json!(v(t))));
+    let shut = |row: Row, why: &str| Row { note: Some(why.to_string()), ..row.read_only() };
+    let mut spacing = distance("letterSpacing", "Letter spacing", |t| t.spacing);
+    if texts.iter().any(|t| t.align == ArcTextAlign::Fit) {
+        spacing = shut(spacing, "Fit sets the spacing from the length of the arc");
+    }
+    // Offsets that place nothing as the text runs now.
+    let mut left = distance("leftOffset", "Left offset", |t| t.left_offset);
+    if texts.iter().any(|t| !t.align.uses_left_offset()) {
+        left = shut(left, "Only Fit and Left use the left offset");
+    }
+    let mut right = distance("rightOffset", "Right offset", |t| t.right_offset);
+    if texts.iter().any(|t| !t.align.uses_right_offset()) {
+        right = shut(right, "Only Fit and Right use the right offset");
+    }
+    let mut big_font = c.row("bigFont", "Big font", Kind::Text, of(texts, |t| json!(t.big_font)));
+    if texts.iter().any(|t| t.font.trim().is_empty()) {
+        big_font = shut(big_font, "The style's big font is used until the text has a font of its own");
+    }
+    let text = vec![
+        c.row("text", "Contents", Kind::Text, of(texts, |t| json!(t.value))).quick(),
+        c.choice("style", "Style", Kind::TextStyle, c.text_styles(), of(texts, |t| json!(t.style))).quick(),
+        c.row("font", "Font", Kind::Text, of(texts, |t| json!(t.font))),
+        big_font,
+        choice("justify", "Justification", ARC_TEXT_JUSTIFY, |t| json!(t.align)).quick(),
+        distance("height", "Height", |t| t.height).quick(),
+        c.row("widthFactor", "Width factor", Kind::Number, of(texts, |t| json!(t.width_factor))),
+        spacing,
+        flag("bold", "Bold", |t| t.bold),
+        flag("italic", "Italic", |t| t.italic),
+        flag("underline", "Underline", |t| t.underline),
+        choice("side", "Side of the arc", ARC_TEXT_SIDES, |t| json!(if t.concave { "concave" } else { "convex" })),
+        choice("direction", "Letter tops", ARC_TEXT_DIRECTIONS, |t| json!(if t.inward { "inward" } else { "outward" })),
+        flag("reversed", "Reversed order", |t| t.reversed),
+        distance("arcOffset", "Offset from arc", |t| t.offset),
+        left,
+        right,
+    ];
+    let geometry = vec![
+        distance("centerX", "Center X", |t| t.center.x),
+        distance("centerY", "Center Y", |t| t.center.y),
+        distance("centerZ", "Center Z", |t| t.center.z),
+        distance("radius", "Radius", |t| t.radius),
+        c.row("startAngle", "Start angle", Kind::Angle, of(texts, |t| json!(t.start.to_degrees()))),
+        c.row("endAngle", "End angle", Kind::Angle, of(texts, |t| json!(t.end.to_degrees()))),
+    ];
+    vec![Group { name: "Text", rows: text }, Group { name: "Geometry", rows: geometry }]
 }
 
 /// An attribute definition's rows: its tag, prompt and default value in place of a text's

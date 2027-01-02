@@ -721,10 +721,12 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing, records_of: &HashMa
     // Every ENTITIES and BLOCKS section, as the entity reader takes them.
     let sections: Vec<Recs> = secs.iter().filter(|s| matches!(s.name, "ENTITIES" | "BLOCKS")).map(|s| split(s.tags)).collect();
     keep_groups(&mut f, d, records_of, sections.iter().flatten(), secs);
-    // The classes of kept objects and of entities of types CADCraft doesn't model.
+    // The classes of kept objects and of entities of types CADCraft doesn't model, and of texts
+    // along an arc: add-on programs name their own application there.
     let mut types: HashSet<String> = f.objects.iter().map(|o| up(&o.kind)).collect();
     types.extend(all_entities(d).filter_map(|e| match &e.kind {
         EntityKind::Unknown(u) => Some(up(&u.dxf_type)),
+        EntityKind::ArcText(_) => Some(crate::dxf_arc_text::KIND.to_string()),
         _ => None,
     }));
     // A proxy's class is the one its group 91 numbers in the file's CLASSES: keep it too, and the

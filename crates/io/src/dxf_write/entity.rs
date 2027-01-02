@@ -1065,7 +1065,7 @@ fn write_wipeout_entity(w: &mut W, _d: &Drawing, e: &Entity, owner: &str, paper:
     }
 }
 
-fn write_other_entity(w: &mut W, _d: &Drawing, e: &Entity, owner: &str, paper: bool, _cx: &Ctx) {
+fn write_other_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx) {
     match &e.kind {
         EntityKind::Tolerance(t) => {
             w.s(0, "TOLERANCE");
@@ -1074,6 +1074,11 @@ fn write_other_entity(w: &mut W, _d: &Drawing, e: &Entity, owner: &str, paper: b
             w.p(10, t.insert);
             w.s(1, &t.text);
             w.p(11, t.dir);
+        }
+        EntityKind::ArcText(t) => {
+            w.s(0, crate::dxf_arc_text::KIND);
+            common(w, e, owner, paper, crate::dxf_arc_text::SUBCLASS);
+            w.t.extend(crate::dxf_arc_text::groups(d, &e.common, t, cx.arc_links.contains(&e.handle)));
         }
         // Entity types CADCraft doesn't model aren't written; the save command reports them.
         EntityKind::Unknown(_) => {}

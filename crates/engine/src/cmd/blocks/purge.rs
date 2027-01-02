@@ -489,6 +489,7 @@ fn degenerate(d: &Drawing, kind: Kind) -> Vec<Handle> {
     let empty = |e: &EntityKind| match e {
         EntityKind::Text(t) => t.value.trim().is_empty(),
         EntityKind::MText(t) => t.contents.trim().is_empty(),
+        EntityKind::ArcText(t) => t.value.trim().is_empty(),
         _ => false,
     };
     d.model

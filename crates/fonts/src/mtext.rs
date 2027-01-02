@@ -218,23 +218,33 @@ fn font_switch(a: &str, base: &TextFont) -> Option<TextFont> {
             _ => {}
         }
     }
-    let style = match (bold, italic) {
-        (true, true) => Some("bold italic"),
-        (true, false) => Some("bold"),
-        (false, true) => Some("italic"),
-        _ => None,
-    };
-    if let Some(st) = style {
-        for cand in [format!("{name} {st}"), format!("{name}-{}", st.replace(' ', "")), format!("{name}{}", if bold { "bd" } else { "i" })] {
-            if let Some(f) = crate::ttf::find(&cand) {
-                return Some(TextFont::Outline(f));
-            }
-        }
+    if let Some(face) = styled_face(name, bold, italic) {
+        return Some(face);
     }
     // Autodesk's "About Substitute Fonts": the style's font replaces a missing one before FONTALT.
     // `\Ftxt,hztxt;` names an SHX font and its big font.
     let (main, big) = if crate::ttf::available(name) { (name, "") } else { name.split_once(',').unwrap_or((name, "")) };
     Some(if crate::ttf::available(main) { TextFont::resolve_style(main, big, false) } else { base.clone() })
+}
+
+/// The bold or italic face of the font `name` (a family, or a file with or without its extension), when it is
+/// installed as one of its own.
+pub fn styled_face(name: &str, bold: bool, italic: bool) -> Option<TextFont> {
+    let style = match (bold, italic) {
+        (true, true) => "bold italic",
+        (true, false) => "bold",
+        (false, true) => "italic",
+        (false, false) => return None,
+    };
+    let name = name.trim();
+    let name = match name.rsplit_once('.') {
+        Some((stem, kind)) if ["ttf", "otf", "ttc", "otc"].iter().any(|k| kind.eq_ignore_ascii_case(k)) => stem,
+        _ => name,
+    };
+    [format!("{name} {style}"), format!("{name}-{}", style.replace(' ', "")), format!("{name}{}", if bold { "bd" } else { "i" })]
+        .iter()
+        .find_map(|name| crate::ttf::find(name))
+        .map(TextFont::Outline)
 }
 
 /// Parse MTEXT contents into words, spaces and paragraph breaks with their formats.
@@ -813,15 +823,15 @@ fn track_clusters(t: &str) -> Vec<&str> {
 
 /// Text spread by tracking: its `%%` codes read before it is cut into clusters, since a cluster on
 /// its own is too short to hold one.
-struct Tracked {
+pub(crate) struct Tracked {
     /// The characters `t` stands for.
-    text: String,
+    pub(crate) text: String,
     /// For each character of `text`: its byte offset, and whether `%%u` / `%%o` under- or overline it.
     rules: Vec<(usize, bool, bool)>,
 }
 
 impl Tracked {
-    fn new(t: &str) -> Self {
+    pub(crate) fn new(t: &str) -> Self {
         let mut out = Tracked { text: String::with_capacity(t.len()), rules: Vec::new() };
         for (c, under, over) in crate::decode_controls(t) {
             out.rules.push((out.text.len(), under, over));
@@ -830,13 +840,13 @@ impl Tracked {
         out
     }
 
-    fn clusters(&self) -> Vec<&str> {
+    pub(crate) fn clusters(&self) -> Vec<&str> {
         track_clusters(&self.text)
     }
 
     /// Whether any character at the bytes `from..to` (a cluster) is underlined, and whether any is
     /// overlined: a toggle typed inside a cluster rules the whole of it.
-    fn rules_in(&self, from: usize, to: usize) -> (bool, bool) {
+    pub(crate) fn rules_in(&self, from: usize, to: usize) -> (bool, bool) {
         let i = self.rules.partition_point(|&(start, ..)| start < from);
         self.rules.iter().skip(i).take_while(|&&(start, ..)| start < to).fold((false, false), |(u, o), &(_, under, over)| (u || under, o || over))
     }
@@ -846,7 +856,12 @@ impl Tracked {
 /// the next one, so the spacing a font puts between characters (and any kerning) counts. The
 /// last cluster adds its own width. Linear in the clusters: two widths are measured per cluster.
 fn track_advances(f: &Fmt, clusters: &[&str]) -> Vec<f64> {
-    let width = |s: &str| text_width(&f.font, s, f.height, f.wf);
+    advances(&f.font, f.height, f.wf, clusters)
+}
+
+/// [`track_advances`] in `font` at this height and width factor.
+pub(crate) fn advances(font: &TextFont, height: f64, width_factor: f64, clusters: &[&str]) -> Vec<f64> {
+    let width = |s: &str| text_width(font, s, height, width_factor);
     clusters
         .iter()
         .enumerate()
@@ -1312,6 +1327,10 @@ fn layout_with(contents: &str, p: &MTextParams, shape: bool) -> MTextLayout {
     out.first_line_height = lines.first().map_or(h, |l| if l.max_h > 0.0 { l.max_h } else { h });
     out
 }
+
+#[cfg(test)]
+#[path = "../tests/support/names.rs"]
+mod names;
 
 #[cfg(test)]
 mod tests {
@@ -1805,6 +1824,20 @@ mod tests {
         let l = lay("{\\fNoSuchFontAnywhere|b1;AB}", 0.0);
         assert!(!l.strokes.is_empty());
         assert!(l.pieces.iter().all(|p| p.shaped.glyphs.is_empty()));
+    }
+
+    /// A style names its font by file: the bold face is looked for by that name without its extension.
+    #[test]
+    fn styled_face_of_a_font_named_by_its_file() {
+        for (file, style) in [("cadcraft-faces.ttf", "Regular"), ("cadcraft-facesbd.ttf", "Bold"), ("cadcraft-faces-italic.ttf", "Italic")] {
+            crate::ttf::register(file, names::font_with_names("CADCraft Faces", style));
+        }
+        for name in ["cadcraft-faces", "cadcraft-faces.ttf", "CADCRAFT-FACES.TTF "] {
+            for (bold, italic, file) in [(true, false, "cadcraft-facesbd.ttf"), (false, true, "cadcraft-faces-italic.ttf")] {
+                let Some(TextFont::Outline(face)) = styled_face(name, bold, italic) else { panic!("{name}: no {file}") };
+                assert!(Some(face) == crate::ttf::find(file), "{name}: {file}");
+            }
+        }
     }
 
     /// Stroke-font geometry that isn't a missing-glyph box (Latin letters here).

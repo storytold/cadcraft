@@ -475,6 +475,7 @@ fn finite(kind: &EntityKind) -> bool {
         | EntityKind::Wipeout(_)
         | EntityKind::Table(_)
         | EntityKind::Tolerance(_)
+        | EntityKind::ArcText(_)
         | EntityKind::Unknown(_) => true,
     }
 }

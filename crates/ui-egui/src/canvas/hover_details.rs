@@ -206,6 +206,11 @@ pub(super) fn describe(app: &CadApp, h: Handle, at: Option<Vec2>) -> Option<(Str
             rows.push(row(crate::tl!("Contents"), short(&t.value, 32)));
             rows.push(row(crate::tl!("Height"), f.len(t.height)));
         }
+        EntityKind::ArcText(t) => {
+            rows.push(row(crate::tl!("Contents"), short(&t.value, 32)));
+            rows.push(row(crate::tl!("Height"), f.len(t.height)));
+            rows.push(row(crate::tl!("Radius"), f.len(t.radius)));
+        }
         EntityKind::MText(t) => {
             rows.push(row(crate::tl!("Contents"), short(&cadcraft_fonts::plain_mtext(&t.contents), 32)));
             rows.push(row(crate::tl!("Text height"), f.len(t.height)));

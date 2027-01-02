@@ -58,6 +58,7 @@ fn object_style(e: &Entity) -> Option<&str> {
     Some(match &e.kind {
         EntityKind::Text(t) => &t.style,
         EntityKind::MText(t) => &t.style,
+        EntityKind::ArcText(t) => &t.style,
         EntityKind::AttDef(a) => &a.text.style,
         EntityKind::Dimension(d) => &d.style,
         EntityKind::Leader(l) => &l.style,

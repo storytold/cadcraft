@@ -171,6 +171,7 @@ fn numbered_slot<'a>(kind: &'a mut EntityKind, tag: Option<&str>, attmode: i64) 
     let ins = match kind {
         EntityKind::Text(t) => return Some(Slot::Single(t, None)),
         EntityKind::MText(m) => return Some(Slot::Multi(m)),
+        EntityKind::ArcText(t) => return Some(Slot::Arc(t)),
         EntityKind::AttDef(a) => return Some(Slot::Single(&mut a.text, a.multiline.as_mut())),
         EntityKind::MLeader(m) => match (&mut m.text, &mut m.block) {
             (Some(t), _) => return Some(Slot::Multi(t)),

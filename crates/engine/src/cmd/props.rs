@@ -28,6 +28,8 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("properties.set", "Set Properties", run_set).params(
             "{handles?, layer?, color?, linetype?, lineweight?, ltscale?, thickness?, transparency?: \"ByLayer\" | \"ByBlock\" | 0..90, visible?, annotative?, \
              <geometry fields: radius, center, start, end, text, height, rotation…>, text: style?, justify?, oblique?, backwards?, upsideDown?, positionX/Y/Z?, alignmentX/Y?, \
+             text along an arc: text?, style?, font?, bigFont? (with a font of its own), height?, widthFactor?, letterSpacing?, justify?: fit | left | right | center, side?: convex | concave, \
+             direction?: outward | inward, reversed?, bold?, italic?, underline?, arcOffset?, leftOffset?, rightOffset?, centerX/Y/Z?, radius?, startAngle?, endAngle?, \
              mtext: style?, justify?, lineSpacing?, lineSpacingDistance?, lineSpacingStyle?: atLeast | exactly, positionX/Y/Z?, \
              dimension: dimStyle?, textOverride?, textRotation?, textPositionX/Y?, prefix?, suffix?, altPrefix?, altSuffix?, dimScale?, precision?, \
              layout viewport: locked?, scale?: paper units per model unit | \"1:50\" (a viewport's only when every object of the call is a viewport, \
@@ -52,7 +54,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .params(
                 "{handles?, type?: one of the `types` names, to describe only those objects} → {types: [{type, count}], filter?, count, \
                  groups: [{name, rows: [{key, label, kind, value, varies, display, editable, note?, overridden?, options?: [{value, label}], quick?}]}]} \
-                 (each row's `key` is the `properties.set` key that changes it; text, mtext, dimensions, leaders and layout viewports have their own groups)",
+                 (each row's `key` is the `properties.set` key that changes it; text, text along an arc, mtext, dimensions, leaders and layout viewports have their own groups)",
             )
             .noundo(),
         CommandSpec::new("matchprop", "Match Properties", matchprop::run_matchprop)
@@ -752,6 +754,7 @@ pub(in crate::cmd) fn object_text_styles(e: &cadcraft_doc::Entity) -> Vec<String
     match &e.kind {
         EntityKind::Text(t) => out.push(t.style.clone()),
         EntityKind::MText(t) => out.push(t.style.clone()),
+        EntityKind::ArcText(t) => out.push(t.style.clone()),
         EntityKind::AttDef(a) => out.extend(attrib_text_styles(a)),
         EntityKind::MLeader(m) => out.extend(m.text.iter().map(|t| t.style.clone())),
         // A dimension's own text style (a DIMTXSTY override), which a rename follows too.
@@ -799,6 +802,7 @@ fn run_style_rename(s: &mut Session, p: &Value) -> Result<Value> {
     let uses = |k: &EntityKind| match k {
         EntityKind::Text(t) => t.style.eq_ignore_ascii_case(&from),
         EntityKind::MText(t) => t.style.eq_ignore_ascii_case(&from),
+        EntityKind::ArcText(t) => t.style.eq_ignore_ascii_case(&from),
         EntityKind::AttDef(a) => a.text.style.eq_ignore_ascii_case(&from),
         EntityKind::Insert(i) => i.attribs.iter().any(|a| a.text.style.eq_ignore_ascii_case(&from)),
         EntityKind::MLeader(m) => m.text.iter().any(|t| t.style.eq_ignore_ascii_case(&from)),
@@ -808,6 +812,7 @@ fn run_style_rename(s: &mut Session, p: &Value) -> Result<Value> {
     let repoint = |k: &mut EntityKind| match k {
         EntityKind::Text(t) => fix(&mut t.style),
         EntityKind::MText(t) => fix(&mut t.style),
+        EntityKind::ArcText(t) => fix(&mut t.style),
         EntityKind::AttDef(a) => fix(&mut a.text.style),
         EntityKind::Insert(i) => i.attribs.iter_mut().for_each(|a| fix(&mut a.text.style)),
         EntityKind::MLeader(m) => m.text.iter_mut().for_each(|t| fix(&mut t.style)),

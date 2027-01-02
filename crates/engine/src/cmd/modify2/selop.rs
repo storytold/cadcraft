@@ -82,6 +82,7 @@ pub(crate) fn flatten_kind(k: &mut EntityKind) {
             }
         }
         EntityKind::MText(t) => z(&mut t.insert),
+        EntityKind::ArcText(t) => z(&mut t.center),
         EntityKind::Insert(i) => {
             z(&mut i.insert);
             for a in &mut i.attribs {
