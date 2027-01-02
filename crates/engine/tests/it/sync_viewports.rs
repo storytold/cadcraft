@@ -129,6 +129,22 @@ fn a_locked_viewport_without_a_usable_view_is_passed_over() {
     }
 }
 
+/// A viewport with no usable view is not picked at the prompt, so Enter still finishes with the rest.
+#[test]
+fn a_viewport_without_a_usable_view_is_not_picked_at_the_prompt() {
+    let (mut s, [a, b, c]) = session();
+    change(&mut s, a, |v| v.view_height = 1e-13);
+    let was = viewport(&s, a);
+    s.start("vpsync").unwrap();
+    click(&mut s, 100.0);
+    click(&mut s, 30.0);
+    click(&mut s, 200.0);
+    s.input(Input::Enter).unwrap();
+    assert!(s.running.is_none());
+    assert_eq!(viewport(&s, a), was);
+    assert!(one_picture(&viewport(&s, b), &viewport(&s, c)));
+}
+
 #[test]
 fn the_prompts_take_the_master_first_and_one_undo_takes_all_back() {
     let (mut s, all) = session();

@@ -110,7 +110,8 @@ pub(super) struct VpsyncM {
 }
 
 impl VpsyncM {
-    /// The viewports a click or a selection means; one that is locked is said and left out.
+    /// The viewports a click or a selection means; [`Self::add`] says and leaves out one that is
+    /// locked or has no usable view.
     fn found(s: &mut Session, i: &Input) -> Result<Vec<Handle>> {
         let found = match i {
             Input::Point(p) => any_viewport_at(s, *p).into_iter().collect(),
@@ -130,6 +131,9 @@ impl VpsyncM {
                 }
             } else if is_locked(s, h) {
                 s.echo(format!("Viewport {} is locked and keeps its view.", h.hex()));
+            } else if let Err(e) = viewport(s, h) {
+                // `All` leaves such a viewport out too; picking it would make every Enter fail.
+                s.echo(e.to_string());
             } else if !self.picked.contains(&h) {
                 self.picked.push(h);
             }
