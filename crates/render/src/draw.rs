@@ -232,6 +232,7 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             if !b.opts.text {
                 return;
             }
+            let t = &*e.mtext_as_drawn(t);
             if e.common.matches_layout_orientation() && t.rotation != 0.0 {
                 mtext(b, ctx, &e.common.layer, &cadcraft_doc::MText { rotation: 0.0, ..t.clone() }, rgb, lw);
             } else {
