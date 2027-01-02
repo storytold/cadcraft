@@ -3,6 +3,9 @@
 //! units, text and arrow sizes. A change goes into the `dimStyle` option, which sets the open
 //! drawing's current dimension style and keeps the value for the drawings made from now on.
 
+use craft::ui::buttons::Button;
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, Props as _, Show as _};
 use egui::RichText;
 use serde_json::{Map, Value, json};
 
@@ -211,7 +214,7 @@ fn dimensions_for_style(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<Strin
                 let zin = int(&v("DIMZIN"));
                 for (bit, label) in [(LEADING, crate::tl!("Suppress leading zeros")), (TRAILING, crate::tl!("Suppress trailing zeros"))] {
                     let mut on = zin & bit != 0;
-                    if ui.checkbox(&mut on, label).changed() {
+                    if Checkbox::new(Bind::bound(&mut on)).label(label).show(ui).response.changed() {
                         dim.insert("DIMZIN".into(), json!(if on { zin | bit } else { zin & !bit }));
                     }
                 }
@@ -281,7 +284,7 @@ fn dimensions_for_style(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<Strin
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         let has_defaults = !app.session.dim_defaults.is_empty();
-        if ui.add_enabled(has_defaults, egui::Button::new(crate::tl!("Forget defaults for new drawings"))).clicked() {
+        if Button::new(crate::tl!("Forget defaults for new drawings")).enabled(has_defaults).show(ui).clicked() {
             changes.insert("dimDefaults".into(), json!({}));
         }
     });
