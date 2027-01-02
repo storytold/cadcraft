@@ -18,6 +18,8 @@ Express Tools → Additional Tools. This is a descriptive naming cleanup, not a 
 
 **Rotate Text in Place** (`TORIENT`) and **Fit Text** (`TEXTFIT`, 24 December 2026). Both say what the command does in ordinary words. “Upright” is left out of the first: it is another company's feature name. BricsCAD, ZWCAD and nanoCAD use “fit” for text set between two points. A web search for the names together with “trademark” and “USPTO” surfaced no mark of these words. The official registers were not searched directly.
 
+**Contours from Surface** (`SURFACECONTOURS`, 28 December 2026). It says what the command does in ordinary words; “contours” is the general surveying and mapping term. No trademark register was searched.
+
 **Hyperlink** (`HYPERLINK`, 29 December 2026). The ordinary word for a link to a page or a file. BricsCAD and nanoCAD document a command of the same name for the same function, and word processors and browsers use the word the same way. **Open Hyperlink** (`HYPERLINK.OPEN`, 29 December 2026) is that word with the plain verb for following one.
 
 **Paste Special...** (`PASTESPEC`, 29 December 2026). Microsoft Excel and Word, LibreOffice, Google Sheets and BricsCAD use the same words for choosing what the clipboard is pasted as. A web search for the name together with “trademark” and “USPTO” surfaced no mark of these words. The official registers were not searched directly.

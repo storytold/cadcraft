@@ -352,6 +352,7 @@ mod stretch;
 mod stretch_pickfirst;
 mod stretch_select;
 mod stretch_window_ortho;
+mod surface_contours;
 mod sync_viewports;
 mod table_formulas;
 mod table_kept_content;

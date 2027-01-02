@@ -9,6 +9,7 @@
 
 pub mod bool2d;
 mod bounds;
+pub mod contour;
 mod curve;
 mod fillet;
 mod intersect;
