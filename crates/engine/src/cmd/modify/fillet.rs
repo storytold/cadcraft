@@ -416,6 +416,13 @@ fn trim_mode(s: &Session) -> bool {
     s.try_doc().map(|d| d.header.i64("TRIMMODE", 1) != 0).unwrap_or(true)
 }
 
+/// FILLET's current mode and radius as displayed above the command prompt.
+fn fillet_settings(s: &Session) -> Result<String> {
+    let d = s.doc()?;
+    let mode = if trim_mode(s) { "TRIM" } else { "NOTRIM" };
+    Ok(format!("Current settings: Mode = {mode}, Radius = {}", fmt_d(s, d.header.f64("FILLETRAD", 0.0))))
+}
+
 /// The chamfer CHAMFER uses now: two distances, or length and angle when CHAMMODE = 1.
 fn chamfer_cut(s: &Session) -> Result<ChamferCut> {
     let h = &s.doc()?.header;
@@ -448,7 +455,7 @@ impl Interactive for FilletM {
                 format!("({mode} mode) Current chamfer Dist1 = {}, Dist2 = {}", dist("CHAMFERA"), dist("CHAMFERB"))
             }
         } else {
-            format!("Current settings: Mode = {}, Radius = {}", if trim { "TRIM" } else { "NOTRIM" }, fmt_d(s, d.header.f64("FILLETRAD", 0.0)))
+            fillet_settings(s)?
         };
         s.echo(msg);
         Ok(Step::Continue)
@@ -522,6 +529,7 @@ impl Interactive for FilletM {
                 (false, _) => {
                     if let Some(v) = v {
                         d.header.set_f64("FILLETRAD", v);
+                        s.echo(fillet_settings(s)?);
                     }
                     self.asking = 0;
                 }
@@ -653,6 +661,9 @@ impl FilletM {
             FilletAsk::Trim => {
                 if let Some(v) = flag("t", "n")? {
                     d.header.set_i64("TRIMMODE", v);
+                    if !self.chamfer {
+                        s.echo(fillet_settings(s)?);
+                    }
                 }
             }
             FilletAsk::Method => {
