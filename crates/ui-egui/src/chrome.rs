@@ -464,11 +464,14 @@ pub fn file_tabs(app: &mut CadApp, ui: &mut egui::Ui) {
 /// so it goes round the drawings and never to the Start tab (#5602). True when it turned.
 fn wheel_turns_drawings(app: &mut CadApp, ui: &egui::Ui, bar: Rect) -> bool {
     let range = if crate::menus::can_cycle_drawings(app) { isize::MIN..=isize::MAX } else { 0..=0 };
-    let by = crate::tab_wheel::turned_by(ui, bar, range);
-    for _ in 0..by.unsigned_abs() {
-        crate::menus::activate(app, if by > 0 { "document.next" } else { "document.prev" });
+    // A step at a time, in the order of the notches: the first one from the Start tab only leaves it.
+    let steps = crate::tab_wheel::turned_by(ui, bar, range);
+    for step in &steps {
+        for _ in 0..step.unsigned_abs() {
+            crate::menus::activate(app, if *step > 0 { "document.next" } else { "document.prev" });
+        }
     }
-    by != 0
+    !steps.is_empty()
 }
 
 /// Width of the Start tab.

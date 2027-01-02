@@ -92,6 +92,21 @@ fn it_leaves_the_start_tab_for_the_current_drawing() {
 }
 
 #[test]
+fn it_takes_the_notches_of_one_frame_in_order_from_the_start_tab() {
+    let mut h = harness();
+    h.state_mut().run("document.switch", json!({ "index": 1 })).unwrap();
+    point_at(&mut h, Role::Tab, "Start");
+    // The first notch only leaves the Start tab, the one after it goes on, though the two cancel.
+    for (ys, now) in [([1.0, -1.0], 2), ([-1.0, 1.0], 0)] {
+        h.state_mut().run("document.switch", json!({ "index": 1 })).unwrap();
+        h.state_mut().ui.start_tab = true;
+        h.run_steps(3);
+        notches_at_once(&mut h, &ys);
+        assert_eq!(current(&h), Some(now), "after {ys:?}");
+    }
+}
+
+#[test]
 fn it_stays_with_no_other_drawing_to_go_to() {
     let mut h = harness();
     for _ in 0..2 {
