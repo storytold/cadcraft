@@ -182,7 +182,14 @@ impl PeditM {
                         });
                         self.apply_all(s, "ltypegen", &json!({ "on": on }))?;
                     }
-                    "reverse" | "r" => self.apply_all(s, "reverse", &json!({}))?,
+                    "reverse" | "r" => {
+                        self.apply_all(s, "reverse", &json!({}))?;
+                        for (&h, o) in &mut self.morig {
+                            if let Ok(EntityKind::LwPolyline(p)) = curves::entity(s, h).map(|e| e.kind) {
+                                *o = curves::reverse_vertices(o, p.closed);
+                            }
+                        }
+                    }
                     "undo" | "u" => match self.mundo.pop() {
                         Some((d, multi, morig)) => {
                             // The saved drawing includes its handle seed.
@@ -274,7 +281,7 @@ impl PeditM {
     fn decurve_all(&mut self, s: &mut Session) -> Result<()> {
         self.apply_all(s, "decurve", &json!({}))?;
         for h in self.multi.clone() {
-            if let Some(orig) = self.morig.get(&h)
+            if let Some(orig) = self.morig.remove(&h)
                 && let Ok(EntityKind::LwPolyline(mut p)) = curves::entity(s, h).map(|e| e.kind)
             {
                 p.vertices = orig.iter().map(|v| PolyVertex { bulge: 0.0, ..*v }).collect();

@@ -895,10 +895,13 @@ impl Pending {
 pub(super) struct PeditM {
     pub(super) phase: PPhase,
     pub(super) h: Option<Handle>,
-    /// What Undo puts back: the object before each option, and what the option did to the links of
-    /// the dimensions on its arcs (for Join, on those of the objects picked too).
-    pub(super) history: Vec<(EntityKind, Vec<crate::assoc::LinkChange>)>,
-    original: Option<Vec<PolyVertex>>,
+    /// What Undo puts back: the object before each option, what the option did to the links of
+    /// the dimensions on its arcs (for Join, on those of the objects picked too), and the
+    /// vertices Decurve would restore before that step.
+    pub(super) history: Vec<(EntityKind, Vec<crate::assoc::LinkChange>, Option<Vec<PolyVertex>>)>,
+    /// Vertices before the first Fit or Spline since the last vertex-changing edit, which Decurve
+    /// restores.
+    pub(super) original: Option<Vec<PolyVertex>>,
     join: SelectPhase,
     pub(super) vertex: usize,
     vwidth: f64,
@@ -997,7 +1000,7 @@ impl PeditM {
         }
         self.outdated |= !self.history.is_empty();
         // Undo compares the polyline itself before it puts back a converted spline.
-        self.history.retain(|(k, _)| matches!(k, EntityKind::Spline(_)));
+        self.history.retain(|(k, _, _)| matches!(k, EntityKind::Spline(_)));
         self.split_off.clear();
         self.joined.clear();
         let vertices = |k: &EntityKind| match k {
@@ -1005,10 +1008,10 @@ impl PeditM {
             _ => None,
         };
         let (was, is) = (vertices(&left.kind), vertices(&now.kind));
-        // Decurve puts back only vertices: after an edit of those it goes back to what that edit left.
+        // Decurve puts back only vertices: after an edit of those it loses any saved Fit/Spline frame.
         if was != is {
-            self.lost_original |= self.original.is_some() && self.original != was;
-            self.original = is;
+            self.lost_original |= self.original.is_some();
+            self.original = None;
         }
     }
     pub(super) fn snapshot(&mut self, s: &Session) {
@@ -1021,12 +1024,12 @@ impl PeditM {
             && let Some(e) = d.entity(h)
         {
             let on: HashSet<Handle> = others.iter().copied().chain([h]).collect();
-            self.history.push((e.kind.clone(), crate::assoc::arc_links(d, &on)));
+            self.history.push((e.kind.clone(), crate::assoc::arc_links(d, &on), self.original.clone()));
         }
     }
     /// The step of the last [`PeditM::snapshot`] is made: keep what it left the dimensions with.
     pub(super) fn step_made(&mut self, s: &Session) {
-        if let Some((_, links)) = self.history.last_mut()
+        if let Some((_, links, _)) = self.history.last_mut()
             && let Some(d) = s.try_doc()
         {
             crate::assoc::links_left(d, links);
@@ -1075,7 +1078,6 @@ impl Interactive for PeditM {
             match k {
                 EntityKind::LwPolyline(_) => {
                     self.h = Some(*h);
-                    self.original = self.poly(s).map(|p| p.vertices);
                     self.phase = PPhase::Main;
                 }
                 EntityKind::Line(_) | EntityKind::Arc(_) | EntityKind::Spline(_) => {
@@ -1160,8 +1162,7 @@ impl Interactive for PeditM {
                     let k = curves::entity(s, h)?.kind;
                     self.h = Some(h);
                     match k {
-                        EntityKind::LwPolyline(pl) => {
-                            self.original = Some(pl.vertices);
+                        EntityKind::LwPolyline(_) => {
                             self.phase = PPhase::Main;
                         }
                         EntityKind::Line(_) | EntityKind::Arc(_) | EntityKind::Spline(_) => self.phase = PPhase::Convert,
@@ -1190,7 +1191,6 @@ impl Interactive for PeditM {
                     return Ok(Step::Continue);
                 }
                 let (pl, normal) = polyline_of(&e).ok_or_else(|| other("Cannot convert."))?;
-                self.original = Some(pl.vertices.clone());
                 set_polyline(s, h, pl, normal)?;
                 self.phase = PPhase::Main;
                 Ok(Step::Continue)
@@ -1206,7 +1206,6 @@ impl Interactive for PeditM {
                 let e = curves::entity(s, h)?;
                 let EntityKind::Spline(sp) = &e.kind else { return Err(other("Object selected is not a spline.")) };
                 let pl = super::splinedit::spline_to_poly(sp, precision);
-                self.original = Some(pl.vertices.clone());
                 // The menu's Undo restores this kind, including the spline the conversion replaced.
                 self.snapshot(s);
                 if let Err(err) = set_polyline(s, h, pl.clone(), e.common.extrusion) {
@@ -1238,8 +1237,20 @@ impl Interactive for PeditM {
                         self.vertex = 0;
                         self.phase = PPhase::Vertex;
                     }
-                    "fit" | "f" => self.apply(s, "fit", json!({ "tangents": self.tangents_json(s) }))?,
-                    "spline" | "s" => self.apply(s, "spline", json!({}))?,
+                    "fit" | "f" => {
+                        let pre = self.original.is_none().then(|| self.poly(s).map(|p| p.vertices)).flatten();
+                        self.apply(s, "fit", json!({ "tangents": self.tangents_json(s) }))?;
+                        if self.original.is_none() {
+                            self.original = pre;
+                        }
+                    }
+                    "spline" | "s" => {
+                        let pre = self.original.is_none().then(|| self.poly(s).map(|p| p.vertices)).flatten();
+                        self.apply(s, "spline", json!({}))?;
+                        if self.original.is_none() {
+                            self.original = pre;
+                        }
+                    }
                     "decurve" | "d" => {
                         // Within the session, Decurve restores the frame before Fit/Spline.
                         let h = self.h.ok_or_else(|| other("No polyline."))?;
@@ -1252,19 +1263,30 @@ impl Interactive for PeditM {
                         match (self.poly(s), self.original.clone()) {
                             (Some(mut pl), Some(orig)) => {
                                 pl.vertices = orig.into_iter().map(|v| PolyVertex { bulge: 0.0, ..v }).collect();
-                                set_kind(s, h, EntityKind::LwPolyline(pl))?;
-                                if std::mem::take(&mut self.lost_original) {
-                                    s.echo("The vertices from before this command's edits are not put back: the polyline was changed outside this command.");
+                                if let Err(e) = set_kind(s, h, EntityKind::LwPolyline(pl)) {
+                                    self.history.truncate(before);
+                                    return Err(e);
                                 }
+                                self.original = None;
                             }
                             _ => {
                                 self.history.truncate(before);
                                 self.apply(s, "decurve", json!({}))?;
                             }
                         }
+                        if std::mem::take(&mut self.lost_original) {
+                            s.echo("The vertices from before this command's edits are not put back: the polyline was changed outside this command.");
+                        }
                     }
                     "ltype gen" | "l" => self.apply(s, "ltypegen", json!({}))?,
-                    "reverse" | "r" => self.apply(s, "reverse", json!({}))?,
+                    "reverse" | "r" => {
+                        self.apply(s, "reverse", json!({}))?;
+                        if let Some(closed) = self.poly(s).map(|p| p.closed)
+                            && let Some(o) = &mut self.original
+                        {
+                            *o = curves::reverse_vertices(o, closed);
+                        }
+                    }
                     "undo" | "u" => {
                         if self.converted.is_some()
                             && let Some(h) = self.h
@@ -1294,16 +1316,17 @@ impl Interactive for PeditM {
                             return Err(other(REFUSED));
                         }
                         self.undo_split(s)?;
-                        if let (Some(h), Some((k, links))) = (self.h, self.history.pop()) {
+                        if let (Some(h), Some((k, links, orig))) = (self.h, self.history.pop()) {
                             let spline = matches!(k, EntityKind::Spline(_));
                             if spline && !self.converted.as_ref().is_some_and(|pl| matches!(&curves::entity(s, h).ok().as_ref().map(|e| &e.kind), Some(EntityKind::LwPolyline(cur)) if cur == pl))
                             {
-                                self.history.push((k, links));
+                                self.history.push((k, links, orig));
                                 s.echo("Nothing to undo.");
                                 // Nothing was undone: the drawing stays as it is, constraints that wait for an Undo too.
                                 return Ok(Step::Continue);
                             } else {
                                 set_kind(s, h, k)?;
+                                self.original = orig;
                                 crate::assoc::undo_links(s.doc_mut()?, links);
                                 if let Some((_, joined, ties)) = self.joined.pop_if(|j| j.0 == at) {
                                     let d = s.doc_mut()?;
@@ -1370,6 +1393,8 @@ impl Interactive for PeditM {
                     };
                     let n = joined.len();
                     if n > 0 {
+                        // A polyline that took on segments no longer goes back past the Join on Decurve.
+                        self.original = None;
                         // The dimensions of the objects that went into it come back with them.
                         self.step_made(s);
                         let d = s.doc()?;
@@ -1413,6 +1438,7 @@ impl Interactive for PeditM {
                 if let Input::Point(p) = i {
                     let action = if self.phase == PPhase::VMove { "move" } else { "insert" };
                     self.apply(s, "vertex", json!({ "action": action, "index": self.vertex, "to": [p.x, p.y] }))?;
+                    self.original = None;
                     if action == "insert" {
                         self.vertex += 1;
                     }
@@ -1444,6 +1470,7 @@ impl Interactive for PeditM {
                     _ => self.vwidth,
                 };
                 self.apply(s, "vertex", json!({ "action": "width", "index": self.vertex, "startWidth": self.vwidth, "endWidth": ew }))?;
+                self.original = None;
                 self.phase = PPhase::Vertex;
                 Ok(Step::Continue)
             }
