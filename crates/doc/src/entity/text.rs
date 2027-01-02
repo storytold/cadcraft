@@ -55,11 +55,16 @@ impl Text {
     /// The point the text is placed by, as the Insertion snap and the grip show it: the alignment
     /// point (DXF group 11) of justified text, the start point (group 10) of left-baseline,
     /// aligned and fit text.
-    pub fn justify_point(&self) -> Vec2 {
+    pub fn justify_point3(&self) -> Vec3 {
         match (self.halign, self.valign) {
-            (HAlign::Left, VAlign::Baseline) | (HAlign::Aligned | HAlign::Fit, _) => self.insert.xy(),
-            _ => self.align_pt.unwrap_or(self.insert).xy(),
+            (HAlign::Left, VAlign::Baseline) | (HAlign::Aligned | HAlign::Fit, _) => self.insert,
+            _ => self.align_pt.unwrap_or(self.insert),
         }
+    }
+
+    /// The placement point seen from above.
+    pub fn justify_point(&self) -> Vec2 {
+        self.justify_point3().xy()
     }
 }
 
@@ -90,16 +95,23 @@ pub struct MText {
     /// one column.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub columns: Option<MTextColumns>,
-    /// Background mask (DXF 90/63/421/45); `None` when off.
+    /// Background mask and text frame (DXF 90/63/421/45); `None` when both are off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<MTextBackground>,
 }
 
-/// MTEXT background mask (DXF 90, 63/421, 45).
+impl MText {
+    /// Whether a text frame is drawn round it (DXF 90 bit 16).
+    pub fn framed(&self) -> bool {
+        self.background.as_ref().is_some_and(|b| b.mask & 0x10 != 0)
+    }
+}
+
+/// MTEXT background mask and text frame (DXF 90, 63/421, 45).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MTextBackground {
-    /// DXF group 90 bitmask: bit 1 = fill colour set, bit 2 = use drawing background colour.
+    /// DXF group 90 bitmask: 1 = fill colour set, 2 = use drawing background colour, 16 = text frame.
     pub mask: u8,
     /// DXF group 63 (ACI) or 421 (true colour); `None` when using drawing background.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -151,8 +163,22 @@ pub struct MTextColumns {
 impl MTextColumns {
     /// The width of `count` columns of `column_width` and their gutters.
     pub fn total_width(&self, column_width: f64) -> f64 {
-        let n = f64::from(self.count.max(1));
+        self.width_of(usize::from(self.count), column_width)
+    }
+
+    /// The width of `n` columns (at least one) of `column_width` and their gutters.
+    pub fn width_of(&self, n: usize, column_width: f64) -> f64 {
+        let n = f64::from(u32::try_from(n.max(1)).unwrap_or(u32::MAX));
         column_width * n + self.gutter.max(0.0) * (n - 1.0)
+    }
+
+    /// The height of each dynamic column, the last one repeating; empty for static columns.
+    pub fn dynamic_heights(&self) -> &[f64] {
+        match self.kind {
+            MTextColumnType::Static => &[],
+            MTextColumnType::Dynamic if self.auto_height || self.heights.is_empty() => std::slice::from_ref(&self.height),
+            MTextColumnType::Dynamic => &self.heights,
+        }
     }
 
     /// The tallest column.

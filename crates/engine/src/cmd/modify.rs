@@ -21,6 +21,8 @@ mod explode;
 mod extrim;
 mod fillet;
 mod mirror_attribs;
+pub(super) use mirror_attribs::has_mirror_shift;
+mod mirror_text;
 mod offset;
 mod oops;
 mod scale_xy;
@@ -29,6 +31,7 @@ mod stretch;
 mod transform;
 mod trim;
 
+pub(crate) use break_join::check_join_space;
 use break_join::{BreakAtPointM, BreakM, run_break, run_breakat, run_join};
 use explode::run_explode;
 pub(crate) use explode::{
@@ -43,15 +46,15 @@ use select_then::{DisplaceM, Op, SelectThen};
 pub(crate) use select_then::{extents_size, scale_drag_factor, scale_point_unit, scale_preview_factor, selection_extents};
 use stretch::{StretchM, run_stretch};
 pub(crate) use transform::{
-    at_elevation, clip_pairs, coupled_count, holds_ole_frame, keep_read_records, mirror_size, ole_refusal, read_records, refuse_coupled_moved,
-    refuse_ole_frames, say_skipped, scale_entities, skipped, skipped_json, transform_entities, transform_entities_paired, transform_entities_quiet,
-    transform_reading_forward,
+    align_entities, at_elevation, clip_pairs, coupled_count, holds_ole_frame, keep_read_records, mirror_size, ole_refusal, previewed_kind,
+    read_records, refuse_coupled_moved, refuse_ole_frames, say_skipped, scale_entities, skipped, skipped_json, transform_entities,
+    transform_entities_paired, transform_entities_quiet, transform_reading_forward,
 };
 use transform::{mirror_entities, mirror_kind, run_copy, run_erase, run_mirror, run_move, run_rotate, run_scale};
 #[cfg(test)]
 pub(crate) use trim::GATHERED;
 pub(crate) use trim::{
-    CUT_ONCE, EdgeSet, Edges, edge_segments, extend_against, extend_kind, extended, inherit, json_pick_error, trim, trim_against, trim_kind, trimmed,
+    EdgeSet, Edges, NO_CUT, edge_segments, extend_against, extend_kind, extended, inherit, json_pick_error, trim, trim_against, trim_kind, trimmed,
 };
 
 pub fn specs() -> Vec<CommandSpec> {

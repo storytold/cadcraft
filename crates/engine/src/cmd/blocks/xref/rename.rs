@@ -303,8 +303,8 @@ fn repoint(e: &mut Entity, moved: &Moved) -> bool {
         EntityKind::Leader(l) => overrides(&mut l.overrides),
         EntityKind::Tolerance(t) => set(&mut t.style),
         EntityKind::Unknown(u) => {
-            if let Some(new) = u.dimension_block().and_then(to) {
-                u.set_dimension_block(&new);
+            if let Some(new) = u.drawn_block().and_then(to) {
+                u.set_drawn_block(&new);
             }
             u.graphics.iter_mut().for_each(refs);
         }

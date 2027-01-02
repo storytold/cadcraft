@@ -2,17 +2,17 @@
 //! Block Editor.
 
 pub(crate) mod bedit;
-pub(in crate::cmd) mod purge;
+pub(crate) mod purge;
 
 use std::sync::Arc;
 
-use cadcraft_doc::{Attrib, Block, Drawing, Entity, EntityKind, Handle, Insert};
+use cadcraft_doc::{Attrib, Block, Common, Drawing, Entity, EntityKind, Handle, Insert};
 use cadcraft_geom::{Vec2, Vec3};
 use serde_json::{Value, json};
 
 use super::helpers::v3;
 use super::machines::{SelOutcome, SelectPhase, number};
-use super::{CommandSpec, bad, bool_or, f64_or, find_command, ok, point_param, point_req, point_value, str_param, targets};
+use super::{CommandSpec, bad, bool_or, f64_or, find_command, ok, point_param, point_req, point_value, point3_value, str_param, targets};
 
 use super::has_doc;
 use crate::{Accept, AttribAsk, AttribEntry, EngineError, Input, Interactive, Origin, Prompt, Result, Session, Step};
@@ -47,7 +47,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("insert", "Block...", run_insert)
             .menu(&["Insert", "Block..."])
             .alias(&["i", "-insert", "ddinsert"])
-            .params("{name (\"*NAME\": exploded), file?: DXF/DWG path (defines or redefines block `name`, default the file name, from its model space; base point $INSBASE), at: [x,y], scale?: number | [x, y], rotation? (degrees), basePoint?: [x,y] (block coordinates), attribs?: {TAG: value}, explode?: bool}")
+            .params("{name (\"*NAME\": exploded), file?: DXF/DWG path (defines or redefines block `name`, default the file name, from its model space; base point $INSBASE), at: [x,y] or [x,y,z], scale?: number | [x, y], rotation? (degrees), basePoint?: [x,y] (block coordinates), attribs?: {TAG: value}, explode?: bool}")
             .interactive(|s| Ok(Box::new(InsertM { person: s.command_origin() == Origin::Person, ..InsertM::default() }))),
         roomtag::spec(),
         CommandSpec::new("blockspalette", "Blocks Palette", run_blockspalette)
@@ -55,7 +55,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .enabled(has_doc)
             .noundo(),
         CommandSpec::new("minsert", "Multiple Insert", run_minsert)
-            .params("{name, file?: DXF/DWG path (as INSERT), at: [x,y], scale?: number | [x, y], rotation? (degrees), basePoint?: [x,y], attribs?: {TAG: value}, rows?: 1..32767 (default 1), columns?: 1..32767 (default 1), rowSpacing?, columnSpacing? (along the reference's own axes, not scaled with it)}")
+            .params("{name, file?: DXF/DWG path (as INSERT), at: [x,y] or [x,y,z], scale?: number | [x, y], rotation? (degrees), basePoint?: [x,y], attribs?: {TAG: value}, rows?: 1..32767 (default 1), columns?: 1..32767 (default 1), rowSpacing?, columnSpacing? (along the reference's own axes, not scaled with it)}")
             .interactive(|s| Ok(Box::new(InsertM { minsert: true, person: s.command_origin() == Origin::Person, ..InsertM::default() }))),
         CommandSpec::new("attdef", "Define Attributes...", attdef::run_attdef)
             .menu(&["Draw", "Block", "Define Attributes..."])
@@ -125,13 +125,15 @@ pub(crate) fn valid_block_name(n: &str) -> bool {
     !n.trim().is_empty() && n.len() <= 255 && !n.starts_with('*') && !n.chars().any(|c| "<>/\\\":;?*|,=`".contains(c))
 }
 
-/// The block an entity draws, if any: a block reference's block, a dimension's block or a
-/// multileader's block content.
+/// The block an entity draws, if any: a block reference's block, a dimension's block, a
+/// multileader's block content, or a drawing view's block.
 pub(crate) fn referenced_block(e: &Entity) -> Option<String> {
     match &e.kind {
         EntityKind::Insert(i) => Some(i.block.clone()),
         EntityKind::Dimension(dm) => dm.block.clone(),
         EntityKind::MLeader(m) => m.block.as_ref().map(|b| b.block.clone()),
+        // A drawing view kept as read is a reference to its block (#5428).
+        EntityKind::Unknown(u) if u.is_view_reference() => u.drawn_block().map(str::to_string),
         _ => None,
     }
 }
@@ -142,6 +144,15 @@ pub(crate) fn object_attribs(e: &Entity) -> &[Attrib] {
         EntityKind::Insert(i) => &i.attribs,
         EntityKind::MLeader(m) => m.block.as_ref().map_or(&[][..], |b| b.attribs.as_slice()),
         _ => &[],
+    }
+}
+
+/// [`object_attribs`], to change them.
+pub(crate) fn object_attribs_mut(e: &mut Entity) -> Option<&mut Vec<Attrib>> {
+    match &mut e.kind {
+        EntityKind::Insert(i) => Some(&mut i.attribs),
+        EntityKind::MLeader(m) => m.block.as_mut().map(|b| &mut b.attribs),
+        _ => None,
     }
 }
 
@@ -222,24 +233,58 @@ pub(crate) fn make_block(s: &mut Session, name: &str, base: Vec2, hs: &[Handle],
     let d = s.doc()?;
     let name = block_entry(d, name).map_or(name, |(key, _)| key).to_owned();
     let name = name.as_str();
-    // Converting or deleting moves the selection into the definition, so a directly selected
-    // locked picture would leave its space while still locked. Retain only copies, which the
-    // lock allows. A block reference whose definition holds a locked picture is a parent.
+    if refedit::holds_block(d, name) {
+        return Err(bad("block", format!("Block \"{name}\" is being edited in place; finish with REFCLOSE first.")));
+    }
+    if d.block(name).is_some_and(|b| b.xref_path.is_some()) {
+        return Err(bad("block", format!("Block \"{name}\" is an external reference and can't be redefined.")));
+    }
+    if s.state()?.edits_block_key(name) {
+        return Err(bad("block", format!("Block \"{name}\" is open in the Block Editor; close it with BCLOSE first.")));
+    }
+    if hs.is_empty() {
+        return Err(bad("block", "no objects selected"));
+    }
+    let space = s.state()?.edit_space();
+    let store = d.space(&space);
+    let mut ents = Vec::with_capacity(hs.len());
+    let mut locked_layers = 0usize;
+    for &h in hs {
+        let Some(e) = store.and_then(|st| st.get(h)) else {
+            let why = if d.entity(h).is_some() {
+                format!("object {} is not in the current space", h.hex())
+            } else {
+                format!("unknown object handle {}", h.hex())
+            };
+            return Err(bad("block", why));
+        };
+        if matches!(e.kind, EntityKind::Viewport(_)) {
+            return Err(bad("block", "viewports can't be added to a block"));
+        }
+        if d.layer(&e.common.layer).is_some_and(|l| l.locked) {
+            locked_layers += 1;
+        }
+        ents.push((**e).clone());
+    }
+    // Converting or deleting removes the selection from its space, so locked-layer objects and
+    // directly selected locked pictures cannot be converted or deleted. Retain only copies, which
+    // the locks allow. A block reference whose definition holds a locked picture is a parent.
     if keep != Keep::Retain {
+        if locked_layers > 0 {
+            let what = if locked_layers == 1 {
+                "1 object is on a locked layer".to_string()
+            } else {
+                format!("{locked_layers} objects are on a locked layer")
+            };
+            return Err(bad("block", format!("{what}; unlock it or use keep: \"retain\"")));
+        }
         let locked: Vec<Handle> = hs.iter().copied().filter(|h| d.entity(*h).is_some_and(|e| crate::image_lock::is_locked(e))).collect();
         if !locked.is_empty() {
             return Err(crate::image_lock::refusal(&locked));
         }
     }
-    let mut ents: Vec<Entity> = hs.iter().filter_map(|h| d.entity(*h).map(|e| (**e).clone())).collect();
-    if ents.is_empty() {
-        return Err(bad("block", "no objects selected"));
-    }
     if references_block(d, &ents, name) {
         return Err(bad("block", format!("Block \"{name}\" references itself.")));
-    }
-    if refedit::holds_block(d, name) {
-        return Err(bad("block", format!("Block \"{name}\" is being edited in place; finish with REFCLOSE first.")));
     }
     if let Some(why) = roomtag::invalid_redefinition(d, name, ents.iter()) {
         return Err(bad("block", why));
@@ -256,8 +301,8 @@ pub(crate) fn make_block(s: &mut Session, name: &str, base: Vec2, hs: &[Handle],
     match keep {
         Keep::Retain => {}
         Keep::Convert => {
-            for h in hs {
-                doc.remove_entity(*h);
+            for &h in hs {
+                doc.remove_entity(h);
             }
         }
         // As after ERASE, OOPS brings them back.
@@ -275,15 +320,15 @@ pub(crate) fn make_block(s: &mut Session, name: &str, base: Vec2, hs: &[Handle],
 
 /// Insert a block reference, filling attributes from `values` (else their defaults).
 pub(crate) fn insert(s: &mut Session, name: &str, at: Vec2, scale: f64, rotation: f64, values: &serde_json::Map<String, Value>) -> Result<Handle> {
-    insert_with(s, name, at, Vec2::new(scale, scale), rotation, None, values)
+    insert_with(s, name, at.to3(0.0), Vec2::new(scale, scale), rotation, None, values)
 }
 
 /// The block reference INSERT places: X/Y/Z scale factors, and an optional base point (in block
 /// coordinates) that lands on `at` instead of the block's own base point.
-fn insert_entity(blk: &Block, at: Vec2, scale: Vec3, rotation: f64, base: Option<Vec2>) -> Insert {
+fn insert_entity(blk: &Block, at: Vec3, scale: Vec3, rotation: f64, base: Option<Vec2>) -> Insert {
     let mut ins = Insert {
         block: blk.name.clone(),
-        insert: v3(at),
+        insert: at,
         scale,
         rotation,
         attribs: Vec::new(),
@@ -295,7 +340,7 @@ fn insert_entity(blk: &Block, at: Vec2, scale: Vec3, rotation: f64, base: Option
     };
     if let Some(b) = base {
         let landed = ins.transform(blk.base.xy()).apply(b);
-        ins.insert = v3(at + (at - landed));
+        ins.insert = (at.xy() + (at.xy() - landed)).to3(at.z);
     }
     ins
 }
@@ -332,7 +377,7 @@ impl Grid {
 pub(crate) fn insert_with(
     s: &mut Session,
     name: &str,
-    at: Vec2,
+    at: Vec3,
     scale: Vec2,
     rotation: f64,
     base: Option<Vec2>,
@@ -349,7 +394,7 @@ pub(crate) fn insert_with(
 fn insert_scaled(
     s: &mut Session,
     name: &str,
-    at: Vec2,
+    at: Vec3,
     scale: Vec3,
     rotation: f64,
     base: Option<Vec2>,
@@ -358,13 +403,33 @@ fn insert_scaled(
 ) -> Result<Handle> {
     let blk = s.doc()?.block(name).filter(|b| b.name != crate::blockedit::OUTSIDE).cloned();
     let blk = blk.ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))?;
+    let blk = with_drawn_heights(s.doc()?, &blk);
     s.add_entity(EntityKind::Insert(new_reference(&blk, at, scale, rotation, base, value, grid)))
+}
+
+/// `blk` with every attribute definition its file stored without a height at the height it is drawn
+/// at (its style's), so that a reference's scales apply to its attribute's.
+fn with_drawn_heights(d: &Drawing, blk: &Arc<Block>) -> Arc<Block> {
+    let mut out = blk.clone();
+    for e in blk.entities.iter() {
+        if let EntityKind::AttDef(a) = &e.kind {
+            let height = d.text_height(&a.text);
+            if height != a.text.height {
+                Arc::make_mut(&mut out).entities.modify(e.handle, |e| {
+                    if let EntityKind::AttDef(a) = &mut e.kind {
+                        a.text.height = height;
+                    }
+                });
+            }
+        }
+    }
+    out
 }
 
 /// The reference [`insert_scaled`] adds.
 fn new_reference(
     blk: &Block,
-    at: Vec2,
+    at: Vec3,
     scale: Vec3,
     rotation: f64,
     base: Option<Vec2>,
@@ -398,7 +463,26 @@ fn new_reference(
             });
         }
     }
+    raise_attributes(&Common::default(), &mut ins, blk.base.z);
     ins
+}
+
+/// Give a reference's attributes, just placed in plan from the definitions of a block with base
+/// point height `base_z`, the heights the reference draws the block at: that height lands on its
+/// Z, and heights from there are times its Z scale. A reference in a tilted or mirrored plane
+/// leaves them alone, as [`crate::snap::plan_z`] does.
+fn raise_attributes(common: &Common, ins: &mut Insert, base_z: f64) {
+    let Some((at, f)) = crate::snap::plan_z(common, ins, (0.0, 1.0)) else { return };
+    let raise = |p: &mut Vec3| p.z = at + (p.z - base_z) * f;
+    for a in &mut ins.attribs {
+        raise(&mut a.text.insert);
+        if let Some(p) = &mut a.text.align_pt {
+            raise(p);
+        }
+        if let Some(ml) = &mut a.multiline {
+            raise(&mut ml.mtext.insert);
+        }
+    }
 }
 
 fn run_block(s: &mut Session, p: &Value) -> Result<Value> {
@@ -488,11 +572,12 @@ fn run_minsert(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// INSERT's and MINSERT's JSON form.
 fn insert_json(s: &mut Session, p: &Value, cmd: &str, grid: Grid) -> Result<Value> {
+    // Before `file` defines its block: a refused point or scale must leave the drawing as it was.
+    let at = p.get("at").map(|v| point3_value(cmd, "at", v)).transpose()?.flatten().ok_or_else(|| bad(cmd, "`at` ([x, y]) is required"))?;
+    let scale = scale_param(cmd, p)?;
     let (p, cleared) = insert_file::json_params(s, p)?;
     let p = &p;
     let name = str_param(p, "name").ok_or_else(|| bad(cmd, "`name` is required"))?.to_string();
-    let at = point_req(cmd, p, "at")?;
-    let scale = scale_param(cmd, p)?;
     let rot = f64_or(p, "rotation", 0.0).to_radians();
     let vals = p.get("attribs").and_then(Value::as_object).cloned().unwrap_or_default();
     let h = insert_scaled(s, &name, at, scale, rot, point_param(p, "basePoint"), &|_, ad| attedit::value_for(&vals, &ad.tag), grid)?;
@@ -665,7 +750,7 @@ impl Interactive for BlockM {
         match (&self.name, self.base) {
             (None, _) => match &self.existing {
                 Some(n) => Prompt::new(format!("Block \"{n}\" already exists. Redefine it?"), super::curves::KW).kw(&["Yes", "No"]).default("N"),
-                None => Prompt::new("Enter block name", Accept::TEXT).kw(&["?"]),
+                None => Prompt::new("Enter block name", Accept::TEXT).quoted_name().kw(&["?"]),
             },
             (Some(_), None) => Prompt::new("Specify insertion base point", Accept::POINT).kw(&["Annotative"]),
             _ => self.sel.prompt(),
@@ -720,6 +805,15 @@ impl BlockM {
         let (Some(name), Some(base)) = (self.name.clone(), self.base) else { return Ok(Step::Cancel) };
         // A definition that can't be made (e.g. one that would reference itself) ends the command.
         let keep = if self.dash { Keep::Delete } else { Keep::Convert };
+        // A previous selection or a LISP selection set can hold objects erased since, or objects of
+        // another space. They are left out, and the rest makes the block.
+        let st = s.state()?;
+        let store = st.doc.space(&st.edit_space());
+        let here: Vec<Handle> = hs.iter().copied().filter(|h| store.is_some_and(|st| st.get(*h).is_some())).collect();
+        if here.len() < hs.len() {
+            s.echo(format!("{} object(s) not in the current space were left out.", hs.len() - here.len()));
+        }
+        let hs = here.as_slice();
         if let Err(e) = make_block(s, &name, base, hs, keep, "") {
             s.echo(e.to_string());
             return Ok(Step::Done);
@@ -926,6 +1020,9 @@ struct InsertM {
     stage: InsStage,
     name: Option<String>,
     at: Option<Vec2>,
+    /// The height of `at`: the Z of the point given there. Later points (a corner, a rotation)
+    /// don't change it.
+    z: f64,
     base: Option<Vec2>,
     x_scale: Option<f64>,
     scale: Option<Vec2>,
@@ -1004,7 +1101,7 @@ impl InsertM {
             }
             let asked = &self.attdefs;
             let by_def = |i: usize, _: &Attrib| asked.iter().find(|a| a.def == i).and_then(|a| a.value.clone());
-            let h = insert_scaled(s, &n, a, self.scale3(sc), r, self.base, &by_def, self.grid())?;
+            let h = insert_scaled(s, &n, a.to3(self.z), self.scale3(sc), r, self.base, &by_def, self.grid())?;
             if self.explode {
                 insert_file::explode_insert(s, h)?;
             }
@@ -1039,7 +1136,7 @@ impl InsertM {
     fn reference_at(&self, b: &Block, c: Vec2) -> Insert {
         // Picking a new base point: the block sits at its definition position.
         if self.stage == InsStage::BasePoint {
-            return insert_entity(b, self.dropped.unwrap_or(b.base.xy()), Vec3::new(1.0, 1.0, 1.0), 0.0, None);
+            return insert_entity(b, self.dropped.unwrap_or(b.base.xy()).to3(0.0), Vec3::new(1.0, 1.0, 1.0), 0.0, None);
         }
         let at = self.at.unwrap_or(c);
         let scale = self.scale.unwrap_or_else(|| match (self.stage, self.x_scale) {
@@ -1048,7 +1145,7 @@ impl InsertM {
             _ => Vec2::new(1.0, 1.0),
         });
         let rot = self.rotation.unwrap_or(if self.stage == InsStage::Rotation { at.angle_to(c) } else { 0.0 });
-        let mut ins = insert_entity(b, at, self.scale3(scale), rot, self.base);
+        let mut ins = insert_entity(b, at.to3(self.z), self.scale3(scale), rot, self.base);
         self.grid().apply(&mut ins);
         ins
     }
@@ -1209,7 +1306,7 @@ impl Interactive for InsertM {
         match self.stage {
             InsStage::Name => {
                 let last = s.doc().map(|d| d.header.str("INSNAME", "")).unwrap_or_default();
-                let p = Prompt::new("Enter block name", Accept::TEXT).kw(&["?"]);
+                let p = Prompt::new("Enter block name", Accept::TEXT).quoted_name().kw(&["?"]);
                 if last.is_empty() { p } else { p.default(last) }
             }
             InsStage::Redefine => {
@@ -1272,16 +1369,18 @@ impl Interactive for InsertM {
                     s.echo(format!("Defined blocks: {}", names.join(", ")));
                     return Ok(Step::Continue);
                 }
-                // `*name`: insert exploded (INSERT only: a grid has no exploded form).
-                self.explode = !self.minsert && n.starts_with('*');
-                let n = if self.explode { n.strip_prefix('*').map_or(n.as_str(), str::trim).to_string() } else { n };
-                match insert_file::file_ref(s, &n) {
+                // An outside `*` inserts exploded (INSERT only: a grid has no exploded form).
+                let quoted_prefix_len = s.quoted_name_prefix_len;
+                self.explode = !self.minsert && quoted_prefix_len != Some(0) && n.starts_with('*');
+                let allow_explicit = quoted_prefix_len.is_none_or(|len| n[..len].contains('='));
+                let n = if self.explode { n[1..].trim() } else { n.as_str() };
+                match insert_file::file_ref(s, n, allow_explicit) {
                     Some(f) if f.ask_redefine(s) => {
                         self.file = Some(f);
                         self.stage = InsStage::Redefine;
                     }
                     Some(f) => self.choose_file(s, &f)?,
-                    None => self.choose(s, &n)?,
+                    None => self.choose(s, n)?,
                 }
             }
             InsStage::Redefine => {
@@ -1297,6 +1396,7 @@ impl Interactive for InsertM {
             InsStage::Point => match i {
                 Input::Point(p) => {
                     self.at = Some(p);
+                    self.z = s.point_z();
                     return self.advance(s);
                 }
                 Input::Keyword(k) if k == "Basepoint" => {

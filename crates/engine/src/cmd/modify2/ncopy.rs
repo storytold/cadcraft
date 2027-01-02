@@ -101,6 +101,8 @@ fn nested_leaves(
                 nested_leaves(d, inner, &mm, zz, depth + 1, visits, out)?;
             }
             EntityKind::AttDef(_) => {}
+            // A drawing view can't be moved to where the reference draws it (#5428).
+            EntityKind::Unknown(u) if u.is_view_reference() => {}
             k => {
                 // A polyline with an arc in use, under a stretch, splits; anything else is one piece.
                 let split = stretched
@@ -118,6 +120,7 @@ fn nested_leaves(
                 let mut pieces = split.then(|| stretched_pieces(e, &mm)).flatten().unwrap_or_else(|| {
                     let mut copy = (**e).clone();
                     copy.kind.transform(&mm);
+                    crate::cmd::hatch::mark_changed_lines(&mut copy, &mm);
                     vec![copy]
                 });
                 if let Some(z) = z {

@@ -157,6 +157,36 @@ fn enter_at_tk_with_one_value_locked_ends_where_the_cursor_shows() {
     }
 }
 
+/// A negative locked distance (`-9<`) previews the point behind the base, away from the pointer,
+/// and Enter enters that point, as it does for `9<`: at a plain "Next point" and at TK's.
+#[test]
+fn enter_with_a_negative_locked_distance_ends_where_the_cursor_shows() {
+    let pointer = Vec2::new(15.0, 3.0);
+    for tk in [false, true] {
+        for typed in ["9<", "-9<"] {
+            let mut h = at_tk([-20.0, -20.0], [-30.0, -20.0], 0, "");
+            if !tk {
+                h.state_mut().session.cancel();
+                h.state_mut().session.cmdline("line *0,0").unwrap();
+            }
+            h.state_mut().session.settings.dynmode = true;
+            hover(&mut h, pointer);
+            h.event(Event::Text(typed.into()));
+            h.run_steps(2);
+            let shown = h.state().canvas.cursor.unwrap();
+            if !tk {
+                let ahead = shown.dot(pointer) > 0.0;
+                assert_eq!(ahead, !typed.starts_with('-'), "{typed}: shown {shown:?} for the pointer at {pointer:?}");
+            }
+            h.key_press(egui::Key::Enter);
+            h.run_steps(3);
+            let got = h.state().session.last_point;
+            assert!(!got.near(Vec2::new(if tk { 10.0 } else { 0.0 }, 0.0), 1e-3), "{typed} (TK {tk}): the point went in");
+            assert!(shown.near(got, 1e-9), "{typed} (TK {tk}): shown {shown:?}, entered {got:?}");
+        }
+    }
+}
+
 /// The point the pointer was at before TK held it on its run is for that run only: once Enter has
 /// ended TK, the pointer outside the drawing leaves the next entry completed from the cursor that
 /// stayed, on the run's axis.

@@ -21,13 +21,15 @@ fn found(texts: &[&str], old: &str, new: &str) -> Harness<'static, CadApp> {
     }
     app.run("layer.set", json!({ "name": "KEEP", "locked": true })).unwrap();
     menus::activate(&mut app, "find");
-    let mut h = Harness::builder().with_size(egui::vec2(900.0, 700.0)).build_ui_state(|ui, app: &mut CadApp| dialogs::show(app, ui.ctx()), app);
+    let mut h = Harness::builder()
+        .with_context_setup(cadcraft_ui_egui::framework::install_headless)
+        .with_size(egui::vec2(900.0, 700.0))
+        .build_ui_state(|ui, app: &mut CadApp| dialogs::show(app, ui.ctx()), app);
     h.run_steps(3);
-    for (i, typed) in [old, new].into_iter().enumerate() {
-        let field = |h: &Harness<'static, CadApp>| h.get_all_by_role(Role::TextInput).nth(i).unwrap().focus();
-        field(&h);
+    for (label, typed) in [("Find what:", old), ("Replace with:", new)] {
+        h.get_by_role_and_label(Role::TextInput, label).focus();
         h.run_steps(2);
-        h.get_all_by_role(Role::TextInput).nth(i).unwrap().type_text(typed);
+        h.get_by_role_and_label(Role::TextInput, label).type_text(typed);
         h.run_steps(2);
     }
     press(&mut h, "Find All");

@@ -133,18 +133,16 @@ pub(super) fn apart(d: &Drawing) -> Option<Drawing> {
     let mut out = d.clone();
     // The handles given out here are the file's: the open drawing goes on where it was.
     out.detach_floor();
-    for (from, to) in &names {
+    for (from, to) in names.iter().rev() {
         if let Some(mut block) = out.blocks.remove(from) {
             Arc::make_mut(&mut block).name.clone_from(to);
             out.blocks.insert(to.clone(), block);
         }
-    }
-    // What is kept for a block goes by its name without ASCII case, and stays with the block that
-    // still has that name.
-    for (from, to) in &names {
-        if !out.blocks.keys().any(|n| n.eq_ignore_ascii_case(from)) {
-            Foreign::rename_shared(&mut out.foreign, &["BLOCK_RECORD", "BLOCK", "ENDBLK"], from, to);
-        }
+        // What is kept for a block goes by its name without ASCII case: where another block still
+        // has that name, also one that gets its new name after this, only what is known to be this
+        // one's follows it. So what is not known goes to the first of them, hence the order.
+        let twin = out.blocks.keys().any(|n| n.eq_ignore_ascii_case(from));
+        Foreign::rename_block(&mut out.foreign, from, to, twin);
     }
     for var in ["DIMBLK", "DIMBLK1", "DIMBLK2", "DIMLDRBLK"] {
         if let Some(to) = out.header.get(var).and_then(|v| new(v.as_str()?.trim())) {
@@ -351,7 +349,7 @@ fn copy_kept(d: &mut Drawing, new: impl Fn(&ForeignKey) -> Option<ForeignKey>) {
 /// `kind` with the blocks it refers to under their `new` names, or `None` when it refers to none
 /// that has one.
 fn repointed(kind: &EntityKind, new: &dyn Fn(&str) -> Option<String>) -> Option<EntityKind> {
-    if !matches!(kind, EntityKind::Insert(_) | EntityKind::MLeader(_) | EntityKind::Dimension(_) | EntityKind::Leader(_)) {
+    if !matches!(kind, EntityKind::Insert(_) | EntityKind::MLeader(_) | EntityKind::Dimension(_) | EntityKind::Leader(_) | EntityKind::Unknown(_)) {
         return None;
     }
     let mut kind = kind.clone();
@@ -376,6 +374,16 @@ fn repointed(kind: &EntityKind, new: &dyn Fn(&str) -> Option<String>) -> Option<
             Some(&mut dm.overrides)
         }
         EntityKind::Leader(l) => Some(&mut l.overrides),
+        EntityKind::Unknown(u) => {
+            if let Some(mut name) = u.drawn_block().map(str::to_string) {
+                let before = name.clone();
+                fix(&mut name);
+                if name != before {
+                    u.set_drawn_block(&name);
+                }
+            }
+            None
+        }
         _ => None,
     };
     for (key, value) in overrides.into_iter().flatten() {

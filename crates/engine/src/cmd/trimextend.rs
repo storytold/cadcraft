@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use super::curves::KW;
 use super::helpers::{line, lwpoly, rect_vertices};
 use super::modify::{
-    CUT_ONCE, EdgeSet, Edges, edge_segments, extend_against, extend_kind, extended, json_pick_error, trim_against, trim_kind, trimmed,
+    EdgeSet, Edges, NO_CUT, edge_segments, extend_against, extend_kind, extended, json_pick_error, trim_against, trim_kind, trimmed,
 };
 use super::{bad, point_param, points_param};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
@@ -41,10 +41,9 @@ fn proj_mode(s: &Session) -> i64 {
 }
 
 /// Whether a trim error says the object meets no cutting edge (a Quick-mode trim then erases it).
-/// A closed polyline cut at one point meets one, and is left as it is.
+/// A closed curve cut at one point meets one, and is left as it is.
 fn misses_edges(e: &EngineError) -> bool {
-    let m = e.to_string();
-    m.contains("intersect") && m != CUT_ONCE
+    matches!(e, EngineError::Other(m) if m == NO_CUT)
 }
 
 /// Trim or extend `h` at `at`. A Quick-mode (`quick`) trim of an object no cutting edge crosses

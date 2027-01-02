@@ -195,17 +195,25 @@ fn keep_file_order<T>(items: &mut [T], name: impl Fn(&T) -> &str, order: &[Strin
 /// to that block, with the dimension's handle, so it is drawn, measured and picked like a proxy.
 /// A reference, not a copy of the contents: nested dimensions, the block's draw order and the
 /// renderer's depth and size limits all apply as for any block reference.
-fn draw_kept_dimensions_from_their_blocks(d: &mut Drawing) {
+///
+/// A drawing view kept as read (ACDBVIEWREPBLOCKREFERENCE, #5428) is drawn the same way, its
+/// reference placed, scaled and rotated as its `AcDbBlockReference` groups say.
+fn draw_kept_entities_from_their_blocks(d: &mut Drawing) {
     let pictures = |store: &cadcraft_doc::EntityStore, d: &Drawing| -> Vec<(Handle, Entity)> {
         store
             .iter()
             .filter_map(|e| match &e.kind {
                 EntityKind::Unknown(u) => {
-                    let block = d.block(u.dimension_block()?)?;
-                    // The block holds the dimension as drawn, in the dimension's coordinates: placed
-                    // at its base point it draws where it is, as a DIMENSION's block does.
-                    let reference = Insert { block: block.name.clone(), insert: block.base, ..Insert::default() };
-                    // Everything ByBlock, so what the block gives ByBlock is the dimension's own.
+                    let block = d.block(u.drawn_block()?)?;
+                    let reference = if u.is_view_reference() {
+                        let tags: Vec<Tag> = u.drawn_block_part()?.map(crate::dxf_raw::tag).collect();
+                        Insert { block: block.name.clone(), ..entities::block_reference(&common::T(&tags), &e.common) }
+                    } else {
+                        // The block holds the dimension as drawn, in the dimension's coordinates:
+                        // placed at its base point it draws where it is, as a DIMENSION's does.
+                        Insert { block: block.name.clone(), insert: block.base, ..Insert::default() }
+                    };
+                    // Everything ByBlock, so what the block gives ByBlock is the entity's own.
                     let common = Common {
                         layer: "0".into(),
                         color: Color::ByBlock,
@@ -215,7 +223,9 @@ fn draw_kept_dimensions_from_their_blocks(d: &mut Drawing) {
                         plot_style: "ByBlock".into(),
                         ..Common::default()
                     };
-                    (!block.entities.is_empty()).then(|| (e.handle, Entity { handle: e.handle, common, kind: EntityKind::Insert(reference) }))
+                    // A view of an empty block keeps its reference: BLOCK may redefine the block.
+                    (!block.entities.is_empty() || (u.is_view_reference() && u.graphics.is_empty()))
+                        .then(|| (e.handle, Entity { handle: e.handle, common, kind: EntityKind::Insert(reference) }))
                 }
                 _ => None,
             })
@@ -452,14 +462,14 @@ fn read_budgeted(
     rx.check()?;
     place_entities(&mut d, entities, &rx, &paper_block_for, &first_layout)?;
     rx.check()?;
-    draw_kept_dimensions_from_their_blocks(&mut d);
+    draw_kept_entities_from_their_blocks(&mut d);
     number_unknown_viewport_ids(&mut d, &dropped_paper_views(&rx, &paper_block_for, &first_layout));
     apply_sortents(&mut d, &objs.sortents, &rx.brs, &paper_block_for, &first_layout);
     // IMAGEFRAME is the RASTERVARIABLES object's group 70, not a HEADER variable: the mode the
     // parser selected there, from the file's own spelling, else the default (1). A `$IMAGEFRAME`
     // tag another writer put in HEADER must not decide what the drawing does.
     let image_frame = frame::image_frame(bytes, &tags);
-    objs.apply(&mut d, &rx);
+    objs.apply(&mut d, &rx, own_seed.is_some());
     crate::dxf_ext::drop_rounded_dim_colors(&mut d, &rx.set_dim_colors);
     d.header.vars.remove("IMAGEFRAME");
     if let Some(mode) = image_frame {
@@ -524,6 +534,7 @@ fn read_budgeted(
     // objects by itself. Kept, the set would be copied with every undo step of the drawing.
     d.reserved_handles.clear();
     remember_text_fits(&mut d);
+    crate::dxf_table_content::read(&mut d);
     Ok(d)
 }
 
@@ -596,7 +607,7 @@ fn remember_text_fits(d: &mut Drawing) {
 pub fn entity_from_groups(kind: &str, tags: &[Tag]) -> Option<(Common, EntityKind)> {
     // AutoLISP's strings are plain: escape them as the file has them (see `entity_groups`).
     let mut tags = tags.to_vec();
-    place_list_common_groups(&mut tags);
+    place_list_common_groups(kind, &mut tags);
     drop_hatch_list_z(kind, &mut tags);
     mtext_dxf::map_text_groups(kind, &mut tags, mtext_dxf::encode_line);
     entity(&kind.to_ascii_uppercase(), &tags)
@@ -619,38 +630,65 @@ fn drop_hatch_list_z(kind: &str, tags: &mut Vec<Tag>) {
     });
 }
 
-/// LISP can append or replace common properties in an entget list (#3964). Place the colour,
-/// linetype, lineweight and transparency groups back in AcDbEntity before using the file reader,
-/// replacing any earlier value of the same property. Keep their order, and leave codes reused by
-/// entity data (such as MTEXT's 48) where they are.
-fn place_list_common_groups(tags: &mut Vec<Tag>) {
+/// LISP can append common properties to an entget list (#3964, #4541). Put them back in
+/// AcDbEntity, replacing any earlier value of the same property before the file reader sees it.
+/// Of a code given more than once there, the last counts.
+fn place_list_common_groups(kind: &str, tags: &mut Vec<Tag>) {
     let mut groups = common::outside_app(tags).take_while(|(_, t)| t.code != 101);
     if !groups.any(|(_, t)| t.code == 100 && t.str_ref() == Some("AcDbEntity")) {
         return;
     }
     let Some((subclass, _)) = groups.find(|(_, t)| t.code == 100 && t.str_ref() != Some("AcDbEntity")) else { return };
-    let late: Vec<_> = groups.filter(|(_, t)| matches!(t.code, 6 | 62 | 370 | 420 | 440)).map(|(i, _)| i).collect();
+    // The 48 the MTEXT reader takes as the column width, found as the reader finds it: it stays
+    // where it is, whatever else stands in the list after it.
+    let column_width = if kind.eq_ignore_ascii_case("MTEXT") { mtext_dxf::column_width_index(tags) } else { None };
+    let late: Vec<usize> =
+        groups.filter(|(i, t)| matches!(t.code, 6 | 8 | 48 | 60 | 62 | 370 | 420 | 440) && Some(*i) != column_width).map(|(i, _)| i).collect();
     if late.is_empty() {
         return;
     }
-    let late_codes: Vec<i32> = late.iter().map(|&i| tags[i].code).collect();
-    // Colour has an indexed (62) and a true (420) form; either replaces the other.
-    let replaces = |old: i32, new: i32| old == new || (matches!(old, 62 | 420) && matches!(new, 62 | 420));
-    let replaced: Vec<usize> =
-        common::outside_app(tags).filter(|(i, t)| *i < subclass && late_codes.iter().any(|&new| replaces(t.code, new))).map(|(i, _)| i).collect();
-    let mut late = late.into_iter().peekable();
-    let mut index = subclass;
-    let common: Vec<_> = tags
-        .extract_if(subclass.., |_| {
-            let take = late.next_if_eq(&index).is_some();
-            index += 1;
-            take
-        })
-        .collect();
-    tags.splice(subclass..subclass, common);
-    for i in replaced.into_iter().rev() {
-        tags.remove(i);
+    // The reader takes the first of a code: of a code given more than once, only the last stays.
+    let mut seen = std::collections::HashSet::new();
+    let mut keep = vec![false; tags.len()];
+    for &i in late.iter().rev() {
+        keep[i] = seen.insert(tags[i].code);
     }
+    let mut is_late = vec![false; tags.len()];
+    for &i in &late {
+        is_late[i] = true;
+    }
+    // Colour has an indexed (62) and a true (420) form; either replaces the other.
+    if seen.contains(&62) || seen.contains(&420) {
+        seen.extend([62, 420]);
+    }
+    // The earlier values the late ones replace.
+    let replaced: Vec<bool> = {
+        let mut r = vec![false; tags.len()];
+        for (i, t) in common::outside_app(tags) {
+            r[i] = i < subclass && Some(i) != column_width && seen.contains(&t.code);
+        }
+        r
+    };
+    let mut head = Vec::with_capacity(subclass);
+    let mut moved = Vec::with_capacity(seen.len());
+    let mut rest = Vec::with_capacity(tags.len() - subclass);
+    for (i, t) in std::mem::take(tags).into_iter().enumerate() {
+        if replaced[i] {
+            continue;
+        }
+        if is_late[i] {
+            if keep[i] {
+                moved.push(t);
+            }
+        } else if i < subclass {
+            head.push(t);
+        } else {
+            rest.push(t);
+        }
+    }
+    *tags = head;
+    tags.extend(moved);
+    tags.extend(rest);
 }
 
 #[cfg(test)]

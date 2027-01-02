@@ -164,7 +164,7 @@ fn provider_recents_render_separately_from_device_history() {
             )
             .unwrap();
         }
-        let mut builder = Harness::builder().with_size(vec2(1280.0, 900.0));
+        let mut builder = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(vec2(1280.0, 900.0));
         if directory.is_some() {
             builder = builder.wgpu();
         }

@@ -3,7 +3,7 @@
 //! install stand-ins.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::cmd::file::{ImageBackground, IoHooks, NotedIo, set_io, set_noted_io};
+use cadcraft_engine::cmd::file::{ImageBackground, IoHooks, NotedIo, set_io, set_layered_io, set_noted_io};
 use cadcraft_ui_egui::{CadApp, Services};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
@@ -26,6 +26,15 @@ fn harness(path: &std::path::Path) -> Harness<'static, CadApp> {
             cadcraft_io::write_framed_noted_with_svg(d, name, None, options).map_err(|e| e.to_string())
         },
         plot: |d, space, opts| cadcraft_io::plotter::plot_noted(d, space, opts).map_err(|e| e.to_string()),
+    });
+    set_layered_io(|d, name, o| {
+        let background = match o.image.background {
+            ImageBackground::White => cadcraft_io::svg::SvgBackground::White,
+            ImageBackground::Transparent => cadcraft_io::svg::SvgBackground::Transparent,
+        };
+        let svg = cadcraft_io::svg::SvgOptions { background, true_size: o.image.true_size };
+        let options = cadcraft_io::svg::SvgLayerOptions { svg, layer_groups: o.layer_groups };
+        cadcraft_io::write_framed_noted_with_layers(d, name, None, options).map_err(|e| e.to_string())
     });
     let path = path.to_string_lossy().into_owned();
     let services = Services { pick_save: Some(Box::new(move |_: &str| Some(path.clone()))), ..Services::default() };
@@ -77,6 +86,8 @@ fn a_failed_export_keeps_the_window_and_its_choices() {
     let mut h = harness(&path);
     h.get_by_role_and_label(Role::CheckBox, "True size for a laser cutter or CAM").click();
     h.run_steps(2);
+    h.get_by_role_and_label(Role::CheckBox, "One group for each layer").click();
+    h.run_steps(2);
     h.get_by_role_and_label(Role::Button, "Export SVG").click();
     h.run_steps(3);
     assert!(h.query_by_label_contains("Export failed").is_some());
@@ -88,4 +99,5 @@ fn a_failed_export_keeps_the_window_and_its_choices() {
     let svg = std::fs::read_to_string(&path).unwrap();
     std::fs::remove_dir_all(&folder).unwrap();
     assert!(svg.contains("mm\""), "the second try still asks for the true size: {svg}");
+    assert!(svg.contains("inkscape:label=\"0\""), "and for the layer groups: {svg}");
 }

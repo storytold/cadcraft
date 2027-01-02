@@ -14,6 +14,44 @@ mod fill;
 mod hatch;
 mod linetype;
 mod linetype_text;
+
+/// A normalized sample of a linetype, including dots, text outlines and shape strokes,
+/// using the same dash placement and glyph shaping as the drawing renderer.
+/// The returned coordinates are in sample units, not the drawing's global scale.
+pub fn linetype_preview(d: &cadcraft_doc::Drawing, lt: &cadcraft_doc::Linetype) -> Vec<Vec<cadcraft_geom::Vec2>> {
+    use cadcraft_geom::Vec2;
+    if lt.pattern.len() > 128 || lt.pattern.iter().any(|e| e.text.as_ref().is_some_and(|t| t.len() > 128)) {
+        return Vec::new();
+    }
+    let period = lt.pattern_length();
+    if lt.pattern.is_empty() {
+        return vec![vec![Vec2::ZERO, Vec2::new(120.0, 0.0)]];
+    }
+    if !period.is_finite() || period <= 1e-12 {
+        return Vec::new();
+    }
+    let scale = 40.0 / period;
+    let pts = [Vec2::ZERO, Vec2::new(120.0, 0.0)];
+    struct PreviewBudget(usize);
+    impl linetype::Budget for PreviewBudget {
+        fn take(&mut self, visits: usize) -> bool {
+            if let Some(left) = self.0.checked_sub(visits) {
+                self.0 = left;
+                true
+            } else {
+                false
+            }
+        }
+        fn refused(&mut self) {}
+    }
+    let mut strokes = linetype::apply(&pts, lt, scale, 0.0, &mut PreviewBudget(1024));
+    for glyph in linetype_text::texts(d, &pts, lt, scale, 0.0, linetype::Layout::Open) {
+        strokes.extend(glyph.strokes);
+        strokes.extend(glyph.glyphs.into_iter().flatten());
+    }
+    strokes
+}
+
 mod loops;
 mod mline;
 mod outline;
@@ -39,7 +77,8 @@ pub use dim::{
 pub use fill::{FlatFill, flat_fill, triangulate_evenodd};
 pub use hatch::{
     fill_loop_indices as hatch_fill_loop_indices, fill_loops as hatch_fill_loops, nesting_depths as hatch_nesting_depths, pattern_swatch,
-    styled_loops as hatch_styled_loops,
+    styled_loops as hatch_styled_loops, styled_loops_preserving_arcs as hatch_styled_loops_preserving_arcs,
+    styled_loops_with_budget as hatch_styled_loops_with_budget,
 };
 pub use paper::{PAPER_SIZES, PaperSize, Sheet, paper_size, sheet};
 pub use tolerance::{gdt_points, tolerance_in};
@@ -109,8 +148,9 @@ struct Ctx<'a> {
     /// Extra linetype scale for model space seen through a viewport: 1 / viewport scale when
     /// `PSLTSCALE` is on (dashes keep their paper-space length at any viewport scale), else 1.
     lt_factor: f64,
-    /// The window block contents are culled to (model space seen through a layout viewport): an
-    /// object of a block that cannot reach it is not built (#1719). `None`: nothing is culled.
+    /// The window block contents are culled to (model space seen through a layout viewport or
+    /// plotted over a window, a pick near a point): an object of a block that cannot reach it is
+    /// not built (#1719). `None`: nothing is culled.
     cull: Option<&'a Cull<'a>>,
     /// Named plot style (table index) of the block reference being expanded, for `ByBlock`.
     block_pstyle: Option<usize>,
@@ -122,6 +162,11 @@ struct Ctx<'a> {
     /// The entities drawn are a dimension's block: its POINT objects are the dimension's
     /// definition points, drawn as dots whatever the point style (`PDMODE`).
     dim_block: bool,
+    /// The viewport being drawn, when drawing views name it: it shows no other view (#5428).
+    views_of: Option<Handle>,
+    /// The entities drawn are proxy graphics: a text in them may lean further than ordinary text, as the matrices
+    /// of the picture turn and stretch it.
+    proxy: bool,
 }
 
 impl Ctx<'_> {
@@ -194,15 +239,15 @@ impl Fade {
     }
 }
 
-/// The window a build culls block contents to, in the space a context's `xf` maps to (paper
-/// units for model space seen through a viewport), with the block bounds it has measured: a plain
-/// shape in a block ([`Cull::boxed`]) whose box, through the transform it is drawn with, misses the
-/// window is not built, where it used to be built whole and clipped away (#1719), unless it draws
-/// past its box (text or shapes of its linetype, wide ends from a plot style: `draws_past_box` in
-/// `blocks.rs`). A spline with a conservative sample box ([`spline_cull_box`]) is also culled.
-/// Anything else in a block is
-/// drawn as before, a nested reference having its own shapes culled in turn; an object it can't
-/// measure is built.
+/// The window a build culls block contents to, and a model-space plot its top-level objects too, in
+/// the space a context's `xf` maps to (paper units for model space seen through a viewport), with
+/// the block bounds it has measured: a plain shape ([`Cull::boxed`]) whose box, through the
+/// transform it is drawn with, misses the window is not built, where it used to be built whole and
+/// clipped away (#1719), unless it draws past its box (text or shapes of its linetype, wide ends
+/// from a plot style: `draws_past_box` in `blocks.rs`). A spline with a conservative sample box
+/// ([`spline_cull_box`]) is also culled. Anything else is drawn as before, a block reference
+/// having its own shapes culled in turn, except that the attributes of an arrayed reference are
+/// left out of the copies where they miss the window; an object it can't measure is built.
 struct Cull<'a> {
     /// Called with each object [`Cull::reaches`] is asked about: a test cancels the build from it.
     #[cfg(test)]
@@ -812,6 +857,7 @@ impl<'a> Builder<'a> {
     fn region_tris(&mut self, loops: &[Vec<Vec2>]) -> Vec<Vec2> {
         let (tris, whole) = fill::triangulate_evenodd_whole(loops);
         self.list.truncated |= !whole;
+        self.list.left_out |= !whole;
         tris
     }
     /// A stroke of a stroke font as plotted: without the points `tolerance` has no use for.
@@ -978,6 +1024,7 @@ impl<'a> Builder<'a> {
             };
         if !ok {
             self.list.truncated = true;
+            self.list.left_out = true;
         }
         ok
     }
@@ -997,6 +1044,7 @@ impl<'a> Builder<'a> {
     fn spend(&mut self) {
         self.points.fetch_max(self.max_points, std::sync::atomic::Ordering::Relaxed);
         self.list.truncated = true;
+        self.list.left_out = true;
     }
     /// Charge one primitive of `n` points to the build's budgets ([`MAX_DISPLAY_POINTS`] and
     /// [`MAX_DISPLAY_PRIMS`]) before it is pushed; false (and the list marked truncated) when it
@@ -1014,6 +1062,7 @@ impl<'a> Builder<'a> {
             && (!self.counts_prims() || self.prims.fetch_add(1, Relaxed) < self.max_prims);
         if !ok {
             self.list.truncated = true;
+            self.list.left_out = true;
         }
         ok
     }
@@ -1080,6 +1129,7 @@ pub use table::{
 
 mod blocks;
 pub use blocks::attribute_shown;
+mod curves;
 mod dim_block;
 mod dim_draw;
 mod display;
@@ -1092,6 +1142,7 @@ mod text_entity;
 mod update;
 mod viewports;
 
+pub use curves::{Curve, CurvePiece, KeptCurve};
 pub use dim_block::dim_block_entities;
 pub use dim_draw::{DimensionRoom, dim_text, dimension_in, dimension_in_space, dimension_past_its_box, dimension_room};
 pub use display::{DImage, DPrim, DisplayList, Kind, MAX_TRANSPARENCY, NO_LAYER, PlotText, Tone, VIEWPORT_CONTENT, alpha};
@@ -1106,7 +1157,26 @@ pub use text_entity::{
 };
 pub use update::{Updated, rebuild_changed};
 use viewports::{Clip, Limits, append_clipped_keep};
-pub use viewports::{clip_list, viewport_clip, viewport_content};
+pub use viewports::{MAX_VIEWPORTS, clip_list, viewport_clip, viewport_content};
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod linetype_preview_tests {
+    use super::*;
+
+    #[test]
+    fn linetype_preview_uses_dash_gaps_dots_and_complex_elements() {
+        let d = cadcraft_doc::Drawing::new_imperial();
+        let plain = cadcraft_doc::Linetype::simple("PLAIN", "", &[10.0, -5.0]);
+        let dotted = cadcraft_doc::Linetype::simple("DOTTED", "", &[10.0, -5.0, 0.0, -5.0]);
+        let sample = linetype_preview(&d, &plain);
+        assert!(sample.len() > 1);
+        assert!(sample.windows(2).any(|w| w[0].last().unwrap().x < w[1][0].x));
+        assert!(linetype_preview(&d, &dotted).iter().any(|s| s.len() == 1));
+        let fence = cadcraft_doc::library::standard_linetypes().into_iter().find(|lt| lt.name == "FENCELINE1").unwrap();
+        let complex = linetype_preview(&d, &fence);
+        assert!(complex.iter().flatten().any(|p| p.y.abs() > 1e-6));
+    }
+}

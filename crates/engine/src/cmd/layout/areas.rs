@@ -212,7 +212,7 @@ pub(crate) fn layout_viewports(d: &cadcraft_doc::Drawing, name: &str) -> Option<
         l.entities
             .iter()
             .filter_map(|e| match &e.kind {
-                EntityKind::Viewport(v) if v.on && e.common.visible && !d.is_hidden_object(e.handle) && window(v).is_some() => {
+                EntityKind::Viewport(v) if v.on && d.viewport_displays(e) && !d.is_hidden_object(e.handle) && window(v).is_some() => {
                     Some(ShownArea { v: v.clone(), clip: cadcraft_render::viewport_clip(d, e.handle, v) })
                 }
                 _ => None,

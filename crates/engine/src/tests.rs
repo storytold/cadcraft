@@ -765,7 +765,9 @@ fn copy_and_rotate_drag_as_a_transform_of_the_selection() {
     assert!(d.matrix.apply(Vec2::new(1.0, 0.0)).near(Vec2::new(-1.0, 0.0), 1e-9));
     assert_eq!(extra.len(), 2, "the base-to-cursor line and the text");
     let EntityKind::Text(t) = &extra[1].kind else { panic!("expected the text") };
-    assert!(t.insert.xy().near(Vec2::new(-2.0, 2.0), 1e-9) && t.rotation.abs() < 1e-9, "mirrored, still reading left to right");
+    // The copy fills the box of its mirror image, so it starts its own width further out (#1169).
+    let width = cadcraft_render::place_text_entity(s.doc().unwrap(), t, "A").1.width();
+    assert!(t.insert.xy().near(Vec2::new(-2.0 - width, 2.0), 1e-9) && t.rotation.abs() < 1e-9, "mirrored, still reading left to right");
 
     // At "Erase source objects?" the copy stays mirrored in the picked line, wherever the cursor
     // goes, and the rubber band is gone (#2667).
@@ -1187,11 +1189,28 @@ fn sysvars_roundtrip() {
     assert!(s.execute("setvar", &json!({"name": "ORTHOMODE", "value": "x"})).is_err());
     assert_eq!(sysvars::get(&s, "orthomode"), Some(json!(0)));
     // FONTALT is a process-wide font setting, not a drawing header variable.
+    let r = s.execute("setvar", &json!({"name": "FONTALT", "value": "no-such-font-130"})).unwrap();
+    assert!(r["warnings"][0].as_str().is_some_and(|w| w.contains("no-such-font-130")), "a font that isn't found is reported: {r}");
+    for line in ["SETVAR", "FONTALT", "/no/such/folder/no-such-font-130.ttc"] {
+        s.cmdline(line).unwrap();
+    }
+    assert!(s.log.iter().any(|l| l.contains("/no/such/folder/no-such-font-130.ttc was not found")), "{:?}", s.log);
     s.execute("setvar", &json!({"name": "FONTALT", "value": "no-such-font-130"})).unwrap();
     assert_eq!(sysvars::get(&s, "fontalt"), Some(json!("no-such-font-130")));
     assert!(s.doc().unwrap().header.get("FONTALT").is_none());
     assert!(s.execute("setvar", &json!({"name": "FONTALT", "value": 3})).is_err());
-    s.execute("setvar", &json!({"name": "FONTALT", "value": "."})).unwrap();
+    let roots = crate::file_access::AutomationRoots::new(Some(&std::env::temp_dir()), None).unwrap();
+    crate::file_access::confine(roots.as_ref(), || {
+        let r = s.execute("setvar", &json!({"name": "FONTALT", "value": "missing-under-roots.ttf"})).unwrap();
+        assert!(r.get("warnings").is_none(), "{r}");
+        for line in ["SETVAR", "FONTALT", "missing-under-roots-2.ttf"] {
+            s.cmdline(line).unwrap();
+        }
+        assert_eq!(sysvars::get(&s, "FONTALT"), Some(json!("missing-under-roots-2.ttf")));
+        assert!(!s.log.iter().any(|l| l.contains("missing-under-roots-2.ttf was not found")));
+    });
+    let r = s.execute("setvar", &json!({"name": "FONTALT", "value": "."})).unwrap();
+    assert!(r.get("warnings").is_none(), "cleared, nothing is missing: {r}");
     assert_eq!(sysvars::get(&s, "FONTALT"), Some(json!("")));
 }
 
@@ -2586,7 +2605,21 @@ fn explode_has_xp_and_xplode_aliases() {
 #[test]
 fn additional_tools_keeps_compatible_command_ids() {
     assert_eq!(crate::cmd::resolve_alias("-blockreplace"), "blockreplace");
-    for id in ["blockreplace", "burst", "breakline", "mocoro", "txt2mtxt", "justifytext", "scaletext", "tcase", "tcount", "torient", "textfit"] {
+    for id in [
+        "blockreplace",
+        "burst",
+        "breakline",
+        "mocoro",
+        "txt2mtxt",
+        "justifytext",
+        "scaletext",
+        "tcase",
+        "tcount",
+        "torient",
+        "textfit",
+        "alignspace",
+        "vpsync",
+    ] {
         let command = crate::cmd::find_command(id).expect("existing command id");
         assert!(command.menu.contains(&"Additional Tools"), "{id}: {:?}", command.menu);
         assert!(!command.menu.contains(&"Express Tools"));

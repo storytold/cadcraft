@@ -3,7 +3,7 @@ use super::explode::explode;
 use super::transform::{at_elevation, erase, say_skipped, scale_entities, transform_entities, transform_entities_quiet};
 use super::{
     Accept, EngineError, EntityKind, Handle, Input, Interactive, Mat3, Prompt, Result, SelOutcome, SelectPhase, Session, Step, Vec2, line,
-    mirror_entities, mirror_kind, mirror_size, number,
+    mirror_entities, mirror_kind, mirror_size, number, previewed_kind,
 };
 
 // ---------------- interactive ----------------
@@ -116,6 +116,15 @@ impl SelectThen {
                 Ok(Step::Continue)
             }
             Op::Join => {
+                if super::break_join::retain_current_space(s, &mut self.objs)? {
+                    // After a refusal the next command must not get the objects left out either.
+                    s.set_selection(self.objs.clone());
+                    // A mixed set reduced to one arc must not turn into a request to close it.
+                    if self.objs.len() < 2 {
+                        s.echo("Select at least two objects to join.");
+                        return Ok(Step::Done);
+                    }
+                }
                 if let [h] = self.objs[..]
                     && s.doc()?.entity(h).is_some_and(|e| crate::cmd::modify2::closed_kind(&e.kind).is_some())
                 {
@@ -154,14 +163,16 @@ impl SelectThen {
             .take(500)
             .filter_map(|h| d.entity(*h))
             .map(|e| {
-                let mut k = e.kind.clone();
                 if self.op == Op::Mirror {
                     // A degenerate line (Mat3::mirror's identity) reflects nothing, so it lays nothing out.
-                    mirror_kind(&mut k, &m, mirror_size(d, &e.kind, &m).as_ref());
+                    let mut k = previewed_kind(d, e, s.anno_view());
+                    mirror_kind(&mut k, &m, mirror_size(d, e, &m).as_ref());
+                    k
                 } else {
+                    let mut k = e.kind.clone();
                     k.transform(&m);
+                    k
                 }
-                k
             })
             .collect();
         if !self.ask_erase {
@@ -200,9 +211,9 @@ impl SelectThen {
                 handles.push(*h);
             } else if individual < MAX_MIRROR_OBJECT_PREVIEW {
                 individual += 1;
-                let mut k = e.kind.clone();
+                let mut k = previewed_kind(d, e, s.anno_view());
                 // A degenerate line (Mat3::mirror's identity) reflects nothing, so it lays nothing out.
-                mirror_kind(&mut k, &matrix, mirror_size(d, &e.kind, &matrix).as_ref());
+                mirror_kind(&mut k, &matrix, mirror_size(d, e, &matrix).as_ref());
                 extra.push(k);
             }
         }
