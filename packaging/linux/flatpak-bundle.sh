@@ -24,6 +24,10 @@ if [[ "${CADCRAFT_BUILD_CHANNEL:-}" == nightly-v1 || "$VERSION" == *-nightly* ]]
   FLATPAK_ID="$APP_ID.nightly"
 fi
 FLATHUB=https://dl.flathub.org/repo/flathub.flatpakrepo
+# The OCI repository serves only the latest stable release, so a prerelease bundle gets no update
+# source: Flatpak would otherwise replace it with that older stable build.
+OCI_REPO=oci+https://getartcraft.com
+if [[ "$VERSION" == *-* ]]; then OCI_REPO=""; fi
 
 TEST=1
 OCI=0
@@ -59,6 +63,8 @@ mkdir -p "$WORK/stage"
 tar -xzf "$TARBALL" -C "$WORK/stage" --strip-components=1
 [[ -x "$WORK/stage/bin/cadcraft" ]] || { echo "error: $TARBALL has no bin/cadcraft" >&2; exit 1; }
 if [[ "$FLATPAK_ID" != "$APP_ID" ]]; then
+  # The nightly channel can use a version without a suffix.
+  OCI_REPO=""
   mv "$WORK/stage/bin/cadcraft" "$WORK/stage/bin/cadcraft-bin"
   cat >"$WORK/stage/bin/cadcraft" <<'WRAPPER'
 #!/bin/sh
@@ -106,8 +112,16 @@ flatpak-builder --user --install-deps-from=flathub --disable-rofiles-fuse --forc
   --default-branch="$FLATPAK_BRANCH" --repo="$WORK/repo" --state-dir="$WORK/state" "$WORK/build" "$WORK/$FLATPAK_ID.yml"
 
 OUT="$DIST/$BASENAME.flatpak"
+# A release build (the shared release workflow sets SIGNING_FPR, SIGNING_PUBKEY and GNUPGHOME)
+# signs the commit and embeds the public key, so Flatpak verifies the bundle when installing it.
+GPG_KEYS=()
+if [[ -n "${SIGNING_FPR:-}" ]]; then
+  flatpak build-sign "$WORK/repo" "$FLATPAK_ID" "$FLATPAK_BRANCH" --gpg-sign="$SIGNING_FPR" --gpg-homedir="${GNUPGHOME:?}"
+  GPG_KEYS=(--gpg-keys="${SIGNING_PUBKEY:?}")
+fi
 # --runtime-repo lets `flatpak install` fetch the freedesktop runtime from Flathub if missing.
-flatpak build-bundle --runtime-repo="$FLATHUB" "$WORK/repo" "$OUT" "$FLATPAK_ID" "$FLATPAK_BRANCH"
+# --repo-url makes the installed origin update from the ArtCraft OCI repository.
+flatpak build-bundle --runtime-repo="$FLATHUB" ${OCI_REPO:+--repo-url="$OCI_REPO"} "${GPG_KEYS[@]}" "$WORK/repo" "$OUT" "$FLATPAK_ID" "$FLATPAK_BRANCH"
 echo "wrote $OUT"
 if [[ "$OCI" = 1 ]]; then
   OUT_OCI="$DIST/$BASENAME-oci"
