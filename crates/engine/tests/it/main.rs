@@ -62,6 +62,7 @@ mod compare_detail;
 mod compare_export;
 mod constraint_geometry;
 mod constraint_infer;
+mod constraint_locked;
 mod copy_count;
 mod copy_modes;
 mod copytolayer;
