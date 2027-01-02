@@ -268,6 +268,46 @@ fn dimordinate_select_left_with_enter_drops_the_selection_corner_a_miss_left() {
 }
 
 #[test]
+fn dimordinate_select_succeeding_by_a_word_drops_the_selection_corner_a_miss_left() {
+    let mut s = Session::new();
+    s.script("dimordinate o 0,0 10,10 10,20\n\n").unwrap();
+    s.script("dimordinate s\n").unwrap();
+    s.input(Input::Point(Vec2::new(500.0, 500.0))).unwrap();
+    assert!(s.pending_window.is_some());
+    // Last selects the dimension without using the corner.
+    s.script("last\n").unwrap();
+    assert!(s.pending_window.is_none(), "{}", s.prompt_text());
+    assert!(s.prompt_text().contains("feature"), "{}", s.prompt_text());
+}
+
+#[test]
+fn dimordinate_zero_after_select_leaves_the_type_to_the_leader_of_the_first_dimension() {
+    let mut s = Session::new();
+    s.script("dimordinate o 0,0 10,10 10,20\n\n").unwrap();
+    assert_eq!(last_dim(&s).kind, DimKind::Ordinate { x_type: true, rotation: 0.0 });
+    let picked = s.doc().unwrap().model.last().unwrap().handle;
+    s.script("dimordinate s\n").unwrap();
+    s.input(Input::Pick(vec![picked])).unwrap();
+    // A sideways leader reads Y on its own; the type of the picked dimension no longer holds.
+    s.script("z 14,13 25,14\n").unwrap();
+    assert_eq!(last_dim(&s).kind, DimKind::Ordinate { x_type: false, rotation: 0.0 });
+}
+
+#[test]
+fn dimordinate_json_refuses_a_malformed_origin_and_defaults_only_when_it_is_absent() {
+    let mut s = Session::new();
+    let at = |origin: serde_json::Value| serde_json::json!({ "feature": [5, 5], "leader": [5, 8], "origin": origin });
+    for bad in [serde_json::json!([5]), serde_json::json!({ "x": 5 }), serde_json::json!("nope"), serde_json::json!(7)] {
+        assert!(s.execute("dimordinate", &at(bad.clone())).is_err(), "{bad}");
+    }
+    assert!(s.doc().unwrap().model.is_empty());
+    s.execute("dimordinate", &at(serde_json::Value::Null)).unwrap();
+    assert_eq!(last_dim(&s).defpt.xy(), Vec2::ZERO);
+    s.execute("dimordinate", &at(serde_json::json!([2, 3]))).unwrap();
+    assert_eq!(last_dim(&s).defpt.xy(), Vec2::new(2.0, 3.0));
+}
+
+#[test]
 fn dimordinate_zero_makes_the_first_feature_the_origin_and_the_next_ones_measure_from_it() {
     let mut s = Session::new();
     s.script("dimordinate z 10,10 10,20\n").unwrap();

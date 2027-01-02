@@ -1,7 +1,7 @@
 use super::common::{DimText, add_dim, add_dim_on, add_measured, assoc_enabled, circle_of, dim, linear_kind, pick_at};
 use super::{
     Accept, DimKind, Dimension, EngineError, EntityKind, Handle, Input, Interactive, Prim, Prompt, Result, Segment, Session, Step, Value, Vec2, bad,
-    home_text_inside, json, point_param, point_req, points_param, str_param, v3,
+    home_text_inside, json, point_req, points_param, str_param, v3,
 };
 
 pub(super) fn run_linear(s: &mut Session, p: &Value) -> Result<Value> {
@@ -33,7 +33,10 @@ pub(super) fn run_ordinate(s: &mut Session, p: &Value) -> Result<Value> {
     let l = point_req("dimordinate", p, "leader")?;
     let xtype = p.get("xtype").and_then(Value::as_bool).unwrap_or((l - f).y.abs() > (l - f).x.abs());
     // `feature` and `leader` are world coordinates here, so without an `origin` the values are measured from 0,0.
-    let origin = point_param(p, "origin").unwrap_or(Vec2::ZERO);
+    let origin = match p.get("origin") {
+        None | Some(Value::Null) => Vec2::ZERO,
+        Some(v) => crate::cmd::point_value(v).ok_or_else(|| bad("dimordinate", "`origin` must be a point [x, y]"))?,
+    };
     let k = dim(s, DimKind::Ordinate { x_type: xtype, rotation: 0.0 }, origin, f, l, Vec2::ZERO, "");
     Ok(json!({ "handle": add_dim(s, k)?.hex() }))
 }
@@ -416,6 +419,9 @@ impl Interactive for OrdinateM {
                     Some((o, x)) => {
                         self.origin = Some(o);
                         self.axis = Some(x);
+                        // A window corner a missed click left (the pick may have come by a word such as
+                        // Last, which does not use it) is dropped, so a later Select starts afresh.
+                        s.pending_window = None;
                         self.ask = OrdinateAsk::Feature;
                     }
                     None => s.echo("That is not an ordinate dimension."),
@@ -450,10 +456,13 @@ impl OrdinateM {
             (None, Input::Keyword(k)) => {
                 match k.as_str() {
                     "Origin" => self.ask = OrdinateAsk::Origin,
-                    // Zero replaces an origin set before: the next feature becomes the origin.
+                    // Zero replaces an origin set before: the next feature becomes the origin. The type
+                    // carried from a dimension picked with Select or placed before goes with it, so the
+                    // leader of that first dimension decides the type.
                     "Zero" => {
                         self.zero = true;
                         self.origin = None;
+                        self.axis = None;
                     }
                     "Select" => self.ask = OrdinateAsk::Select,
                     _ => {}
