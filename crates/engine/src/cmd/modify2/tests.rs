@@ -268,6 +268,42 @@ fn join_multiple_polygons_simultaneously() {
     assert_eq!(open_count, 1);
 }
 
+/// A line between two points given with their heights.
+fn line_at(s: &mut Session, [a, b]: [[f64; 3]; 2]) -> String {
+    let hex = h(&s.execute("line", &json!({ "points": [[a[0], a[1]], [b[0], b[1]]] })).unwrap());
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(cadcraft_doc::Handle::parse_hex(&hex).unwrap(), |e| {
+            if let EntityKind::Line(l) = &mut e.kind {
+                (l.a.z, l.b.z) = (a[2], b[2]);
+            }
+        })
+        .unwrap();
+    hex
+}
+
+/// Only the first object's chain may flatten sloped lines: later chains leave them as they are.
+#[test]
+fn join_later_chains_leave_sloped_lines_alone() {
+    let mut s = Session::new();
+    let picks: Vec<String> = [
+        [[0.0, 0.0, 0.0], [5.0, 0.0, 0.0]],
+        [[5.0, 0.0, 0.0], [5.0, 5.0, 0.0]],
+        [[20.0, 0.0, 0.0], [25.0, 0.0, 5.0]],
+        [[25.0, 0.0, 5.0], [30.0, 0.0, 10.0]],
+    ]
+    .into_iter()
+    .map(|ends| line_at(&mut s, ends))
+    .collect();
+    let sloped: Vec<EntityKind> = picks[2..].iter().map(|p| kind(&s, p)).collect();
+
+    let r = s.execute("join", &json!({ "handles": picks })).unwrap();
+    assert_eq!(r["handles"].as_array().unwrap().len(), 1, "only the level lines join");
+    for (p, before) in picks[2..].iter().zip(sloped) {
+        assert_eq!(kind(&s, p), before);
+    }
+}
+
 /// A chain that consumes only part of a source polyline must not delete the entity and lose the
 /// segments left out (a self-touching open polyline with a tail).
 #[test]
