@@ -107,7 +107,9 @@ fn escape_closes_layer_name_and_description_inline_editors_with_nothing_typed() 
     let mut app = CadApp::new(Session::default(), Services::default());
     app.ui.in_window_menu = false;
     app.ui.start_tab = false;
-    app.ui.dialog = Some("layers".into());
+    // Floated wide: docked, the pointer can't reach the Description column without scrolling.
+    app.run("layer", serde_json::Value::Null).unwrap();
+    app.run("ui.dock", json!({ "operation": "float", "panel": "layerManager", "rect": [20, 60, 1500, 700] })).unwrap();
     let mut h = Harness::builder()
         .with_context_setup(cadcraft_ui_egui::framework::install_headless)
         .with_size(SCREEN)

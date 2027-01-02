@@ -56,7 +56,8 @@ fn source_refusal(d: &Drawing, name: &str, delete: bool) -> Option<String> {
 fn resolve_sources(d: &Drawing, cmd: &str, names: &[String], delete: bool) -> Result<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
     for n in names {
-        let l = d.layer(n.trim()).ok_or_else(|| bad(cmd, format!("no layer `{}`", n.trim())))?;
+        // Prefer the exact table name; typed names have historically allowed surrounding spaces.
+        let l = d.layer(n).or_else(|| d.layer(n.trim())).ok_or_else(|| bad(cmd, format!("no layer `{n}`")))?;
         if let Some(why) = source_refusal(d, &l.name, delete) {
             return Err(bad(cmd, why));
         }
@@ -82,7 +83,7 @@ fn for_each_store(d: &mut Drawing, set: &HashSet<String>, edited: Option<&str>, 
     }
     for (key, block) in d.blocks.iter_mut() {
         // Copy-on-write: only definitions that use the layers are touched.
-        if block.xref_path.is_none() && on_layers(&block.entities, set).next().is_some() {
+        if block.xref_path.is_none() && block.entities.iter().any(|e| references_layer(e, set)) {
             let changed = f(&mut std::sync::Arc::make_mut(block).entities);
             if edited != Some(key.as_str()) {
                 n += changed;
@@ -90,6 +91,11 @@ fn for_each_store(d: &mut Drawing, set: &HashSet<String>, edited: Option<&str>, 
         }
     }
     n
+}
+
+fn references_layer(e: &cadcraft_doc::Entity, set: &HashSet<String>) -> bool {
+    set.contains(&e.common.layer.to_ascii_lowercase())
+        || object_attribs(e).iter().any(|a| a.props.layer.as_ref().is_some_and(|l| set.contains(&l.to_ascii_lowercase())))
 }
 
 /// The proxy objects, wherever they are, with graphics on one of the `set` layers.
@@ -346,9 +352,19 @@ fn lower_set(names: &[String]) -> HashSet<String> {
 /// delete the `from` layers. Merging away the current layer makes the target current. If a hatch
 /// loses its association, the reply includes the warning in `notes`.
 pub(super) fn run_laymrg(s: &mut Session, p: &Value) -> Result<Value> {
-    let to = str_param(p, "to").map(str::trim).ok_or_else(|| bad("laymrg", "`to` is required"))?;
+    let to = str_param(p, "to").ok_or_else(|| bad("laymrg", "`to` is required"))?;
     let d = s.doc()?;
-    let target = d.layer(to).ok_or_else(|| bad("laymrg", format!("no layer `{to}`")))?.name.clone();
+    // A layer merge changes every local definition and deletes table records. REFEDIT also
+    // holds snapshots of released objects which a merge cannot rewrite safely.
+    if d.refedit.is_some() {
+        return Err(bad("laymrg", "finish REFEDIT before merging layers"));
+    }
+    if let Some(a) = p.get("from").and_then(Value::as_array)
+        && (a.len() > 10_000 || a.iter().any(|n| !n.is_string()))
+    {
+        return Err(bad("laymrg", "`from` must contain at most 10000 layer names"));
+    }
+    let target = d.layer(to).or_else(|| d.layer(to.trim())).ok_or_else(|| bad("laymrg", format!("no layer `{to}`")))?.name.clone();
     if xref_layer(&target) {
         return Err(bad("laymrg", format!("cannot merge into xref-dependent layer \"{target}\"")));
     }
@@ -362,11 +378,20 @@ pub(super) fn run_laymrg(s: &mut Session, p: &Value) -> Result<Value> {
     // The objects that change layer, and those whose proxy graphics do, which the hatch check needs.
     let mut changed = proxies_on(d, &set);
     let moved = for_each_store(d, &set, edited.as_deref(), |store| {
-        let hs: Vec<Handle> = on_layers(store, &set).collect();
+        let hs: Vec<Handle> = store.iter().filter(|e| references_layer(e, &set)).map(|e| e.handle).collect();
         for h in &hs {
-            store.modify(*h, |e| e.common.layer = target.clone());
+            store.modify(*h, |e| {
+                if set.contains(&e.common.layer.to_ascii_lowercase()) {
+                    e.common.layer.clone_from(&target);
+                    changed.insert(*h);
+                }
+                for a in object_attribs_mut(e).into_iter().flatten() {
+                    if a.props.layer.as_ref().is_some_and(|l| set.contains(&l.to_ascii_lowercase())) {
+                        a.props.layer = Some(target.clone());
+                    }
+                }
+            });
         }
-        changed.extend(hs.iter().copied());
         hs.len()
     });
     forget_in_viewports(d, &set);

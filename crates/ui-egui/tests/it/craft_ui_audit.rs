@@ -88,6 +88,13 @@ fn first_painted_text_rect(h: &Harness<'_, CadApp>, text: &str) -> Option<egui::
     found
 }
 
+/// The Layer Properties Manager floated wide enough to show every column: docked, it scrolls the
+/// later ones out of reach of the pointer.
+fn float_layer_manager(app: &mut CadApp) {
+    app.run("layer", serde_json::Value::Null).unwrap();
+    app.run("ui.dock", json!({ "operation": "float", "panel": "layerManager", "rect": [20, 60, 1500, 700] })).unwrap();
+}
+
 #[test]
 fn layer_states_dropdown_enter_restores_focused_state() {
     let mut app = CadApp::new(Session::default(), Services::default());
@@ -348,7 +355,7 @@ fn lpm_linetype_load_menu_click_outside_popup_loads_linetype() {
     let mut app = CadApp::new(Session::default(), Services::default());
     app.ui.in_window_menu = false;
     app.ui.start_tab = false;
-    app.ui.dialog = Some("layers".into());
+    float_layer_manager(&mut app);
     let mut h = harness(app);
     steps(&mut h, 6);
 
@@ -372,7 +379,8 @@ fn lpm_row_context_menu_answers_enter() {
     app.run("layer.new", json!({ "name": "Walls" })).unwrap();
     app.ui.in_window_menu = false;
     app.ui.start_tab = false;
-    app.ui.dialog = Some("layers".into());
+    // Floated wide: docked, the table can be too short to show the row, depending on the font.
+    float_layer_manager(&mut app);
     let mut h = harness(app);
     steps(&mut h, 6);
 
@@ -399,7 +407,7 @@ fn color_picker_true_color_edit_menu_click_outside_keeps_popover_and_enter_appli
     }
     app.ui.in_window_menu = false;
     app.ui.start_tab = false;
-    app.ui.dialog = Some("layers".into());
+    float_layer_manager(&mut app);
     let mut h = harness(app);
     steps(&mut h, 6);
 

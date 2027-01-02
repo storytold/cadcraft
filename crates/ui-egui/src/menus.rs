@@ -742,7 +742,6 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             Ok(Value::Null)
         }
         "ui.dialog.language"
-        | "ui.dialog.layers"
         | "ui.dialog.dsettings"
         | "ui.dialog.about"
         | "ui.dialog.commands"
@@ -768,10 +767,8 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
         }
         "ui.noop" => Ok(Value::Null),
         // From a menu or typed, closing asks about unsaved changes; JSON calls close without asking.
-        "layer" | "la" | "layers" if params.is_null() => {
-            app.ui.dialog = Some("layers".into());
-            Ok(Value::Null)
-        }
+        "ui.dialog.layers" => crate::layers::open_manager(app),
+        "layer" | "la" | "layers" if params.is_null() => crate::layers::open_manager(app),
         // Typed or menu-invoked (no parameters) these open their dialogs; JSON calls run the command.
         "qselect" | "qs" if params.is_null() => {
             app.ui.dialog = Some("qselect".into());

@@ -225,7 +225,7 @@ fn every_layer_is_shown_by_key_and_by_button() {
 
 #[test]
 fn the_walk_ends_with_its_window() {
-    for (id, then) in [("ui.dialog.close", None), ("ui.dialog.layers", Some("layers"))] {
+    for (id, then) in [("ui.dialog.close", None), ("ui.dialog.about", Some("about"))] {
         let mut h = window();
         let before = shown(&h);
         h.state_mut().cmdline("L01");
@@ -235,6 +235,17 @@ fn the_walk_ends_with_its_window() {
         assert!(h.state().session.running.is_none(), "{id}");
         assert_eq!((shown(&h), h.state().ui.dialog.as_deref()), (before, then), "{id}");
     }
+}
+
+/// The Layer Properties Manager is a docked panel, not a window that takes the walk's place.
+#[test]
+fn the_walk_stays_open_beside_the_layer_manager() {
+    let mut h = window();
+    h.state_mut().run("ui.dialog.layers", json!({})).unwrap();
+    h.run_steps(3);
+    assert!(h.state().session.layer_walk().is_some());
+    assert_eq!(h.state().ui.dialog.as_deref(), Some(DIALOG));
+    assert!(h.state().ui.docking.layout().contains(&crate::docking::Panel::LayerManager));
 }
 
 /// What the window reports to a screen reader: roles, names, which rows are chosen, the count.
