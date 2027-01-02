@@ -92,7 +92,8 @@ fn purge_and_layer_delete_keep_a_layer_only_xdata_names() {
     assert!(!has_layer(d, "Unused"), "PURGE still removes what nothing uses");
     assert_no_dangling(d, "purge");
     for n in ["InModel", "InLayout", "InBlock"] {
-        assert!(s.execute("layer.delete", &json!({ "name": n })).is_err(), "{n}");
+        let e = s.execute("layer.delete", &json!({ "name": n })).unwrap_err();
+        assert_eq!(e.to_string(), format!("Layer \"{n}\" was not deleted: it is named by xdata."));
     }
     // What the file holds after saving and reading it again still resolves.
     let bytes = cadcraft_io::write(s.doc().unwrap(), "a.dxf").unwrap();

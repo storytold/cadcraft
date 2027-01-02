@@ -154,17 +154,87 @@ fn object_layers(d: &cadcraft_doc::Drawing) -> std::collections::HashSet<String>
     set
 }
 
+/// The layers `e` needs: its own, those of its block attributes, which can each have another, and
+/// those its proxy graphics draw on.
+fn layers_of(e: &cadcraft_doc::Entity) -> impl Iterator<Item = &str> {
+    let attribs = super::blocks::object_attribs(e).iter().filter_map(|a| a.props.layer.as_deref());
+    let graphics = if let EntityKind::Unknown(u) = &e.kind { u.graphics.as_slice() } else { &[] };
+    std::iter::once(e.common.layer.as_str()).chain(attribs).chain(graphics.iter().map(|g| g.common.layer.as_str()))
+}
+
+/// The name a user knows block `b` by: a changed dynamic block has that of its definition. `None`
+/// for a block the program made, such as an array's, which can't be opened.
+fn known_name(d: &cadcraft_doc::Drawing, b: &cadcraft_doc::Block) -> Option<String> {
+    let named = !b.anonymous && !b.name.starts_with('*');
+    if named { Some(b.name.clone()) } else { super::blocks::bedit::dynamic_definition(d, &b.name) }
+}
+
+/// Whether one of `objects` is on the layer, or has an object on it in a block the program made.
+fn hold<'a>(
+    d: &'a cadcraft_doc::Drawing,
+    objects: impl Iterator<Item = &'a std::sync::Arc<cadcraft_doc::Entity>>,
+    on_it: impl Fn(&cadcraft_doc::Entity) -> bool,
+) -> bool {
+    use super::blocks::purge::{array_blocks, object_blocks};
+    let mut inside: Vec<String> = Vec::new();
+    for e in objects {
+        if on_it(e) {
+            return true;
+        }
+        inside.extend(object_blocks(e));
+    }
+    // Each block is walked once, so this ends, cycles included.
+    let mut seen = std::collections::HashSet::new();
+    while let Some(name) = inside.pop() {
+        let Some(b) = d.block(&name) else { continue };
+        if !seen.insert(std::ptr::from_ref(b)) || known_name(d, b).is_some() {
+            continue;
+        }
+        if b.entities.iter().any(|e| on_it(e)) {
+            return true;
+        }
+        inside.extend(b.entities.iter().flat_map(|e| object_blocks(e)));
+        inside.extend(array_blocks(b));
+    }
+    false
+}
+
+/// Why the layer `name`, which has objects on it or is named by XDATA, can't be deleted. Objects
+/// that are only in block definitions can't be picked in the drawing, so the blocks are named
+/// (#5655).
+fn in_use(d: &cadcraft_doc::Drawing, name: &str) -> String {
+    let on_it = |e: &cadcraft_doc::Entity| layers_of(e).any(|l| l.eq_ignore_ascii_case(name));
+    // The Block Editor keeps the drawing's model space in a block of its own.
+    let outside = d.blocks.get(crate::blockedit::OUTSIDE).map(|b| &b.entities);
+    let spaces = [&d.model].into_iter().chain(outside).chain(d.layouts.iter().map(|l| &l.entities));
+    if hold(d, spaces.flat_map(|es| es.iter()), on_it) {
+        return "it has objects on it".into();
+    }
+    const NAMED: usize = 3;
+    let blocks: std::collections::BTreeSet<String> =
+        d.blocks.values().filter_map(|b| known_name(d, b).filter(|_| hold(d, b.entities.iter(), on_it))).collect();
+    let mut names = blocks.iter().take(NAMED).map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ");
+    match blocks.len() {
+        0 if !object_layers(d).contains(&name.to_ascii_lowercase()) => "it is named by xdata".into(),
+        // Left by an erased array, for example, until PURGE.
+        0 => "a block that nothing uses has objects on it".into(),
+        1 => format!("block {names} has objects on it"),
+        n => {
+            if n > NAMED {
+                names += &format!(" and {} more", n - NAMED);
+            }
+            format!("blocks {names} have objects on it")
+        }
+    }
+}
+
 /// Add the lower-case names of the layers `e` draws on to `set`.
 fn note_layers(e: &cadcraft_doc::Entity, set: &mut std::collections::HashSet<String>) {
-    if !set.contains(&e.common.layer.to_ascii_lowercase()) {
-        set.insert(e.common.layer.to_ascii_lowercase());
-    }
-    // An attribute can sit on a layer of its own.
-    for layer in super::blocks::object_attribs(e).iter().filter_map(|a| a.props.layer.as_ref()) {
-        set.insert(layer.to_ascii_lowercase());
-    }
-    if let EntityKind::Unknown(u) = &e.kind {
-        set.extend(u.graphics.iter().map(|g| g.common.layer.to_ascii_lowercase()));
+    for layer in layers_of(e) {
+        let layer = layer.to_ascii_lowercase();
+        if !set.contains(&layer) {
+            set.insert(layer);
+        }
     }
 }
 
@@ -674,7 +744,7 @@ pub(crate) fn delete(s: &mut Session, name: &str) -> Result<()> {
         return refuse("it is the current layer");
     }
     if used_layers(d).contains(&name.to_ascii_lowercase()) {
-        return refuse("it has objects on it or is named by xdata");
+        return refuse(&in_use(d, name));
     }
     if d.layer(name).is_none() {
         return Ok(());
@@ -1511,9 +1581,69 @@ mod tests {
         s.execute("layer.current", &json!({ "name": "0" })).unwrap();
         s.execute("insert", &json!({ "name": "B", "at": [5, 5] })).unwrap();
         let e = s.execute("layer.delete", &json!({ "name": "A" })).unwrap_err();
-        assert_eq!(e.to_string(), "Layer \"A\" was not deleted: it has objects on it or is named by xdata.");
+        assert_eq!(e.to_string(), "Layer \"A\" was not deleted: block \"B\" has objects on it.");
         s.execute("purge", &json!({})).unwrap();
         assert!(s.doc().unwrap().layer("A").is_some());
+    }
+
+    /// #5655: objects that are only in block definitions can't be found in the drawing, so the
+    /// refusal names the blocks. An object in the drawing itself comes first.
+    #[test]
+    fn delete_names_the_blocks_that_use_the_layer() {
+        let mut s = Session::new();
+        s.execute("layer.new", &json!({ "name": "A" })).unwrap();
+        let line = |s: &mut Session| {
+            let h = s.execute("line", &json!({ "points": [[0, 0], [1, 1]] })).unwrap()["handles"][0].as_str().unwrap().to_string();
+            s.execute("chprop", &json!({ "handles": [h], "layer": "A" })).unwrap();
+            h
+        };
+        let why = |s: &mut Session| s.execute("layer.delete", &json!({ "name": "a" })).unwrap_err().to_string();
+        let mut told = Vec::new();
+        for name in ["B1", "B2", "B3", "B4", "B5"] {
+            let h = line(&mut s);
+            s.execute("block", &json!({ "name": name, "base": [0, 0], "handles": [h], "keep": "delete" })).unwrap();
+            told.push(why(&mut s));
+        }
+        assert_eq!(told[0], "Layer \"a\" was not deleted: block \"B1\" has objects on it.");
+        assert_eq!(told[2], "Layer \"a\" was not deleted: blocks \"B1\", \"B2\", \"B3\" have objects on it.");
+        assert_eq!(told[4], "Layer \"a\" was not deleted: blocks \"B1\", \"B2\", \"B3\" and 2 more have objects on it.");
+        line(&mut s);
+        assert_eq!(why(&mut s), "Layer \"a\" was not deleted: it has objects on it.");
+        // In the Block Editor too, where the drawing's objects wait in a block no one can open.
+        s.execute("bedit", &json!({ "name": "B1" })).unwrap();
+        s.execute("erase", &json!({ "handles": s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect::<Vec<_>>() })).unwrap();
+        assert_eq!(why(&mut s), "Layer \"a\" was not deleted: it has objects on it.");
+    }
+
+    /// An associative array keeps its objects in blocks no one can open. The refusal tells where
+    /// the array is instead of naming them (#5655).
+    #[test]
+    fn delete_does_not_name_the_blocks_of_an_array() {
+        let mut s = Session::new();
+        s.execute("layer.new", &json!({ "name": "A" })).unwrap();
+        let line = s.execute("line", &json!({ "points": [[0, 0], [1, 1]] })).unwrap()["handles"][0].clone();
+        s.execute("chprop", &json!({ "handles": [line], "layer": "A" })).unwrap();
+        let array = json!({ "handles": [line], "rows": 2, "cols": 3, "rowSpacing": 4, "colSpacing": 2, "associative": true });
+        let array = s.execute("arrayrect", &array).unwrap()["handle"].clone();
+        let why = |s: &mut Session| s.execute("layer.delete", &json!({ "name": "A" })).unwrap_err().to_string();
+        assert_eq!(why(&mut s), "Layer \"A\" was not deleted: it has objects on it.");
+        let block = s.execute("block", &json!({ "name": "GRID", "base": [0, 0], "handles": [array], "keep": "convert" })).unwrap();
+        assert_eq!(why(&mut s), "Layer \"A\" was not deleted: block \"GRID\" has objects on it.", "{block}");
+    }
+
+    #[test]
+    fn delete_says_that_a_block_no_one_uses_has_the_objects() {
+        use cadcraft_doc::{Block, Entity, EntityKind, Handle, Line};
+        let mut s = Session::new();
+        s.execute("layer.new", &json!({ "name": "A" })).unwrap();
+        let kind = EntityKind::Line(Line { a: cadcraft_doc::geom::Vec3::ZERO, b: cadcraft_doc::geom::Vec3::new(1.0, 0.0, 0.0) });
+        let mut line = Entity::new(Handle(0), kind);
+        line.common.layer = "A".into();
+        let mut b = Block::new("*U7");
+        b.entities.push(line);
+        s.doc_mut().unwrap().blocks.insert("*U7".into(), std::sync::Arc::new(b));
+        let e = s.execute("layer.delete", &json!({ "name": "A" })).unwrap_err();
+        assert_eq!(e.to_string(), "Layer \"A\" was not deleted: a block that nothing uses has objects on it.");
     }
 
     /// #2860: each refusal names the layer and says why, as the Layer Properties Manager shows it.
