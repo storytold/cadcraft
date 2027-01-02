@@ -456,7 +456,7 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
             app.session.lisp_settle_answer();
             let r = match s("button").unwrap_or("left") {
                 "right" => app.session.input(Input::Enter),
-                _ if app.session.prompting() => app.session.input(Input::Point(wp)),
+                _ if app.session.prompting() => app.session.check_click().and_then(|()| app.session.input(Input::Point(wp))),
                 _ => app.session.idle_click(wp, p.get("shift").and_then(Value::as_bool).unwrap_or(false)),
             };
             match r {

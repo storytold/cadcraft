@@ -549,11 +549,11 @@ fn pagesetup_for_several_layouts_is_all_or_nothing() {
 #[test]
 fn pagesetup_for_several_layouts_rolls_back_a_partial_change() {
     let mut s = Session::new();
-    // Layout1 already stores the extents area, so it takes `extents`; Layout2 does not.
-    s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page.plot_area = "extents".into();
+    // Layout1 already stores the display area, so it takes `display`; Layout2 does not.
+    s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page.plot_area = "display".into();
     let before: Vec<String> = ["Layout1", "Layout2"].iter().map(|n| paper_of(&s, n)).collect();
-    let r = s.execute("pagesetup", &json!({"layouts": ["Layout1", "Layout2"], "paper": "A3", "plotArea": "extents"}));
-    assert!(r.is_err(), "Layout2 refuses the extents area");
+    let r = s.execute("pagesetup", &json!({"layouts": ["Layout1", "Layout2"], "paper": "A3", "plotArea": "display"}));
+    assert!(r.is_err(), "Layout2 refuses the display area");
     let after: Vec<String> = ["Layout1", "Layout2"].iter().map(|n| paper_of(&s, n)).collect();
     assert_eq!(before, after, "Layout1 is back as it was after Layout2 refused");
 }
@@ -612,7 +612,7 @@ fn pagesetup_paper_table() {
     assert!(s.execute("pagesetup", &json!({"layout": "Layout1", "margins": [1, 2]})).is_err());
     assert!(s.execute("pagesetup", &json!({"layout": "Layout1", "width": 1e308, "height": 5})).is_err());
     assert!(s.execute("pagesetup", &json!({"paper": "A4"})).is_err(), "model tab needs a layout");
-    for area in ["extents", "display", "window", "limits"] {
+    for area in ["display", "limits"] {
         let e = s.execute("pagesetup", &json!({"layout": "Layout1", "plotArea": area})).unwrap_err();
         assert!(e.to_string().contains("not available yet"), "{area}: {e}");
     }
@@ -758,7 +758,7 @@ fn plot_goes_through_the_hook() {
     assert!(s.execute("plot", &json!({"layout": "Model", "output": "svg", "center": false, "offset": [0, 0]})).is_err());
     assert!(opts(s.execute("plot", &json!({"layout": "Model", "plotArea": "limits"})).unwrap()).contains(r#""window":[[0.0,0.0],"#));
     assert!(s.execute("plot", &json!({"layout": "Model", "plotArea": "window"})).is_err(), "window needs corners");
-    assert!(s.execute("plot", &json!({"layout": "Layout1", "plotArea": "display"})).is_err(), "layouts plot their sheet");
+    assert!(s.execute("plot", &json!({"layout": "Layout1", "plotArea": "display"})).is_err(), "a layout has no display area");
     assert!(s.execute("plot", &json!({"layout": "Model", "scale": -1})).is_err());
     // Image output holds one sheet: several `layouts` would report pages:N but write one render.
     for out in ["x.png", "x.svg"] {

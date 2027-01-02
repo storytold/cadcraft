@@ -188,7 +188,42 @@ fn a_layout_on_an_svg_device_says_that_its_scale_does_not_apply() {
         assert!(!said(dialog, "CADCraft PDF", false, 0.5, None), "{dialog}: PDF");
         assert!(!said(dialog, "CADCraft SVG", true, 1.0, Some([1.0, 1.0, 5.0, 5.0])), "{dialog}: fitted window");
     }
-    // With the fit off, a page setup keeps its window and scale; the Plot dialog plots the sheet.
-    assert!(!said("pagesetup", "CADCraft SVG", false, 0.5, Some([1.0, 1.0, 5.0, 5.0])));
-    assert!(said("plot", "CADCraft SVG", false, 0.5, Some([1.0, 1.0, 5.0, 5.0])));
+    // With the fit off, both keep the window and its scale (#5064).
+    for dialog in ["pagesetup", "plot"] {
+        assert!(!said(dialog, "CADCraft SVG", false, 0.5, Some([1.0, 1.0, 5.0, 5.0])), "{dialog}: window at a scale");
+    }
+}
+
+/// An SVG plot of a layout's extents shows the whole sheet: the dialogs say so also at 1:1, and the
+/// Plot dialog offers no centring there.
+#[test]
+fn a_layouts_extents_on_an_svg_device_say_that_the_sheet_is_drawn() {
+    for (dialog, device, said, centred) in [
+        ("plot", "CADCraft SVG", true, false),
+        ("plot", "CADCraft PDF", false, true),
+        ("pagesetup", "CADCraft SVG", true, true),
+        ("pagesetup", "CADCraft PDF", false, true),
+    ] {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.run("layout.set", json!({ "name": "Layout1" })).unwrap();
+        app.run("pagesetup", json!({ "layout": "Layout1", "device": device, "plotArea": "extents", "scaleToFit": false, "scale": 1 })).unwrap();
+        app.start(dialog);
+        let h = harness(app);
+        assert_eq!(h.query_by_label_contains("SVG draws the whole sheet").is_some(), said, "{dialog}, {device}");
+        assert_eq!(h.query_by_label("Center the plot").is_some(), centred, "{dialog}, {device}: centring");
+    }
+}
+
+/// Each field of the plot window is named by its corner and its axis.
+#[test]
+fn the_corners_of_the_plot_window_have_names_of_their_own() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.run("layout.set", json!({ "name": "Layout1" })).unwrap();
+    app.run("pagesetup", json!({ "layout": "Layout1", "plotArea": "window", "window": [[1, 2], [5, 4]] })).unwrap();
+    app.start("plot");
+    let mut h = harness(app);
+    let names = ["First corner: X", "First corner: Y", "Opposite corner: X", "Opposite corner: Y"];
+    assert_eq!(names.map(|n| value(&h, n)), ["1", "2", "5", "4"]);
+    type_in(&mut h, "Opposite corner: X", "6");
+    assert_eq!(names.map(|n| value(&h, n)), ["1", "2", "6", "4"]);
 }

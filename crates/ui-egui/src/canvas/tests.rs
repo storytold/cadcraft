@@ -1278,6 +1278,29 @@ fn a_press_that_ends_a_transparent_command_opens_no_window() {
     assert!(app.session.pending_window.is_some_and(|w| w.corner.near(Vec2::new(10.0, 10.0), 0.5)), "ERASE's window is still open");
 }
 
+/// A click in the drawing is no corner of a plot window on a sheet that is not on screen: the
+/// prompt stays, and the corner is typed. With the sheet on screen the click gives it.
+#[test]
+fn a_click_gives_no_plot_window_corner_while_the_sheet_is_not_on_screen() {
+    for on_sheet in [false, true] {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        let xf = Xf { rect: Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)), center: Vec2::ZERO, scale: 20.0, twist: 0.0 };
+        app.canvas.xf = Some(xf);
+        let ctx = egui::Context::default();
+        if on_sheet {
+            app.session.execute("layout.set", &serde_json::json!({ "name": "Layout1" })).unwrap();
+        }
+        app.session.script("-PAGESETUP\nLayout1\n\n\nM P N\nW\n").unwrap();
+        let first = app.session.prompt_text();
+        press_at(&mut app, &xf, &ctx, xf.to_screen(Vec2::new(3.0, 4.0)), egui::Modifiers::NONE);
+        assert_eq!(app.session.prompt_text() != first, on_sheet, "{first:?}");
+        if !on_sheet {
+            app.session.cmdline("5,5").unwrap();
+            assert_ne!(app.session.prompt_text(), first, "the typed corner is taken");
+        }
+    }
+}
+
 /// Enter on the same typed `3,` with the same pointer moves the drawing by the same vector as the
 /// click above, so the two entries agree on the drawing (not only in the helper's text).
 #[test]

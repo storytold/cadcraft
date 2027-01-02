@@ -1715,6 +1715,7 @@ fn vertex_toggle_offered(app: &CadApp) -> bool {
 
 /// Toggle the unsnapped vertex under the pointer, or submit the normal snapped point.
 fn pick_command_point(app: &mut CadApp, p: Vec2, raw: Vec2, shift: bool, frame: Option<crate::dyninput::Frame>) -> cadcraft_engine::Result<()> {
+    app.session.check_click()?;
     let mut vertex = raw;
     // A locked value on a displacement prompt is a vector, as Enter makes it: the text Enter
     // sends (`#x,y` in the UCS), not the world point the boxes hold, which would carry the UCS

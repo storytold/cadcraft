@@ -44,7 +44,7 @@ pub use craft_dxf::Version;
 pub use dxf_raw::{ObjectRecord, object_records};
 pub use dxf_read::entity_from_groups;
 pub use dxf_write::{DWG_MAX_LINETYPE_ELEMENTS, dwg_compat_lost, dwg_notes, dxf_compat_lost, entity_groups, entity_sub_record, proxies_lost};
-pub use pdf::{PdfOptions, pdf, plot};
+pub use pdf::{LayoutArea, PdfOptions, pdf, plot};
 
 /// How a drawing is saved as DXF or DWG.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
