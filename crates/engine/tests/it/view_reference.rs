@@ -468,6 +468,24 @@ fn an_array_whose_items_would_move_a_view_is_not_exploded() {
 }
 
 #[test]
+fn a_moved_array_of_a_view_is_not_exploded() {
+    let mut s = session(&file("VIEW_A", "1"));
+    let id = view(s.doc().unwrap()).0;
+    let r = s.execute("arrayrect", &json!({ "handles": [id.hex()], "base": [0, 0], "rows": 1, "cols": 1 })).unwrap();
+    let array = Handle(u64::from_str_radix(r["handle"].as_str().unwrap(), 16).unwrap());
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(array, |e| {
+            if let EntityKind::Insert(i) = &mut e.kind {
+                i.insert = Vec3::new(30.0, 0.0, 0.0);
+            }
+        })
+        .unwrap();
+    s.execute("explode", &json!({ "handles": [array.hex()] })).unwrap();
+    assert!(s.doc().unwrap().entity(array).is_some(), "the array stays whole");
+}
+
+#[test]
 fn a_view_of_an_empty_block_is_drawn_once_the_block_is_filled() {
     let mut d = read(&file("VIEW_A", "1").replace("0\nINSERT\n8\n0\n2\nLINES\n10\n0\n20\n0\n", ""));
     let mut block = Block::new("VIEW_A");
@@ -571,6 +589,25 @@ fn a_view_of_a_block_bound_on_its_own_names_no_viewport() {
     let named: Vec<_> =
         bound.entities.iter().filter_map(|e| if let EntityKind::Unknown(u) = &e.kind { Some(u.view_viewport()) } else { None }).collect();
     assert_eq!(named, [Some(Handle(0))]);
+}
+
+#[test]
+fn a_block_bound_on_its_own_keeps_the_name_of_a_block_its_view_lacks() {
+    // A loaded xref `site` whose block HOLDER holds a view of a block that its file does not define.
+    let record = view(&read(&file("site|NOWHERE", "1"))).1.clone();
+    let mut s = Session::new();
+    let d = s.doc_mut().unwrap();
+    let mut site = Block::new("site");
+    site.xref_path = Some("site.dxf".into());
+    site.xref_status = cadcraft_engine::doc::XrefStatus::Loaded;
+    d.blocks.insert("site".into(), Arc::new(site));
+    let mut holder = Block::new("site|HOLDER");
+    holder.entities.push(Entity::new(Handle(0x700), EntityKind::Unknown(record)));
+    d.blocks.insert("site|HOLDER".into(), Arc::new(holder));
+    s.execute("xbind", &json!({ "type": "block", "names": "site|HOLDER" })).unwrap();
+    let bound = s.doc().unwrap().block("site$0$HOLDER").expect("the bound block");
+    let names: Vec<_> = bound.entities.iter().filter_map(|e| if let EntityKind::Unknown(u) = &e.kind { named(u) } else { None }).collect();
+    assert_eq!(names, ["site|NOWHERE"]);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
