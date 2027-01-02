@@ -185,9 +185,11 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
     let builtin = cadcraft_render::Arrowhead::parse(key) != cadcraft_render::Arrowhead::ClosedFilled;
     let arrow = |name: &str| !builtin && belongs(name.trim());
     // Not in an xref: a name there can be a block of the xref's own file, and REFCLOSE writes the
-    // working set of an xref edited in place to that file.
+    // working set of an xref edited in place to that file. An object REFSET added is this drawing's
+    // and names its blocks; it stays here after a Discard or a Remove. (A Save doesn't take the
+    // block along into the file, under the old name or the new.)
     let edited = before.refedit.as_ref().filter(|r| r.xref.is_some());
-    let copies: HashSet<Handle> = edited.map(|r| r.items.iter().map(|i| i.copy).collect()).unwrap_or_default();
+    let copies: HashSet<Handle> = edited.map(|r| r.items.iter().filter(|i| !i.imported).map(|i| i.copy).collect()).unwrap_or_default();
     let uses = |e: &Entity| match &e.kind {
         _ if copies.contains(&e.handle) => false,
         EntityKind::Dimension(dm) => override_arrows(dm).any(|n| arrow(&n)),

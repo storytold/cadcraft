@@ -82,7 +82,7 @@ field. `engine.commands` returns a separate command catalog, not a list of addit
 | `engine.execute` | `{command, params}` | Run any command with JSON parameters. Never opens a dialog. `command` is an alias of this method, with the same parameters and result. |
 | `engine.commands` | | Every command: id, label, menu path, shortcut, aliases, params doc, enabled. |
 | `drawing.inspect` | `{entities?, layers?, linetypes?, textStyles?, dimStyles?, blocks?, layouts?, limit?}` | Drawing summary (counts by type, extents, numbers of layers/styles/blocks/layouts, current layer, selection, view, undo, and what reading the file left out: `skipped` records by section, `readNotes` in words). `entities: true` adds up to `limit` entities (default 200) with handles and geometry; `layers: true`, `linetypes: true`, `textStyles: true`, `dimStyles: true`, `blocks: true`, `layouts: true` each add that full list. |
-| `ui.inspect` | | UI state, canvas rect, view, cursor and snap, performance counters (`uiFrames`, `passIndex` included); `closePrompt`: the drawing a "Save changes?" prompt is asking about (null when none); and actual egui keyboard focus (`focus.id`, `focus.label`, `focus.role`). |
+| `ui.inspect` | | UI state, canvas rect, view, cursor and snap, performance counters (`uiFrames`, `passIndex` included); `session.documents`: the open drawings, each with a `uid` that no other drawing gets while the app runs (a file closed and opened again gets a new one; a restarted app starts again at 1), and `active` on the current one; `closePrompt`: the drawing a "Save changes?" prompt is asking about (null when none); and actual egui keyboard focus (`focus.id`, `focus.label`, `focus.role`). |
 | `ui.elements` | `{label?, role?, focused?}` | Observed toolbar, tab, drafting and layer-palette controls from the latest UI frame. Filters match exactly. Each entry has its real egui `id`, label, role, rectangle `[x,y,width,height]`, enabled/visible/selected state and current focus. |
 | `ui.menu.list` / `ui.menu.invoke` | `{command}` | The menu tree; invoke an item like a click (interactive). |
 | `ui.pointer` | `{x, y, space?: "world"\|"screen", button?, action?: "click"\|"move"}` | Click in the drawing area (world coordinates by default). Right button = Enter. |
@@ -135,7 +135,9 @@ DXF bytes through `engine.execute` (one request per line):
 
 The `open` example assumes the app was started from the repository root; otherwise use a path
 to an existing drawing accessible to the app. `document.bytes` defaults to DXF and returns
-base64-encoded bytes in the result's `data` field. The `command` alias can be used identically:
+base64-encoded bytes in the result's `data` field. For drawing formats (DXF, DWG and DWT),
+it refreshes room labels in the serialized copy only and includes any room label warnings in
+`warnings`. The `command` alias can be used identically:
 
 ```json
 {"id":6,"method":"command","params":{"command":"document.bytes","params":{}}}
@@ -323,13 +325,19 @@ Select a language with `engine.execute` and the UI command `ui.language`:
 {"id":1,"method":"engine.execute","params":{"command":"ui.language","params":{"lang":"uk"}}}
 ```
 
-Supported values are `auto`, `en`, `uk`, `pt-BR`, `de`, `es`, `cs`, `ru`, `fr`, `zh`, `zh-TW`, `it`, `ko`, `sv`, `ar`, `hu`, `tr`, `bs`, `el`, `ka`, `ta`, `nl`, `pt-PT` and `bn`.
+Supported values are `auto`, `en`, `uk`, `pt-BR`, `de`, `es`, `cs`, `ru`, `fr`, `zh`, `zh-TW`, `it`, `ko`, `ja`, `sv`, `ar`, `hu`, `tr`, `bs`, `el`, `ka`, `ta`, `nl`, `pt-PT` and `bn`.
 Chinese needs an installed CJK font, Arabic an installed Arabic font, Tamil an installed Tamil font
-or the `Taml` face from craft-fonts, Bangla an installed Bangla font or the `Beng` face; Korean needs a font covering the Korean interface from the
+or the `Taml` face from craft-fonts, Bangla an installed Bangla font or the `Beng` face, Japanese an installed Japanese font or the `Jpan` face; Korean needs a font covering the Korean interface from the
 optional craft-fonts input or the operating system; Georgian needs the `Geor` face from craft-fonts (an installed font
-does not count). Without a suitable font, the saved choice is
-retained and the result's `shown` is `en`. `ui.set` also accepts
-`{"interfaceLanguage":"uk"}`; `ui.inspect` reports the saved choice in its UI state.
+does not count). An explicit choice that needs an unavailable font stays saved and displays
+English, as does `nl` or `pt-PT`, whose catalogs this build does not carry yet (their replies report
+`en` as shown, without a warning). Auto skips Japanese when its font is unavailable and continues
+through the locale list. The `ui.language` reply reports the display language as `shown`. `ui.set` also accepts
+`{"interfaceLanguage":"ja"}`. The `ui.set`, `ui.inspect`, and `options` replies report the
+language displayed as `shownLanguage`. When Japanese is unavailable and the interface falls
+back to English, these replies and `ui.language` include `languageWarning` with the reason.
+`shownLanguage` and `languageWarning` are read-only and can be included when using a reply as
+input to `ui.set` or Options. `ui.inspect` reports the saved choice in `ui.interfaceLanguage`.
 Invalid choices leave the current language unchanged. Menus, command labels and prompt text
 returned by the control channel retain their English source text. See [localization.md](localization.md).
 

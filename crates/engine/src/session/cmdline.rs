@@ -323,7 +323,7 @@ impl Session {
     /// numbers, so the caller says whether the list had a third (`has_z`): without it the point is
     /// on the UCS plane but names no height ([`Session::point_height`] is `None`).
     pub(crate) fn input_lisp_point(&mut self, [x, y, z]: [f64; 3], has_z: bool) -> Result<()> {
-        let ucs = self.input_ucs();
+        let (ucs, _) = self.typing_ucs();
         let z = Some(ucs.to_wcs3(Vec3::new(x, y, z)).z).filter(|z| z.is_finite());
         self.point_z = z.map(|z| PointHeight { entered: EnteredZ { z, given: has_z }, snap_fallback: false });
         let r = self.input(Input::Point(ucs.to_wcs(Vec2::new(x, y))));

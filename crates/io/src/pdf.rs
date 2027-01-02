@@ -75,6 +75,42 @@ const MAX_FILE_ANNOTATIONS: usize = 100_000;
 /// Longest title and page label written (characters).
 const MAX_TEXT: usize = 1000;
 
+/// The part of a layout one plot covers, whatever its page setup stores ([`PdfOptions::layout_area`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LayoutArea {
+    /// The whole sheet.
+    Sheet,
+    /// Everything drawn on the sheet, placed on the printable area.
+    Extents,
+    /// A rectangle of the sheet, in paper units, placed on the printable area.
+    Window(Bounds2),
+}
+
+impl LayoutArea {
+    /// `"layout"`, `"extents"` or a window's two corners.
+    fn from_json(v: &Value) -> Option<LayoutArea> {
+        match v.as_str() {
+            Some(a) if a.eq_ignore_ascii_case("layout") => Some(LayoutArea::Sheet),
+            Some(a) if a.eq_ignore_ascii_case("extents") => Some(LayoutArea::Extents),
+            Some(_) => None,
+            None => window(Some(v)).map(LayoutArea::Window),
+        }
+    }
+
+    /// Make `page` the page setup that stores this area.
+    fn store(self, page: &mut PageSetup) {
+        match self {
+            // Also over an area that plots the sheet (display, limits): only Layout takes the plot offset.
+            LayoutArea::Sheet => page.plot_area = "layout".into(),
+            LayoutArea::Extents => page.plot_area = "extents".into(),
+            LayoutArea::Window(w) => {
+                page.plot_area = "window".into();
+                page.plot_window = [w.min.x, w.min.y, w.max.x, w.max.y];
+            }
+        }
+    }
+}
+
 /// Plot settings. `None` fields fall back to the layout's page setup (or sensible defaults for
 /// model space).
 #[derive(Clone, Debug)]
@@ -143,6 +179,8 @@ pub struct PdfOptions {
     /// the centre or at `offset` (a saved "extents" plot area, #3821). Filled in from the page
     /// setup, not read from JSON.
     pub extents: bool,
+    /// Layouts only: plot this area instead of the one the page setup stores, as if it stored it.
+    pub layout_area: Option<LayoutArea>,
     /// The live Model tab view `(twist in radians, centre)` overriding the drawing's saved
     /// `*Active` VPORT tile. The engine supplies it: on a tiled Model tab the current tile's view
     /// lives in the session, and the drawing's saved tiles stay at their first tile's view.
@@ -176,6 +214,7 @@ impl Default for PdfOptions {
             portrait_media: false,
             plot_transparency: None,
             extents: false,
+            layout_area: None,
             model_view: None,
         }
     }
@@ -186,7 +225,7 @@ impl PdfOptions {
     /// lineweights?, compress?, title?, window?: [[x1, y1], [x2, y2]], twist?: degrees (with a
     /// window, the view it is square to), margins?: [l, b, r, t] (mm),
     /// plotArea?: display (window already in view coordinates), hyperlinks?: bool,
-    /// plotTransparency?: bool, modelView?: {twist: radians, center: [x, y]}}`.
+    /// plotTransparency?: bool, layoutArea?: "layout" | "extents" | [[x1, y1], [x2, y2]], modelView?: {twist: radians, center: [x, y]}}`.
     pub fn from_json(v: &Value) -> PdfOptions {
         let num = |k: &str| v.get(k).and_then(Value::as_f64).filter(|x| x.is_finite());
         let paper_mm = match (num("width"), num("height")) {
@@ -220,6 +259,7 @@ impl PdfOptions {
             portrait_media: v.get("portraitMedia").and_then(Value::as_bool).unwrap_or(false),
             plot_transparency: v.get("plotTransparency").and_then(Value::as_bool),
             extents: false,
+            layout_area: v.get("layoutArea").and_then(LayoutArea::from_json),
             model_view: model_view(v.get("modelView")),
         }
     }
@@ -371,6 +411,9 @@ pub fn page_for(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<PageSetup>
         // Model space has no stored page setup: ISO A4 in a metric drawing, ANSI A otherwise.
         None => paper::model_page(d),
     };
+    if let (true, Some(area)) = (space.is_paper(), o.layout_area) {
+        area.store(&mut page);
+    }
     if let Some(name) = &o.paper {
         let ps = paper::paper_size(name).ok_or_else(|| IoError::Format(format!("unknown paper size `{name}`")))?;
         page.paper = ps.name.into();
@@ -715,14 +758,21 @@ struct SheetPage {
 /// saved setup.
 pub(crate) fn with_saved_setup(d: &Drawing, space: &Space, o: &PdfOptions) -> PdfOptions {
     let mut o = o.clone();
-    let Some(page) = space.layout().and_then(|n| d.layout(n)).map(|l| &l.page) else { return o };
+    let Some(mut page) = space.layout().and_then(|n| d.layout(n)).map(|l| l.page.clone()) else { return o };
+    if let Some(area) = o.layout_area {
+        area.store(&mut page);
+        // An area asked for is placed at a scale, also when none is given: the page setup's.
+        if area != LayoutArea::Sheet && o.fit == Some(false) && o.scale.is_none() {
+            o.scale = Some(Some(page.scale).filter(|s| s.is_finite() && *s > 0.0).unwrap_or(1.0));
+        }
+    }
     // An explicit `fit: false` without a `scale` asks for the plain 1:1 sheet. Its Layout offset applies in `sheet` and PNG.
     if o.fit == Some(false) && o.scale.is_none() {
         o.window = None;
         return o;
     }
-    let saved = paper::saved_plot(page);
-    // A layout is plotted over its own sheet: only its saved window applies, not one in the options.
+    let saved = paper::saved_plot(&page);
+    // A layout is plotted over its own sheet: only its page setup's window or `layout_area` applies, not a model window.
     o.window = saved.window;
     // An explicit scale beats a saved scale to fit (the scale is ignored while fitting).
     if o.fit.is_none() && o.scale.is_none() && saved.fit {
@@ -845,6 +895,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
         min_dash: 0.0,
         text: true,
         linetypes: true,
+        curves: false,
         fill: true,
         lineweights,
         view_height: 0.0,
