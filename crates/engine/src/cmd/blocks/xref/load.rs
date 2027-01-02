@@ -742,6 +742,8 @@ fn import(d: &mut Drawing, key: &str, x: &Drawing, cx: &mut Ctx) -> Result<(), S
         nb.anonymous = b.anonymous;
         nb.explodable = b.explodable;
         nb.units = b.units;
+        nb.annotative = b.annotative;
+        nb.scale_uniformly = b.scale_uniformly;
         // A nested xref keeps why it has no objects, so PUBLISH can report it.
         nb.xref_status = b.xref_status;
         // Array parameters keep their kind and spacing; block names follow the block renaming, and
