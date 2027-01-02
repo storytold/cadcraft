@@ -291,6 +291,40 @@ fn the_grip_of_a_fit_point_given_twice_moves_the_place() {
     }
 }
 
+/// Several grips of one spline dragged together each move their own fit points: one dragged onto
+/// the place another was at does not take that one's fit point along, and a closed spline whose
+/// fit list a refit writes anew from its corner does not send a later grip to another fit point.
+#[test]
+fn grips_of_one_spline_dragged_together_each_move_their_own_fit_points() {
+    let (a, b, c, d) = (v(0.0, 0.0), v(10.0, 0.0), v(10.0, 10.0), v(0.0, 10.0));
+    let fit = |pts: &[Vec2], closed: bool| cadcraft_geom::Spline::fit_with(pts, closed, cadcraft_geom::FitOptions::default());
+    // A closed spline with a corner that is not where its fit list starts, as a file can give it.
+    let mut from_a_file = fit(&[a, b, c, c, d], true);
+    from_a_file.fit = vec![a, b, c, c, d];
+    // The spline, the hot grips, the drag, and the places its fit points must then be at.
+    let by = c - b;
+    let cases = [
+        ("onto the next grip's place", fit(&[a, b, b, c, d], false), vec![1, 3], vec![a, b + by, c + by, d]),
+        ("a corner away from the start", from_a_file, vec![2, 4], vec![a, b, c + by, d + by]),
+    ];
+    for (name, sp, hot, places) in cases {
+        let mut s = Session::new();
+        let h = s.add_entity(EntityKind::Spline(sp)).unwrap();
+        let grips: Vec<Value> = hot.iter().map(|i| json!([h.hex(), i])).collect();
+        s.execute("grip.stretch", &json!({ "grips": grips, "delta": [by.x, by.y] })).unwrap();
+        let EntityKind::Spline(x) = kind(&s, h) else { panic!() };
+        let mut left: Vec<Vec2> = Vec::new();
+        for q in &x.fit {
+            if !left.iter().any(|p| p.near(*q, 1e-9)) {
+                left.push(*q);
+            }
+        }
+        assert!(left.len() == places.len() && places.iter().all(|p| left.iter().any(|q| q.near(*p, 1e-9))), "{name}: {:?}", x.fit);
+        // The list is as a refit leaves it: the curve of a closed spline starts at its first fit point.
+        assert_eq!(x.refit(&x.fit, x.closed).fit, x.fit, "{name}");
+    }
+}
+
 /// #3566: a closed spline keeps some control vertices twice: SPLINE CV's Close repeats the first
 /// at the end, and control vertices that wrap round repeat the first `degree`. Each control
 /// vertex has one grip, and dragging it moves its copies, so the spline stays closed.
