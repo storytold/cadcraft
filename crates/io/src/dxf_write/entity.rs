@@ -65,12 +65,17 @@ fn written_fit(s: &cadcraft_geom::Spline, bridge: bool) -> &[Vec2] {
 
 /// The note of [`super::dwg_notes`] on the splines a DWG keeps without their fit points
 /// ([`dwg_fit_reads_closed`]). Counted in what the writer saves: the drawing as before a block edit
-/// in progress, without the contents of xrefs ([`crate::dxf_xref::saved_view`]).
+/// in progress, without the contents of xrefs ([`crate::dxf_xref::saved_view`]) and without the
+/// dimension blocks that are not written as they are ([`super::blocks::DimBlockPlan::skip`]).
 pub(super) fn dwg_fit_note(d: &Drawing) -> Option<String> {
     let committed = d.committed();
     let d: &Drawing = &committed;
     let open = |e: &&Entity| matches!(&e.kind, EntityKind::Spline(s) if dwg_fit_reads_closed(s));
-    let saved = d.blocks.values().filter(|b| b.xref_path.is_none() && !crate::dxf_xref::dependent(&b.name));
+    let left_out = super::blocks::dim_block_plan(d).skip;
+    let saved = d
+        .blocks
+        .values()
+        .filter(|b| b.xref_path.is_none() && !crate::dxf_xref::dependent(&b.name) && !left_out.contains(&b.name.to_ascii_uppercase()));
     let spaces = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).chain(saved.map(|b| &b.entities));
     match spaces.flat_map(|space| space.iter().map(|e| e.as_ref())).filter(open).count() {
         0 => None,

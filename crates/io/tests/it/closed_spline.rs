@@ -289,6 +289,31 @@ fn the_note_on_fit_points_counts_no_spline_of_an_xref() {
     assert_eq!(cadcraft_io::dwg_notes(&d, version), Vec::<String>::new(), "an xref");
 }
 
+/// A `*D` block that nothing uses is not written again, so a spline in it is not saved at all and
+/// the save has no note on it. Once an insert uses the block it is written, and the note is there.
+#[test]
+fn the_note_on_fit_points_counts_no_spline_of_a_block_that_is_not_written() {
+    let (a, b, c) = (Vec2::ZERO, Vec2::new(10.0, 5.0), Vec2::new(5.0, 10.0));
+    let mut d = Drawing::new_metric();
+    let spline = cadcraft_doc::Entity::new(d.new_handle(), EntityKind::Spline(Spline::fit_with(&[a, b, c, a], false, FitOptions::default())));
+    let mut block = cadcraft_doc::Block::new("*D7");
+    block.entities.push(spline);
+    d.blocks.insert("*D7".into(), std::sync::Arc::new(block));
+    let version = cadcraft_io::Version::R2018;
+    // What the file holds: the splines in the blocks of the drawing as saved and read again.
+    let written = |d: &Drawing| {
+        let options = cadcraft_io::SaveOptions { version: Some(version), binary: false };
+        let back = cadcraft_io::read(&cadcraft_io::write_with(d, "a.dxf", &options).unwrap(), "a.dxf").unwrap();
+        back.blocks.values().flat_map(|b| b.entities.iter()).filter(|e| matches!(e.kind, EntityKind::Spline(_))).count()
+    };
+    assert_eq!(written(&d), 0, "a dimension block nothing uses is not written");
+    assert_eq!(cadcraft_io::dwg_notes(&d, version), Vec::<String>::new(), "a dimension block nothing uses");
+    let insert = cadcraft_doc::Insert { block: "*D7".into(), ..cadcraft_doc::Insert::default() };
+    d.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).unwrap();
+    assert_eq!(written(&d), 1, "the same block with an insert is written");
+    assert!(!cadcraft_io::dwg_notes(&d, version).is_empty(), "the same block with an insert");
+}
+
 /// A DWG of another program states a closed fit spline by its first fit point again at the end,
 /// with no end tangents (`issue234/poly_self_intersection.dwg` among the DWG library's fixtures has
 /// one). Such a record opens as a closed spline, whatever wrote it.
