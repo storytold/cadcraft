@@ -408,6 +408,9 @@ pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> crate::Result<(String, cr
     if dwg >= Version::R2013 {
         action_param_markers(&mut tags);
     }
+    if dwg < Version::R2004 {
+        drop_colour_book_names(&mut tags);
+    }
     crate::dxf_raw::seed_past_arbitrary_handles(&mut tags);
     Ok((craft_dxf::write_ascii(&tags), craft_dwg::Unwritten::new()))
 }
@@ -534,7 +537,7 @@ fn legacy_visual_style(object: &cadcraft_doc::foreign::ForeignObject) -> bool {
 /// before 2007 one naming the extended data texts cut to what the file can hold, and one naming the
 /// tables whose formulas and styles it leaves out. Empty when the DWG keeps them all whole.
 pub fn dwg_notes(d: &Drawing, version: Version) -> Vec<String> {
-    block_names::note(d).into_iter().chain(cut_data_notes(d, version)).collect()
+    block_names::note(d).into_iter().chain(cut_data_notes(d, version)).chain(colour_book_note(d, version)).collect()
 }
 
 /// The notes of [`dwg_notes`] on the linetypes, extended data texts and tables a DWG of `version` cuts.
@@ -588,6 +591,64 @@ fn cut_data_notes(d: &Drawing, version: Version) -> Vec<String> {
 
 /// Most tables a note names; the rest are counted.
 const NAMED_TABLES: usize = 5;
+
+/// The note of [`dwg_notes`] on the colour book names a DWG before 2004 leaves out, counted in the
+/// tags the file is written from.
+fn colour_book_note(d: &Drawing, version: Version) -> Option<String> {
+    if version >= Version::R2004 {
+        return None;
+    }
+    // Only a drawing read from a file has such a name: kept beside its object or layer, or among
+    // the groups of an entity kept as read. Without one there is nothing to count.
+    let kept = |x: &cadcraft_doc::foreign::ForeignExtra| x.color_book.is_some();
+    let as_read = |e: &Entity| matches!(&e.kind, EntityKind::Unknown(u) if u.tags.iter().any(|t| t.code == 430));
+    if !d.foreign.entities.values().any(kept) && !d.foreign.records.values().any(kept) && !crate::dxf_raw::all_entities(d).any(as_read) {
+        return None;
+    }
+    // The writer decides which objects and layers the file holds, so it does the counting.
+    let (mut tags, _, _) = sections::tags_kept_for(d, Version::R2000, version, false, true, true, None);
+    let (objects, layers) = drop_colour_book_names(&mut tags);
+    let count = |n: usize, one: &str| (n > 0).then(|| format!("{n} {one}{}", if n == 1 { "" } else { "s" }));
+    let whose = [count(objects, "object"), count(layers, "layer")].into_iter().flatten().collect::<Vec<_>>().join(" and ");
+    (!whose.is_empty()).then(|| {
+        format!("DWG: the colour book names of {whose} were not saved, as a DWG 2000 has no place for them. Save as DWG 2004 or later to keep them.")
+    })
+}
+
+/// Take the colour book names (group 430) of entities and layers out of `tags`, for a DWG before
+/// 2004, which has no place for one: the writer refuses an entity that has one. The writer takes a
+/// 430 anywhere in an entity's record for its colour book name, after the entity's own marker too,
+/// where an entity kept as read can have it: each one goes. How many entities and how many layers
+/// had one.
+fn drop_colour_book_names(tags: &mut Vec<Tag>) -> (usize, usize) {
+    let (mut objects, mut layers) = (0, 0);
+    let (mut entities, mut section_next) = (false, false);
+    // In a layer record; whether this record is counted.
+    let (mut layer, mut counted) = (false, false);
+    tags.retain(|tag| {
+        match tag.code {
+            0 => {
+                let kind = tag.str();
+                section_next = kind.trim() == "SECTION";
+                layer = kind.trim() == "LAYER";
+                counted = false;
+            }
+            2 if section_next => {
+                entities = matches!(tag.str().trim(), "ENTITIES" | "BLOCKS");
+                section_next = false;
+            }
+            430 if entities || layer => {
+                let count = if layer { &mut layers } else { &mut objects };
+                *count += usize::from(!counted);
+                counted = true;
+                return false;
+            }
+            _ => {}
+        }
+        true
+    });
+    (objects, layers)
+}
 
 /// Proxy type names and lookup-parameter subclass names must match the bridge reader's spelling.
 /// Ordinary DXF output retains source spellings.

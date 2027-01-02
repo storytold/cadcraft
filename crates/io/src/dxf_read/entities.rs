@@ -255,7 +255,8 @@ fn spline(t: &T, from_dwg: bool) -> Spline {
     let flags = t.i(70).unwrap_or(0);
     let closed = flags & 1 != 0;
     // AutoCAD ends a closed spline's fit points with the first again; here it is implied.
-    if closed && fit.len() > 3 && fit.first().zip(fit.last()).is_some_and(|(a, b)| a.near(*b, 1e-12)) {
+    let closing = closed && fit.len() > 3 && fit.first().zip(fit.last()).is_some_and(|(a, b)| a.near(*b, 1e-12));
+    if closing {
         fit.pop();
     }
     let tangent = |c: i32| t.f(c).map(|_| t.p(c).xy());
@@ -277,6 +278,9 @@ fn spline(t: &T, from_dwg: bool) -> Spline {
     // closes), keeps it through fit-point edits and writes it back as it read it.
     let fit_opts = cadcraft_geom::FitOptions { knots: stated.unwrap_or_default(), start_tangent: tangent(12), end_tangent: tangent(13), tolerance }
         .sanitized_keeping_length();
+    if from_dwg && closing && fit_opts.start_tangent.is_none() && fit_opts.end_tangent.is_none() {
+        corner_at_the_first(&mut fit);
+    }
     let mut sp = Spline { degree, knots, control, weights, fit: fit.clone(), closed, fit_opts };
     // Rebuilt only while the fitter passes through the points: an open fit of up to
     // MAX_INTERP_POINTS, a closed one of one fewer (its fallback adds a point). Above that it makes
@@ -302,6 +306,17 @@ fn spline(t: &T, from_dwg: bool) -> Spline {
         sp.fit_opts.end_tangent = None;
     }
     sp
+}
+
+/// A DWG's fit data without end tangents gives the curve free ends, so where such a spline closes
+/// it has a corner. A closed fit keeps a corner as a fit point given twice, and the one where it
+/// closes as its first: so the fit points give the curve the file has, and a refit through them
+/// keeps the corner. A list that has a fit point twice there already stays as it is.
+fn corner_at_the_first(fit: &mut Vec<Vec2>) {
+    let Some(first) = fit.first().copied() else { return };
+    if [fit.get(1), fit.last()].into_iter().flatten().all(|q| !q.near(first, 1e-12)) {
+        fit.insert(0, first);
+    }
 }
 
 /// A closed spline that keeps a tangent where it closes: AutoCAD's closed fit spline, with three

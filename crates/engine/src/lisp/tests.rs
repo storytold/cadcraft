@@ -3397,6 +3397,21 @@ fn a_subentity_name_expires_when_its_record_is_rebuilt() {
 }
 
 #[test]
+fn line_internal_undo_preserves_existing_insert_record_names() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    inserted(&mut s, json!({ "T1": "A1" }));
+    s.script("LINE 0,0 10,0\n\n").unwrap();
+    ok(&mut s, "(setq a (entnext i) end (entnext a))");
+    ok(&mut s, r#"(command "_.LINE" "0,20" "10,20" "_U" "")"#);
+    let records = "(list (cdr (assoc 1 (entget a))) (cdr (assoc 0 (entget end))))";
+    assert_eq!(ok(&mut s, records), r#"("A1" "SEQEND")"#);
+
+    // Undo the earlier line while the same INSERT is still present.
+    s.undo().unwrap().unwrap();
+    assert_eq!(ok(&mut s, "(list (entget a) (entget end))"), "(nil nil)");
+}
+
+#[test]
 fn an_empty_attrib_and_a_seqend_have_distinct_names() {
     let mut s = with_attributes(&[("T1", 0, "D1")]);
     let h = inserted(&mut s, json!({ "T1": "A1" }));

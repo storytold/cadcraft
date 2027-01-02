@@ -39,11 +39,13 @@ fn typed(s: &mut Session, inputs: &[&str]) {
 /// Undo after an outside edit: nothing changes, the command keeps running and says why.
 fn assert_refused(s: &mut Session, line: Handle) {
     let before = drawing(s);
+    let refusals = |s: &Session| s.log.iter().filter(|l| l.starts_with("Cannot undo")).count();
+    let said = refusals(s);
     s.cmdline("U").unwrap();
     assert!(s.doc().unwrap().entity(line).is_some(), "the outside edit stays");
     assert!(drawing(s) == before, "a refused Undo changes nothing");
     assert!(s.running.is_some(), "the command keeps running");
-    assert!(s.log.iter().any(|l| l.starts_with("Cannot undo")), "{:?}", s.log);
+    assert!(refusals(s) > said, "{:?}", s.log);
 }
 
 /// A step made after a refusal can still be undone.
@@ -446,6 +448,98 @@ fn pedit_undo_does_not_bring_back_a_polyline_erased_from_outside() {
     s.doc_mut().unwrap().model.push(splined);
     s.cmdline("U").unwrap();
     assert_eq!(vertices(&s, h).len(), 4);
+}
+
+/// A spline from 0,0 to 10,0 in SPLINEDIT.
+fn one_spline(s: &mut Session) -> Handle {
+    let r = s.execute("spline", &json!({ "fit": [[0, 0], [5, 3], [10, 0]] })).unwrap();
+    let h = Handle::parse_hex(r.get("handle").unwrap_or(&r["handles"][0]).as_str().unwrap()).unwrap();
+    typed(s, &["SPLINEDIT 0,0"]);
+    h
+}
+
+#[test]
+fn splinedit_undo_does_not_take_back_an_outside_edit_of_the_spline() {
+    for step in [&["C"][..], &["F", "M", "0,2", "X", "X"], &["E", "M", "0,2", "X", "X"]] {
+        let mut s = session(&[]);
+        let h = one_spline(&mut s);
+        typed(&mut s, step);
+        move_up(&mut s, h);
+        let _ = s.take_refusal();
+        assert_refused(&mut s, h);
+        assert!(s.take_refusal().is_some_and(|m| m.starts_with("Cannot undo")), "{step:?}: {:?}", s.log);
+        undoes_a_later_step(&mut s, &["R"]);
+        assert_refused(&mut s, h);
+    }
+}
+
+/// The spline is edited from outside while the command asks for a control point's new place.
+#[test]
+fn splinedit_undo_stops_at_an_outside_edit_made_at_a_nested_prompt() {
+    let mut s = session(&[]);
+    let h = one_spline(&mut s);
+    typed(&mut s, &["E", "M", "0,2"]);
+    move_up(&mut s, h);
+    let moved = drawing(&s);
+    typed(&mut s, &["0,105", "X", "X"]);
+    assert!(drawing(&s).model != moved.model, "the later step is made: {:?}", s.log);
+    s.cmdline("U").unwrap();
+    assert!(drawing(&s).model == moved.model, "the later step is undone: {:?}", s.log);
+    assert_refused(&mut s, h);
+}
+
+#[test]
+fn splinedit_undo_still_works_after_an_edit_elsewhere() {
+    let mut s = session(&[]);
+    let h = one_spline(&mut s);
+    let drawn = s.doc().unwrap().entity(h).unwrap().kind.clone();
+    typed(&mut s, &["C"]);
+    let line = outside(&mut s);
+    s.cmdline("U").unwrap();
+    assert!(s.doc().unwrap().entity(h).unwrap().kind == drawn, "the step is undone: {:?}", s.log);
+    assert!(s.doc().unwrap().entity(line).is_some(), "the outside edit stays");
+}
+
+/// A spline in SPLINEDIT that a line on layer TMP was joined into, and the drawing from before the
+/// Join.
+fn joined_spline(s: &mut Session) -> (Handle, Drawing) {
+    s.execute("layer.new", &json!({ "name": "TMP" })).unwrap();
+    s.execute("line", &json!({ "points": [[10, 0], [20, 0]] })).unwrap();
+    let line = s.doc().unwrap().model.iter().next().unwrap().handle;
+    s.execute("properties.set", &json!({ "handles": [line.hex()], "layer": "TMP" })).unwrap();
+    let h = one_spline(s);
+    let apart = drawing(s);
+    typed(s, &["J", "15,0", ""]);
+    assert!(s.doc().unwrap().entity(line).is_none(), "the line is joined in: {:?}", s.log);
+    (h, apart)
+}
+
+#[test]
+fn splinedit_undo_of_a_join_does_not_take_back_an_outside_edit() {
+    let mut s = session(&[]);
+    let (h, _) = joined_spline(&mut s);
+    move_up(&mut s, h);
+    // The line does not come back either: the refused Undo changes nothing.
+    assert_refused(&mut s, h);
+}
+
+/// The layer of the joined line was deleted meanwhile: the Join stays until the line can return.
+#[test]
+fn splinedit_undo_keeps_a_join_whose_object_cannot_come_back() {
+    let mut s = session(&[]);
+    let (_, apart) = joined_spline(&mut s);
+    s.execute("layer.delete", &json!({ "name": "TMP" })).unwrap();
+    let before = drawing(&s);
+    s.cmdline("U").unwrap();
+    assert!(s.log.iter().any(|l| l.contains("cannot come back")), "{:?}", s.log);
+    assert!(drawing(&s) == before, "a refused Undo changes nothing");
+    s.execute("layer.new", &json!({ "name": "TMP" })).unwrap();
+    s.cmdline("U").unwrap();
+    let doc = s.doc().unwrap();
+    assert_eq!(doc.model.len(), 2, "the line is back: {:?}", s.log);
+    for e in apart.model.iter() {
+        assert_eq!(doc.entity(e.handle).map(|now| &now.kind), Some(&e.kind));
+    }
 }
 
 fn keeps_outside_move(script: &str, later: &[&str]) {

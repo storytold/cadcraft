@@ -445,6 +445,7 @@ pub(crate) mod tests {
             drawing: st.shown_drawing_id,
             points_in: None,
             mods_in: None,
+            used_undo: false,
         });
         s.feed(None)
     }

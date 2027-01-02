@@ -102,6 +102,7 @@ impl Session {
             drawing: st.shown_drawing_id,
             points_in: None,
             mods_in: None,
+            used_undo: false,
         });
         self.pending_window = None;
         self.clear_point_modifiers();
@@ -441,6 +442,7 @@ impl Session {
                     drawing,
                     points_in: None,
                     mods_in: None,
+                    used_undo: false,
                 });
                 self.pending_window = None;
                 // Some commands complete immediately (e.g. ERASE with a pickfirst selection).
@@ -916,6 +918,13 @@ impl Session {
         let select = matches!(input, None | Some(Input::Pick(_) | Input::Text(_) | Input::Keyword(_) | Input::Enter));
         let base = if matches!(input, Some(Input::Point(_))) { self.current_prompt().and_then(|p| p.base) } else { None };
         let Some(mut run) = self.running.take() else { return Ok(()) };
+        // Some commands (e.g. PEDIT) also accept the Undo keyword as plain text.
+        if let Some(Input::Keyword(k) | Input::Text(k)) = &input
+            && (k.trim().eq_ignore_ascii_case("u") || k.trim().eq_ignore_ascii_case("undo"))
+            && run.machine.prompt(self).keywords.iter().any(|k| k == "Undo")
+        {
+            run.used_undo = true;
+        }
         let step = match input {
             Some(Input::Cancel) => {
                 run.machine.cancelled(self);
@@ -1107,6 +1116,25 @@ impl Session {
             && let Err(e) = self.refuse_non_finite_since(&run.started, &run.before, &run.selection_before, &run.id)
         {
             self.echo(e.to_string());
+        }
+        // Commands whose internal Undo mutates the drawing back in place (LINE, PLINE, LENGTHEN,
+        // TEXTEDIT, PEDIT, DIMCONTINUE/DIMBASELINE) leave a fresh Arc matching `run.before` apart
+        // from handle-seed fields (the shared `handle_floor` stays raised). Put `run.before` back
+        // so no phantom undo step is pushed, REDO survives and clean drawings stay clean.
+        if run.used_undo
+            && let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.doc_uid)
+            && !Arc::ptr_eq(&run.before, &st.doc)
+            && same_except_seed(&st.doc, &run.before)
+        {
+            if !Arc::ptr_eq(&st.doc, &st.saved) {
+                // Only the allocation seeds differ, so existing INSERT record names still hold.
+                st.doc = run.before.clone();
+                st.follow_block_copies();
+            }
+            if host {
+                self.lisp_rebase();
+            }
+            return;
         }
         // A transparent command's changes belong to the command it ran inside, and a command a
         // LISP routine ran belongs to the routine's single undo step (the routine keeps it for U
@@ -1587,6 +1615,44 @@ impl Session {
         self.feed(Some(Input::Keyword("eXit".into())))?;
         Ok(self.running.is_none())
     }
+}
+
+/// Whether `a` and `b` are equal apart from handle allocation seeds (`handseed` and `passed_over`;
+/// `handle_floor` is already ignored by [`Drawing`]'s `PartialEq`).
+fn same_except_seed(a: &Drawing, b: &Drawing) -> bool {
+    #[cfg(test)]
+    REVERSAL_CHECKS.set(REVERSAL_CHECKS.get() + 1);
+    if a.model.len() != b.model.len()
+        || a.layouts.len() != b.layouts.len()
+        || a.blocks.len() != b.blocks.len()
+        || a.header != b.header
+        || a.model != b.model
+    {
+        return false;
+    }
+    if a.handseed == b.handseed && a.passed_over == b.passed_over {
+        return a == b;
+    }
+    let mut a = a.clone();
+    a.handseed = b.handseed;
+    a.passed_over = b.passed_over.clone();
+    a == *b
+}
+
+#[cfg(test)]
+thread_local! {
+    static REVERSAL_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn ordinary_move_does_not_compare_the_drawing() {
+    let mut s = Session::new();
+    s.script("LINE 0,0 10,0\n\n").unwrap();
+    let checks = REVERSAL_CHECKS.get();
+    s.script("MOVE 5,0  D 0,1\n").unwrap();
+    let cadcraft_doc::EntityKind::Line(line) = &s.doc().unwrap().model.iter().next().unwrap().kind else { panic!() };
+    assert_eq!(line.a.y, 1.0);
+    assert_eq!(REVERSAL_CHECKS.get(), checks);
 }
 
 /// Whether LWDISPLAY is all that differs. It only changes what is shown, so no pass after a command

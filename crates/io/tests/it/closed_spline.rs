@@ -190,6 +190,49 @@ fn a_reversed_closed_spline_is_written_as_autocad_reverses_it() {
     );
 }
 
+/// A DWG's fit data is the fit points and the end tangents. A closed spline of another program can
+/// have its first fit point again at the end and no tangents, and the converter gives it the curve
+/// with free ends: a corner where it closes. Its fit points give that curve here too, so a refit
+/// and a second DWG save keep it. One with end tangents keeps its fit points as they were.
+#[test]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+fn a_dwg_closed_spline_without_end_tangents_keeps_its_corner() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let first_spline = |d: &Drawing| d.model.iter().find_map(|e| if let EntityKind::Spline(s) = &e.kind { Some(s.clone()) } else { None }).unwrap();
+    let same_curve = |a: &Spline, b: &Spline, what: &str| {
+        let ((alo, ahi), (blo, bhi)) = (a.domain(), b.domain());
+        for i in 0..=40 {
+            let t = f64::from(i) / 40.0;
+            let (p, q) = (a.eval(alo + (ahi - alo) * t), b.eval(blo + (bhi - blo) * t));
+            assert!(p.near(q, 1e-6), "{what}: the curve moved from {q:?} to {p:?}");
+        }
+    };
+    let around = [Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::new(12.0, 8.0), Vec2::new(0.0, 8.0), Vec2::ZERO];
+    // That record, made by the converter alone from a DXF with these fit points and no tangents.
+    let free_ends = Spline::fit_with(&around, false, FitOptions::default());
+    let mut d = Drawing::new_metric();
+    d.add(&Space::Model, Common::default(), EntityKind::Spline(free_ends.clone())).unwrap();
+    let dxf = cadcraft_io::write_with(&d, "a.dxf", &cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2000), binary: false }).unwrap();
+    let opened = cadcraft_io::read(&craft_dwg::dxf_to_dwg(&dxf).unwrap(), "a.dwg").unwrap();
+    let r = first_spline(&opened);
+    assert!(r.closed, "closed by its fit points");
+    same_curve(&r, &free_ends, "opened");
+    same_curve(&r.refit(&r.fit, true), &r, "a refit");
+    for version in [cadcraft_io::Version::R2000, cadcraft_io::Version::R2018] {
+        let options = cadcraft_io::SaveOptions { version: Some(version), binary: false };
+        let again = first_spline(&cadcraft_io::read(&cadcraft_io::write_with(&opened, "a.dwg", &options).unwrap(), "a.dwg").unwrap());
+        same_curve(&again, &r, &format!("saved again as {version:?}"));
+        assert_eq!(again.fit, r.fit, "{version:?}");
+        // A closed spline through the same points that is smooth where it closes has end tangents
+        // in its record.
+        let smooth = Spline::fit_with(&around[..4], true, FitOptions::default());
+        let mut d = Drawing::new_metric();
+        d.add(&Space::Model, Common::default(), EntityKind::Spline(smooth.clone())).unwrap();
+        let back = first_spline(&cadcraft_io::read(&cadcraft_io::write_with(&d, "a.dwg", &options).unwrap(), "a.dwg").unwrap());
+        assert_eq!(back.fit, smooth.fit, "{version:?}");
+    }
+}
+
 #[test]
 fn a_closed_fit_list_ending_with_its_first_point_survives_a_save() {
     let (a, b, c, d) = (Vec2::new(0.0, 0.0), Vec2::new(4.0, 0.0), Vec2::new(5.0, 3.0), Vec2::new(1.0, 4.0));

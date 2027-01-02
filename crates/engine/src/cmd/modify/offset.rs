@@ -426,7 +426,9 @@ impl OffsetM {
         if !(distance.is_finite() && distance > 0.0) {
             return Err(EngineError::Other("Requires a positive distance.".into()));
         }
-        s.doc_mut()?.header.set_f64("OFFSETDIST", distance);
+        if s.doc()?.header.f64("OFFSETDIST", -1.0) != distance {
+            s.doc_mut()?.header.set_f64("OFFSETDIST", distance);
+        }
         self.dist = Some(distance);
         self.distance_first = None;
         Ok(())
