@@ -1109,6 +1109,44 @@ fn the_cells_that_lose_a_field_or_block_are_known() {
     assert_eq!(lost(&d), [((1, 1), (0, 1))]);
 }
 
+/// A cell without all its marks still has its place, and what it had is lost with the object.
+#[test]
+fn what_a_cell_without_a_mark_has_is_lost_too() {
+    let lost = |d: &Drawing| cadcraft_io::table_cells_lost(d).into_iter().map(|((_, r, c), n)| ((r, c), n)).collect::<Vec<_>>();
+    for (code, mark) in [(1, "LINKEDTABLEDATACELL_BEGIN"), (309, "LINKEDTABLEDATACELL_END")] {
+        for nth in 0..4 {
+            let mut d = rich();
+            let f = std::sync::Arc::make_mut(&mut d.foreign);
+            let tags = &mut f.objects.iter_mut().find(|o| o.kind == "TABLECONTENT").unwrap().tags;
+            let at = tags.iter().enumerate().filter(|(_, t)| t.code == code && t.value == mark).nth(nth).unwrap().0;
+            tags.remove(at);
+            assert!(lost(&d).is_empty(), "{mark} {nth}: nothing changed");
+            edit(&mut d, |t| {
+                t.cells[1][0].text = "NEW".into();
+                t.origin_mut().rows.push(None);
+                t.row_heights.push(0.4);
+                t.cells.push(vec![cell(""), cell("")]);
+            });
+            assert_eq!(lost(&d), [((1, 1), (0, 1))], "{mark} {nth}");
+        }
+    }
+}
+
+/// The format of a value can read like the start of a cell.
+#[test]
+fn a_cell_with_the_value_format_cell_keeps_what_the_others_have() {
+    let mut d = rich();
+    let f = std::sync::Arc::make_mut(&mut d.foreign);
+    let tags = &mut f.objects.iter_mut().find(|o| o.kind == "TABLECONTENT").unwrap().tags;
+    // The first format is that of the first column; the cells' come after the first contents.
+    let first = tags.iter().position(|t| t.code == 309 && t.value == "LINKEDTABLEDATACELL_END").unwrap();
+    let format = first + tags[first..].iter().position(|t| t.code == 309 && t.value == "TABLEFORMAT_END").unwrap();
+    tags.insert(format, RawTag { code: 300, value: "CELL".into() });
+    edit(&mut d, |t| t.cells[0][0].text_height = Some(0.5));
+    assert!(cadcraft_io::table_cells_lost(&d).is_empty());
+    assert_rich(&saved(&d), "another height");
+}
+
 /// The table can list a field that is another object's.
 #[test]
 fn a_field_of_another_object_stays_when_a_cell_with_it_changes() {

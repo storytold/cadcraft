@@ -255,7 +255,7 @@ pub fn table_cells_lost(d: &Drawing) -> BTreeMap<TablePlace, (usize, usize)> {
         }
         let Some(content) = place(&d.foreign, &idx, e.handle).and_then(|at| object(&d.foreign, &idx, at.content)) else { continue };
         let stays = same_grid(was, now) && updated(&content.tags, kept, now, None).is_some();
-        let cells = cells(&content.tags);
+        let cells = counted_cells(&content.tags);
         let firsts = taken_over(was, now);
         // The number of cells before each row.
         let before: Vec<usize> = was.cells.iter().scan(0, |n: &mut usize, row| Some(std::mem::replace(n, n.saturating_add(row.len())))).collect();
@@ -377,7 +377,10 @@ fn updated(tags: &[RawTag], was: &KeptTable, now: &Table, style: Option<Handle>)
     let rest_of_cell = |n: usize, r: usize| {
         let at = cells.get(n)?;
         let next = cells.get(n + 1).map_or(tags.len(), |next| next.start).min(*rows.get(r)?);
-        let end = at.end + tags.get(at.end..next)?.iter().take_while(|t| !is(t, 300, "CELL")).position(|t| is(t, 309, "TABLECELL_END"))?;
+        // The next cell starts two groups before its count, or more.
+        let rest = tags.get(at.end..next)?;
+        let rest = rest.get(..rest.windows(2).position(starts_cell).unwrap_or(rest.len()))?;
+        let end = at.end + rest.iter().position(|t| is(t, 309, "TABLECELL_END"))?;
         Some(at.end..end + 1)
     };
     // What a row has after the contents of its last cell, up to its size.
@@ -492,8 +495,7 @@ fn cells(tags: &[RawTag]) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < tags.len() {
-        let starts = matches!(tags.get(i..i + 2), Some([a, b]) if is(a, 300, "CELL") && is(b, 1, "LINKEDTABLEDATACELL_BEGIN"));
-        if !starts {
+        if !tags.get(i..i + 2).is_some_and(starts_cell) {
             i += 1;
             continue;
         }
@@ -504,6 +506,28 @@ fn cells(tags: &[RawTag]) -> Vec<Range<usize>> {
         i = end;
     }
     out
+}
+
+/// Whether the two groups `w` start a cell. The format of a cell's value is a 300 too, and can read
+/// `CELL`.
+fn starts_cell(w: &[RawTag]) -> bool {
+    matches!(w, [a, b] if is(a, 300, "CELL") && is(b, 1, "LINKEDTABLEDATACELL_BEGIN"))
+}
+
+/// As [`cells`], to count what the cells have: a cell without all its marks is in its place too. An
+/// object with such a cell can't be changed ([`updated`]), but what it had is lost with it.
+fn counted_cells(tags: &[RawTag]) -> Vec<Range<usize>> {
+    // Without its mark a cell starts with its state (90), which comes after no format.
+    let starts = |w: &[RawTag]| starts_cell(w) || matches!(w, [a, b] if is(a, 300, "CELL") && b.code == 90);
+    let starts: Vec<usize> = tags.windows(2).enumerate().filter(|(_, w)| starts(w)).map(|(i, _)| i).collect();
+    let nexts = starts.iter().skip(1).copied().chain([tags.len()]);
+    let contents = starts.iter().zip(nexts).map(|(start, next)| {
+        let cell = tags.get(*start..next).unwrap_or_default();
+        let end = cell.iter().position(|t| is(t, 309, "LINKEDTABLEDATACELL_END")).unwrap_or(cell.len());
+        let count = cell.iter().take(end).position(|t| t.code == 95).unwrap_or(end);
+        start + count..start + end
+    });
+    contents.collect()
 }
 
 /// The groups for the data of applications, here none.
