@@ -311,7 +311,8 @@ impl Session {
         let name = latin.as_deref().unwrap_or(name);
         let lower = name.trim_start_matches(['_', '.', '-']).to_ascii_lowercase();
         // A command-line form with an id of its own (-ATTEDIT) is not the command it prefixes.
-        let dashed = cmd::resolve_alias(&name.trim_start_matches(['_', '.']).to_ascii_lowercase());
+        let as_typed = name.trim_start_matches(['_', '.']).to_ascii_lowercase();
+        let dashed = cmd::resolve_alias(&as_typed);
         // The prefix is read from what was typed: the Greek word's alias or command drops it.
         if !transparent
             && !typed.trim_start_matches('_').starts_with(['.', '-'])
@@ -320,7 +321,8 @@ impl Session {
         {
             return self.start_lisp_command(&routine, f);
         }
-        let id = if find_command(&dashed).is_some() { dashed } else { cmd::resolve_alias(&lower) };
+        // Nor does one the user turned off (-LAYER) start that command.
+        let id = if find_command(&dashed).is_some() || cmd::file::built_in_alias_off(&as_typed) { dashed } else { cmd::resolve_alias(&lower) };
         let Some(spec) = find_command(&id) else {
             // A command defined in LISP: (defun c:NAME …).
             if !transparent && let Some(f) = self.lisp_command(&lower) {

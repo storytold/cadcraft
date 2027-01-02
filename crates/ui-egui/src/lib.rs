@@ -983,6 +983,11 @@ impl CadApp {
         let lower = name.to_ascii_lowercase();
         let own = app_owns_name(&lower);
         let lisp_wins = !own && self.session.lisp_command_beats_alias(name);
+        // A built-in alias turned off can be a user alias too: that one routes as its command, as when typed.
+        let user = (!lisp_wins && cadcraft_engine::cmd::file::built_in_alias_off(name))
+            .then(|| cadcraft_engine::cmd::file::user_alias_command(name))
+            .flatten();
+        let name = user.as_deref().unwrap_or(name);
         if !lisp_wins && clipboard::defer(self, name, None) {
             return None;
         }
@@ -1045,8 +1050,8 @@ impl CadApp {
     }
 
     /// [`CadApp::cmdline`], but a command name nothing knows (no command, alias, UI command, LISP
-    /// command or system variable) runs `fallback` instead: Enter on a partly typed name accepts
-    /// the highlighted AutoComplete suggestion.
+    /// command or system variable, nor a built-in alias turned off) runs `fallback` instead: Enter
+    /// on a partly typed name accepts the highlighted AutoComplete suggestion.
     pub fn cmdline_or(&mut self, text: &str, fallback: Option<&str>) -> Option<String> {
         self.sync_bars();
         // An Adjust Image window whose command has ended goes before this line can start another
@@ -1062,6 +1067,8 @@ impl CadApp {
             return self.start_or_error(&name);
         }
         let mut unknown = None;
+        // A built-in alias the user turned off starts nothing, not the first suggestion either.
+        let mut off = false;
         if !self.session.prompting() {
             let first = text.split_whitespace().next().unwrap_or("");
             // `cmd {json}` is a programmatic call: the engine runs it with those parameters.
@@ -1095,6 +1102,7 @@ impl CadApp {
                 name
             };
             let rename_with_inputs = !alone && matches!(name.as_str(), "rename" | "ren");
+            off = cadcraft_engine::cmd::file::built_in_alias_off(&name);
             if !first.is_empty() && !lisp_wins && !json_form && !rename_with_inputs && menus::run_ui_command(self, &name, &Value::Null).is_some() {
                 // With no file system (the web) a typed `OPEN plan.dxf` can only show the picker:
                 // say the name was not used rather than drop it unseen. `name` is the command as it
@@ -1122,7 +1130,7 @@ impl CadApp {
         self.sync_bars();
         let e = match (r, fallback) {
             (Ok(()), _) => return None,
-            (Err(cadcraft_engine::EngineError::UnknownCommand(_)), Some(f)) => return self.cmdline(f),
+            (Err(cadcraft_engine::EngineError::UnknownCommand(_)), Some(f)) if !off => return self.cmdline(f),
             (Err(e), _) => e.to_string(),
         };
         self.session.echo(e.clone());

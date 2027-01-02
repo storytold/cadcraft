@@ -34,6 +34,22 @@ fn starting_a_command_by_name_again_runs_the_lisp_command_too() {
     assert_eq!(circles(&app), 1, "c:lt ran");
 }
 
+/// A built-in alias turned off (#4848) leaves its name to the routine, typed and started by name.
+#[test]
+fn a_lisp_command_named_like_an_alias_turned_off_still_runs() {
+    let _one = crate::alias_dialog::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.run("aliasedit", serde_json::json!({ "builtin": { "h": false } })).unwrap();
+    app.session.cmdline("(defun c:h () (command \"_.CIRCLE\" '(0 0) 5) (princ))").unwrap();
+    app.cmdline("h");
+    let typed = circles(&app);
+    app.start("h");
+    let started = circles(&app);
+    let dialog = app.ui.dialog.take();
+    app.run("aliasedit", serde_json::json!({ "clear": true })).unwrap();
+    assert_eq!((typed, started, dialog), (1, 2, None));
+}
+
 #[test]
 fn the_idle_menu_repeats_an_alias_named_lisp_command() {
     let mut app = CadApp::new(Session::new(), Services::default());

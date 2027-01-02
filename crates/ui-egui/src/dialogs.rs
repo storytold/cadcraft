@@ -778,9 +778,8 @@ fn commands(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                             start = Some(c.id);
                         }
                         grid_cell(ui, grid_label(crate::i18n::t(c.label)));
-                        Text::new((if c.aliases.is_empty() { String::new() } else { c.aliases.join(", ").to_ascii_uppercase() }).to_string())
-                            .role(TypeRole::Caption)
-                            .show(ui);
+                        let on: Vec<&str> = c.aliases.iter().copied().filter(|a| !cadcraft_engine::cmd::file::built_in_alias_off(a)).collect();
+                        Text::new(on.join(", ").to_ascii_uppercase()).role(TypeRole::Caption).show(ui);
                         ui.end_row();
                     }
                 });

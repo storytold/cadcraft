@@ -158,6 +158,10 @@ pub fn is_ui_command(id: &str) -> bool {
 
 /// Run a UI-only command. `None` if `id` isn't one.
 pub fn run_ui_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    // The interface's own commands know their short names (H, OP): one the user turned off starts nothing.
+    if cadcraft_engine::cmd::file::built_in_alias_off(id) {
+        return None;
+    }
     let result = crate::i18n::with_language(app.language(), || run_ui_command_inner(app, id, params));
     crate::layers::clear_inactive_delete_alert(app);
     result
