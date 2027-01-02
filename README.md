@@ -148,6 +148,30 @@ zoom e                          zoom to extents
 
 The web build: `cd apps/cadcraft-web && trunk serve` (needs [trunk](https://github.com/trunk-rs/trunk)).
 
+### Show the model on a layout sheet
+
+The **Model** tab holds your drawing at full size. **Layout1** and **Layout2** are separate
+paper-space sheets for composing a plot, each with its own paper size and orientation and room
+for sheet-specific title blocks and annotations. A new drawing starts with empty sheets: they do
+not automatically contain views of the model. A layout shows the model through one or more
+**viewports**; each is a window onto the same model, not a second copy of the geometry.
+
+1. Draw or open your model, then select a layout tab. Use File ▸ Page Setup Manager to choose the
+   sheet size and orientation.
+2. In the layout, type `MVIEW` (or choose View ▸ Viewports ▸ 1 Viewport) and click two opposite
+   corners on the sheet. The new viewport initially fits the model's extents.
+3. Double-click inside the viewport to work in model space through it. Pan or zoom to choose
+   what it shows, then use `PSPACE` or the MODEL/PAPER status button to return to the sheet.
+4. Select the viewport's boundary in paper space. Use the viewport scale list and lock button
+   on the status bar to set the desired scale and keep it from changing accidentally.
+5. Add sheet-specific notes or a title block in paper space. Use `PLOT` (File ▸ Print) to preview
+   the composed sheet and plot it, for example to PDF.
+
+Repeat the viewport step for another view of the same model (possibly at another scale), on
+this or any other layout. If a layout already has a viewport but shows no model, check that the
+viewport is on, its view covers the model and the model layers are visible in that viewport.
+See [plotters](docs/plotters.md) for output settings.
+
 ### Fonts
 
 CADCraft has no fonts in its repository; it uses the TrueType/OpenType fonts installed on your
