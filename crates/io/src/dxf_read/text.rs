@@ -65,14 +65,23 @@ pub(super) fn multiline_attrib(embedded: Option<&[Tag]>, c: &Common) -> Option<M
     Some(MultilineAttrib { mtext, read_as, single_line: None })
 }
 
+/// The extrusion (groups 210, 220 and 230) of an attribute's own groups `tags`: not one inside an
+/// application-defined group (`102 {` to `102 }`), which is the application's. The plane the text
+/// is mirrored or mapped from ([`text_from`], [`flatten_tilted`]) and the one the single-line
+/// fields are kept for ([`keep_single_line`]) are this one.
+fn own_extrusion(tags: &[Tag]) -> Vec3 {
+    let group = |code: i32, d: f64| outside_app(tags).find(|(_, t)| t.code == code).map_or(d, |(_, t)| t.f64());
+    Vec3::new(group(210, 0.0), group(220, 0.0), group(230, 1.0))
+}
+
 /// Keep a multiline attribute's single-line fields as read with it (#4174): its string (group 1
 /// of its own groups `own`) and the alignment point of its multiline part (the 11 after the 71 of
 /// its attribute subclass), with its `text` as read. Only for one in the XY plane, whose points
 /// are written as read. Groups inside application-defined groups (`102 {` to `102 }`) are not its.
 pub(super) fn keep_single_line(m: &mut MultilineAttrib, own: &T, text: &Text) {
+    let n = own_extrusion(own.0);
     let own: Vec<Tag> = outside_app(own.0).map(|(_, t)| t.clone()).collect();
     let own = T(&own);
-    let n = Vec3::new(own.fd(210, 0.0), own.fd(220, 0.0), own.fd(230, 1.0));
     if n.x != 0.0 || n.y != 0.0 || n.z <= 0.0 {
         return;
     }
@@ -218,7 +227,7 @@ pub(super) fn text_from(t: &T, attribute: bool) -> Text {
         backwards: generation & 2 != 0,
         upside_down: generation & 4 != 0,
     };
-    let n = Vec3::new(t.fd(210, 0.0), t.fd(220, 0.0), t.fd(230, 1.0));
+    let n = own_extrusion(t.0);
     if n.z < 0.0 {
         mirror_text(&mut text, align.map(|a| ocs_n(n, a)), ocs_n(n, t.p(10)));
     }
@@ -270,7 +279,7 @@ fn mirror_text(t: &mut Text, align: Option<Vec3>, insert: Vec3) {
 /// the Z axis (within the `Mat4::ocs` tolerance) the OCS is the WCS, and an extrusion too short for
 /// `Vec3::normalized` names no plane (`Mat4::ocs` takes it as the Z axis): nothing changes for those.
 pub(super) fn flatten_tilted(text: &mut Text, t: &T) -> bool {
-    let n = Vec3::new(t.fd(210, 0.0), t.fd(220, 0.0), t.fd(230, 1.0));
+    let n = own_extrusion(t.0);
     let unit = n.normalized();
     if unit.z < 0.0 || (unit.x.abs() < 1e-12 && unit.y.abs() < 1e-12) {
         return false;

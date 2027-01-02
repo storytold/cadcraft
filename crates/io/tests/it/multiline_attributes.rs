@@ -527,13 +527,13 @@ fn an_edited_or_moved_multiline_attribute_rebuilds_its_single_line_and_alignment
         }
     });
     let (line, point) = saved_line_and_point(&save(&edited));
-    assert!(line.starts_with("OTHER"), "an edited value is saved with its own line: {line}");
+    assert_eq!(line, "OTHER TEXT", "an edited value is saved with its own line");
     assert_ne!(point, AS_READ, "and its own point");
     let mut moved = d.clone();
     moved.model.modify(h, |e| e.kind.transform(&cadcraft_geom::Mat3::translate(cadcraft_geom::Vec2::new(100.0, 0.0))));
     let (line, (x, ..)) = saved_line_and_point(&save(&moved));
     assert!(x > 100.0, "a moved attribute's alignment point moves with it: {x}");
-    assert!(line.starts_with("FIRST LINE"), "and its line is made again from its value: {line}");
+    assert_eq!(line, "FIRST LINE SECOND", "and its line is made again from its value");
 }
 
 #[test]
@@ -559,9 +559,15 @@ fn an_application_point_is_not_taken_for_the_alignment_point() {
 #[test]
 fn an_application_extrusion_does_not_tilt_the_attribute() {
     // An application's 210 says nothing of the attribute's plane: both fields are kept as read.
-    let src = stored_line_fixture().replacen("71 2\n72 1\n11 5", "71 2\n102 {ACME_APP\n210 1\n102 }\n72 1\n11 5", 1);
-    let d = read_dxf(dxf(&src).as_bytes()).unwrap();
-    assert_eq!(saved_line_and_point(&save(&d)), ("FIRST".to_string(), AS_READ));
+    for app in ["210 1", "230 -1"] {
+        let src = stored_line_fixture().replacen("71 2\n72 1\n11 5", &format!("71 2\n102 {{ACME_APP\n{app}\n102 }}\n72 1\n11 5"), 1);
+        let d = read_dxf(dxf(&src).as_bytes()).unwrap();
+        assert_eq!(saved_line_and_point(&save(&d)), ("FIRST".to_string(), AS_READ), "{app}");
+        // And it does not move the text the point is kept beside.
+        let plain = read_dxf(dxf(&stored_line_fixture()).as_bytes()).unwrap();
+        let text = |d: &Drawing| reference(d).attribs[0].text.clone();
+        assert_eq!(text(&d), text(&plain), "{app}");
+    }
 }
 
 /// The first group 1 of `tags`.
@@ -602,5 +608,5 @@ fn a_dwg_keeps_nothing_as_read_for_a_dxf_save() {
     let a = &reference(&back).attribs[0];
     assert!(a.multiline.as_ref().is_some_and(|m| m.single_line.is_none()), "{:?}", a.multiline);
     let (line, _) = saved_line_and_point(&save(&back));
-    assert!(line.starts_with("FIRST LINE") && !line.contains('{'), "{line}");
+    assert_eq!(line, "FIRST LINE SECOND");
 }
