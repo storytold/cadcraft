@@ -323,6 +323,7 @@ pub const NO_FILES: &[&str] = &[
     "tcount",
     "torient",
     "textfit",
+    "tcircle",
     "draworder",
     "draworder.front",
     "draworder.back",

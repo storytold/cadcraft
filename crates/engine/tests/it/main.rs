@@ -361,6 +361,7 @@ mod table_row_heights;
 mod table_styles;
 mod temp_tracking;
 mod text_commands;
+mod text_frames;
 mod text_generation_flags;
 mod text_insert_on_edit;
 mod text_left_justify;

@@ -75,6 +75,7 @@ mod tolerance;
 mod trimextend;
 pub use trimextend::PREVIEW_MAX_PICKS as TRIM_PREVIEW_MAX_PICKS;
 mod txt2mtxt;
+pub use text_justify::FrameOptions;
 pub use txt2mtxt::Txt2MtxtOptions;
 mod ucs;
 mod utility;

@@ -2617,6 +2617,7 @@ fn additional_tools_keeps_compatible_command_ids() {
         "tcount",
         "torient",
         "textfit",
+        "tcircle",
         "alignspace",
         "vpsync",
     ] {
