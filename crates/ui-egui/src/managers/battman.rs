@@ -63,22 +63,27 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Option<
         );
         return None;
     };
+    // BEDIT keeps the current definitions in model space until BCLOSE. None of the
+    // displayed fields depends on their translation back to block coordinates.
+    let edited = app.session.state().ok().and_then(|state| state.edited_key());
+    let definitions = |name: &str| d.blocks.get(name).map(|b| if edited == Some(name) { &d.model } else { &b.entities });
     // Text being typed belongs to this drawing, not to a block of the same name in another.
     let drawing = crate::palettes::drawing_id(app);
     let mut blocks: Vec<String> = d
         .blocks
-        .values()
-        .filter(|b| !b.anonymous && b.entities.iter().any(|e| matches!(e.kind, EntityKind::AttDef(_))))
-        .map(|b| b.name.clone())
+        .iter()
+        .filter(|(name, b)| {
+            !b.anonymous && definitions(name).is_some_and(|entities| entities.iter().any(|e| matches!(e.kind, EntityKind::AttDef(_))))
+        })
+        .map(|(name, _)| name.clone())
         .collect();
     blocks.sort_by_key(|n| n.to_ascii_uppercase());
     let mut layers: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
     layers.sort_by_key(|name| crate::layers::natural_lower(name));
     let mut block = temp::<String>(ctx, "battman_block").filter(|b| blocks.contains(b)).or_else(|| blocks.first().cloned()).unwrap_or_default();
-    let rows: Vec<Row> = d
-        .block(&block)
-        .map(|b| {
-            b.entities
+    let rows: Vec<Row> = definitions(&block)
+        .map(|entities| {
+            entities
                 .iter()
                 .filter_map(|e| match &e.kind {
                     EntityKind::AttDef(a) => Some(Row {

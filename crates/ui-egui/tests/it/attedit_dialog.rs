@@ -747,6 +747,22 @@ fn a_pending_value_for_several_references_is_reported_when_every_reference_loses
 }
 
 #[test]
+fn battman_shows_the_live_tags_until_the_block_editor_closes() {
+    use egui_kittest::kittest::Queryable;
+    let (mut app, _) = app_with_reference();
+    app.run("bedit", json!({"name":"Tag"})).unwrap();
+    app.run("battman", json!({"name":"Tag","action":"edit","tag":"NO","newTag":"LIVE_TAG"})).unwrap();
+    app.ui.dialog = Some("battman".into());
+    let mut h = palette(app);
+    h.run_steps(3);
+    assert!(h.query_by_label("LIVE_TAG").is_some());
+    h.state_mut().run("battman", json!({"name":"Tag","action":"remove","tag":"LIVE_TAG"})).unwrap();
+    h.state_mut().run("battman", json!({"name":"Tag","action":"remove","tag":"NOTE"})).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_label("This drawing has no blocks with attributes.").is_some());
+}
+
+#[test]
 fn battman_layer_down_then_escape_leaves_attribute_unchanged() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::Queryable;
