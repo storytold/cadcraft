@@ -4,7 +4,8 @@
 //! viewport on it ([`OnScreen`]) at any time, also between the input hook and the canvas of one frame.
 //! A button that went down on what was shown before does nothing here, wherever it comes up, and the
 //! selection window or Shift+drag Zoom Window it opened goes. One that goes down here counts, also in
-//! the frame of the change. Controls on layers above the canvas are not its concern.
+//! the frame of the change, but not in the frame that brings the release of one held since before the
+//! change. Controls on layers above the canvas are not its concern.
 
 use cadcraft_engine::OnScreen;
 use egui::PointerButton;

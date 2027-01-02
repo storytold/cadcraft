@@ -563,10 +563,14 @@ impl TouchMouse {
         }
     }
 
-    /// The window lost focus: the touches down may never be reported to lift. They do nothing more,
-    /// and the next touch is a new sequence.
+    /// The window lost focus: the touches down may never be reported to lift. They do nothing more, a
+    /// button one holds comes up, and the next touch is a new sequence.
     fn lose_contacts(&mut self) {
         self.lost = !self.fingers.is_empty();
+        let pointing = self.pointing.take();
+        if let Some(at) = self.fingers.iter().find(|f| Some(f.id) == pointing).map(|f| f.at) {
+            self.point(TouchPhase::Cancel, at);
+        }
         if let Some(seq) = self.seq.as_mut() {
             let was = std::mem::replace(&mut seq.class, Class::Done);
             self.last_tap = None;
@@ -692,7 +696,6 @@ impl TouchMouse {
             TouchPhase::Start => {
                 if std::mem::take(&mut self.lost) {
                     self.fingers.clear();
-                    self.pointing = None;
                     self.mode = Mode::Idle;
                     self.seq = None;
                 }
@@ -740,8 +743,6 @@ impl TouchMouse {
                 self.stray(id, pos);
                 if phase == TouchPhase::Cancel {
                     self.stir();
-                } else {
-                    self.follow(id, pos);
                 }
                 self.fingers.retain(|f| f.id != id);
                 if self.pointing == Some(id) {
@@ -2068,6 +2069,11 @@ mod tests {
         assert!(m.passing());
         let ev = [ev, native_frame(&mut m, 5.1, Vec::new())].concat();
         assert_eq!(presses(&ev), vec![(true, panel)], "the panel gets its press");
+        let mut ev = native_frame(&mut m, 5.2, vec![Event::WindowFocused(false)]);
+        ev.extend(native_frame(&mut m, 5.3, native_touch(8, TouchPhase::End, panel, true)));
+        ev.extend(native_frame(&mut m, 5.4, Vec::new()));
+        assert_eq!(presses(&ev), vec![(false, panel)], "and one release");
+        assert_eq!(ev.get(1), Some(&Event::PointerGone), "which clicks nothing");
     }
 
     #[test]

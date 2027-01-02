@@ -520,8 +520,8 @@ fn two_fingers_that_move_and_lift_in_one_frame_move_the_view() {
     t.frame(vec![
         touch(1, TouchPhase::Move, to_a),
         touch(2, TouchPhase::Move, to_b),
-        touch(1, TouchPhase::End, to_a),
-        touch(2, TouchPhase::End, to_b),
+        touch(1, TouchPhase::End, to_a + vec2(9.0, 0.0)),
+        touch(2, TouchPhase::End, to_b + vec2(9.0, 0.0)),
     ]);
     t.wait(0.3);
     assert!((t.view().height - height / 2.0).abs() < 1e-3 * height, "{height} to {}", t.view().height);
@@ -587,6 +587,13 @@ fn enter_viewport(app: &mut CadApp) {
     app.run("mspace", json!({})).unwrap();
 }
 
+/// As [`enter_viewport`], by an expression typed at a prompt that the next click waits for.
+fn answer_enters_viewport(app: &mut CadApp) {
+    app.session.cmdline("line").unwrap();
+    app.session.cmdline("(progn (repeat 1000000 (setq n 1)) (command) (command \"mspace\"))").unwrap();
+    assert!(app.session.lisp_busy());
+}
+
 /// A drawing, or a layout with a viewport, with the crosshair on it; and a place to touch.
 fn with_crosshair(layout: bool) -> (Touches, Pos2) {
     let mut t = Touches::new(true);
@@ -604,7 +611,7 @@ fn with_crosshair(layout: bool) -> (Touches, Pos2) {
 /// of its press or its release.
 #[test]
 fn a_touch_begun_on_one_drawing_does_nothing_in_the_next() {
-    for (layout, change) in [(false, open_another as fn(&mut CadApp)), (true, enter_viewport)] {
+    for (layout, change) in [(false, open_another as fn(&mut CadApp)), (true, enter_viewport), (true, answer_enters_viewport)] {
         for lift in [1, 50] {
             let run = |changed_in: Option<usize>| {
                 let (mut t, at) = with_crosshair(layout);

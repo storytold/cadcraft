@@ -1460,7 +1460,8 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     // draws the others.
     let tiles = tile_rects(app, full);
     let rect = tiles.iter().find(|(_, tile)| tile.active).map_or(full, |(r, _)| *r);
-    // After the command line above, whose keys may have changed the drawing.
+    // After the command line above and the answer a click waits for, which may have changed the drawing.
+    settle_before_click(app, ui, full);
     let shown = app.on_screen();
     ownership::settle(app, shown, ui.ctx());
     let foreign = app.canvas.ownership.foreign();
@@ -1468,7 +1469,6 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     focus_on_press(&resp);
     app.canvas.widget = Some(resp.id);
     app.canvas.touch_hold = app.touch.pressing() && !foreign && (app.canvas.touch_hold || resp.is_pointer_button_down_on());
-    settle_before_click(app, ui, full);
     let painter = ui.painter_at(rect);
     app.canvas.rect = Some(rect);
     app.session.viewport_px = (f64::from(rect.width()).max(1.0), f64::from(rect.height()).max(1.0));
