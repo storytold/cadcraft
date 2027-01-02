@@ -3,7 +3,8 @@
 //! picks go through HATCHPICK, and OK runs one HATCH, GRADIENT or HATCHEDIT call.
 
 use cadcraft_color::Color;
-use cadcraft_doc::{Drawing, EntityKind, Handle, HatchLoop, Space};
+use cadcraft_doc::library::PatternLine;
+use cadcraft_doc::{Drawing, EntityKind, Handle, Hatch, HatchLoop, Space};
 use cadcraft_engine::{HatchPicks, PickMode};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
@@ -57,6 +58,10 @@ pub struct HatchDlgState {
     pub fill: Fill,
     custom: Option<CustomPattern>,
     saved_source: Option<String>,
+    /// The fill was inherited from a picked hatch: edit mode sends all of it, to every hatch.
+    inherited: bool,
+    /// The hatch whose pattern was inherited, and the line definition it had when it was picked.
+    pattern_from: Option<(Handle, Vec<PatternLine>)>,
     /// The fill as the dialog opened: edit mode sends only what changed.
     pub opened: Fill,
     /// The hatches being edited; empty in create mode.
@@ -75,6 +80,9 @@ pub struct HatchDlgState {
     pub picking: Option<PickMode>,
     /// The next point pick defines a repeating tile for the custom pattern.
     capture_tile: bool,
+    /// The hatch being picked gives the dialog its properties (Inherit Properties), rather than
+    /// being the one to edit.
+    inherit: bool,
     /// The last command error, shown in the dialog.
     pub error: Option<String>,
     /// The drawing the dialog belongs to (`DocState::uid`).
@@ -185,6 +193,8 @@ pub fn create_state(d: &Drawing, uid: u64, gradient: bool) -> HatchDlgState {
         fill,
         custom: None,
         saved_source: None,
+        inherited: false,
+        pattern_from: None,
         edit: Vec::new(),
         separate: h.i64("HPSEPARATE", 0) != 0,
         points: Vec::new(),
@@ -194,44 +204,77 @@ pub fn create_state(d: &Drawing, uid: u64, gradient: bool) -> HatchDlgState {
         remove_loops: Vec::new(),
         picking: None,
         capture_tile: false,
+        inherit: false,
         error: None,
         uid,
         space: Space::Model,
     }
 }
 
+fn hatch_at(d: &Drawing, h: Handle) -> Option<&Hatch> {
+    match &d.entity(h)?.kind {
+        EntityKind::Hatch(x) => Some(x),
+        _ => None,
+    }
+}
+
+/// Show `h`'s pattern or gradient, scale, angle and island detection; the other options stay.
+fn take_fill(f: &mut Fill, h: &Hatch) {
+    f.gradient = h.gradient.is_some();
+    f.scale = if h.scale.is_finite() && h.scale > 0.0 { h.scale } else { 1.0 };
+    f.angle = Some(h.gradient.as_ref().map_or(h.angle, |g| g.angle).to_degrees()).filter(|a| a.is_finite()).unwrap_or(0.0);
+    f.style = h.style.min(2);
+    let Some(g) = &h.gradient else {
+        f.pattern = h.pattern.clone();
+        return;
+    };
+    // A gradient's own pattern is SOLID; its Pattern tab keeps the pattern it offers.
+    let up = g.name.trim().to_ascii_uppercase();
+    let (inverted, base) = match up.strip_prefix("INV") {
+        Some(b) => (true, b.to_string()),
+        None => (false, up.clone()),
+    };
+    f.shape = if SHAPES.contains(&base.as_str()) { base } else { "LINEAR".into() };
+    f.inverted = inverted;
+    f.color1 = g.color1;
+    f.color2 = g.color2;
+    f.centered = g.centered;
+}
+
+/// Whether the hatch whose pattern was inherited has another one than when it was picked: the
+/// dialog stays open while the drawing is edited, and still shows the old one. An erased hatch is
+/// refused by the command.
+fn source_changed(st: &HatchDlgState, d: &Drawing) -> bool {
+    st.pattern_from.as_ref().is_some_and(|(from, lines)| {
+        hatch_at(d, *from).is_some_and(|h| h.gradient.is_some() || !h.pattern.eq_ignore_ascii_case(&st.fill.pattern) || h.pattern_lines != *lines)
+    })
+}
+
+/// Inherit Properties: take the fill of the picked hatch `h`, whose handle is `from`. The origin stays the dialog's. A
+/// pattern HATCH can't make by name (a user-defined one) changes nothing and says so.
+fn inherit_from(st: &mut HatchDlgState, from: Handle, h: &Hatch) {
+    if h.gradient.is_none() && !st.choices.iter().any(|c| c.name.eq_ignore_ascii_case(&h.pattern)) {
+        st.error = Some(crate::tf!("The pattern {name} can't be inherited. Pick another hatch.", name = h.pattern));
+        return;
+    }
+    take_fill(&mut st.fill, h);
+    st.inherited = true;
+    st.pattern_from = h.gradient.is_none().then(|| (from, h.pattern_lines.clone()));
+    // Either would be used instead of the inherited pattern.
+    st.custom = None;
+    st.saved_source = None;
+}
+
 /// Edit mode on the hatches among `handles`, showing the first one; `None` when there are none.
 pub fn edit_state(d: &Drawing, uid: u64, handles: Vec<Handle>) -> Option<HatchDlgState> {
-    let hatches: Vec<Handle> = handles.into_iter().filter(|h| matches!(d.entity(*h).map(|e| &e.kind), Some(EntityKind::Hatch(_)))).collect();
-    let first = hatches.first().and_then(|h| match &d.entity(*h)?.kind {
-        EntityKind::Hatch(x) => Some(x.clone()),
-        _ => None,
-    })?;
+    let hatches: Vec<Handle> = handles.into_iter().filter(|h| hatch_at(d, *h).is_some()).collect();
+    let first = hatches.first().and_then(|h| hatch_at(d, *h))?;
     let mut st = create_state(d, uid, first.gradient.is_some());
     let f = &mut st.fill;
-    // A gradient's own pattern is SOLID; its Pattern tab offers the current pattern (HPNAME).
-    if first.gradient.is_none() {
-        f.pattern = first.pattern.clone();
-    }
-    f.scale = if first.scale.is_finite() && first.scale > 0.0 { first.scale } else { 1.0 };
-    f.angle = Some(first.angle.to_degrees()).filter(|a| a.is_finite()).unwrap_or(0.0);
+    take_fill(f, first);
     f.associative = first.associative;
-    f.style = first.style.min(2);
     f.specified = false;
     f.origin = None;
-    if let Some(g) = &first.gradient {
-        let up = g.name.trim().to_ascii_uppercase();
-        let (inverted, base) = match up.strip_prefix("INV") {
-            Some(b) => (true, b.to_string()),
-            None => (false, up.clone()),
-        };
-        f.shape = if SHAPES.contains(&base.as_str()) { base } else { "LINEAR".into() };
-        f.inverted = inverted;
-        f.color1 = g.color1;
-        f.color2 = g.color2;
-        f.angle = Some(g.angle.to_degrees()).filter(|a| a.is_finite()).unwrap_or(0.0);
-        f.centered = g.centered;
-    }
     st.opened = st.fill.clone();
     st.edit = hatches;
     if st.edit.len() == 1 {
@@ -283,7 +326,9 @@ pub fn ok_call(st: &HatchDlgState) -> Option<(&'static str, Value)> {
                 p.insert("patternText".into(), json!(text));
                 name
             } else {
-                if let Some(text) = &st.saved_source {
+                if let Some((from, _)) = &st.pattern_from {
+                    p.insert("patternFrom".into(), json!(from.hex()));
+                } else if let Some(text) = &st.saved_source {
                     p.insert("patternText".into(), json!(text));
                 }
                 f.pattern.clone()
@@ -313,7 +358,8 @@ pub fn ok_call(st: &HatchDlgState) -> Option<(&'static str, Value)> {
         p.insert("removeLoops".into(), json!(st.remove_loops));
     }
     if f.gradient {
-        let changed = !o.gradient
+        let changed = st.inherited
+            || !o.gradient
             || f.shape != o.shape
             || f.inverted != o.inverted
             || f.color1 != o.color1
@@ -327,20 +373,22 @@ pub fn ok_call(st: &HatchDlgState) -> Option<(&'static str, Value)> {
             );
         }
     } else {
-        if o.gradient || f.pattern != o.pattern {
+        if let Some((from, _)) = &st.pattern_from {
+            p.insert("patternFrom".into(), json!(from.hex()));
+        } else if st.inherited || o.gradient || f.pattern != o.pattern {
             p.insert("pattern".into(), json!(f.pattern));
         }
-        if f.scale != o.scale {
+        if st.inherited || f.scale != o.scale {
             p.insert("scale".into(), json!(f.scale));
         }
-        if f.angle != o.angle {
+        if st.inherited || f.angle != o.angle {
             p.insert("angle".into(), json!(f.angle));
         }
     }
     if f.associative != o.associative {
         p.insert("associative".into(), json!(f.associative));
     }
-    if f.style != o.style {
+    if st.inherited || f.style != o.style {
         p.insert("style".into(), json!(style_name(f.style)));
     }
     if f.specified {
@@ -467,6 +515,14 @@ pub fn start_pick(app: &mut CadApp, mode: PickMode) {
     }
 }
 
+/// Inherit Properties: pick the hatch whose fill the dialog takes.
+fn start_inherit(app: &mut CadApp) {
+    if let Some(st) = app.hatch_dlg.as_mut() {
+        st.inherit = true;
+    }
+    start_pick(app, PickMode::Hatch);
+}
+
 /// Convert the engine's PAT result into editable fields in the dialog.
 fn capture_draft(app: &mut CadApp, a: cadcraft_geom::Vec2, b: cadcraft_geom::Vec2) -> Result<CustomPattern, String> {
     let params = json!({"first":[a.x,a.y], "second":[b.x,b.y], "name":available_name("CAPTURED_TILE")});
@@ -490,7 +546,8 @@ fn capture_draft(app: &mut CadApp, a: cadcraft_geom::Vec2, b: cadcraft_geom::Vec
 
 /// Every frame: once a HATCHPICK the dialog started has ended, take its picks and bring the
 /// dialog back (unchanged when the pick was cancelled). A different drawing by then drops the
-/// dialog and its picks; a Hatch pick that found none closes it.
+/// dialog and its picks; a Hatch pick that found none closes it, unless it was for Inherit
+/// Properties.
 pub fn resume(app: &mut CadApp) {
     let Some(mode) = app.hatch_dlg.as_ref().and_then(|s| s.picking) else { return };
     if app.session.running.is_some() {
@@ -503,7 +560,16 @@ pub fn resume(app: &mut CadApp) {
         return;
     }
     st.picking = None;
-    if mode == PickMode::Hatch {
+    if std::mem::take(&mut st.inherit) {
+        if let Some(p) = picks
+            && let Ok(d) = app.session.doc()
+            && let Some((from, h)) = p.handles.first().and_then(|h| Some((*h, hatch_at(d, *h)?)))
+        {
+            // The picked hatch may have brought its pattern in while the dialog was open.
+            st.choices = cadcraft_engine::pattern_choices_in(d);
+            inherit_from(&mut st, from, h);
+        }
+    } else if mode == PickMode::Hatch {
         let next = picks.and_then(|p| app.session.doc().ok().and_then(|d| edit_state(d, st.uid, p.handles)));
         let Some(mut next) = next else { return };
         next.space = st.space.clone();
@@ -539,6 +605,13 @@ pub fn ok(app: &mut CadApp) -> bool {
         st.error = Some(e);
         return false;
     }
+    if let Some(st) = app.hatch_dlg.as_mut()
+        && !p["patternFrom"].is_null()
+        && app.session.doc().is_ok_and(|d| source_changed(st, d))
+    {
+        st.error = Some(crate::tl!("The hatch whose properties were inherited has changed. Pick it again.").to_string());
+        return false;
+    }
     let authored = p["pattern"].as_str().zip(p["patternText"].as_str()).map(|(n, t)| (n.to_owned(), t.to_owned()));
     match app.run(cmd, p) {
         Ok(_) => {
@@ -565,6 +638,7 @@ fn save_pattern(app: &mut CadApp) {
     match result {
         Ok(value) if value["added"].as_array().is_some_and(|a| a.iter().any(|n| n.as_str() == Some(&name))) => {
             st.saved_source = Some(text.clone());
+            st.pattern_from = None;
             app.ui.hatch_patterns.insert(name.clone(), text);
             st.fill.pattern = name;
             if let Ok(d) = app.session.doc() {
@@ -586,6 +660,7 @@ enum Action {
     Ok,
     Cancel,
     Pick(PickMode),
+    Inherit,
 }
 
 fn shape_label(name: &str) -> &'static str {
@@ -644,7 +719,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(340.0);
-                fill_ui(ui, &mut st.fill, &st.choices, &mut st.saved_source, &mut action);
+                fill_ui(ui, &mut st.fill, &st.choices, (&mut st.saved_source, &mut st.pattern_from), &mut action);
                 if st.edit.is_empty() && !st.fill.gradient {
                     custom_pattern_ui(ui, &mut st.custom, &mut st.capture_tile, &mut action);
                 }
@@ -688,6 +763,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         }
         Action::SavePattern => save_pattern(app),
         Action::Pick(mode) => start_pick(app, mode),
+        Action::Inherit => start_inherit(app),
         Action::None => {
             if !*open {
                 app.hatch_dlg = None;
@@ -775,7 +851,13 @@ fn custom_pattern_ui(ui: &mut egui::Ui, custom: &mut Option<CustomPattern>, capt
 }
 
 /// Pattern/gradient fill selector and its controls; an origin pick is reported through `action`.
-fn fill_ui(ui: &mut egui::Ui, f: &mut Fill, choices: &[cadcraft_engine::PatternChoice], saved_source: &mut Option<String>, action: &mut Action) {
+fn fill_ui(
+    ui: &mut egui::Ui,
+    f: &mut Fill,
+    choices: &[cadcraft_engine::PatternChoice],
+    (saved_source, pattern_from): (&mut Option<String>, &mut Option<(Handle, Vec<PatternLine>)>),
+    action: &mut Action,
+) {
     f.gradient = crate::dialogs::page_tabs(ui, crate::tl!("Hatch"), usize::from(f.gradient), [crate::tl!("Pattern"), crate::tl!("Gradient")]) == 1;
     crate::dialogs::rule(ui);
     if f.gradient {
@@ -814,6 +896,7 @@ fn fill_ui(ui: &mut egui::Ui, f: &mut Fill, choices: &[cadcraft_engine::PatternC
     } else {
         if let Some(name) = crate::palettes::patterns::manager(ui, &f.pattern, choices) {
             *saved_source = None;
+            *pattern_from = None;
             f.pattern = name;
         }
         egui::Grid::new("hatch_pattern").num_columns(2).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
@@ -918,6 +1001,15 @@ fn options_ui(ui: &mut egui::Ui, st: &mut HatchDlgState, action: &mut Action) {
         Radio::new(1_u8).label(crate::tl!("Outer")).show(ui);
         Radio::new(2_u8).label(crate::tl!("Ignore")).show(ui);
     });
+    crate::dialogs::rule(ui);
+    if Button::new(crate::tl!("Inherit Properties"))
+        .show(ui)
+        .response
+        .on_hover_text(crate::tl!("Pick a hatch to copy its pattern or gradient, scale, angle and island detection"))
+        .clicked()
+    {
+        *action = Action::Inherit;
+    }
 }
 
 #[cfg(test)]

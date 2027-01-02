@@ -35,7 +35,7 @@ pub(crate) use assoc::{remap_sources as remap_copied_sources, update as refill_a
 pub use pick::{HatchPicks, PickMode};
 
 /// HATCH's parameters, for its JSON form and its catalog entry (the same for -HATCH).
-const HATCH_PARAMS: &str = "{points?: [[x,y]] (internal points) and/or handles?: [hex] (closed objects, or curves such as LINEs that close a boundary together), pattern?: \"ANSI31\" (built in, or defined by patternFile | patternText), patternFile?: path to a .pat file | patternText?: its contents (loads the patterns it defines), scale?, angle? (degrees), associative? (HPASSOC), separate? (HPSEPARATE: a hatch per point/object), origin?: [x,y] (HPORIGIN) | originMode?: \"current\"|\"bottomLeft\"|\"bottomRight\"|\"topLeft\"|\"topRight\"|\"center\" (HPORIGINMODE), style?: \"normal\"|\"outer\"|\"ignore\" (HPISLANDDETECTION)} — gaps up to HPGAPTOL close";
+const HATCH_PARAMS: &str = "{points?: [[x,y]] (internal points) and/or handles?: [hex] (closed objects, or curves such as LINEs that close a boundary together), pattern?: \"ANSI31\" (built in, or defined by patternFile | patternText), patternFile?: path to a .pat file | patternText?: its contents (loads the patterns it defines), patternFrom?: hex of a hatch (its pattern, with the line definition it carries, instead of `pattern`), scale?, angle? (degrees), associative? (HPASSOC), separate? (HPSEPARATE: a hatch per point/object), origin?: [x,y] (HPORIGIN) | originMode?: \"current\"|\"bottomLeft\"|\"bottomRight\"|\"topLeft\"|\"topRight\"|\"center\" (HPORIGINMODE), style?: \"normal\"|\"outer\"|\"ignore\" (HPISLANDDETECTION)} — gaps up to HPGAPTOL close";
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -62,7 +62,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .params("{handles?}")
             // Typed with nothing selected it asks for objects, as in AutoCAD, rather than converting none.
             .interactive(|_| Ok(Box::new(SelectRun::new("region", "REGION")))),
-        CommandSpec::new("hatchedit", "Hatch Edit", edit::run_hatchedit).menu(&["Modify", "Object", "Hatch..."]).alias(&["he", "-hatchedit"]).params("{handles?, pattern?, scale?, angle?, gradient?: {name?, color1?, color2?, angle? (degrees), centered?} (makes or changes a gradient fill; `pattern` turns it back), associative?: bool (false unlinks; true links each loop to a closed object of the same shape, or to `boundary` objects), boundary?: [hex], addPoints?: [[x,y]], addBoundary?: [hex], removeLoops?: [zero-based index] (geometry edits require one hatch), style?, origin? | originMode?, separate?: true, recreate?: \"polyline\"|\"region\" (every hatch must be in the current space), associate?: bool (link to the recreated boundary)}").interactive(|s| Ok(Box::new(edit::HatchEditM::new(s)))),
+        CommandSpec::new("hatchedit", "Hatch Edit", edit::run_hatchedit).menu(&["Modify", "Object", "Hatch..."]).alias(&["he", "-hatchedit"]).params("{handles?, pattern? | patternFrom?: hex of a hatch (its pattern, with the line definition it carries), scale?, angle?, gradient?: {name?, color1?, color2?, angle? (degrees), centered?} (makes or changes a gradient fill; `pattern` turns it back), associative?: bool (false unlinks; true links each loop to a closed object of the same shape, or to `boundary` objects), boundary?: [hex], addPoints?: [[x,y]], addBoundary?: [hex], removeLoops?: [zero-based index] (geometry edits require one hatch), style?, origin? | originMode?, separate?: true, recreate?: \"polyline\"|\"region\" (every hatch must be in the current space), associate?: bool (link to the recreated boundary)}").interactive(|s| Ok(Box::new(edit::HatchEditM::new(s)))),
         CommandSpec::new("hatchgenerateboundary", "Generate Boundary", edit::run_hatchgenerateboundary)
             .params("{handles?} (a closed polyline around each boundary loop of the hatches, which stay as they are) → handles")
             .interactive(|_| Ok(Box::new(SelectRun::new("hatchgenerateboundary", "HATCHGENERATEBOUNDARY")))),
@@ -1159,6 +1159,20 @@ impl HatchSettings {
     }
 }
 
+/// The pattern of the hatch `patternFrom` names, with the line definition that hatch carries: two
+/// hatches of a drawing can have different ones under one name.
+fn pattern_from(s: &Session, cmd: &str, p: &Value) -> Result<Option<(String, Vec<cadcraft_doc::library::PatternLine>)>> {
+    let Some(v) = p.get("patternFrom").filter(|v| !v.is_null()) else { return Ok(None) };
+    let h = v.as_str().and_then(Handle::parse_hex);
+    let Some(EntityKind::Hatch(h)) = h.and_then(|h| s.try_doc()?.entity(h)).map(|e| &e.kind) else {
+        return Err(bad(cmd, "`patternFrom` is the handle of a hatch"));
+    };
+    if h.gradient.is_some() || cadcraft_doc::library::is_user_pattern(&h.pattern) {
+        return Err(bad(cmd, "`patternFrom` needs a hatch with a named pattern"));
+    }
+    Ok(Some((h.pattern.to_ascii_uppercase(), h.pattern_lines.clone())))
+}
+
 fn make(s: &mut Session, p: &Value, gradient: bool, loaded: &[String]) -> Result<Value> {
     // A zero or negative pattern scale would be clamped to a near-zero spacing.
     size_param(if gradient { "gradient" } else { "hatch" }, p, "scale", false)?;
@@ -1175,6 +1189,9 @@ fn make(s: &mut Session, p: &Value, gradient: bool, loaded: &[String]) -> Result
     let mut st = HatchSettings::from(s, p, gradient);
     if loaded.iter().any(|n| n.eq_ignore_ascii_case(&st.pattern)) {
         st.lines = patfile::lines_for(&st.pattern);
+    }
+    if !gradient && let Some((pattern, lines)) = pattern_from(s, cmd, p)? {
+        (st.pattern, st.lines) = (pattern, lines);
     }
     // Loops by picked point or selected object: one hatch each when separate.
     let mut groups: Vec<Vec<HatchLoop>> = Vec::new();
@@ -1704,6 +1721,9 @@ impl FillEdge {
 
 fn run_hatch(s: &mut Session, p: &Value) -> Result<Value> {
     let loaded = patfile::load_param(p)?;
+    if p.get("patternFrom").is_some_and(|v| !v.is_null()) {
+        return make(s, p, false, &loaded);
+    }
     // Like the prompt: a name without a definition would be drawn as ANSI31.
     if let Some(up) = str_param(p, "pattern").map(str::to_ascii_uppercase)
         && cadcraft_doc::library::pattern(&up).is_none()
@@ -3153,6 +3173,25 @@ mod tests {
         assert!((h.scale - 100.0).abs() < 1e-9, "{}", h.scale);
         assert!((h.angle - 45f64.to_radians()).abs() < 1e-12, "{}", h.angle);
         assert_eq!(h.pattern_lines.len(), 2, "the doubled families are made again");
+    }
+
+    /// `patternFrom` needs a hatch with a named pattern, and HATCHEDIT takes one source of a fill.
+    #[test]
+    fn pattern_from_refuses_what_has_no_pattern_to_give() {
+        let mut s = Session::new();
+        let mut rect = |x: f64| s.execute("rectang", &json!({ "p1": [x, 0], "p2": [x + 10.0, 10] })).unwrap()["handle"].clone();
+        let (a, b) = (rect(0.0), rect(20.0));
+        let gradient = s.execute("gradient", &json!({ "handles": [a] })).unwrap()["handle"].clone();
+        let hatch = s.execute("hatch", &json!({ "handles": [b], "pattern": "ANSI37" })).unwrap()["handle"].clone();
+        for from in [a, gradient.clone(), json!("FFFFFF"), json!(5)] {
+            s.execute("hatch", &json!({ "handles": [b], "patternFrom": from })).unwrap_err();
+            s.execute("hatchedit", &json!({ "handles": [hatch], "patternFrom": from })).unwrap_err();
+        }
+        s.execute("hatchedit", &json!({ "handles": [gradient], "patternFrom": hatch, "pattern": "ANSI31" })).unwrap_err();
+        s.execute("hatchedit", &json!({ "handles": [gradient], "patternFrom": hatch })).unwrap();
+        let h = Handle::parse_hex(gradient.as_str().unwrap()).unwrap();
+        let EntityKind::Hatch(h) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!("not a hatch") };
+        assert_eq!((h.pattern.as_str(), h.solid, h.gradient.is_none()), ("ANSI37", false, true));
     }
 
     #[test]
