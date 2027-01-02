@@ -102,6 +102,8 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     let (mut pasted, copies) = adopt_all(&mut d, ents, &renames);
     if from_active(s) {
         keep_own_boundaries(&mut pasted, ents, &copies);
+    } else {
+        pasted.iter_mut().for_each(|e| e.kind.forget_view_viewport());
     }
     super::blocks::roomtag::check_transfer(&d, "pasteclip", &pasted)?;
     let out: Vec<Handle> = pasted.iter().map(|e| e.handle).collect();
@@ -176,7 +178,10 @@ pub(crate) fn paste_block(s: &mut Session, at: Vec2) -> Result<Handle> {
         .ok_or_else(|| bad("pasteblock", "no free block name"))?;
     let mut b = Block::new(&name);
     b.base = base.to3(0.0);
-    let (pasted, copies) = adopt_all(&mut d, ents, &renames);
+    let (mut pasted, copies) = adopt_all(&mut d, ents, &renames);
+    if !from_active(s) {
+        pasted.iter_mut().for_each(|e| e.kind.forget_view_viewport());
+    }
     links.extend(copies);
     super::blocks::roomtag::check_transfer(&d, "pasteblock", &pasted)?;
     for e in pasted {
@@ -455,7 +460,17 @@ fn merge(d: &mut Drawing, defs: &Drawing, ents: &[Entity]) -> (Renames, BTreeMap
         nb.name = to.clone();
         crate::cmd::merge::remap_array_refs(&mut nb, &renames);
         nb.entities = Default::default();
-        let (ents, handles) = adopt_all(d, b.entities.iter().map(AsRef::as_ref), &renames);
+        let (mut ents, handles) = adopt_all(d, b.entities.iter().map(AsRef::as_ref), &renames);
+        // The views of an xref's block name viewports of that file, not the copies of host objects.
+        if b.from_xref() {
+            for (copy, own) in ents.iter_mut().zip(b.entities.iter()) {
+                if let (EntityKind::Unknown(c), EntityKind::Unknown(o)) = (&mut copy.kind, &own.kind)
+                    && let Some(link) = o.view_viewport()
+                {
+                    c.set_view_viewport(link);
+                }
+            }
+        }
         copies.extend(handles);
         for e in ents {
             d.ensure_layer(&e.common.layer);
@@ -503,6 +518,21 @@ fn paste_definitions(s: &Session, cmd: &str) -> Result<(Drawing, Renames, BTreeM
     let Some(source) = &s.clipboard_source else { return Ok((d, Renames::default(), BTreeMap::new())) };
     let defs = without_own_arrows(&d, &source.defs, &s.clipboard);
     let (renames, links) = merge(&mut d, &defs, &s.clipboard);
+    if !from_active(s) {
+        // The views in the copied blocks too.
+        for name in renames.exact.values() {
+            let Some(b) = d.blocks.get_mut(name) else { continue };
+            // An xref's blocks come along as that file has them: REFEDIT writes them back to it.
+            if b.from_xref() {
+                continue;
+            }
+            let views: Vec<Handle> = b.entities.iter().filter(|e| matches!(e.kind, EntityKind::Unknown(_))).map(|e| e.handle).collect();
+            let b = Arc::make_mut(b);
+            for h in views {
+                b.entities.modify(h, |e| e.kind.forget_view_viewport());
+            }
+        }
+    }
     adopt_pictures(&mut d, &s.clipboard, Some(&defs));
     roomtag::check_reused_definitions(&d, &source.defs, cmd, s.clipboard.iter(), &renames)?;
     roomtag::check_transferred_blocks(&d, cmd, renames.exact.values())?;

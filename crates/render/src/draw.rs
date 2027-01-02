@@ -49,6 +49,13 @@ pub(crate) fn entity(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     if ctx.d.is_hidden_object(e.handle) || b.opts.cancelled() {
         return;
     }
+    // Another viewport's drawing view, at any depth. An xref's views name its own file's handles.
+    if let Some(viewport) = ctx.views_of
+        && !ctx.d.viewport_shows(viewport, e)
+        && !ctx.block.is_some_and(cadcraft_doc::Block::from_xref)
+    {
+        return;
+    }
     // Once the build holds all the points or primitives it may and has left something out,
     // nothing more is drawn (or computed). A list filled exactly has left nothing out yet: an
     // object that draws nothing (text with text display off) leaves it whole, and the first that

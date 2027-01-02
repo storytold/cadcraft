@@ -146,6 +146,14 @@ pub enum Prim {
 }
 
 impl EntityKind {
+    /// For an object copied from another drawing: a drawing view names no viewport there
+    /// ([`Unknown::forget_view_viewport`]).
+    pub fn forget_view_viewport(&mut self) {
+        if let EntityKind::Unknown(u) = self {
+            u.forget_view_viewport();
+        }
+    }
+
     /// AutoCAD's object type name as shown in the Properties palette.
     pub fn type_name(&self) -> &'static str {
         match self {

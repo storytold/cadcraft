@@ -8,7 +8,8 @@ use hit_geom_cache::Part;
 use crate::spatial::{self, SpatialIndex};
 use crate::{Accept, Prompt};
 
-/// A dimension kept as read whose graphics are a reference to its `*D` block (#3438).
+/// An entity kept as read whose graphics are a block reference: a dimension drawing its `*D`
+/// block (#3438) or a drawing view (#5428).
 fn draws_a_block(e: &Entity) -> bool {
     matches!(&e.kind, EntityKind::Unknown(u) if u.graphics.iter().any(|g| matches!(g.kind, EntityKind::Insert(_))))
 }

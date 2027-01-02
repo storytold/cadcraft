@@ -382,6 +382,7 @@ fn block_refs(k: &EntityKind) -> Vec<String> {
         EntityKind::Insert(i) => vec![i.block.clone()],
         EntityKind::Dimension(dm) => dm.block.iter().cloned().collect(),
         EntityKind::MLeader(m) => m.block.iter().map(|b| b.block.clone()).collect(),
+        EntityKind::Unknown(u) => u.drawn_block().map(str::to_string).into_iter().collect(),
         _ => Vec::new(),
     }
 }
@@ -398,6 +399,15 @@ fn each_ref(k: &mut EntityKind, mut f: impl FnMut(&mut String)) {
         EntityKind::MLeader(m) => {
             if let Some(b) = m.block.as_mut() {
                 f(&mut b.block);
+            }
+        }
+        EntityKind::Unknown(u) => {
+            if let Some(old) = u.drawn_block().map(str::to_string) {
+                let mut name = old.clone();
+                f(&mut name);
+                if name != old {
+                    u.set_drawn_block(&name);
+                }
             }
         }
         _ => {}
