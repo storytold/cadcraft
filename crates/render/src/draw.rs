@@ -418,12 +418,17 @@ fn straight_segment(b: &mut Builder, ctx: &Ctx, rgb: Ink, lw: f32, s: Segment) {
     }
 }
 
+/// A leader's arrowhead at its first vertex. A first segment shorter than twice the arrowhead's
+/// size has no room for it: the arrowhead is left out, as it would hide the leader.
 fn draw_leader_arrow(b: &mut Builder, ctx: &Ctx, leader: &cadcraft_doc::Leader, rgb: Ink, lw: f32, pts: &[Vec2]) {
     let [tip, next, ..] = pts else { return };
     if !leader.arrow {
         return;
     }
     let (kind, size) = leader_arrow(ctx.d, leader);
+    if tip.dist(*next) < 2.0 * size {
+        return;
+    }
     let arrow = dim::arrowhead(kind, *tip, (*tip - *next).normalized(), size);
     if !b.straight || !kind.has_curved_outline() {
         for outline in &arrow.lines {

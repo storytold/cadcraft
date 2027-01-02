@@ -109,6 +109,40 @@ fn leader_arrows_use_their_style_dimscale() {
     assert!((arrow_length(&d) - 0.18).abs() < 1e-6, "{}", arrow_length(&d));
 }
 
+/// How many arrowhead fills and how many line work primitives one leader through `points` draws,
+/// its style's arrowhead 2.5 long at overall scale `scale`.
+fn leader_parts(points: &[(f64, f64)], scale: f64) -> (usize, usize) {
+    let mut d = Drawing::new_imperial();
+    d.dim_styles.push(DimStyle { name: "BIG".into(), scale, arrow_size: 2.5, ..DimStyle::default() });
+    let leader = Leader {
+        vertices: points.iter().map(|(x, y)| Vec3::new(*x, *y, 0.0)).collect(),
+        arrow: true,
+        spline: false,
+        style: "BIG".into(),
+        overrides: Default::default(),
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Leader(leader)).unwrap();
+    let l = build(&d, &Space::Model, &Options::default());
+    let arrows = l.prims.iter().filter(|p| p.kind == Kind::Tris).count();
+    (arrows, l.prims.len() - arrows)
+}
+
+/// A first segment too short for the arrowhead draws none, and the leader's line is still drawn.
+#[test]
+fn a_leader_with_a_short_first_segment_has_no_arrowhead() {
+    let short = [(0.0, 0.0), (1.0, 1.0), (1.5, 1.0)];
+    let long = [(6.0, 0.0), (10.0, 4.0), (10.5, 4.0)];
+    let (arrows, lines) = leader_parts(&short, 1.0);
+    assert_eq!(arrows, 0);
+    assert!(lines > 0, "the leader itself is drawn");
+    assert!(leader_parts(&long, 1.0).0 > 0);
+    // The arrowhead is measured as drawn, with the overall scale.
+    assert!(leader_parts(&short, 0.1).0 > 0);
+    assert_eq!(leader_parts(&long, 10.0).0, 0);
+    // Only the first segment counts: a long one after it makes no room.
+    assert_eq!(leader_parts(&[(0.0, 0.0), (1.0, 1.0), (40.0, 1.0)], 1.0).0, 0);
+}
+
 fn text(x: f64, value: &str) -> Text {
     Text {
         insert: Vec3::new(x, 0.0, 0.0),
