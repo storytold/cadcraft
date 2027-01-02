@@ -213,10 +213,27 @@ pub(super) fn attdefs(blk: &Block) -> Vec<&Attrib> {
 }
 
 /// The block and its name in the block table, which its own name can spell in another case.
+/// Refuses the Block Editor's internal host block and external references (including
+/// xref-dependent blocks). For the block currently open in the Block Editor, reads its live
+/// entities translated back into block coordinates so `BATTMAN` and `ATTSYNC` stay in sync with
+/// `BCLOSE` without subtracting the block's base point twice.
 pub(super) fn entry(s: &Session, name: &str) -> Result<(String, Arc<Block>)> {
-    super::block_entry(s.doc()?, name)
+    let d = s.doc()?;
+    let (key, b) = super::block_entry(d, name)
         .map(|(key, b)| (key.clone(), b.clone()))
-        .ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))
+        .ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))?;
+    if key == crate::blockedit::OUTSIDE {
+        return Err(EngineError::Other(format!("Block \"{name}\" not found.")));
+    }
+    if b.xref_path.is_some() || b.name.contains('|') {
+        return Err(EngineError::Other(format!("Block \"{key}\" is an external reference; edit it in its own drawing.")));
+    }
+    if let Some((edited, entities)) = s.state()?.edited_block_objects()
+        && edited == key
+    {
+        return Ok((key, Arc::new(Block { entities, ..(*b).clone() })));
+    }
+    Ok((key, b))
 }
 
 /// The tags of `defs` that `ins` carries more than once with different values, of which
@@ -280,9 +297,9 @@ pub(super) fn sync(s: &mut Session, name: &str) -> Result<(String, usize, Vec<Va
     Ok((key, n, lost))
 }
 
-/// Whether block `name` has attribute definitions.
+/// Whether block `name` has attribute definitions and can be edited/synced here.
 pub(super) fn has_attdefs(s: &Session, name: &str) -> bool {
-    s.doc().ok().and_then(|d| d.block(name)).is_some_and(|b| b.entities.iter().any(|e| matches!(&e.kind, EntityKind::AttDef(a) if !a.constant)))
+    entry(s, name).is_ok_and(|(_, b)| b.entities.iter().any(|e| matches!(&e.kind, EntityKind::AttDef(a) if !a.constant)))
 }
 
 /// The boolean `key`, `default` when absent or null. Anything else is refused: taken as the
@@ -360,13 +377,11 @@ struct AttsyncM {
 impl AttsyncM {
     /// Sync `name` (when it has attributes) and end; otherwise say why and keep prompting.
     fn finish(&mut self, s: &mut Session, name: &str) -> Result<Step> {
-        if s.doc()?.block(name).is_none() {
-            return Err(EngineError::Other(format!("Block \"{name}\" not found.")));
+        let (key, _) = entry(s, name)?;
+        if !has_attdefs(s, &key) {
+            return Err(EngineError::Other(format!("Block \"{key}\" has no attribute definitions.")));
         }
-        if !has_attdefs(s, name) {
-            return Err(EngineError::Other(format!("Block \"{name}\" has no attribute definitions.")));
-        }
-        let (block, n, _) = sync(s, name)?;
+        let (block, n, _) = sync(s, &key)?;
         s.echo(format!("ATTSYNC block {block}: {n} reference{} synchronized.", if n == 1 { "" } else { "s" }));
         Ok(Step::Done)
     }
