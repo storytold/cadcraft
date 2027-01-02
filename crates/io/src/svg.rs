@@ -115,7 +115,7 @@ pub(super) struct Output {
 }
 
 pub(super) fn render(d: &Drawing, space: &Space, window: Option<Bounds2>, transparency: bool, background: SvgBackground) -> Output {
-    let list = cadcraft_render::build(d, space, &cadcraft_render::Options { transparency, ..cadcraft_render::Options::default() });
+    let list = cadcraft_render::build(d, space, &cadcraft_render::Options { transparency, curves: true, ..cadcraft_render::Options::default() });
     render_list(&list, window, None, background, None, None, None)
 }
 
@@ -129,7 +129,7 @@ pub(super) fn render_true_size(d: &Drawing, space: &Space, window: Option<Bounds
     // the radius (more than that only on one over 10 m) and of the points along a spline.
     let default = cadcraft_render::Options::default();
     let tolerance = default.tolerance.min(0.01 / mm);
-    let list = cadcraft_render::build_plot(d, space, &cadcraft_render::Options { transparency: true, tolerance, ..default });
+    let list = cadcraft_render::build_plot(d, space, &cadcraft_render::Options { transparency: true, tolerance, curves: true, ..default });
     // A cutter would make a part with pieces missing, or cut dashes as one line.
     if list.truncated {
         return Err(crate::IoError::Format("the drawing has too much detail to write all of it at its true size".into()));
@@ -349,16 +349,17 @@ fn render_list(
             };
             match p.kind {
                 Kind::Polyline => {
-                    let points = craft_svg::drawing_write::points(pts.iter().map(|q| [tx(q.x), ty(q.y)]), dp);
-                    let mut tag = writer.tag("polyline").attr("fill", "none").attr("stroke", &c);
+                    // A circle, an arc or a spline is written as itself, not as its points.
+                    let curve = list.curve(p).and_then(|curve| crate::svg_curves::path(curve, |q| [tx(q.x), ty(q.y)], dp));
+                    let mut tag = writer.tag(if curve.is_some() { "path" } else { "polyline" }).attr("fill", "none").attr("stroke", &c);
                     if let Some(op) = &op {
                         tag = tag.attr("opacity", op);
                     }
-                    tag.attr("stroke-width", stroke_width())
-                        .attr("stroke-linecap", "round")
-                        .attr("stroke-linejoin", "round")
-                        .attr("points", points)
-                        .empty();
+                    let tag = tag.attr("stroke-width", stroke_width()).attr("stroke-linecap", "round").attr("stroke-linejoin", "round");
+                    match curve {
+                        Some(d) => tag.attr("d", d).empty(),
+                        None => tag.attr("points", craft_svg::drawing_write::points(pts.iter().map(|q| [tx(q.x), ty(q.y)]), dp)).empty(),
+                    }
                 }
                 Kind::Tris | Kind::Mask => {
                     let c = if p.kind == Kind::Mask { white.hex() } else { c };
@@ -642,8 +643,11 @@ mod tests {
     fn a_layer_that_does_not_plot_leaves_true_size_curves_as_fine() {
         let points = |far: bool| {
             let mut d = Drawing::new_metric();
-            let circle = EntityKind::Circle(cadcraft_doc::Circle { center: Vec3::ZERO, radius: 1.0 });
-            d.add(&Space::Model, Common::default(), circle).unwrap();
+            // A dashed spline still goes out as points, so their number tells how fine it is.
+            d.linetypes.push(cadcraft_doc::Linetype::simple("PERFORATED", "", &[0.5, -0.25]));
+            let control = [(0.0, 0.0), (1.0, 2.0), (2.0, -2.0), (3.0, 0.0)].map(|(x, y)| Vec2::new(x, y)).to_vec();
+            let spline = EntityKind::Spline(cadcraft_geom::Spline::from_control(control, 3));
+            d.add(&Space::Model, Common { linetype: "PERFORATED".into(), ..Common::default() }, spline).unwrap();
             if far {
                 add_unplotted(&mut d, 1e6);
             }

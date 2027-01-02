@@ -1218,3 +1218,69 @@ fn a_spline_with_no_smooth_offset_has_none() {
 fn cubic() -> Spline {
     Spline::from_control(vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 2.0), Vec2::new(3.0, 2.0), Vec2::new(4.0, 0.0)], 3)
 }
+
+/// Three cubics in a row as the SVG importer builds them, knots `0 0 0 0 1 1 1 2 2 2 3 3 3 3`.
+fn svg_chain() -> Spline {
+    let v = Vec2::new;
+    let control =
+        vec![v(0.0, 0.0), v(1.0, 2.0), v(3.0, 2.0), v(4.0, 0.0), v(5.0, -2.0), v(7.0, -2.0), v(8.0, 0.0), v(9.0, 3.0), v(11.0, 1.0), v(12.0, 0.0)];
+    let mut s = Spline::from_control(control, 3);
+    s.knots = std::iter::once(0).chain((0..=3).flat_map(|k| [k; 3])).chain(std::iter::once(3)).map(f64::from).collect();
+    s
+}
+
+#[test]
+fn a_bezier_chain_is_only_cubic_pieces_with_triple_joins() {
+    let v = Vec2::new;
+    let chain = svg_chain();
+    let rescaled = Spline { knots: chain.knots.iter().map(|k| k / 3.0).collect(), ..chain.clone() };
+    let closed = chain.joined(&Spline::from_line(v(12.0, 0.0), v(0.0, 0.0), 3)).unwrap();
+    for s in [&chain, &rescaled, &closed] {
+        assert!(s.is_valid() && s.is_bezier_chain(), "{s:?}");
+    }
+    let single = cubic();
+    let uniform = Spline::from_control(chain.control[..7].to_vec(), 3);
+    let quadratic = Spline {
+        degree: 2,
+        knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0],
+        control: vec![v(0.0, 0.0), v(1.0, 2.0), v(2.0, 0.0), v(3.0, -2.0), v(4.0, 0.0)],
+        ..Spline::default()
+    };
+    let double = Spline { knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0], control: chain.control[..6].to_vec(), ..chain.clone() };
+    let mut weighted = chain.clone();
+    weighted.weights = vec![1.0; chain.control.len()];
+    weighted.weights[2] = 2.0;
+    let mut unclamped = chain.clone();
+    unclamped.knots[0] = -1.0;
+    for s in [&single, &uniform, &quadratic, &double, &weighted, &unclamped] {
+        assert!(s.is_valid() && !s.is_bezier_chain(), "{s:?}");
+    }
+}
+
+/// Only a chain of Béziers is cut where it turns at a join: a quadratic chain, whose joins turn
+/// as little, has a corner at each of them, as any spline that turns at a knot does.
+#[test]
+fn a_spline_that_is_not_a_bezier_chain_is_not_cut_at_its_knots() {
+    let v = Vec2::new;
+    let turn = 0.002;
+    let mut control = vec![v(0.0, 0.0)];
+    for j in 0..20_u32 {
+        let (a, b) = (f64::from(j) * 30.0, f64::from(j + 1) * 30.0);
+        let up = if j.is_multiple_of(2) { 0.4 } else { -0.4 };
+        // The one inner point of a quadratic leaves the start at `up` and reaches the end at -`up`.
+        let mid = v(a, 0.0) + Vec2::from_angle(up + turn / 2.0) * (15.0 / (up + turn / 2.0).cos());
+        control.push(mid);
+        control.push(v(b, 0.0));
+    }
+    let mut s = Spline::from_control(control, 2);
+    s.knots = std::iter::once(0).chain((0..=20).flat_map(|k| [k; 2])).chain(std::iter::once(20)).map(f64::from).collect();
+    assert!(s.is_valid() && !s.is_bezier_chain());
+    // The joins do turn, by a little.
+    let turns = (1..20)
+        .map(f64::from)
+        .map(|t| s.derivative(t - 1e-9).normalized().cross(s.derivative(t + 1e-9).normalized()).abs())
+        .filter(|sin| *sin > 1e-3 && *sin < 1e-2)
+        .count();
+    assert_eq!(turns, 19);
+    assert!(s.offset(1.0, 1e-2).is_none());
+}

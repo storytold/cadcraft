@@ -171,12 +171,14 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
         EntityKind::Insert(i) => belongs(&i.block),
         EntityKind::Dimension(dm) => dm.block.as_deref().is_some_and(belongs),
         EntityKind::MLeader(m) => m.block.as_ref().is_some_and(|b| belongs(&b.block)),
+        EntityKind::Unknown(u) => u.drawn_block().is_some_and(belongs),
         _ => false,
     };
     let fix = |k: &mut EntityKind| match k {
         EntityKind::Insert(i) => i.block = to.clone(),
         EntityKind::Dimension(dm) => dm.block = Some(to.clone()),
         EntityKind::MLeader(m) => m.block.iter_mut().for_each(|b| b.block = to.clone()),
+        EntityKind::Unknown(u) => u.set_drawn_block(&to),
         _ => {}
     };
     repoint(d, &uses, &fix)?;
@@ -185,9 +187,11 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
     let builtin = cadcraft_render::Arrowhead::parse(key) != cadcraft_render::Arrowhead::ClosedFilled;
     let arrow = |name: &str| !builtin && belongs(name.trim());
     // Not in an xref: a name there can be a block of the xref's own file, and REFCLOSE writes the
-    // working set of an xref edited in place to that file.
+    // working set of an xref edited in place to that file. An object REFSET added is this drawing's
+    // and names its blocks; it stays here after a Discard or a Remove. (A Save doesn't take the
+    // block along into the file, under the old name or the new.)
     let edited = before.refedit.as_ref().filter(|r| r.xref.is_some());
-    let copies: HashSet<Handle> = edited.map(|r| r.items.iter().map(|i| i.copy).collect()).unwrap_or_default();
+    let copies: HashSet<Handle> = edited.map(|r| r.items.iter().filter(|i| !i.imported).map(|i| i.copy).collect()).unwrap_or_default();
     let uses = |e: &Entity| match &e.kind {
         _ if copies.contains(&e.handle) => false,
         EntityKind::Dimension(dm) => override_arrows(dm).any(|n| arrow(&n)),

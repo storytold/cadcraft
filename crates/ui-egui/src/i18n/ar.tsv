@@ -3,7 +3,7 @@
 # Written from CADCraft's English strings; no proprietary translations were copied.
 # UTF-8: context<TAB>English source<TAB>Arabic (العربية) translation.
 # Empty context = ordinary label; @plural = zero|one|two|few|many|other forms with {n}.
-# "added as {name}" and "SVG draws the sheet at 1:1..." are wrapped in two invisible characters, U+2067 RIGHT-TO-LEFT
+# "added as {name}" and the two "SVG draws the ..." notes are wrapped in two invisible characters, U+2067 RIGHT-TO-LEFT
 # ISOLATE and U+2069 POP DIRECTIONAL ISOLATE: their lines can start with a Latin name, and without them the words after it
 # are shown out of order.
 # " or [" starts with an invisible U+200E LEFT-TO-RIGHT MARK, which keeps the bracket beside the options after it.
@@ -2484,6 +2484,7 @@ menu	View	عرض
 	Rows	صفوف
 	Run ALIASEDIT with the file's contents using its text parameter.	شغّل ALIASEDIT ومرر محتوى الملف عبر معامل النص.
 	SVG draws the sheet at 1:1: Fit to paper and the scale do not apply	⁧يرسم SVG الورقة بمقياس 1:1، لذا لا تُطبق «ملاءمة للورقة» ولا مقياس الرسم⁩
+	SVG draws the whole sheet at 1:1: Extents, Fit to paper and the scale do not apply	⁧يرسم SVG الورقة كاملة بمقياس 1:1، لذا لا تُطبق «حدود قصوى» ولا «ملاءمة للورقة» ولا مقياس الرسم⁩
 	Save As (file picker)	حفظ باسم (نافذة اختيار الملف)
 	Save As and Export will write DXF and DWG files as version {version}	ستُحفظ ملفات DXF وDWG بالإصدار {version} عند استخدام «حفظ باسم» أو «تصدير»
 	Save As keeps both: this drawing goes to a new file and the file on disk stays as it is.	يحتفظ «حفظ باسم» بالنسختين: يُحفظ هذا الرسم في ملف جديد ويبقى الملف على القرص كما هو.

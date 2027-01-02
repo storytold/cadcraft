@@ -1,6 +1,10 @@
 //! HYPERLINK: give objects a link to a page, a file or a place in the drawing, change it, take it
 //! away, or list the links there are. `properties.set` changes links the same way ([`LinkEdit`]).
 
+mod open;
+
+pub use open::{LinkTarget, go_to_place, link_target, link_target_of};
+
 use cadcraft_doc::{Drawing, Handle, Hyperlink, MAX_XDATA_GROUPS, RawTag, check_hyperlink_text, hyperlink_in, set_hyperlink_in};
 use serde_json::{Value, json};
 
@@ -27,6 +31,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             )
             .interactive(|_| Ok(Box::<LinkM>::default()))
             .report_only_if(only_lists),
+        open::spec(),
     ]
 }
 

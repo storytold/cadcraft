@@ -49,7 +49,7 @@ mod text;
 mod wipeout;
 mod xdata;
 
-pub use hyperlink::{HYPERLINK_APP, Hyperlink, check_hyperlink_text, hyperlink_in, set_hyperlink_in};
+pub use hyperlink::{HYPERLINK_APP, Hyperlink, MAX_WEB_ADDRESS, check_hyperlink_text, hyperlink_in, set_hyperlink_in, web_address};
 pub use xdata::{
     MAX_XDATA_APP_NAME, MAX_XDATA_CHUNK, MAX_XDATA_GROUPS, MAX_XDATA_STRING, RESERVED_XDATA_APPS, XdataError, check_xdata_app_name,
     check_xdata_groups, is_model_xdata, is_model_xdata_app, is_reserved_xdata_app, is_xdata_group, set_xdata_app, xdata_apps, xdata_of,
@@ -146,6 +146,14 @@ pub enum Prim {
 }
 
 impl EntityKind {
+    /// For an object copied from another drawing: a drawing view names no viewport there
+    /// ([`Unknown::forget_view_viewport`]).
+    pub fn forget_view_viewport(&mut self) {
+        if let EntityKind::Unknown(u) = self {
+            u.forget_view_viewport();
+        }
+    }
+
     /// AutoCAD's object type name as shown in the Properties palette.
     pub fn type_name(&self) -> &'static str {
         match self {
@@ -450,6 +458,7 @@ impl EntityKind {
                         }
                     }
                 }
+                let was = (h.angle, h.scale);
                 h.scale *= s;
                 // A rotation turns a direction; a mirror reflects it about the mirror line
                 // (`rot` is twice that line's angle), so a reflection maps `a` to `rot - a`.
@@ -460,18 +469,7 @@ impl EntityKind {
                 if let Some(g) = &mut h.gradient {
                     g.angle = if mirror { g.mirrored_angle(rot) } else { cadcraft_geom::norm_angle(g.angle + rot) };
                 }
-                // A file-defined line family turns with the hatch by itself, as its angle and
-                // offset are kept from the hatch's. A mirror reflects each family in the hatch's
-                // own frame, then: its angle is negated, and the y part of its base point and
-                // offset with it, whatever the mirror line, as the hatch's angle carries the
-                // reflection of the frame.
-                if mirror {
-                    for l in &mut h.pattern_lines {
-                        l.angle = -l.angle;
-                        l.origin.1 = -l.origin.1;
-                        l.delta.1 = -l.delta.1;
-                    }
-                }
+                h.transform_lines(m, was);
                 h.origin = m.apply(h.origin);
             }
             EntityKind::Solid(so) | EntityKind::Trace(so) => so.corners.iter_mut().for_each(t3),
