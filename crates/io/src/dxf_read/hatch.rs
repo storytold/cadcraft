@@ -621,8 +621,8 @@ fn pattern_definition(tags: &[Tag], scale: f64, angle: f64, origin: Vec2) -> Vec
             let delta = offset.rotate(-a.to_radians()) * (1.0 / scale);
             let derived_dashes: Vec<f64> = dashes.iter().map(|d| d / scale).collect();
             let derived = (a - angle.to_degrees(), (local.x, local.y), (delta.x, delta.y), derived_dashes.clone());
-            // Remember the file's own numbers (#4586). A mirrored-OCS hatch edits the lines after
-            // this (`mirror_pattern_lines`) and clears them; its round trip still drifts.
+            // Remember the file's own numbers (#4586). A mirrored-OCS hatch mirrors them with its
+            // lines after this (`mirror_pattern_lines`).
             let file = cadcraft_doc::library::FileLine {
                 angle_deg: a,
                 base: (base.x, base.y),
@@ -643,6 +643,9 @@ fn pattern_definition(tags: &[Tag], scale: f64, angle: f64, origin: Vec2) -> Vec
 /// offset at hatch angle `ocs_angle`) is mirrored in x, then kept the library's way for the
 /// mirrored hatch angle `world_angle`. Without this, lines at an angle other than the hatch's
 /// kept their unmirrored direction and position against a mirrored boundary (issue #3120).
+/// The file's own numbers are mirrored too (angle 180 - a, x negated; only the angle's subtraction
+/// rounds), so an unedited line writes back what was read, not numbers worked out again, which
+/// drift in the last digit (#5697).
 pub(super) fn mirror_pattern_lines(lines: &mut [cadcraft_doc::library::PatternLine], origin: Vec2, scale: f64, ocs_angle: f64, world_angle: f64) {
     // The same fallbacks as `pattern_definition` used when it stored the lines.
     let scale = if scale.is_finite() && scale > 1e-9 { scale } else { 1.0 };
@@ -659,7 +662,14 @@ pub(super) fn mirror_pattern_lines(lines: &mut [cadcraft_doc::library::PatternLi
         line.angle = (angle - world_angle).to_degrees();
         line.origin = (local.x, local.y);
         line.delta = (delta.x, delta.y);
-        line.file = None;
+        line.file = line.file.take().map(|f| cadcraft_doc::library::FileLine {
+            angle_deg: 180.0 - f.angle_deg,
+            base: (-f.base.0, f.base.1),
+            offset: (-f.offset.0, f.offset.1),
+            derived: (line.angle, line.origin, line.delta, line.dashes.clone()),
+            hatch_angle: world_angle,
+            ..f
+        });
     }
 }
 
