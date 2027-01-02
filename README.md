@@ -293,7 +293,7 @@ fonts ┤ render               stroke font + TEXT/MTEXT layout │ display lists
 io    ┤                       DXF mapping, SVG/PNG/JPEG export
 engine┤                       sessions, commands, command line + prompts, snaps, selection, undo
 ui-egui · mcp                 the swappable egui front end · MCP server
-apps: cadcraft · cadcraft-cli · cadcraft-web
+apps: cadcraft · cadcraft-cli · cadcraft-web · cadcraft-quicklook (macOS Finder previews)
 ```
 
 Nothing below `ui-egui` knows about egui, so the front end can be replaced. `cargo xtask ci`
@@ -399,6 +399,9 @@ Choose `aarch64` for Apple silicon or `x86_64` for Intel wherever the filename u
 |---|---|---|
 | App, Apple silicon or Intel | `cadcraft-<ver>-macos-<arch>.dmg` | Signed and notarized |
 | Command-line tool, Apple silicon or Intel | `cadcraft-cli-<ver>-macos-<arch>.zip` | Signed and notarized |
+
+With the app installed, Finder shows DWG and DXF drawings as thumbnails and, with the Space bar, as
+previews ([details](packaging/macos/quicklook/README.md)).
 
 ### Linux
 
