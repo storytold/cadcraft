@@ -39,7 +39,7 @@ fn keep_height(bulge: f64, old_chord: f64, new_chord: f64) -> f64 {
 }
 
 /// Move the vertices of `e` that lie inside any of the areas `wins` by `d` (STRETCH).
-fn stretch_entity(e: &mut Entity, wins: &[SelectArea], d: Vec2) {
+fn stretch_entity(e: &mut Entity, wins: &[&SelectArea], d: Vec2) {
     let inside = |p: Vec2| wins.iter().any(|a| a.contains(p));
     let mv = |p: &mut cadcraft_geom::Vec3| {
         if inside(p.xy()) {
@@ -168,7 +168,7 @@ pub(super) fn run_stretch(s: &mut Session, p: &Value) -> Result<Value> {
     }
     crate::image_lock::refuse_moved(s, &moving, false)?;
     let doc = s.doc_mut()?;
-    let areas = [area];
+    let areas = [&area];
     for h in &hs {
         doc.modify_entity(*h, |e| stretch_entity(e, &areas, d))?;
     }
@@ -184,6 +184,15 @@ enum StretchPhase {
     Second,
 }
 
+/// A selection window or polygon and the entities it selected in STRETCH.
+#[derive(Clone)]
+struct StretchWindow {
+    area: std::sync::Arc<SelectArea>,
+    handles: Vec<Handle>,
+}
+
+const MAX_STRETCH_HISTORY: usize = 64;
+
 /// STRETCH: "Select objects" repeats until Enter. Crossing windows (implied right to left, or after
 /// `C`), windows (left to right, or after `W`) and polygons (`CP`, `WP`) select objects and mark
 /// the area whose vertices move; objects picked one at a time (or by a fence, `F`, or
@@ -196,11 +205,12 @@ pub(super) struct StretchM {
     objs: Vec<Handle>,
     /// Objects selected without a window: they move whole.
     whole: Vec<Handle>,
-    /// The selection windows and polygons: vertices inside any of them move.
-    windows: Vec<SelectArea>,
-    /// For a pickfirst selection, the windows that selected each object: only those move its
-    /// vertices (another window over it that did not select it leaves them).
-    own_windows: std::collections::HashMap<Handle, Vec<SelectArea>>,
+    /// Selection windows and polygons paired with the entities they selected: an entity's vertices
+    /// move for the windows that selected it, and empty windows are dropped when their entities are
+    /// removed.
+    windows: Vec<StretchWindow>,
+    /// Snapshots of `(objs, whole, windows)` before each selection change for `U`/`Undo`.
+    history: Vec<(Vec<Handle>, Vec<Handle>, Vec<StretchWindow>)>,
     removing: bool,
     /// `C`, `W`, `BOX`, `CP`, `WP` or `F` was typed: the next points are that kind of selection.
     mode: Option<SelectMode>,
@@ -214,17 +224,35 @@ pub(super) struct StretchM {
 }
 
 impl StretchM {
-    /// The areas whose vertices of `h` move.
-    fn areas(&self, h: Handle) -> &[SelectArea] {
-        self.own_windows.get(&h).map_or(&self.windows, Vec::as_slice)
+    /// True when the current selection input removes objects: either explicit `R`/`Remove` mode,
+    /// or held `Shift` on person input (`!person_input()` for script/LISP-started STRETCH ignores
+    /// held `Shift`, matching `SelectPhase` and `TRIM`/`EXTEND`).
+    fn is_removing(&self, s: &Session) -> bool {
+        self.removing || (s.shift_down && s.person_input())
     }
 
-    fn add(&mut self, s: &mut Session, hs: Vec<Handle>, whole: bool) {
+    fn areas_for(&self, h: Handle) -> Vec<&SelectArea> {
+        self.windows.iter().filter(|w| w.handles.contains(&h)).map(|w| w.area.as_ref()).collect()
+    }
+
+    fn add(&mut self, s: &mut Session, hs: Vec<Handle>, whole: bool, area: Option<SelectArea>) {
+        let removing = self.is_removing(s);
         let n = hs.len();
+        let prev = (self.objs.clone(), self.whole.clone(), self.windows.clone());
+        if !removing
+            && let Some(a) = area
+            && !hs.is_empty()
+        {
+            self.windows.push(StretchWindow { area: std::sync::Arc::new(a), handles: hs.clone() });
+        }
         for h in hs {
-            if self.removing {
+            if removing {
                 self.objs.retain(|o| *o != h);
                 self.whole.retain(|o| *o != h);
+                for w in &mut self.windows {
+                    w.handles.retain(|o| *o != h);
+                }
+                self.windows.retain(|w| !w.handles.is_empty());
             } else {
                 if !self.objs.contains(&h) {
                     self.objs.push(h);
@@ -233,6 +261,12 @@ impl StretchM {
                     self.whole.push(h);
                 }
             }
+        }
+        if self.objs != prev.0 || self.whole != prev.1 || self.windows.len() != prev.2.len() {
+            if self.history.len() >= MAX_STRETCH_HISTORY {
+                self.history.remove(0);
+            }
+            self.history.push(prev);
         }
         if n > 0 {
             s.echo(format!("{n} found, {} total", self.objs.len()));
@@ -266,13 +300,10 @@ impl StretchM {
             _ => None,
         };
         let whole = area.is_none();
-        if let (Some(a), true, false) = (&area, crossing, self.removing) {
+        if let (Some(a), true) = (&area, crossing) {
             add_mline_vertex_hits(s, a, &mut hs);
         }
-        if let (Some(a), false) = (area, self.removing) {
-            self.windows.push(a);
-        }
-        self.add(s, hs, whole);
+        self.add(s, hs, whole, area);
         Ok(())
     }
 
@@ -306,26 +337,24 @@ impl StretchM {
                 Some(c) => {
                     let bx = cadcraft_geom::Bounds2::new(c, p);
                     let space = s.space();
-                    let mut hs = crate::select::select_window_in(&*s.pick_doc()?, &space, s.viewport_frozen(), bx, p.x < c.x);
-                    if !self.removing {
-                        if p.x < c.x {
-                            add_mline_vertex_hits(s, &SelectArea::Box(bx), &mut hs);
-                        }
-                        self.windows.push(SelectArea::Box(bx));
+                    let crossing = p.x < c.x;
+                    let mut hs = crate::select::select_window_in(&*s.pick_doc()?, &space, s.viewport_frozen(), bx, crossing);
+                    if crossing {
+                        add_mline_vertex_hits(s, &SelectArea::Box(bx), &mut hs);
                     }
-                    self.add(s, hs, false);
+                    self.add(s, hs, false, Some(SelectArea::Box(bx)));
                 }
                 None => {
                     let aperture = s.pixel_size() * s.settings.pickbox.max(1.0) * 1.5;
                     let space = s.space();
                     // A removal names its object (`picks_one`): the named one is found, not another lying there.
                     match s.pick_object(&space, p, aperture)? {
-                        Some(h) => self.add(s, vec![h], true),
+                        Some(h) => self.add(s, vec![h], true, None),
                         None => self.corner = Some(p),
                     }
                 }
             },
-            Input::Pick(hs) => self.add(s, hs, true),
+            Input::Pick(hs) => self.add(s, hs, true, None),
             Input::Text(t) | Input::Keyword(t) => {
                 self.corner = None;
                 let d = s.doc()?;
@@ -348,6 +377,19 @@ impl StretchM {
                         self.removing = false;
                         None
                     }
+                    "u" | "undo" => {
+                        match self.history.pop() {
+                            Some((objs, whole, windows)) => {
+                                self.objs = objs;
+                                self.whole = whole;
+                                self.windows = windows;
+                            }
+                            None => s.echo("Nothing to undo."),
+                        }
+                        s.echo(format!("{} total", self.objs.len()));
+                        s.set_selection(self.objs.clone());
+                        None
+                    }
                     "all" => Some(
                         store
                             .map(|st| {
@@ -367,7 +409,7 @@ impl StretchM {
                     }
                 };
                 if let Some(hs) = picked {
-                    self.add(s, hs, true);
+                    self.add(s, hs, true, None);
                 }
             }
             Input::Enter if self.corner.is_some() => self.corner = None,
@@ -404,18 +446,20 @@ impl StretchM {
             if !matches!(e.kind, EntityKind::Image(_)) {
                 continue;
             }
-            let moves = self.whole.contains(h) || e.kind.grips().first().is_some_and(|p| self.areas(*h).iter().any(|a| a.contains(*p)));
+            let moves = self.whole.contains(h) || e.kind.grips().first().is_some_and(|p| self.areas_for(*h).iter().any(|a| a.contains(*p)));
             if moves {
                 moving.push(*h);
             }
         }
         crate::image_lock::refuse_moved(s, &moving, false)?;
         transform_entities_uncoupled(s, &whole, &Mat3::translate(d), false)?;
+        let non_whole: Vec<Handle> = self.objs.iter().filter(|h| !self.whole.contains(h)).copied().collect();
         let doc = s.doc_mut()?;
-        for h in self.objs.iter().filter(|h| !self.whole.contains(h)) {
-            let locked = doc.entity(*h).and_then(|e| doc.layer(&e.common.layer)).is_some_and(|l| l.locked);
+        for h in non_whole {
+            let locked = doc.entity(h).and_then(|e| doc.layer(&e.common.layer)).is_some_and(|l| l.locked);
             if !locked {
-                doc.modify_entity(*h, |e| stretch_entity(e, self.areas(*h), d))?;
+                let entity_areas = self.areas_for(h);
+                doc.modify_entity(h, |e| stretch_entity(e, &entity_areas, d))?;
             }
         }
         s.set_selection(Vec::new());
@@ -444,11 +488,11 @@ impl Interactive for StretchM {
             && let Some(windows) = s.selection_windows()
         {
             for (area, hs) in windows {
-                for h in hs {
-                    self.own_windows.entry(h).or_default().push(area.clone());
+                if !hs.is_empty() {
+                    self.windows.push(StretchWindow { area: std::sync::Arc::new(area), handles: hs });
                 }
             }
-            self.whole = pre.iter().copied().filter(|h| !self.own_windows.contains_key(h)).collect();
+            self.whole = pre.iter().copied().filter(|h| !self.windows.iter().any(|w| w.handles.contains(h))).collect();
             self.objs = pre;
             s.remember_selection(&self.objs);
             s.echo(format!("{} found", self.objs.len()));
@@ -534,8 +578,8 @@ impl Interactive for StretchM {
                         if self.whole.contains(&e.handle) {
                             e.kind.transform(&m);
                         } else {
-                            let h = e.handle;
-                            stretch_entity(&mut e, self.areas(h), c - base);
+                            let areas = self.areas_for(e.handle);
+                            stretch_entity(&mut e, &areas, c - base);
                         }
                         e.kind
                     })

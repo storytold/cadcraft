@@ -106,7 +106,17 @@ impl Session {
             let mut sel = before.clone();
             let removing = shift && pickadd;
             if removing {
-                sel.retain(|h| !hs.contains(h));
+                let hit: std::collections::HashSet<Handle> = hs.into_iter().collect();
+                sel.retain(|h| !hit.contains(h));
+            } else if shift {
+                let mut seen: std::collections::HashSet<Handle> = sel.iter().copied().collect();
+                let hit: std::collections::HashSet<Handle> = hs.iter().copied().collect();
+                sel.retain(|h| !hit.contains(h));
+                for h in hs {
+                    if seen.insert(h) {
+                        sel.push(h);
+                    }
+                }
             } else {
                 sel.extend(hs);
             }
@@ -212,7 +222,11 @@ impl Session {
         }
         if self.running.is_some() {
             let hs = cmd::groups::expand(self, vec![h]);
-            return self.input(Input::Pick(hs));
+            let prev_shift = self.shift_down;
+            self.shift_down = shift;
+            let result = self.input(Input::Pick(hs));
+            self.shift_down = prev_shift;
+            return result;
         }
         self.idle_pick(h, shift);
         Ok(())

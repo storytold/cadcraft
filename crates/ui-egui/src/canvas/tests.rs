@@ -1515,11 +1515,8 @@ fn both_clicks_of_a_shift_double_click_in_one_pass_place_the_first_point_and_zoo
         };
         let nav = Navigation { rect, tiles: &[], response: &response, xf, pointer };
         let _ = navigate_canvas(&mut app, ui, &nav);
-        click_used = handle_presses(
-            &mut app,
-            ui,
-            &PressContext { rect, xf, inside: true, middle_down: false, mods: s, grip_clicks: true, layout_mode: false },
-        );
+        click_used =
+            handle_presses(&mut app, ui, &PressContext { rect, xf, inside: true, middle_down: false, grip_clicks: true, layout_mode: false });
     });
     out.textures_delta.clear();
 

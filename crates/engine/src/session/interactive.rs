@@ -685,6 +685,7 @@ impl Session {
             other => other,
         };
         // Generic selection handling during "Select objects:" prompts.
+        let keyword_pick = matches!(&input, Input::Text(_) | Input::Keyword(_));
         let input = match self.preprocess_selection(input, quoted_prefix_len.is_some()) {
             Ok(i) => i,
             Err(e) => return (Err(e), false),
@@ -695,7 +696,16 @@ impl Session {
                 let single = self.select_single && matches!(&i, Input::Pick(hs) if !hs.is_empty());
                 // Selection modes may turn a quoted group name into a pick.
                 let quoted_prefix_len = quoted_prefix_len.filter(|_| matches!(i, Input::Text(_)));
-                if let Err(e) = self.feed_with_quoted_name(Some(i), quoted_prefix_len) {
+                let res = if keyword_pick && matches!(&i, Input::Pick(_)) {
+                    let prev_shift = self.shift_down;
+                    self.shift_down = false;
+                    let r = self.feed_with_quoted_name(Some(i), quoted_prefix_len);
+                    self.shift_down = prev_shift;
+                    r
+                } else {
+                    self.feed_with_quoted_name(Some(i), quoted_prefix_len)
+                };
+                if let Err(e) = res {
                     return (Err(e), true);
                 }
                 if single {

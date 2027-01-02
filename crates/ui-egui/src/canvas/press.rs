@@ -43,6 +43,8 @@ pub(crate) struct Press {
     left_at: Option<f64>,
     /// The press opened a selection window (set its first corner).
     pub(crate) opened_window: bool,
+    /// Whether `Shift` was held when the button went down.
+    pub(crate) shift: bool,
     /// The press went down on a grip with no command running, with these modifiers: it is a click
     /// on the grip if the button comes up near it ([`Self::grip_click`]).
     on_grip: Option<Modifiers>,
@@ -53,8 +55,8 @@ pub(crate) struct Press {
 }
 
 impl Press {
-    pub(crate) fn new(origin: Pos2, opened_window: bool) -> Self {
-        Self { origin, left_at: None, opened_window, on_grip: None, shift_click: None }
+    pub(crate) fn new(origin: Pos2, opened_window: bool, shift: bool) -> Self {
+        Self { origin, left_at: None, opened_window, shift, on_grip: None, shift_click: None }
     }
 
     /// For a press that opened a window and came up at `pos` as a click: whether that is a click on
@@ -65,14 +67,14 @@ impl Press {
 
     /// A press on a grip with no command running, acted on when the button comes up.
     pub(crate) fn on_grip(origin: Pos2, modifiers: Modifiers) -> Self {
-        Self { origin, left_at: None, opened_window: false, on_grip: Some(modifiers), shift_click: None }
+        Self { origin, left_at: None, opened_window: false, shift: modifiers.shift, on_grip: Some(modifiers), shift_click: None }
     }
 
     /// A Shift+left press, held until the button comes up: a drag (the Shift+drag Zoom Window, or
     /// one that did not become it) drops it, and otherwise the release is a Shift click at the
     /// press point with the modifiers of the press.
     pub(crate) fn shift_click(origin: Pos2, modifiers: Modifiers, prompting: bool) -> Self {
-        Self { origin, left_at: None, opened_window: false, on_grip: None, shift_click: Some((modifiers, prompting)) }
+        Self { origin, left_at: None, opened_window: false, shift: modifiers.shift, on_grip: None, shift_click: Some((modifiers, prompting)) }
     }
 
     /// Where the primary button went down.
@@ -123,7 +125,7 @@ impl Press {
 pub(crate) enum Step {
     Down(Pos2, Modifiers),
     Move(Pos2),
-    Up(Pos2),
+    Up(Pos2, Modifiers),
 }
 
 /// The primary-button presses, pointer moves and releases among a frame's events, in order. A slow
@@ -133,7 +135,7 @@ pub(crate) fn steps(events: &[egui::Event]) -> Vec<Step> {
         .iter()
         .filter_map(|e| match *e {
             egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers } => Some(Step::Down(pos, modifiers)),
-            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, .. } => Some(Step::Up(pos)),
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers } => Some(Step::Up(pos, modifiers)),
             egui::Event::PointerMoved(pos) => Some(Step::Move(pos)),
             _ => None,
         })
@@ -147,14 +149,14 @@ mod tests {
 
     #[test]
     fn staying_within_the_tolerance_is_a_click_however_long_the_button_is_held() {
-        let mut p = Press::new(pos2(100.0, 100.0), true);
+        let mut p = Press::new(pos2(100.0, 100.0), true, false);
         p.moved(pos2(104.0, 103.0), 0.5);
         assert!(!p.released_as_drag(pos2(105.0, 100.0), 5.0));
     }
 
     #[test]
     fn letting_go_soon_after_leaving_the_tolerance_is_a_click() {
-        let mut p = Press::new(pos2(100.0, 100.0), true);
+        let mut p = Press::new(pos2(100.0, 100.0), true, false);
         p.moved(pos2(115.0, 100.0), 1.0);
         assert!(!p.released_as_drag(pos2(130.0, 100.0), 1.0 + DRAG_DELAY / 2.0));
     }
@@ -162,14 +164,14 @@ mod tests {
     #[test]
     fn holding_still_then_moving_and_letting_go_quickly_is_a_click() {
         // The timer starts when the pointer leaves the tolerance, not when the button goes down.
-        let mut p = Press::new(pos2(100.0, 100.0), true);
+        let mut p = Press::new(pos2(100.0, 100.0), true, false);
         p.moved(pos2(101.0, 100.0), 2.0);
         assert!(!p.released_as_drag(pos2(140.0, 100.0), 2.05));
     }
 
     #[test]
     fn a_button_still_down_after_the_delay_is_a_drag() {
-        let mut p = Press::new(pos2(100.0, 100.0), true);
+        let mut p = Press::new(pos2(100.0, 100.0), true, false);
         p.moved(pos2(115.0, 100.0), 1.0);
         p.moved(pos2(200.0, 150.0), 1.1);
         assert!(p.released_as_drag(pos2(250.0, 160.0), 1.0 + DRAG_DELAY));
@@ -178,16 +180,16 @@ mod tests {
     #[test]
     fn a_fast_sweep_far_from_the_press_is_a_drag_before_the_delay() {
         // 1 frame, and 5 frames: both well under DRAG_DELAY.
-        let mut p = Press::new(pos2(100.0, 100.0), true);
+        let mut p = Press::new(pos2(100.0, 100.0), true, false);
         assert!(p.released_as_drag(pos2(100.0 + SWEEP_DISTANCE, 100.0), 1.0));
-        let mut p = Press::new(pos2(100.0, 100.0), true);
+        let mut p = Press::new(pos2(100.0, 100.0), true, false);
         p.moved(pos2(150.0, 150.0), 1.0);
         assert!(p.released_as_drag(pos2(400.0, 300.0), 1.0 + 5.0 / 60.0));
     }
 
     #[test]
     fn a_release_just_inside_the_sweep_distance_is_still_a_click() {
-        let mut p = Press::new(pos2(100.0, 100.0), true);
+        let mut p = Press::new(pos2(100.0, 100.0), true, false);
         p.moved(pos2(150.0, 100.0), 1.0);
         assert!(!p.released_as_drag(pos2(100.0 + SWEEP_DISTANCE - 1.0, 100.0), 1.05));
     }
@@ -198,7 +200,7 @@ mod tests {
         assert!(p.is_on_grip());
         assert_eq!(p.grip_click(pos2(103.0, 104.0)), Some((pos2(100.0, 100.0), Modifiers::SHIFT)));
         assert_eq!(p.grip_click(pos2(120.0, 100.0)), None, "a drag from the grip is no click");
-        let elsewhere = Press::new(pos2(100.0, 100.0), false);
+        let elsewhere = Press::new(pos2(100.0, 100.0), false, false);
         assert!(!elsewhere.is_on_grip());
         assert_eq!(elsewhere.grip_click(pos2(100.0, 100.0)), None);
     }
@@ -221,9 +223,9 @@ mod tests {
             vec![
                 Step::Move(at(1.0)),
                 Step::Down(at(1.0), Modifiers::NONE),
-                Step::Up(at(1.0)),
+                Step::Up(at(1.0), Modifiers::NONE),
                 Step::Down(at(3.0), Modifiers::NONE),
-                Step::Up(at(3.0))
+                Step::Up(at(3.0), Modifiers::NONE)
             ]
         );
     }

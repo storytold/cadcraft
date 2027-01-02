@@ -1213,7 +1213,6 @@ struct PressContext {
     xf: Xf,
     inside: bool,
     middle_down: bool,
-    mods: egui::Modifiers,
     /// Whether a press on a grip clicks it when the button comes up. Not on the second click of a
     /// double-click with no command running: that one opened the Hatch Edit dialog or did nothing,
     /// and must not also start a grip edit.
@@ -1232,11 +1231,11 @@ struct PressContext {
 /// Presses while ZOOM Realtime runs are left to the clicks in [`show`]. Returns whether a press
 /// handled here was released this frame (its click must not count again).
 fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bool {
-    let PressContext { rect, xf, inside, middle_down, mods, grip_clicks, layout_mode } = *context;
+    let PressContext { rect, xf, inside, middle_down, grip_clicks, layout_mode } = *context;
     let (steps, now, primary_down) = ui.input(|i| (press::steps(&i.events), i.time, i.pointer.primary_down()));
     // A double-click is reported per frame, so only the last release of the frame can be its
     // second click: a slow frame can hold both clicks.
-    let mut releases_left = steps.iter().filter(|s| matches!(s, press::Step::Up(_))).count();
+    let mut releases_left = steps.iter().filter(|s| matches!(s, press::Step::Up(_, _))).count();
     let mut click_used = false;
     for step in steps {
         match step {
@@ -1270,12 +1269,12 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                 // Selection cycling: the press picks a row of the open list, or opens the list over
                 // overlapping objects (#1149). Its release must not count again.
                 if cycle_click(app, &xf, Some(pos), Some(xf.to_world(pos)), m.shift) {
-                    app.canvas.press = Some(press::Press::new(pos, false));
+                    app.canvas.press = Some(press::Press::new(pos, false, m.shift));
                     continue;
                 }
                 if press_takes(app, &xf, pos) {
                     let opened = press_at(app, &xf, ui.ctx(), pos, m);
-                    app.canvas.press = Some(press::Press::new(pos, opened));
+                    app.canvas.press = Some(press::Press::new(pos, opened, m.shift));
                 } else if !app.session.realtime_zoom_active() && !app.session.realtime_pan_active() {
                     // A grip with no command running: clicked when the button comes up. egui
                     // calls a press held longer than 0.8 s a drag, and a slow drawing's frames
@@ -1288,7 +1287,7 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                     p.moved(pos, now);
                 }
             }
-            press::Step::Up(pos) => {
+            press::Step::Up(pos, up_mods) => {
                 releases_left -= 1;
                 let last_release = releases_left == 0;
                 let Some(mut p) = app.canvas.press.take() else { continue };
@@ -1309,12 +1308,6 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                             if !prompting {
                                 app.session.pending_window = None;
                             }
-                        } else if prompting {
-                            // The command reads Shift from the session (TRIM/EXTEND pick the
-                            // opposite edit with it) as well as from the modifiers passed to
-                            // `press_at`.
-                            app.session.shift_down = modifiers.shift;
-                            press_at(app, &xf, ui.ctx(), at, modifiers);
                         } else if !cycle_click(app, &xf, Some(at), Some(xf.to_world(at)), modifiers.shift) {
                             press_at(app, &xf, ui.ctx(), at, modifiers);
                         }
@@ -1337,7 +1330,12 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                 // PICKDRAG off: a window takes two clicks, a drag doesn't close it (#1032).
                 if app.session.settings.pickdrag && p.released_as_drag(pos, now) && p.opened_window && app.session.pending_window.is_some() {
                     let end = xf.to_world(pos);
-                    let done = if app.session.prompting() { app.session.input(Input::Point(end)) } else { app.session.idle_click(end, mods.shift) };
+                    let shift = up_mods.shift || p.shift;
+                    let done = if app.session.prompting() {
+                        with_shift(&mut app.session, shift, |s| s.input(Input::Point(end)))
+                    } else {
+                        app.session.idle_click(end, shift)
+                    };
                     if let Err(e) = done {
                         app.session.echo(e.to_string());
                     }
@@ -1530,11 +1528,8 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     }
     let idle_double = pointer.dbl_primary && app.session.running.is_none();
     let grip_clicks = !hatch_dialog && !idle_double;
-    let click_used = handle_presses(
-        app,
-        ui,
-        &PressContext { rect, xf, inside, middle_down, mods, grip_clicks, layout_mode: app.canvas.layout.active(&app.session) },
-    );
+    let click_used =
+        handle_presses(app, ui, &PressContext { rect, xf, inside, middle_down, grip_clicks, layout_mode: app.canvas.layout.active(&app.session) });
 
     let (raw_world, dyn_frame) = update_canvas_cursor(app, ui, &xf, inside, hover_pos);
     // Layout mode takes the pointer: the drawing's own objects are not picked meanwhile.
@@ -1734,10 +1729,20 @@ fn press_takes(app: &mut CadApp, xf: &Xf, pos: Pos2) -> bool {
     crate::dyngrips::at(app, xf, Some(pos)).is_none() && crate::clipgrips::at(app, xf, Some(pos)).is_none() && grip_at(app, xf, Some(pos)).is_none()
 }
 
+/// Run `f` with `session.shift_down` reflecting the pointer event's Shift modifier, restoring the
+/// frame-level state afterward so consecutive events in one frame keep their own modifier state.
+fn with_shift<T>(session: &mut cadcraft_engine::Session, shift: bool, f: impl FnOnce(&mut cadcraft_engine::Session) -> T) -> T {
+    let prev = session.shift_down;
+    session.shift_down = shift;
+    let out = f(session);
+    session.shift_down = prev;
+    out
+}
+
 /// Whether the running command is VERTEXEDIT at a prompt that offers its `Toggle` option: a
 /// Shift+click there enters Toggle and picks the raw vertex under the pointer.
-fn vertex_toggle_offered(app: &CadApp) -> bool {
-    app.session.active_command_id() == Some("vertexedit") && app.session.current_prompt().is_some_and(|p| p.keywords.iter().any(|k| k == "Toggle"))
+fn vertex_toggle_offered(session: &cadcraft_engine::Session) -> bool {
+    session.active_command_id() == Some("vertexedit") && session.current_prompt().is_some_and(|p| p.keywords.iter().any(|k| k == "Toggle"))
 }
 
 /// Toggle the unsnapped vertex under the pointer, or submit the normal snapped point.
@@ -1760,24 +1765,27 @@ fn pick_command_point(app: &mut CadApp, p: Vec2, raw: Vec2, shift: bool, frame: 
         // Clicking places the point; a value typed into the Dynamic Input boxes is used up.
         app.cmd.clear_entry();
     }
-    if shift && vertex_toggle_offered(app) {
-        // Toggle uses the raw pointer, consuming any one-shot NON override.
-        app.session.point_mods.retain(|m| !matches!(m, cadcraft_engine::pointmod::Frame::Snap { mode: 0 }));
-        app.session.input(Input::Keyword("Toggle".into()))?;
-        return app.session.input(Input::Point(vertex));
-    }
-    if app.session.running.as_ref().is_some_and(|r| r.machine.picks_raw_vertex())
-        && app.session.point_mods.iter().all(|m| matches!(m, cadcraft_engine::pointmod::Frame::Snap { mode: 0 }))
-    {
-        return app.session.input(Input::Point(vertex));
-    }
-    if let Some(text) = typed {
-        return app.session.cmdline(&text);
-    }
-    match app.canvas.snap {
-        Some(hit) => app.session.input_snapped(hit),
-        None => app.session.input(Input::Point(p)),
-    }
+    let snap = app.canvas.snap;
+    with_shift(&mut app.session, shift, |s| {
+        if shift && vertex_toggle_offered(s) {
+            // Toggle uses the raw pointer, consuming any one-shot NON override.
+            s.point_mods.retain(|m| !matches!(m, cadcraft_engine::pointmod::Frame::Snap { mode: 0 }));
+            s.input(Input::Keyword("Toggle".into()))?;
+            return s.input(Input::Point(vertex));
+        }
+        if s.running.as_ref().is_some_and(|r| r.machine.picks_raw_vertex())
+            && s.point_mods.iter().all(|m| matches!(m, cadcraft_engine::pointmod::Frame::Snap { mode: 0 }))
+        {
+            return s.input(Input::Point(vertex));
+        }
+        if let Some(text) = typed {
+            return s.cmdline(&text);
+        }
+        match snap {
+            Some(hit) => s.input_snapped(hit),
+            None => s.input(Input::Point(p)),
+        }
+    })
 }
 
 /// Whether the running command waits on a dialog of its own (QLEADER's Leader Settings, INSERT's

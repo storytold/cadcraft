@@ -1,8 +1,8 @@
 //! Shift+left over the drawing area is a zoom modifier, but a plain Shift+click (press and
 //! release without a Shift+drag Zoom Window) still counts as a click where the button went down,
 //! with the Shift of its press: LINE takes its point (and Shift's ortho override), a prompt that
-//! selects objects picks the line under the pointer, and TRIM/EXTEND or VERTEXEDIT's Toggle get
-//! their Shift click. Only a Shift drag (Zoom Window) and the second click of a Shift+double-click
+//! selects objects runs in remove mode (Shift+click removes selected objects instead of adding
+//! unselected ones), and TRIM/EXTEND or VERTEXEDIT's Toggle get their Shift click. Only a Shift drag (Zoom Window) and the second click of a Shift+double-click
 //! (Zoom Previous) feed the running command nothing.
 
 use cadcraft_engine::Session;
@@ -168,9 +168,10 @@ fn shift_click_second_point_in_line_turns_ortho_on() {
     assert!((b.x - 10.0).abs() < 1e-3, "ortho keeps the pointer's X: {}", b.x);
 }
 
-/// On main, Shift+click on a line at MOVE's "Select objects" prompt selects the line; it still does.
+/// At MOVE's "Select objects" prompt, Shift+click runs in remove mode: an unselected line is not
+/// added, and an already-selected line is removed without canceling MOVE or opening a window.
 #[test]
-fn shift_click_selects_a_line_at_move_select_objects() {
+fn shift_click_subtracts_a_line_at_move_select_objects() {
     let (ctx, mut app) = new_app();
     call(&mut app, &ctx, "engine.execute", json!({"command": "line", "params": {"points": [[20.0, 20.0], [60.0, 20.0]]}}));
     call(&mut app, &ctx, "engine.execute", json!({"command": "view.set", "params": {"center": [50.0, 50.0], "height": 100.0}}));
@@ -190,7 +191,19 @@ fn shift_click_selects_a_line_at_move_select_objects() {
 
     let after = call(&mut app, &ctx, "cmdline.state", json!({}));
     assert_eq!(after["running"], "move", "the Shift+click must not cancel MOVE");
-    assert_eq!(app.session.selection(), vec![line], "Shift+click at Select objects picks the line under the pointer");
+    assert!(app.session.selection().is_empty(), "Shift+click at Select objects does not add an unselected line");
+    assert!(app.session.pending_window.is_none(), "the Shift click opened no selection window");
+
+    call(&mut app, &ctx, "ui.click", json!({"x": at.x, "y": at.y}));
+    pump(&mut app, &ctx);
+    assert_eq!(app.session.selection(), vec![line]);
+
+    shift_click(&mut app, &ctx, at, 2.5);
+    pump(&mut app, &ctx);
+
+    let after = call(&mut app, &ctx, "cmdline.state", json!({}));
+    assert_eq!(after["running"], "move", "the Shift+click must not cancel MOVE");
+    assert!(app.session.selection().is_empty(), "Shift+click at Select objects removes an already-selected line");
     assert!(app.session.pending_window.is_none(), "the Shift click opened no selection window");
 }
 
