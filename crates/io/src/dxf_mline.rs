@@ -262,7 +262,7 @@ fn on_pieces(len: f64, gaps: impl Iterator<Item = (f64, f64)>) -> Vec<(f64, f64)
 }
 
 /// Call `f` with each record (`0 TYPE` and the groups after it) of a section, without copying.
-fn each_record<'a>(tags: &'a [Tag], mut f: impl FnMut(&str, &'a [Tag])) {
+pub(crate) fn each_record<'a>(tags: &'a [Tag], mut f: impl FnMut(&str, &'a [Tag])) {
     let mut open: Option<(String, usize)> = None;
     for (i, t) in tags.iter().enumerate() {
         if t.code == 0 {

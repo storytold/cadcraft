@@ -213,6 +213,7 @@ impl Scan {
                 }
                 EntityKind::Text(t) => bump(&mut sc.styles, &t.style, in_block),
                 EntityKind::MText(t) => bump(&mut sc.styles, &t.style, in_block),
+                EntityKind::ArcText(t) => bump(&mut sc.styles, &t.style, in_block),
                 EntityKind::AttDef(a) => bump(&mut sc.styles, &a.text.style, in_block),
                 _ => {}
             }

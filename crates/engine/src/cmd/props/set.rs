@@ -5,8 +5,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use cadcraft_color::Color;
 use cadcraft_doc::{
-    AnnoScale, Arc, Attrib, Circle, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Hatch, Image, Insert, Leader, Line, Lineweight,
-    MText, Polyline3d, Text, Transparency, VAlign, Viewport,
+    AnnoScale, Arc, ArcText, Attrib, Circle, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Hatch, Image, Insert, Leader, Line,
+    Lineweight, MText, Polyline3d, Text, Transparency, VAlign, Viewport,
 };
 use cadcraft_geom::{Vec2, Vec3};
 use serde_json::{Value, json};
@@ -330,8 +330,13 @@ type Used<'c> = BTreeSet<&'c str>;
 impl Call<'_> {
     /// A finite number under `k`.
     fn num(&self, k: &str) -> Option<f64> {
-        self.p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite())
+        finite(self.p, k)
     }
+}
+
+/// A finite number of `p` under `k`.
+fn finite(p: &Value, k: &str) -> Option<f64> {
+    p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite())
 }
 
 /// The objects `properties.set` leaves alone, as CHPROP, MATCHPROP and MOVE do: those on locked
@@ -696,6 +701,7 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 EntityKind::AttDef(a) => attdef(a, &c, h, took),
                 EntityKind::MText(t) => mtext(t, &c, took),
+                EntityKind::ArcText(t) => took.extend(set_arc_text(t, p, c.text_style.as_deref())),
                 EntityKind::MLeader(m) => mleader(m, &c, h, took),
                 EntityKind::LwPolyline(pl) => {
                     if let Some(x) = c.num("width").filter(|x| *x >= 0.0) {
@@ -1012,6 +1018,77 @@ fn arc(a: &mut Arc, c: &Call<'_>, used: &mut Used<'_>) {
         a.end = cadcraft_geom::norm_angle(x.to_radians());
         used.insert("endAngle");
     }
+}
+
+/// What a text along an arc says, how it looks, how it runs along its arc, and the arc.
+/// The settings are those of `p`; `style` is its text style as the drawing spells it. The keys taken.
+pub(in crate::cmd) fn set_arc_text(t: &mut ArcText, p: &Value, style: Option<&str>) -> Vec<&'static str> {
+    let num = |k: &str| finite(p, k);
+    let mut used = Vec::new();
+    if let Some(v) = str_param(p, "text") {
+        t.value = v.to_string();
+        used.push("text");
+    }
+    if let Some(style) = style {
+        t.set_style(style);
+        used.push("style");
+    }
+    // After the style, so a call can give both.
+    if let Some(font) = str_param(p, "font") {
+        t.set_font(font);
+        used.push("font");
+    }
+    if str_param(p, "bigFont").is_some_and(|font| t.set_big_font(font)) {
+        used.push("bigFont");
+    }
+    if let Some(align) = str_param(p, "justify").and_then(|v| serde_json::from_value(json!(v.to_ascii_lowercase())).ok()) {
+        t.align = align;
+        used.push("justify");
+    }
+    for (key, on, first, second) in [("side", &mut t.concave, "convex", "concave"), ("direction", &mut t.inward, "outward", "inward")] {
+        if let Some(v) = str_param(p, key).filter(|v| v.eq_ignore_ascii_case(first) || v.eq_ignore_ascii_case(second)) {
+            *on = v.eq_ignore_ascii_case(second);
+            used.push(key);
+        }
+    }
+    for (key, on) in [("reversed", &mut t.reversed), ("bold", &mut t.bold), ("italic", &mut t.italic), ("underline", &mut t.underline)] {
+        if let Some(v) = p.get(key).and_then(Value::as_bool) {
+            *on = v;
+            used.push(key);
+        }
+    }
+    for (key, size) in [("height", &mut t.height), ("widthFactor", &mut t.width_factor), ("radius", &mut t.radius)] {
+        if let Some(x) = num(key).filter(|x| *x > 0.0) {
+            *size = x;
+            used.push(key);
+        }
+    }
+    for (key, to) in [
+        ("letterSpacing", &mut t.spacing),
+        ("arcOffset", &mut t.offset),
+        ("leftOffset", &mut t.left_offset),
+        ("rightOffset", &mut t.right_offset),
+        ("centerX", &mut t.center.x),
+        ("centerY", &mut t.center.y),
+        ("centerZ", &mut t.center.z),
+    ] {
+        if let Some(x) = num(key) {
+            *to = x;
+            used.push(key);
+        }
+    }
+    if let Some(v) = p.get("center")
+        && set_xy(&mut t.center, v)
+    {
+        used.push("center");
+    }
+    for (key, angle) in [("startAngle", &mut t.start), ("endAngle", &mut t.end)] {
+        if let Some(x) = num(key) {
+            *angle = cadcraft_geom::norm_angle(x.to_radians());
+            used.push(key);
+        }
+    }
+    used
 }
 
 /// TEXT's contents, style, size, angles and justification.

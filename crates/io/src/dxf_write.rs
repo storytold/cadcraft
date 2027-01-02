@@ -41,6 +41,7 @@ pub(crate) use blocks::table_block_entities;
 use ctx::Ctx;
 use entity::entity;
 pub(crate) use header::code_page;
+pub(crate) use objects::style_font_file;
 pub(crate) use sections::{GENERIC_APPLICATION, class_application, page_setups_foreign};
 
 struct W<'a> {

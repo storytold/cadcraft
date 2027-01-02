@@ -643,9 +643,26 @@ impl Session {
         }
     }
 
+    /// The current colour when it is a true colour, of which [`Self::current_common`] has only the
+    /// nearest index.
+    fn current_true_color(&self) -> Option<cadcraft_color::Color> {
+        let rgb = self.doc().ok()?.header.get("CECOLOR_RGB")?.as_i64()?;
+        Some(cadcraft_color::Color::True(cadcraft_color::Rgb::from_u32(rgb as u32)))
+    }
+
+    /// The colour a new object gets.
+    pub(crate) fn current_color(&self) -> cadcraft_color::Color {
+        self.current_true_color().unwrap_or_else(|| self.current_common().color)
+    }
+
     /// Add an entity to the current space with current properties.
     pub fn add_entity(&mut self, kind: EntityKind) -> Result<Handle> {
         self.add_entity_on(kind, None)
+    }
+
+    /// [`Session::add_entity`] in `space`, whichever one is current.
+    pub(crate) fn add_entity_in(&mut self, kind: EntityKind, space: &Space) -> Result<Handle> {
+        self.add_entity_with(kind, self.current_common(), space)
     }
 
     /// Add a new dimension: like [`Session::add_entity`], on the DIMLAYER layer when one is set.
@@ -673,7 +690,7 @@ impl Session {
                 }
             };
         }
-        let h = self.add_entity_with(kind, common);
+        let h = self.add_entity_with(kind, common, &self.space());
         if h.is_err()
             && let Some(name) = made
             && let Ok(d) = self.doc_mut()
@@ -683,11 +700,9 @@ impl Session {
         h
     }
 
-    fn add_entity_with(&mut self, kind: EntityKind, mut common: Common) -> Result<Handle> {
-        let space = self.space();
-        let true_color = self.doc()?.header.get("CECOLOR_RGB").and_then(|v| v.as_i64());
-        if let Some(rgb) = true_color {
-            common.color = cadcraft_color::Color::True(cadcraft_color::Rgb::from_u32(rgb as u32));
+    fn add_entity_with(&mut self, kind: EntityKind, mut common: Common, space: &Space) -> Result<Handle> {
+        if let Some(rgb) = self.current_true_color() {
+            common.color = rgb;
         }
         // Text, dimensions, multileaders, hatches and block references of annotative styles are
         // annotative, supporting the current annotation scale.
@@ -708,7 +723,7 @@ impl Session {
         ) {
             common.thickness = Some(d.header.f64("THICKNESS", 0.0)).filter(|t| t.is_finite()).unwrap_or(0.0);
         }
-        let h = self.doc_mut()?.add(&space, common, kind)?;
+        let h = self.doc_mut()?.add(space, common, kind)?;
         Ok(h)
     }
 

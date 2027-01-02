@@ -84,7 +84,7 @@ pub(crate) fn entity(b: &mut Builder, ctx: &Ctx, e: &Entity) {
 /// read, so one with everything on layer 0 counts too.
 pub(crate) fn would_draw(ctx: &Ctx, e: &Entity, b: &Builder) -> bool {
     let skipped = match &e.kind {
-        EntityKind::Text(_) | EntityKind::MText(_) => !b.opts.text,
+        EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::ArcText(_) => !b.opts.text,
         EntityKind::Unknown(u) => u.graphics.is_empty() && !u.is_ole_frame(),
         _ => false,
     };
@@ -230,6 +230,11 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             };
             let (sh, _) = if ctx.proxy { place_proxy_text_entity(ctx.d, t, &t.value) } else { place_text_entity(ctx.d, t, &t.value) };
             b.shaped(ctx, rgb, lw, &sh);
+        }
+        EntityKind::ArcText(t) => {
+            if b.opts.text {
+                b.shaped(ctx, rgb, lw, &crate::arc_text_in(ctx.d, t).shaped);
+            }
         }
         EntityKind::AttDef(a) => {
             let (sh, _) = place_text_entity(ctx.d, &a.text, &a.tag);

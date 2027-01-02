@@ -558,13 +558,21 @@ pub(super) fn entity_with_table_budget(
                 text: t.s(1).unwrap_or_default().chars().take(MAX_FRAME_CHARS).collect(),
             })
         }
-        other => EntityKind::Unknown(Unknown {
-            dxf_type: other.to_string(),
-            tags: tags.iter().map(|tg| RawTag { code: tg.code, value: tg.str() }).collect(),
-            graphics: Vec::new(),
-        }),
+        other => match arc_text(other, tags, &mut c) {
+            Some(t) => EntityKind::ArcText(t),
+            None => EntityKind::Unknown(Unknown {
+                dxf_type: other.to_string(),
+                tags: tags.iter().map(|tg| RawTag { code: tg.code, value: tg.str() }).collect(),
+                graphics: Vec::new(),
+            }),
+        },
     };
     Some((c, k))
+}
+
+/// A text along an arc, when the record is one and can be drawn as it is.
+fn arc_text(kind: &str, tags: &[Tag], c: &mut Common) -> Option<cadcraft_doc::ArcText> {
+    (kind == crate::dxf_arc_text::KIND).then(|| crate::dxf_arc_text::read(tags, c)).flatten()
 }
 
 /// The groups of another program's table from its `AcDbTable` subclass on, without extended data,

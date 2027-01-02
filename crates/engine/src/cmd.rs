@@ -3,6 +3,7 @@
 
 pub(crate) mod annoscale;
 mod annotate;
+mod arc_text;
 mod array;
 mod audit;
 pub(crate) mod blocks;
@@ -267,6 +268,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(txt2mtxt::specs());
         v.extend(text_justify::specs());
         v.extend(text_contents::specs());
+        v.extend(arc_text::specs());
         v.extend(constraints::specs());
         v.extend(lisp::specs());
         v

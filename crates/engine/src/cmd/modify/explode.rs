@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-use cadcraft_geom::{Ellipse as GEllipse, Mat3};
+use cadcraft_geom::{Ellipse as GEllipse, Mat3, TAU, ccw_sweep, norm_angle};
 
 use super::{Entity, EntityKind, Handle, PolyVertex, Polyline, Result, Segment, Session, Value, Vec2, arc_at, json, line, lwpoly, targets, v3};
 use crate::cmd::blocks::purge::{leader_override_arrows, override_arrows};
@@ -152,10 +152,14 @@ fn referred_names(d: &cadcraft_doc::Drawing) -> HashSet<String> {
     names
 }
 
-/// Whether `m` skews block object `be`, a nested block reference: it stretches it at an angle to its
-/// axes, which no block reference can hold.
+/// Whether `m` skews block object `be`, so that no object of its kind can show it: a nested block
+/// reference stretched at an angle to its axes, or a text along an arc stretched in any direction.
 fn is_skewed(be: &Entity, m: &Mat3) -> bool {
-    matches!(&be.kind, EntityKind::Insert(i) if m.similarity_scale().is_none() && i.stretched(m).is_none())
+    match &be.kind {
+        EntityKind::Insert(i) => m.similarity_scale().is_none() && i.stretched(m).is_none(),
+        EntityKind::ArcText(_) => m.similarity_scale().is_none(),
+        _ => false,
+    }
 }
 
 /// What EXPLODE takes from the block `blk` of reference `e`, in the block's coordinates: its
@@ -189,7 +193,7 @@ fn moves_a_view(d: &cadcraft_doc::Drawing, e: &Entity) -> bool {
     })
 }
 
-/// Whether reference `e` draws nothing but references that it skews.
+/// Whether reference `e` draws nothing but objects that it skews.
 fn only_skewed(d: &cadcraft_doc::Drawing, e: &Entity) -> bool {
     let EntityKind::Insert(ins) = &e.kind else { return false };
     let Some(blk) = d.block(&ins.block) else { return false };
@@ -202,7 +206,7 @@ fn only_skewed(d: &cadcraft_doc::Drawing, e: &Entity) -> bool {
 }
 
 /// Give the references that EXPLODE leaves of `exploded` among its `parts` (see
-/// [`explode_block_ref`]) blocks of their own, each holding a run of the nested references that
+/// [`explode_block_ref`]) blocks of their own, each holding a run of the objects that
 /// `exploded` skews. `made` has the blocks made so far, for references to one block to share.
 /// Returns whether there was such a reference.
 pub(crate) fn keep_skewed(d: &mut cadcraft_doc::Drawing, exploded: Handle, parts: &mut [Entity], made: &mut SkewedBlocks) -> bool {
@@ -247,7 +251,7 @@ pub(crate) fn keep_skewed(d: &mut cadcraft_doc::Drawing, exploded: Handle, parts
     true
 }
 
-/// The pieces of a block reference. The nested references it skews can't be pieces of their own:
+/// The pieces of a block reference. The objects it skews can't be pieces of their own:
 /// one piece stands for each run of them (what is drawn between two runs can hide the first and be
 /// hidden by the second), a copy of the reference with its handle, which [`keep_skewed`] gives a
 /// block with only them. `None` when there would be no other piece.
@@ -384,6 +388,117 @@ fn explode_mtext(d: &cadcraft_doc::Drawing, e: &Entity, m: &cadcraft_doc::MText)
         })
         .collect();
     Some(texts)
+}
+
+/// The most letters of a text along an arc EXPLODE takes apart, each an object of its own.
+const MAX_ARC_LETTERS: usize = 10_000;
+
+/// The letters of a text along an arc, each where it stands: a TEXT, or an MTEXT when the letters
+/// have a font of their own, which a TEXT can only take from its style, or the style sets a TEXT
+/// downwards; and the lines under and over them, which run on between the letters, as arcs. `None` when it draws nothing, has too many letters, or is of a size or width those
+/// objects are not drawn at.
+fn explode_arc_text(d: &cadcraft_doc::Drawing, e: &Entity, t: &cadcraft_doc::ArcText) -> Option<Vec<Entity>> {
+    let letters = cadcraft_fonts::letters(&t.value);
+    // A height up to 1e-9 stands for none in a text, which is then drawn at its style's.
+    if letters.len() > MAX_ARC_LETTERS || t.height <= 1e-9 {
+        return None;
+    }
+    let laid = cadcraft_render::arc_text_in(d, t);
+    let down = d.text_style(&t.style).is_some_and(|s| s.vertical);
+    let switch = (down || cadcraft_render::arc_text_own_font(d, t)).then(|| font_code(&cadcraft_render::arc_text_fonts(d, t), t));
+    // The width codes an MTEXT follows.
+    if switch.is_some() && !(t.width_factor > 0.01 && t.width_factor < 100.0) {
+        return None;
+    }
+    let oblique = d.text_style(&t.style).map_or(0.0, |s| s.oblique);
+    let mut common = e.common.clone();
+    common.xdata.clear();
+    // The lines of a text are never dashed.
+    let lines = cadcraft_doc::Common { linetype: "Continuous".into(), ..common.clone() };
+    let pieces: Vec<Entity> = letters
+        .iter()
+        .zip(&laid.letters)
+        .filter(|(l, _)| !l.text.trim().is_empty())
+        .map(|(l, place)| {
+            let kind = match &switch {
+                None => EntityKind::Text(cadcraft_doc::Text {
+                    insert: place.at.to3(t.center.z),
+                    align_pt: None,
+                    height: t.height,
+                    value: l.text.clone(),
+                    rotation: place.rotation,
+                    width_factor: t.width_factor,
+                    oblique,
+                    style: t.style.clone(),
+                    halign: Default::default(),
+                    valign: Default::default(),
+                    backwards: false,
+                    upside_down: false,
+                }),
+                Some(font) => {
+                    let mut m = cadcraft_doc::MText {
+                        insert: place.at.to3(t.center.z),
+                        height: t.height,
+                        width: 0.0,
+                        attach: 7,
+                        rotation: place.rotation,
+                        style: t.style.clone(),
+                        contents: format!("{{{font}{}}}", cadcraft_doc::mtext_literal(&l.text)),
+                        line_spacing: 1.0,
+                        line_spacing_exact: false,
+                        columns: None,
+                        background: None,
+                    };
+                    // Moved so that its baseline, not its corner, starts where the letter's does.
+                    if let Some(start) = cadcraft_render::layout_mtext_rows_entity(d, &m).line_starts.first() {
+                        m.insert = (place.at + (place.at - *start)).to3(t.center.z);
+                    }
+                    EntityKind::MText(m)
+                }
+            };
+            Entity { handle: Handle(0), common: common.clone(), kind }
+        })
+        .chain(laid.rules.iter().filter_map(|r| {
+            let (center, radius) = (t.center, r.radius);
+            let (start, end) = (norm_angle(r.from), norm_angle(r.from + r.turn));
+            // A turn that only rounding keeps from a whole one is one: its two ends could be one point.
+            let kind = if r.turn >= TAU - 1e-12 {
+                EntityKind::Circle(cadcraft_doc::Circle { center, radius })
+            } else if ccw_sweep(start, end) < TAU {
+                EntityKind::Arc(cadcraft_doc::Arc { center, radius, start, end })
+            } else if r.turn > 0.0 {
+                // Too short for the numbers of an arc, which would go all the way round.
+                let from = Vec2::polar(center.xy(), radius, r.from);
+                let to = from + Vec2::polar(Vec2::ZERO, radius * r.turn, r.from).perp();
+                EntityKind::Line(cadcraft_doc::Line { a: from.to3(center.z), b: to.to3(center.z) })
+            } else {
+                return None;
+            };
+            Some(Entity { handle: Handle(0), common: lines.clone(), kind })
+        }))
+        .collect();
+    (!pieces.is_empty()).then_some(pieces)
+}
+
+/// The MTEXT codes for the font, face and width of a text along an arc drawn with `(font, big font)`.
+fn font_code((name, big): &(String, String), t: &cadcraft_doc::ArcText) -> String {
+    // A name can't hold what ends or divides the code. The folder of a file is not part of its name.
+    let clean = |s: &str| s.rsplit(['/', '\\']).next().unwrap_or(s).trim().replace([';', '|', '{', '}'], "");
+    let (mut name, mut big) = (clean(name), clean(big));
+    // Between two names a comma divides them; alone, a font can have one in its name.
+    if !big.is_empty() {
+        name = name.replace(',', "");
+        big = big.replace(',', "");
+    }
+    let shapes = !big.is_empty() || name.to_ascii_lowercase().ends_with(".shx");
+    let font = if name.is_empty() {
+        String::new()
+    } else if shapes {
+        format!("\\F{name}{}{big};", if big.is_empty() { "" } else { "," })
+    } else {
+        format!("\\f{name}|b{}|i{};", u8::from(t.bold), u8::from(t.italic))
+    };
+    format!("{font}\\W{};", t.width_factor)
 }
 
 /// The entities of a boundary's lines and arcs, on the object's layer and style and at its height
@@ -581,6 +696,7 @@ pub(crate) fn explode_kind(d: &cadcraft_doc::Drawing, e: &Entity) -> Option<Vec<
         }
         EntityKind::MLine(m) => Some(crate::cmd::draw2::mline::explode(e, m)),
         EntityKind::MText(m) => explode_mtext(d, e, m),
+        EntityKind::ArcText(t) => explode_arc_text(d, e, t),
         // A region explodes into its boundary's lines and arcs.
         EntityKind::Region(r) => Some(segment_entities(e, r.segments())),
         EntityKind::Dimension(dm) => Some(explode_dimension(d, e, dm)),
@@ -630,7 +746,7 @@ pub(super) fn explode(s: &mut Session, hs: &[Handle]) -> Result<Vec<Handle>> {
                 )
         })
         .count();
-    // A reference with nothing in it but nested ones that it skews is left whole, and said so.
+    // A reference with nothing in it but objects that it skews is left whole, and said so.
     let whole = hs.iter().filter(|h| !crate::cmd::curves::is_locked(s, **h) && d.entity(**h).is_some_and(|e| only_skewed(d, e))).count();
     let one = |e: &Entity| !matches!(&e.kind, EntityKind::Insert(i) if minserted(i)) && moves_a_view(d, e);
     let with_views = hs.iter().filter(|h| !crate::cmd::curves::is_locked(s, **h) && d.entity(**h).is_some_and(|e| one(e))).count();
@@ -649,23 +765,27 @@ pub(super) fn explode(s: &mut Session, hs: &[Handle]) -> Result<Vec<Handle>> {
         s.echo("A multileader with leader points off its landing's plane can't be exploded.");
     }
     for _ in 0..whole {
-        s.echo("A block reference holding only references that its uneven scale skews can't be exploded.");
+        s.echo("A block reference holding only references or texts along an arc that its uneven scale skews can't be exploded.");
     }
     for _ in 0..splined {
         s.echo("A spline leader was exploded into a polyline that approximates its curve.");
     }
-    // An MTEXT with more text than a layout reads stays whole (see `explode_mtext`): said so.
+    // Texts that stay whole (see `explode_mtext` and `explode_arc_text`): said so.
     let d = s.doc()?;
-    let mtexts: Vec<Handle> = hs
-        .iter()
-        .filter(|h| !crate::cmd::curves::is_locked(s, **h) && d.entity(**h).is_some_and(|e| matches!(e.kind, EntityKind::MText(_))))
-        .copied()
-        .collect();
+    let stays = |e: &Entity| match e.kind {
+        EntityKind::MText(_) => Some("An MTEXT with more text than a layout reads can't be exploded."),
+        EntityKind::ArcText(_) => Some(
+            "A text along an arc that shows nothing, has too many letters, or has a size or width its letters can't be drawn at can't be exploded.",
+        ),
+        _ => None,
+    };
+    let texts: Vec<(Handle, &str)> =
+        hs.iter().filter(|h| !crate::cmd::curves::is_locked(s, **h)).filter_map(|h| Some((*h, d.entity(*h).and_then(|e| stays(e))?))).collect();
     let exploded = explode_with(s, hs, explode_kind)?;
     let d = s.doc()?;
-    let kept = mtexts.iter().filter(|h| d.entity(**h).is_some()).count();
-    for _ in 0..kept {
-        s.echo("An MTEXT with more text than a layout reads can't be exploded.");
+    let kept: Vec<&str> = texts.iter().filter(|(h, _)| d.entity(*h).is_some()).map(|(_, why)| *why).collect();
+    for why in kept {
+        s.echo(why);
     }
     Ok(exploded)
 }
@@ -718,7 +838,7 @@ fn explode_in(
         }
     }
     for _ in 0..kept {
-        s.echo("Nested block references that the uneven scale skews were kept together in unnamed blocks.");
+        s.echo("Nested block references and texts along an arc that the uneven scale skews were kept together in unnamed blocks.");
     }
     s.set_selection(Vec::new());
     Ok(out)

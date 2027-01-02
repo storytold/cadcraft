@@ -358,6 +358,7 @@ pub(super) fn elevation_of(e: &Entity) -> Option<Option<f64>> {
         EntityKind::LwPolyline(p) => Some(Some(along_normal(e, p.elevation))),
         EntityKind::Hatch(h) => Some(Some(along_normal(e, h.elevation))),
         EntityKind::MText(t) => Some(Some(t.insert.z)),
+        EntityKind::ArcText(t) => Some(Some(t.center.z)),
         EntityKind::Insert(i) => Some(Some(i.insert.z)),
         k => text_of(k).map(|t| Some(t.insert.z)),
     }
@@ -397,6 +398,7 @@ fn set_elevation(e: &mut Entity, z: f64) {
             crate::cmd::hatch::detach(h);
         }
         EntityKind::MText(t) => set(&mut t.insert),
+        EntityKind::ArcText(t) => set(&mut t.center),
         // A block reference's attributes go up with it.
         EntityKind::Insert(i) => {
             let dz = z - i.insert.z;

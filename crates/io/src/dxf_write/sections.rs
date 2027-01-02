@@ -5,7 +5,7 @@ use super::ctx::{AssocObj, Ctx};
 use super::entity::{entity, hatch_reactors};
 use super::header::{code_page, header_vars, model_ucs};
 use super::layout::{paper_views, record_head, sheet_first, table_head, table_head_x, vport_table};
-use super::objects::{cadcraft_fonts_name, group_obj, mleader_style_obj, scale_list, table_style_obj};
+use super::objects::{group_obj, mleader_style_obj, scale_list, style_font_file, table_style_obj};
 use super::{
     Block, Color, DimStyle, DimVal, Drawing, Entity, EntityKind, EntityStore, Group, HVal, Handle, HashMap, HashSet, Layout, MLeaderStyle, PageSetup,
     Space, TableStyle, Tag, Ucs, Vec2, Vec3, Version, W, dxf_ext,
@@ -105,10 +105,9 @@ fn write_tables(w: &mut W, plan: TableWritePlan<'_>) -> (HashMap<String, String>
         w.f(50, s.oblique.to_degrees());
         w.i(71, if s.backwards { 2 } else { 0 } | if s.upside_down { 4 } else { 0 });
         w.f(42, s.last_height);
-        // The built-in font goes out as `txt`, which every reader has, and a Linux font as its
-        // Windows one with portable fonts; CADCraft's own name travels in `CADCRAFT` xdata
-        // (`1000 FONT`, name) so the style reopens with it.
-        let file = if s.font == cadcraft_fonts_name() { "txt" } else { cadcraft_fonts::windows::written_font(&s.font, d.portable_fonts) };
+        // CADCraft's own name travels in `CADCRAFT` xdata (`1000 FONT`, name) so the style
+        // reopens with it.
+        let file = style_font_file(d, &s.font);
         w.s(3, file);
         w.s(4, &s.big_font);
         if s.annotative {
@@ -393,6 +392,7 @@ pub(crate) fn class_application(name: &str, bridge: bool) -> Option<&'static str
         "IMAGE" | "IMAGEDEF" | "IMAGEDEF_REACTOR" | "RASTERVARIABLES" => Some("ISM"),
         "MULTILEADER" => Some("ACDB_MLEADER_CLASS"),
         "MLEADERSTYLE" => Some("ACDB_MLEADERSTYLE_CLASS"),
+        crate::dxf_arc_text::KIND => Some("ATEXT|AutoCAD Express Tool|expresstools@autodesk.com"),
         "WIPEOUT" | "WIPEOUTVARIABLES" => Some("WipeOut|ACAD Express Tool|www.autodesk.com"),
         _ => None,
     }
@@ -421,6 +421,9 @@ fn write_classes(w: &mut W, d: &Drawing, cx: &Ctx, every: &[&Entity], wipeout_va
     }
     if every.iter().any(|e| matches!(e.kind, EntityKind::Wipeout(_))) {
         classes.push(("WIPEOUT", "AcDbWipeout", 127, true));
+    }
+    if every.iter().any(|e| matches!(e.kind, EntityKind::ArcText(_))) {
+        classes.push((crate::dxf_arc_text::KIND, crate::dxf_arc_text::SUBCLASS, 127, true));
     }
     if wipeout_vars {
         classes.push(("WIPEOUTVARIABLES", "AcDbWipeoutVariables", 0, false));
@@ -1910,8 +1913,15 @@ pub(super) fn tags_kept_for(
         .collect();
     user_blocks.iter_mut().for_each(|b| b.1 = format!("{:X}", 0));
     let user_blocks: Vec<(String, String, &Block)> = user_blocks.into_iter().map(|(n, _, b)| (n, w.h(), b)).collect();
-    let mut cx =
-        Ctx { paper_views: paper_views(d), target, frozen_341, modern_table_values: !bridge && version >= Version::R2007, bridge, ..Ctx::default() };
+    let mut cx = Ctx {
+        paper_views: paper_views(d),
+        arc_links: crate::dxf_arc_text::linked(d),
+        target,
+        frozen_341,
+        modern_table_values: !bridge && version >= Version::R2007,
+        bridge,
+        ..Ctx::default()
+    };
     cx.block_renames = block_renames;
     cx.block_records = user_blocks.iter().map(|(n, h, _)| (n.to_ascii_uppercase(), h.clone())).collect();
     let all_spaces: Vec<&EntityStore> = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).collect();

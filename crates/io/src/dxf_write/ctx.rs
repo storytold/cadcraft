@@ -32,6 +32,8 @@ pub(super) struct Ctx {
     /// First viewport of each layout that has no paper-space viewport (id 1) → the layout's index;
     /// [`paper_view`] writes that layout's paper-space viewport ahead of it.
     pub(super) paper_views: HashMap<Handle, usize>,
+    /// Texts along an arc that name the arc ([`crate::dxf_arc_text::linked`]).
+    pub(super) arc_links: std::collections::HashSet<Handle>,
     /// Dimension → anonymous `*D` block name.
     pub(super) dim_blocks: HashMap<Handle, String>,
     /// Dimensions whose `*D` block is written as it was read (unchanged since): their text

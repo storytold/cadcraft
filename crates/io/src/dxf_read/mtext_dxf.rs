@@ -70,7 +70,7 @@ fn decode(s: &str, line_breaks: bool) -> String {
     out
 }
 
-/// A single-line string (TEXT, ATTDEF/ATTRIB, DIMENSION) for a DXF file: a caret as `^ ` and a
+/// A single-line string (TEXT, ATTDEF/ATTRIB, DIMENSION, ARCALIGNEDTEXT) for a DXF file: a caret as `^ ` and a
 /// tab as `^I`, read back by [`decode_line`]. It holds no line break (the writer makes it a
 /// space).
 pub(crate) fn encode_line(s: &str) -> String {
@@ -82,7 +82,7 @@ pub(crate) fn encode_line(s: &str) -> String {
 /// has its own and is left alone. AutoLISP's entget and entmake/entmod use it.
 pub(crate) fn map_text_groups(kind: &str, tags: &mut [Tag], f: fn(&str) -> String) {
     let kind = kind.to_ascii_uppercase();
-    if !matches!(kind.as_str(), "TEXT" | "ATTRIB" | "ATTDEF" | "DIMENSION") {
+    if !matches!(kind.as_str(), "TEXT" | "ATTRIB" | "ATTDEF" | "DIMENSION" | crate::dxf_arc_text::KIND) {
         return;
     }
     for t in tags.iter_mut().take_while(|t| t.code != 101) {

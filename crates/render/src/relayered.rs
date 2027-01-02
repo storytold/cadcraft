@@ -91,7 +91,8 @@ impl<'d> Relayered<'d> {
                 | EntityKind::Region(_)
                 | EntityKind::Image(_)
                 | EntityKind::Wipeout(_)
-                | EntityKind::Tolerance(_) => false,
+                | EntityKind::Tolerance(_)
+                | EntityKind::ArcText(_) => false,
             }
     }
 

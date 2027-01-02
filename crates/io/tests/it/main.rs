@@ -6,6 +6,7 @@ mod annotative_block_contexts;
 mod annotative_orientation;
 mod annotative_roundtrip;
 mod annotative_text_contexts;
+mod arc_text;
 mod assoc_array_roundtrip;
 mod assoc_dependency_prune;
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]

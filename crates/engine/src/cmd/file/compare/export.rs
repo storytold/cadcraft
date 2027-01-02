@@ -573,6 +573,7 @@ fn paint(d: &mut Drawing, e: &mut Entity, color: Color, tinted: &mut Tinted, dep
                 }
             }
         }
+        EntityKind::ArcText(t) => t.kept.color = None,
         EntityKind::Tolerance(t) => {
             if let Some(style) = tinted_dim_style(d, &t.style, color, tinted) {
                 t.style = style;

@@ -91,6 +91,7 @@ pub(crate) fn rename_refs(e: &mut Entity, f: &dyn Fn(Sym, &str) -> Option<String
     match &mut e.kind {
         EntityKind::Text(t) => fix(Sym::Style, &mut t.style),
         EntityKind::MText(m) => fix(Sym::Style, &mut m.style),
+        EntityKind::ArcText(t) => fix(Sym::Style, &mut t.style),
         EntityKind::AttDef(a) => attrib(a),
         EntityKind::Insert(i) => {
             fix(Sym::Block, &mut i.block);
