@@ -34,8 +34,10 @@ pub fn specs() -> Vec<CommandSpec> {
              refused while one of them is locked, unless `locked` is false), \
              <dimension style variables (field or DIM* name, e.g. textHeight / DIMTXT) set as overrides of each dimension>, clearOverrides?, clear?: [variable], \
              multileaders: text?, style?, height?, dogleg? (attached text and block move with the landing's end), arrowSize?, \
+             leaders: arrow?: bool, arrowSize? (an override of the leader's dimension style), clearOverrides?, clear?: [variable], \
              polylines: closed?, width? (not on 3D ones), 3D polylines: vertex?: index from 0, with vertexX/Y/Z?, \
-             xdata?: {\"APP\": [[code, value], …] | null} (replaces or removes that application's extended data; codes 1000–1071, points as [1010, [x, y, z]])} \
+             xdata?: {\"APP\": [[code, value], …] | null} (replaces or removes that application's extended data; codes 1000–1071, points as [1010, [x, y, z]]), \
+             hyperlink?: an address (or \"#\" and a layout or view of this drawing; \"\" takes the link away) | {url?, location?, description?} (as HYPERLINK)} \
              → {changed: objects that took at least one key, locked, message?, ignored: keys no selected object took} (the keys are those of `properties.describe` rows): objects on locked layers \
              (and, during REFEDIT, outside the working set) are left out, and `message` says how many",
         ),
@@ -50,7 +52,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .params(
                 "{handles?, type?: one of the `types` names, to describe only those objects} → {types: [{type, count}], filter?, count, \
                  groups: [{name, rows: [{key, label, kind, value, varies, display, editable, note?, overridden?, options?: [{value, label}], quick?}]}]} \
-                 (each row's `key` is the `properties.set` key that changes it; text, mtext, dimensions and layout viewports have their own groups)",
+                 (each row's `key` is the `properties.set` key that changes it; text, mtext, dimensions, leaders and layout viewports have their own groups)",
             )
             .noundo(),
         CommandSpec::new("matchprop", "Match Properties", matchprop::run_matchprop)
@@ -101,7 +103,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("dimstyle.delete", "Delete Dimension Style", run_dimstyle_delete).params("{name} (not Standard, the current style or one in use)"),
         CommandSpec::new("dimstyle.current", "Set Current Dimension Style", run_dimstyle_current).params("{name}"),
         CommandSpec::new("dimstyle.override", "Dimension Style Override", dim_override)
-            .params("{handles?, <style fields or DIM* variables: values>, clear?: bool} (per-dimension overrides)"),
+            .params("{handles?, <style fields or DIM* variables: values>, clear?: bool} (per-dimension overrides; `dimoverride` also takes leaders)"),
         CommandSpec::new("tablestyle", "Table Style...", run_tablestyle)
             .menu(&["Format", "Table Style..."])
             .alias(&["ts"])
@@ -140,6 +142,9 @@ pub(super) fn entity_props(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity) 
     {
         o.insert("annotative".into(), json!(cadcraft_doc::is_annotative(e)));
         o.insert("annotativeScales".into(), json!(e.common.anno_scales.iter().map(|s| s.name.clone()).collect::<Vec<_>>()));
+    }
+    if let (Some(link), Some(o)) = (e.common.hyperlink(), v.as_object_mut()) {
+        o.insert("hyperlink".into(), super::hyperlink::link_json(&link));
     }
     if let (Some(x), Some(o)) = (xdata::xdata_json(&e.common.xdata), v.as_object_mut()) {
         o.insert("xdata".into(), x);
@@ -1099,42 +1104,58 @@ fn dim_overrides(p: &Value) -> Result<serde_json::Map<String, Value>> {
     Ok(o)
 }
 
-/// Per-dimension style overrides (DIMOVERRIDE): merge fields, or `clear` them. A dimension on a
-/// locked layer, or outside the working set of a reference edited in place, is left as it is and
-/// counted in `locked`.
+/// Per-dimension style overrides (`dimstyle.override`): merge fields, or `clear` them. A dimension
+/// on a locked layer, or outside the working set of a reference edited in place, is left as it is
+/// and counted in `locked`. Leaders among the targets are passed over and not counted.
 pub(super) fn dim_override(s: &mut Session, p: &Value) -> Result<Value> {
+    override_styles(s, p, false)
+}
+
+/// [`dim_override`] for DIMOVERRIDE and its clear, which take leaders too: they have a dimension
+/// style and overrides of their own.
+pub(super) fn dim_and_leader_override(s: &mut Session, p: &Value) -> Result<Value> {
+    override_styles(s, p, true)
+}
+
+fn override_styles(s: &mut Session, p: &Value, leaders: bool) -> Result<Value> {
     let all = targets(s, p)?;
     // A handle that names no object is an error here, as it was when every target was written to
-    // (`split_dimensions` passes over what is no dimension, and would pass over this too).
+    // (the split passes over what is no dimension, or leader, and would pass over this too).
     let d = s.doc()?;
     if let Some(h) = all.iter().copied().find(|h| d.entity(*h).is_none()) {
         return Err(cadcraft_doc::DocError::NoEntity(h).into());
     }
-    let (hs, left_out) = LeftOut::split_dimensions(s, all)?;
+    let (hs, left_out) = if leaders { LeftOut::split_dimensions_and_leaders(s, all)? } else { LeftOut::split_dimensions(s, all)? };
     let clear = bool_or(p, "clear", false);
-    let fields: serde_json::Map<String, Value> = p
+    let mut fields: serde_json::Map<String, Value> = p
         .as_object()
         .map(|o| o.iter().filter(|(k, _)| !matches!(k.as_str(), "handles" | "handle" | "clear")).map(|(k, v)| (k.clone(), v.clone())).collect())
         .unwrap_or_default();
+    // Whether a style is annotative is the style's alone: no object overrides it, as in
+    // `properties.set` and `dimstyle.overrides`.
+    let mut rejected: Vec<String> = fields.keys().filter(|k| cadcraft_doc::DimStyle::field_name(k) == Some("annotative")).cloned().collect();
+    fields.retain(|k, _| cadcraft_doc::DimStyle::field_name(k) != Some("annotative"));
     // Validate against a scratch style; store canonical field names.
     let mut scratch = cadcraft_doc::DimStyle::default();
-    let rejected = scratch.apply_fields(&fields);
+    rejected.extend(scratch.apply_fields(&fields));
+    // Looked up once per key: one variable may come in many spellings, all refused together.
+    let refused: std::collections::HashSet<&String> = rejected.iter().collect();
     let good: serde_json::Map<String, Value> = fields
         .iter()
-        .filter(|(k, _)| !rejected.contains(k))
+        .filter(|(k, _)| !refused.contains(k))
         .filter_map(|(k, v)| cadcraft_doc::DimStyle::field_name(k).map(|f| (f.to_string(), v.clone())))
         .collect();
     if !clear && good.is_empty() {
         return Err(bad("dimoverride", format!("no valid dimension variables given (ignored: {})", rejected.join(", "))));
     }
     let mut n = 0;
-    // With no dimension to change the drawing is not touched: taking it for writing alone makes
+    // With nothing to change the drawing is not touched: taking it for writing alone makes
     // an undo step, and that drops what could be redone.
     if !hs.is_empty() {
         let d = s.doc_mut()?;
         for h in &hs {
-            d.modify_entity(*h, |e| {
-                if let EntityKind::Dimension(dm) = &mut e.kind {
+            d.modify_entity(*h, |e| match &mut e.kind {
+                EntityKind::Dimension(dm) => {
                     if clear {
                         dm.overrides.clear();
                     }
@@ -1147,6 +1168,16 @@ pub(super) fn dim_override(s: &mut Session, p: &Value) -> Result<Value> {
                     dm.block = None;
                     n += 1;
                 }
+                EntityKind::Leader(l) => {
+                    if clear {
+                        l.overrides.clear();
+                    }
+                    for (k, v) in &good {
+                        set::replace_override(&mut l.overrides, k, v.clone());
+                    }
+                    n += 1;
+                }
+                _ => {}
             })?;
         }
     }

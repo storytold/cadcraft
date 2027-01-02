@@ -1,10 +1,36 @@
+use crate::gpu::LayoutSurround;
+
 use super::list::preview_options;
 use super::{Bounds2, CanvasState, Color32, DisplayList, Handle, Kind, Mat3, Pos2, Rect, Rgb, Shape, Stroke, Vec2, Weights, Xf, vec2};
 
 /// A primitive's colour on `bg`, with its transparency.
-fn prim_color32(prim: &cadcraft_render::DPrim, bg: Rgb) -> Color32 {
+fn prim_color32(prim: &cadcraft_render::DPrim, bg: Rgb, surround_ink: Option<Color32>) -> Color32 {
+    if prim.aci7
+        && let Some(ink) = surround_ink
+    {
+        return Color32::from_rgba_unmultiplied(ink.r(), ink.g(), ink.b(), prim.alpha());
+    }
     let c = prim.display_rgb(bg);
     Color32::from_rgba_unmultiplied(c.0, c.1, c.2, prim.alpha())
+}
+
+/// The ordinary drawing background, plus the custom surround if the view shows a layout.
+#[derive(Clone, Copy)]
+pub(super) struct Background {
+    pub base: Rgb,
+    pub surround: Option<LayoutSurround>,
+}
+
+impl Background {
+    fn paint(self, painter: &egui::Painter, mut draw: impl FnMut(&egui::Painter, Rgb, Option<Color32>)) {
+        let Some(s) = self.surround else { return draw(painter, self.base, None) };
+        let ink = crate::theme::contrasting_ink(s.color);
+        let surround = Rgb(s.color.r(), s.color.g(), s.color.b());
+        for (region, on_sheet) in super::AidSurface::regions(painter.clip_rect(), s.paper) {
+            let (bg, adaptive) = if on_sheet { (self.base, None) } else { (surround, Some(ink)) };
+            draw(&painter.with_clip_rect(region), bg, adaptive);
+        }
+    }
 }
 
 pub(super) fn clip_infinite(xf: &Xf, base: Vec2, dir: Vec2, ray: bool) -> Option<[Pos2; 2]> {
@@ -121,13 +147,27 @@ pub(super) fn dashed_path(clip: Rect, pts: &[Pos2], along: f64, stroke: Stroke, 
 
 /// Draw a display list.
 pub(crate) fn draw_list(p: &egui::Painter, xf: &Xf, list: &DisplayList, bg: Rgb, weights: Weights) {
-    let vis = xf.world_bounds();
+    draw_list_on_background(p, xf, list, Background { base: bg, surround: None }, weights);
+}
+
+pub(super) fn draw_list_on_background(p: &egui::Painter, xf: &Xf, list: &DisplayList, bg: Background, weights: Weights) {
     super::images::draw(p, xf, list);
+    bg.paint(p, |p, bg, ink| draw_list_geometry(p, xf, list, bg, ink, weights));
+}
+
+fn draw_list_geometry(p: &egui::Painter, xf: &Xf, list: &DisplayList, bg: Rgb, ink: Option<Color32>, weights: Weights) {
+    // Only what reaches the part of the view this painter is clipped to: with a custom surround the
+    // list is drawn once per region, and each pass must not build shapes for the others.
+    let clip = p.clip_rect().intersect(xf.rect);
+    if clip.width() < 0.0 || clip.height() < 0.0 {
+        return;
+    }
+    let vis = xf.world_bounds_of(clip);
     let mut shapes: Vec<Shape> = Vec::with_capacity(list.prims.len());
     let px = 1.0 / xf.scale;
     let ppp = p.ctx().pixels_per_point();
     for prim in &list.prims {
-        let col = prim_color32(prim, bg);
+        let col = prim_color32(prim, bg, ink);
         let pts = list.points(prim);
         match prim.kind {
             Kind::Polyline => {
@@ -153,6 +193,9 @@ pub(crate) fn draw_list(p: &egui::Painter, xf: &Xf, list: &DisplayList, bg: Rgb,
                 }
             }
             Kind::Tris | Kind::Mask => {
+                if !Bounds2::from_points(pts.iter().copied()).intersects(&vis) {
+                    continue;
+                }
                 // A wipeout's mask covers what was drawn before it with the background colour,
                 // faded by the wipeout's transparency (a transparent wipeout fades, as in AutoCAD).
                 let col = if prim.kind == Kind::Mask { Color32::from_rgba_unmultiplied(bg.0, bg.1, bg.2, prim.alpha()) } else { col };
@@ -172,7 +215,7 @@ pub(crate) fn draw_list(p: &egui::Painter, xf: &Xf, list: &DisplayList, bg: Rgb,
             }
             Kind::Point => {
                 if let Some(q) = pts.first()
-                    && vis.contains(*q)
+                    && vis.expand(px).contains(*q)
                 {
                     shapes.push(Shape::rect_filled(Rect::from_center_size(xf.to_screen(*q), vec2(1.5, 1.5)), 0.0, col));
                 }
@@ -265,7 +308,7 @@ pub(super) fn draw_drag_gpu(
     doc: &cadcraft_doc::Drawing,
     drag: &cadcraft_engine::Drag,
     clipboard: (&[cadcraft_doc::Entity], u64),
-    bg: Rgb,
+    bg: Background,
     transparency: bool,
 ) {
     // Tessellate for a power-of-two zoom band so zooming mid-drag rebuilds only every 2x.
@@ -273,7 +316,7 @@ pub(super) fn draw_drag_gpu(
     let key = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (c.key, band, bg.0, bg.1, bg.2, &drag.handles, transparency, super::list::font_generation()).hash(&mut h);
+        (c.key, band, bg.base.0, bg.base.1, bg.base.2, &drag.handles, transparency, super::list::font_generation()).hash(&mut h);
         if drag.clipboard {
             clipboard.1.hash(&mut h);
         }
@@ -288,7 +331,7 @@ pub(super) fn draw_drag_gpu(
             cadcraft_render::build_entities(doc, drag.handles.iter().filter_map(|h| doc.entity(*h)).map(|e| e.as_ref()), &opts)
         };
         let origin = if list.bounds.is_empty() { Vec2::ZERO } else { list.bounds.center() };
-        let mesh = crate::gpu::build_mesh(&list, origin, bg, Weights::Off);
+        let mesh = crate::gpu::build_mesh(&list, origin, bg.base, Weights::Off);
         if let Ok(mut slot) = c.drag_slot.lock() {
             *slot = Some(mesh);
         }
@@ -298,8 +341,7 @@ pub(super) fn draw_drag_gpu(
     // Positions are relative to the origin o: M(o + p) = L·p + (M(o) − o), turned with the view.
     let o = c.drag_origin;
     let center = xf.rect.center();
-    p.add(egui_wgpu::Callback::new_paint_callback(
-        xf.rect,
+    p.add(
         crate::gpu::CanvasCallback {
             key,
             slot: c.drag_slot.clone(),
@@ -311,8 +353,9 @@ pub(super) fn draw_drag_gpu(
             dash: 0.0,
             points_per_mm: 0.0,
             stencil: crate::gpu::Stencil::Off,
-        },
-    ));
+        }
+        .paint_callback(xf.rect, bg.surround),
+    );
 }
 
 /// Identifies the GPU vertex data of list `list_gen` converted at `origin` against `bg`.
@@ -325,16 +368,16 @@ pub(super) fn list_mesh_key(list_gen: u64, origin: Vec2, bg: Rgb, weights: Weigh
 
 /// Draw the display list through the GPU paint callback (uploading it when it changed), plus
 /// the infinite lines, which are clipped to the view on the CPU every frame.
-pub(super) fn draw_list_gpu(c: &mut CanvasState, p: &egui::Painter, xf: &Xf, bg: Rgb, weights: Weights) {
+pub(super) fn draw_list_gpu(c: &mut CanvasState, p: &egui::Painter, xf: &Xf, bg: Background, weights: Weights) {
     let Some(list) = &c.list else { return };
     let view_height = f64::from(xf.rect.height()) / xf.scale.max(1e-300);
-    let reuse = c.mesh_key == Some(list_mesh_key(c.list_gen, c.mesh_origin, bg, weights))
+    let reuse = c.mesh_key == Some(list_mesh_key(c.list_gen, c.mesh_origin, bg.base, weights))
         && crate::gpu::origin_usable(c.mesh_origin, &list.bounds, xf.center, view_height);
     let origin = if reuse { c.mesh_origin } else { crate::gpu::choose_origin(&list.bounds, xf.center, view_height) };
-    let key = list_mesh_key(c.list_gen, origin, bg, weights);
+    let key = list_mesh_key(c.list_gen, origin, bg.base, weights);
     if c.mesh_key != Some(key) {
         let t0 = crate::now_ms();
-        let mesh = crate::gpu::build_mesh(list, origin, bg, weights);
+        let mesh = crate::gpu::build_mesh(list, origin, bg.base, weights);
         if let Ok(mut slot) = c.mesh_slot.lock() {
             *slot = Some(mesh);
         }
@@ -345,8 +388,7 @@ pub(super) fn draw_list_gpu(c: &mut CanvasState, p: &egui::Painter, xf: &Xf, bg:
     }
     super::images::draw(p, xf, list);
     let center = xf.rect.center();
-    p.add(egui_wgpu::Callback::new_paint_callback(
-        xf.rect,
+    p.add(
         crate::gpu::CanvasCallback {
             key,
             slot: c.mesh_slot.clone(),
@@ -358,18 +400,20 @@ pub(super) fn draw_list_gpu(c: &mut CanvasState, p: &egui::Painter, xf: &Xf, bg:
             dash: 0.0,
             points_per_mm: weights.points_per_mm(),
             stencil: crate::gpu::Stencil::Off,
-        },
-    ));
-    let mut shapes = Vec::new();
-    for prim in c.infinite.iter().filter_map(|i| list.prims.get(*i)) {
-        let pts = list.points(prim);
-        if let (Kind::Infinite { ray }, Some(b), Some(d)) = (prim.kind, pts.first(), pts.get(1))
-            && let Some(seg) = clip_infinite(xf, *b, *d, ray)
-        {
-            shapes.push(Shape::line_segment(seg, Stroke::new(1.0, prim_color32(prim, bg))));
         }
+        .paint_callback(xf.rect, bg.surround),
+    );
+    if !c.infinite.is_empty() {
+        bg.paint(p, |p, bg, ink| {
+            p.extend(c.infinite.iter().filter_map(|i| {
+                let prim = list.prims.get(*i)?;
+                let pts = list.points(prim);
+                let Kind::Infinite { ray } = prim.kind else { return None };
+                let seg = clip_infinite(xf, *pts.first()?, *pts.get(1)?, ray)?;
+                Some(Shape::line_segment(seg, Stroke::new(1.0, prim_color32(prim, bg, ink))))
+            }));
+        });
     }
-    p.extend(shapes);
 }
 
 /// How a highlight is drawn: lines `width` points wide, and either solid with fills filled or

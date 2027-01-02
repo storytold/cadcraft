@@ -674,6 +674,96 @@ fn trim_takes_a_touch_beside_the_start_of_a_closed_spline_for_one() {
     assert_eq!(spline(&s, &sp), round_spline());
 }
 
+/// Quick mode erases a closed curve that no edge cuts. One that an edge cuts at one point only can't be
+/// trimmed, and stays as it is.
+#[test]
+fn quick_trim_erases_a_closed_curve_only_when_no_edge_cuts_it() {
+    for (command, params) in [
+        ("circle", json!({ "center": [0, 0], "radius": 5 })),
+        ("ellipse", json!({ "center": [0, 0], "major": [5, 0], "ratio": 0.5 })),
+        ("spline", json!({ "fit": [[-5, 0], [0, 4], [5, 0], [0, -4]], "closed": true })),
+    ] {
+        // From inside the curve out through its right side, and a line that stays inside.
+        for (to, stays) in [(20, true), (1, false)] {
+            let mut s = Session::new();
+            let curve = h(&s.execute(command, &params).unwrap());
+            s.execute("line", &json!({ "points": [[0, 0.5], [to, 0.5]] })).unwrap();
+            let before = s.doc().unwrap().entity(Handle::parse_hex(&curve).unwrap()).unwrap().kind.clone();
+            s.script("TRIM -5,0\n\n").unwrap();
+            let after = s.doc().unwrap().entity(Handle::parse_hex(&curve).unwrap()).map(|e| e.kind.clone());
+            assert_eq!(after, stays.then_some(before), "{command} to {to}");
+        }
+    }
+}
+
+/// A closed spline that runs along one edge and is cut at one point by another meets both of them:
+/// Quick mode leaves it.
+#[test]
+fn quick_trim_keeps_a_closed_spline_along_one_edge_and_cut_once_by_another() {
+    let mut s = Session::new();
+    s.execute("circle", &json!({ "center": [0, 0], "radius": 5 })).unwrap();
+    s.execute("line", &json!({ "points": [[0, 1], [20, 1]] })).unwrap();
+    let sp = s.add_entity(EntityKind::Spline(round_spline())).unwrap().hex();
+    s.script("TRIM -5,0\n\n").unwrap();
+    assert_eq!(spline(&s, &sp), round_spline());
+}
+
+/// The end of a closed spline can pass its start by a hair. An edge through that place cuts it once:
+/// TRIM does not leave only the bit between the two.
+#[test]
+fn trim_keeps_a_closed_spline_that_ends_a_hair_past_its_start() {
+    // The edge goes through the start, between the two and through the end.
+    for (size, off) in [(1.0, 0.0), (0.5, 0.0), (0.01, 0.0), (1.0, 5e-7), (0.01, 5e-7), (1.0, 1e-6)] {
+        let points = [(5.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0), (0.0, 0.0), (5.0, 0.0)];
+        let mut points = points.map(|(x, y)| Vec2::new(x, y) * size).to_vec();
+        points[5].x += 1e-6;
+        let curve = Spline { closed: true, ..Spline::from_control(points, 1) };
+        let pick = [10.0 * size, 5.0 * size];
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[5.0 * size + off, -size], [5.0 * size + off, size]] })).unwrap();
+        let sp = s.add_entity(EntityKind::Spline(curve.clone())).unwrap().hex();
+        let e = s.execute("trim", &json!({ "handle": sp, "pick": pick })).unwrap_err().to_string();
+        assert!(e.contains("two or more points"), "{size} {off}: {e}");
+        assert_eq!(spline(&s, &sp), curve);
+        // A second edge across it gives the other cut.
+        s.execute("line", &json!({ "points": [[5.0 * size, 9.0 * size], [5.0 * size, 11.0 * size]] })).unwrap();
+        s.execute("trim", &json!({ "handle": sp, "pick": pick })).unwrap();
+        let left = spline(&s, &sp);
+        let near = |x: f64, y: f64| dist_to(&left, Vec2::new(x, y) * size) / size;
+        assert!(!left.closed && near(0.0, 5.0) < 1e-3 && near(10.0, 5.0) > 4.0, "{size} {off}: {left:?}");
+    }
+}
+
+/// A cut close beside the place where a closed spline closes is taken where it is, also when another
+/// edge cuts it at that place.
+#[test]
+fn trim_cuts_a_closed_spline_exactly_beside_its_start() {
+    let curve = closed_polygon(&[(0.0, 0.0), (1e4, 0.0), (1e4, 1e4), (0.0, 1e4)], 0.0);
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[-1, 1], [1, -1]] })).unwrap();
+    for x in [5e-4, 5e3] {
+        s.execute("line", &json!({ "points": [[x, -1], [x, 1]] })).unwrap();
+    }
+    let sp = s.add_entity(EntityKind::Spline(curve)).unwrap().hex();
+    s.execute("trim", &json!({ "handle": sp, "pick": [1e3, 0] })).unwrap();
+    let left = spline(&s, &sp);
+    let (lo, hi) = left.domain();
+    let ends = [left.eval(lo), left.eval(hi)];
+    assert!(ends.iter().any(|p| p.dist(Vec2::new(5e-4, 0.0)) < 1e-8), "{ends:?}");
+}
+
+/// An edge that crosses an ellipse within rounding of the end of its major axis cuts it once.
+#[test]
+fn trim_takes_a_cut_at_the_end_of_the_major_axis_for_one() {
+    for y in [0.0, 1e-11, -1e-11] {
+        let mut s = Session::new();
+        let el = h(&s.execute("ellipse", &json!({ "center": [0, 0], "major": [5, 0], "ratio": 0.5 })).unwrap());
+        s.execute("line", &json!({ "points": [[0, y], [20, y]] })).unwrap();
+        let e = s.execute("trim", &json!({ "handle": el, "pick": [-5, 0] })).unwrap_err().to_string();
+        assert!(e.contains("two or more points"), "{y}: {e}");
+    }
+}
+
 /// The ends of the only spline left by TRIM of `curve` at `pick` are `a` and `b`, in some order.
 fn assert_cut_between(curve: &Spline, edges: &[EntityKind], pick: Vec2, (a, b): (Vec2, Vec2), case: &str) {
     let mut s = Session::new();

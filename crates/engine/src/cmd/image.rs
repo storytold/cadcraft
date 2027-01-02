@@ -15,6 +15,8 @@ pub(crate) mod adjust;
 mod paste;
 mod world;
 
+pub(super) use paste::picture;
+
 use super::blocks::xref::load::Outcome;
 use super::file::base64_decode;
 use super::helpers::lwpoly;
@@ -1026,7 +1028,7 @@ impl Interactive for ImageM {
     fn prompt(&self, _s: &Session) -> Prompt {
         let at = self.at.unwrap_or_default();
         match self.stage {
-            Stage::File => Prompt::new("Enter image file name", Accept::TEXT),
+            Stage::File => Prompt::new("Enter image file name", Accept::TEXT).quoted_name(),
             Stage::Point => Prompt::new("Specify insertion point", Accept::POINT).default("0,0"),
             Stage::Scale => Prompt::new("Specify scale factor", Accept::POINT_OR_NUMBER).default("1").base(at).distance(),
             Stage::Rotation => Prompt::new("Specify rotation angle", Accept::POINT_OR_NUMBER).default("0").base(at),

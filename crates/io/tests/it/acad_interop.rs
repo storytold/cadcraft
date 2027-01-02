@@ -282,7 +282,10 @@ fn stored_linear_measurements_include_dimlfac_but_angles_stay_in_radians() {
         d
     };
     assert!((stored_measurement(&diameter) - 500.0).abs() < 1e-7, "diameter");
-    let ordinate = with_linear_factor(s25(DimKind::Ordinate { x_type: true }, Vec3::new(4.0, 0.0, 0.0), Vec3::new(5.0, 1.0, 0.0), Vec3::ZERO), 100.0);
+    let ordinate = with_linear_factor(
+        s25(DimKind::Ordinate { x_type: true, rotation: 0.0 }, Vec3::new(4.0, 0.0, 0.0), Vec3::new(5.0, 1.0, 0.0), Vec3::ZERO),
+        100.0,
+    );
     let ordinate_measurement = stored_measurement_dxf(&ordinate);
     assert!((ordinate_measurement - 400.0).abs() < 1e-7, "ordinate: {ordinate_measurement}");
     let arc = with_linear_factor(

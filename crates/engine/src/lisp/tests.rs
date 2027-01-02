@@ -1590,6 +1590,16 @@ fn walking_a_selection_copies_at_most_linearly_many_handles() {
 }
 
 #[test]
+fn ssget_filters_by_the_applications_on_each_entity() {
+    let mut s = session();
+    ok(&mut s, r#"(entmake '((0 . "POINT") (10 0 0 0) (-3 ("OTHER" (1000 . "APP")))))"#);
+    ok(&mut s, r#"(entmake '((0 . "POINT") (10 1 0 0) (-3 ("APP" (1070 . 1)) ("TAG" (1070 . 2)))))"#);
+    assert_eq!(ok(&mut s, r#"(sslength (ssget "X" '((-3 ("APP")))))"#), "1");
+    assert_eq!(ok(&mut s, r#"(eq (entlast) (ssname (ssget "X" '((-3 ("ap*") ("TAG")))) 0))"#), "T");
+    assert_eq!(ok(&mut s, r#"(ssget "X" '((-3 ("APP") ("OTHER"))))"#), "nil");
+}
+
+#[test]
 fn selection_sets_and_filters() {
     let mut s = session();
     ok(&mut s, "(command \"_.CIRCLE\" '(0 0) 1) (command \"_.CIRCLE\" '(10 0) 2) (command \"_.LINE\" '(0 5) '(20 5) \"\")");

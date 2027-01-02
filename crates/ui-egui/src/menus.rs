@@ -158,7 +158,9 @@ pub fn is_ui_command(id: &str) -> bool {
 
 /// Run a UI-only command. `None` if `id` isn't one.
 pub fn run_ui_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
-    crate::i18n::with_language(app.language(), || run_ui_command_inner(app, id, params))
+    let result = crate::i18n::with_language(app.language(), || run_ui_command_inner(app, id, params));
+    crate::layers::clear_inactive_delete_alert(app);
+    result
 }
 
 fn route_ui_subsystems(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
@@ -177,7 +179,13 @@ fn route_ui_subsystems(app: &mut CadApp, id: &str, params: &Value) -> Option<Res
     if let Some(r) = crate::bedit::route(app, id, params) {
         return Some(r);
     }
+    if let Some(r) = crate::link_open::route(app, id, params) {
+        return Some(r);
+    }
     if let Some(r) = crate::wblock::route(app, id, params) {
+        return Some(r);
+    }
+    if let Some(r) = crate::paste_special::route(app, id, params) {
         return Some(r);
     }
     if let Some(r) = crate::layout_template::route(app, id, params) {
@@ -401,17 +409,25 @@ const NO_THAI_FONT: &str = if cfg!(target_arch = "wasm32") {
     "No Thai font is installed, so the interface stays in English. Install one (Noto Sans Thai or Loma) and restart CADCraft to use Thai."
 };
 
-fn run_language_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
-    if id != "ui.language" {
-        return None;
-    }
-    let Some(preference) = params.get("lang").and_then(Value::as_str).and_then(crate::i18n::Preference::parse) else {
-        return Some(Err(format!("language must be {}", crate::i18n::Preference::codes())));
-    };
-    app.ui.interface_language = preference;
-    let shown = app.language();
-    if shown != preference.resolve(&app.system_languages) {
-        app.set_status(match preference.resolve(&app.system_languages) {
+pub(crate) const NO_JAPANESE_FONT: &str = if cfg!(target_arch = "wasm32") {
+    "This web build has no Japanese font that covers the interface, so it stays in English. Use the desktop app for Japanese."
+} else if cfg!(windows) {
+    "CADCraft found no Japanese font that covers the interface, so it stays in English. Install one (Yu Gothic or Meiryo) and restart CADCraft to use Japanese."
+} else if cfg!(target_os = "macos") {
+    "CADCraft found no Japanese font that covers the interface, so it stays in English. Install one (Hiragino Sans) and restart CADCraft to use Japanese."
+} else {
+    "CADCraft found no Japanese font that covers the interface, so it stays in English. Install one (Noto Sans CJK JP or IPA Gothic) and restart CADCraft to use Japanese."
+};
+
+/// Warn in the status bar when the chosen interface language cannot be shown for lack of a
+/// font, so every route that sets it (`ui.language`, Options, `ui.set`) says why the
+/// interface stays English instead of failing silently.
+pub(crate) fn warn_if_language_font_missing(app: &mut CadApp) {
+    let requested = app.ui.interface_language.resolve(&app.system_languages);
+    // A language without a catalog yet (Dutch, European Portuguese) shows English for lack of
+    // strings, not of a font, so no font message applies.
+    if requested != "en" && crate::i18n::has_catalog(requested) && app.language() == "en" {
+        app.set_status(match requested {
             "ko" => {
                 "No font covers the Korean interface, so it stays in English. Install a Hangul font (Malgun Gothic or Nanum Gothic), or build with a Hang/Kore craft-fonts face."
             }
@@ -424,10 +440,28 @@ fn run_language_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             "ta" => "No Tamil font is installed, so the interface stays in English. Install one (Noto Sans Tamil or Lohit Tamil, for example) to use Tamil.",
             "bn" => NO_BANGLA_FONT,
             "th" => NO_THAI_FONT,
+            "ja" => NO_JAPANESE_FONT,
             _ => "No Chinese font is installed, so the interface stays in English. Install one (Noto Sans CJK, for example) to use Chinese.",
         });
+    } else if app.status.as_ref().is_some_and(|(message, _)| message == NO_JAPANESE_FONT) {
+        app.status = None;
     }
-    Some(Ok(json!({"interfaceLanguage": preference.code(), "shown": shown})))
+}
+
+fn run_language_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    if id != "ui.language" {
+        return None;
+    }
+    let Some(preference) = params.get("lang").and_then(Value::as_str).and_then(crate::i18n::Preference::parse) else {
+        return Some(Err(format!("language must be {}", crate::i18n::Preference::codes())));
+    };
+    app.ui.interface_language = preference;
+    warn_if_language_font_missing(app);
+    let mut report = json!({"interfaceLanguage": preference.code(), "shown": app.language()});
+    if let Some(warning) = app.japanese_font_warning() {
+        report["languageWarning"] = json!(warning);
+    }
+    Some(Ok(report))
 }
 
 fn run_close_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
@@ -727,6 +761,7 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             Ok(Value::Null)
         }
         "ui.dialog.close" => {
+            app.window_colors_open = false;
             app.ui.dialog = None;
             Ok(Value::Null)
         }
@@ -993,11 +1028,12 @@ pub fn menu_bar(app: &mut CadApp, ui: &mut egui::Ui) {
     }
 }
 
-/// Activate a menu command. QuickCalc toggles transparently, and Reference Manager closes its
-/// palette when it is open (typed XREF only opens it); other items clear pending command-line
-/// text and start their command interactively.
+/// Activate a menu command. QuickCalc toggles and RESTOREINTERFACE runs transparently, and
+/// Reference Manager closes its palette when it is open (typed XREF only opens it); other items
+/// clear pending command-line text and start their command interactively.
 pub fn activate(app: &mut CadApp, id: &str) {
-    if id == "ui.toggle.quickcalc" {
+    // Neither cancels a command waiting for input.
+    if matches!(id, "ui.toggle.quickcalc" | "restoreinterface") {
         run_transparent(app, id);
         return;
     }
@@ -1118,8 +1154,9 @@ fn text_command(id: &str, mac: bool) -> Option<TextCommand> {
 pub fn run_transparent(app: &mut CadApp, id: &str) {
     match app.session.execute(id, &json!({})) {
         Ok(v) => {
-            if let Some(m) = v.get("message").and_then(Value::as_str) {
-                app.session.echo(m.to_string());
+            // One history entry per line: the history gives each entry one row.
+            for line in v.get("message").and_then(Value::as_str).into_iter().flat_map(str::lines) {
+                app.session.echo(line.to_string());
             }
         }
         Err(_) => {
@@ -1150,9 +1187,11 @@ pub(crate) fn builtin_shortcuts() -> Vec<(egui::KeyboardShortcut, &'static str)>
         (sc(cmd, Key::P), "plot"),
         (sc(cmd, Key::A), "selectall"),
         (sc(cmd, Key::F), "ui.dialog.find"),
+        (sc(cmd, Key::K), "hyperlink"),
         (sc(cmd_shift, Key::C), "copybase"),
         (sc(cmd, Key::C), "copyclip"),
         (sc(cmd, Key::X), "cutclip"),
+        (sc(Modifiers::COMMAND | Modifiers::ALT, Key::V), "pastespec"),
         (sc(cmd_shift, Key::V), "pasteblock"),
         (sc(cmd, Key::V), "pasteclip"),
         (sc(cmd, Key::Num1), "ui.panel.properties"),
@@ -1171,7 +1210,33 @@ pub(crate) fn builtin_shortcuts() -> Vec<(egui::KeyboardShortcut, &'static str)>
         (sc(Modifiers::NONE, Key::F10), "polar"),
         (sc(Modifiers::NONE, Key::F11), "otrack"),
         (sc(Modifiers::NONE, Key::F12), "dynmode"),
+        (restore_shortcut(), "restoreinterface"),
     ]
+}
+
+/// RESTOREINTERFACE's key, which no other command can take ([`crate::keys::allowed`]).
+pub(crate) fn restore_shortcut() -> egui::KeyboardShortcut {
+    egui::KeyboardShortcut::new(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::F12)
+}
+
+/// Whether the restore key was pressed in `viewport`, taking its events so nothing else reads them.
+/// Alt must be up: the chord with Alt is one a user can give a command. A held key's repeats are
+/// taken and run nothing. While a shortcut is recorded every key is the recorder's.
+pub(crate) fn take_restore_key(ctx: &egui::Context, viewport: egui::ViewportId) -> bool {
+    if crate::keys::recording(ctx) {
+        return false;
+    }
+    let restore = restore_shortcut().logical_key;
+    ctx.input_mut_for(viewport, |input| {
+        let mut pressed = false;
+        input.events.retain(|e| {
+            let egui::Event::Key { key, pressed: true, repeat, modifiers, .. } = e else { return true };
+            let hit = *key == restore && modifiers.command && modifiers.shift && !modifiers.alt;
+            pressed |= hit && !repeat;
+            !hit
+        });
+        pressed
+    })
 }
 
 /// Where an Alt tap stands between frames: `None` while Alt is up, `Some(true)` while it is down with
@@ -1344,6 +1409,11 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
     }
     let pairs = crate::keys::effective_cached(ctx, &app.ui.shortcuts);
     crate::clipboard::mirror(app, ctx);
+    // Restoring the interface works from anywhere: with a text field focused, on the Start page and
+    // with every bar hidden.
+    if take_restore_key(ctx, ctx.viewport_id()) {
+        run_transparent(app, "restoreinterface");
+    }
     if app.closing.is_some() {
         return;
     }
@@ -1407,6 +1477,11 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
     }
     ctx.input_mut(|i| {
         for (s, id) in &pairs {
+            // The restore chord was taken above with its exact modifiers. egui would also match it
+            // here with Alt held, which is a chord that stays free.
+            if id == "restoreinterface" && *s == restore_shortcut() {
+                continue;
+            }
             if i.consume_shortcut(s)
                 && !(pasted_table && matches!(id.as_str(), "pasteclip" | "pasteblock"))
                 && !(command_line_paste && crate::clipboard::paste_id(id).is_some())
@@ -1502,6 +1577,23 @@ mod tests {
             }
         }
         Some(egui::KeyboardShortcut::new(m, egui::Key::from_name(key)?))
+    }
+
+    /// A floating panel's own window has its own input: the key is taken from it there.
+    #[test]
+    fn the_restore_key_is_taken_from_the_window_it_was_pressed_in() {
+        let ctx = egui::Context::default();
+        let float = egui::ViewportId::from_hash_of("float");
+        let chord = |modifiers, repeat| egui::Event::Key { key: egui::Key::F12, physical_key: None, pressed: true, repeat, modifiers };
+        let plain = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+        ctx.input_mut_for(float, |i| i.events.push(chord(plain, false)));
+        assert!(!super::take_restore_key(&ctx, egui::ViewportId::ROOT));
+        assert!(super::take_restore_key(&ctx, float));
+        assert!(ctx.input_for(float, |i| i.events.is_empty()));
+        ctx.input_mut_for(float, |i| i.events.push(chord(plain, true)));
+        assert!(!super::take_restore_key(&ctx, float), "a held key restores once");
+        ctx.input_mut_for(float, |i| i.events.push(chord(plain | egui::Modifiers::ALT, false)));
+        assert!(!super::take_restore_key(&ctx, float), "with Alt it is another key");
     }
 
     #[test]

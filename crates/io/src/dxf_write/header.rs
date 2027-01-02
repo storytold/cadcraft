@@ -63,6 +63,8 @@ const HEADER_VARS: &[(&str, i32)] = &[
     // The drawing's "last saved by" property, kept as read: the DWG bridge stores it in the
     // DWG's summary info, which was left empty.
     ("LASTSAVEDBY", 1),
+    // Where the relative hyperlinks of the drawing start, kept as read.
+    ("HYPERLINKBASE", 1),
 ];
 
 /// Model space's current UCS from the header (UCSORG, UCSXDIR, UCSYDIR, UCSNAME): unusable
@@ -163,6 +165,11 @@ fn clip_frame_var(w: &mut W, d: &Drawing, version: Version, bridge: bool) {
 /// `bridge`: the text is for the DWG bridge, not a DXF file.
 pub(super) fn header_vars(w: &mut W, d: &Drawing, version: Version, bridge: bool, arrows: &HashMap<String, String>) {
     for (name, code) in HEADER_VARS {
+        // Not a HEADER variable of a DXF file: it goes in the variable dictionary (#3972). The DWG
+        // writer takes it from this text.
+        if *name == "CTABLESTYLE" && !bridge {
+            continue;
+        }
         let Some(v) = d.header.get(name) else { continue };
         match (*code, v) {
             (-2 | -3, HVal::Point(p)) => {

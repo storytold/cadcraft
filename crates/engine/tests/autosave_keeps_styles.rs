@@ -195,9 +195,11 @@ fn the_autosave_record_takes_no_kept_objects_handle() {
     let mut s = Session::new();
     s.execute("open", &json!({ "path": dir.file("drawing.dxf", OLD) })).unwrap();
     insert(&mut s, &block_file(&dir, "Part", Version::R2018));
-    // Read back, the kept objects are above the seed.
     let read = |d: &Drawing| cadcraft_io::read(&cadcraft_io::write_recovery(d).unwrap(), "recovery.dxf").unwrap();
-    let mut d = read(s.doc().unwrap());
+    // Read back from a write that numbers the kept objects anew, they are above the seed.
+    let mut numbered_anew = Drawing::clone(s.doc().unwrap());
+    std::sync::Arc::make_mut(&mut numbered_anew.foreign).keep_handles = false;
+    let mut d = read(&numbered_anew);
     let older = |d: &Drawing| {
         let styles = d.foreign.objects.iter().filter(|o| o.kind == "VISUALSTYLE");
         let from_older = |h| {
