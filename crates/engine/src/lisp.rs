@@ -164,6 +164,10 @@ pub struct LispState {
     autoloaded: std::collections::HashSet<u64>,
     /// `acad.lsp` was loaded this session.
     acad_loaded: bool,
+    /// A drawing whose startup files wait ([`Session::hold_lisp_startup`]).
+    startup_held: Option<u64>,
+    /// Texts loaded under automation roots, by name: kept apart, and never read outside them.
+    confined_files: HashMap<String, String>,
     /// Memory caps (lowered by tests).
     pub(crate) limits: Limits,
     /// The host draws frames and calls [`Session::lisp_tick`] in each ([`Session::lisp_by_frames`]).
@@ -190,6 +194,13 @@ struct RoutineSteps {
     /// at the prompt of, and the one that command interrupted when it is transparent. What they
     /// did is their own undo step, not the routine's ([`Session::lisp_host_ends`]).
     hosts: u8,
+}
+
+/// The running routine's U and REDO steps, as [`Session::checkpoint`] keeps them.
+pub(crate) struct KeptSteps {
+    uid: u64,
+    undo: std::collections::VecDeque<crate::Snapshot>,
+    redo: std::collections::VecDeque<crate::Snapshot>,
 }
 
 /// What a run may use (see [`value`]'s memory notes).
@@ -250,6 +261,8 @@ struct Run {
     inputs: std::collections::VecDeque<Value>,
     /// Run to the end without waiting (programmatic calls): `get…` without an input gets nil.
     blocking: bool,
+    /// The automation roots it is held to ([`Session::lisp_held`]).
+    roots: Option<Arc<crate::file_access::AutomationRoots>>,
     /// An expression typed at a command's prompt ([`Session::lisp_eval_answer`]): blocking, with
     /// [`ANSWER_CAP`] steps instead of [`BLOCKING_CAP`].
     answer: bool,
@@ -289,6 +302,9 @@ const BLOCKING_CAP: u64 = 500_000_000;
 /// `Command:` does, so Esc stops it. A function that `vl-sort` or a like built-in calls runs as
 /// steps of the expression too, so Esc reaches it there as well.
 const ANSWER_CAP: u64 = 20_000_000;
+
+/// The notice of a routine that ended because its drawing is no longer the current one.
+pub(crate) const LEFT_DRAWING: &str = "Another drawing became current: the routine ended, and anything after that was not run.";
 
 impl Session {
     /// The LISP environment of the active drawing.
@@ -387,11 +403,21 @@ impl Session {
         if self.lisp.active {
             return Err(crate::EngineError::Other("a LISP routine is already running".into()));
         }
-        // The drawing is asked for before the flag is set: a refusal must not leave a routine
+        // The drawing is asked for before anything else: a refusal must not leave a routine
         // "running" (#4526).
-        let Ok(st) = self.state() else {
+        if self.state().is_err() {
             return Err(crate::EngineError::Other("no drawing is open: open or create one to run AutoLISP".into()));
-        };
+        }
+        // The drawing's startup LISP comes before any other code in it. Where it has to wait (for a
+        // command, or for the file a blank drawing stands in for), the person's code goes ahead;
+        // code under automation roots does not, or the startup step would run what it defines.
+        self.lisp_autoload_before("expression")?;
+        if crate::file_access::current().is_some() && self.lisp_startup_waits() {
+            return Err(crate::EngineError::Other(
+                "startup LISP has not run in this drawing yet: finish the waiting command, or wait until the drawing being read is open".into(),
+            ));
+        }
+        let st = self.state()?;
         let before = Some((st.doc.clone(), st.selection.clone()));
         let uid = st.uid;
         self.lisp.active = true;
@@ -412,6 +438,7 @@ impl Session {
             before,
             inputs: inputs.into(),
             blocking,
+            roots: crate::file_access::current(),
             answer,
             deferred: false,
             steps: 0,
@@ -500,18 +527,41 @@ impl Session {
         }
     }
 
+    /// Run `f`, which carries the routine in hand on or ends it, under the automation roots the
+    /// routine is held to: those in force now, else those it was last carried on under. What
+    /// arrives outside a host's guard (an input, a cancel, a switch of drawing) must not lift
+    /// them, from its `*error*` or from the answer it gives a command.
+    fn lisp_held(&mut self, f: impl FnOnce(&mut Self)) {
+        let Some(run) = self.lisp.run.as_mut() else { return f(self) };
+        if let Some(now) = crate::file_access::current() {
+            run.roots = Some(now);
+        }
+        let (roots, uid) = (run.roots.clone(), run.uid);
+        // The person's routine, carried on under roots in a drawing whose startup files still wait:
+        // from here on its definitions may be automation's, which the startup step must not call.
+        if roots.is_some() && self.lisp_startup_pending(uid) {
+            self.lisp.autoloaded.insert(uid);
+            self.echo("startup LISP is not loaded in this drawing: an agent carried on a LISP routine here first");
+        }
+        crate::file_access::confine(roots.as_ref(), || f(self));
+    }
+
     /// Run the machine until it finishes or waits.
     fn lisp_drive(&mut self) {
+        self.lisp_held(Self::lisp_slices);
+    }
+
+    fn lisp_slices(&mut self) {
         loop {
             let Some(mut run) = self.lisp.run.take() else { return };
             if run.waiting.is_some() {
                 self.lisp.run = Some(run);
                 return;
             }
-            // The routine belongs to its drawing; another one became active: stop it.
+            // The routine belongs to its drawing; another one became active: end it.
             if self.state().map(|s| s.uid).ok() != Some(run.uid) {
                 self.lisp.run = Some(run);
-                self.lisp_abort("Function cancelled");
+                self.lisp_leave();
                 return;
             }
             let mut env = self.lisp_env_take();
@@ -522,12 +572,16 @@ impl Session {
             // [`Session::typed`] first, never opens a dialog. Restored after the slice, a panic
             // in it included, so a person's later command keeps its own origin.
             let program_input = std::mem::replace(&mut self.program_input, true);
+            // The routine may carry on inside the input that answered it: that point's Z is not
+            // the Z of the points the routine gives next.
+            let point_z = self.point_z.take();
             let outcome = {
                 let machine = &mut run.machine;
                 let mut ctx = Ctx { s: self, env: &mut env };
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| machine.run(&mut ctx, SLICE)))
             };
             self.program_input = program_input;
+            self.point_z = point_z;
             run.string_bytes = value::string_bytes_used();
             let outcome = match outcome {
                 Ok(o) => o,
@@ -565,6 +619,12 @@ impl Session {
                 Outcome::Done(v) => {
                     self.lisp.run = Some(run);
                     self.lisp_end(Ok(v));
+                    return;
+                }
+                // `command` raises this so that nothing catches it; it is no error.
+                Outcome::Error(e) if e.msg == LEFT_DRAWING => {
+                    self.lisp.run = Some(run);
+                    self.lisp_leave();
                     return;
                 }
                 Outcome::Error(e) => {
@@ -622,6 +682,27 @@ impl Session {
                 }
             }
         }
+    }
+
+    /// End a routine whose drawing is no longer current: nothing more of it runs, `*error*`
+    /// included, which would run in the other drawing. It is not a failure: NEW as the
+    /// last step of a routine or a loaded file is ordinary use.
+    fn lisp_leave(&mut self) {
+        let Some(mut run) = self.lisp.run.take() else { return };
+        if self.running.is_some() {
+            self.cancel();
+        }
+        if let Some(mut env) = self.lisp.envs.remove(&run.uid) {
+            env.pending_block = None;
+            self.lisp_flush(&mut env, true);
+            self.lisp.envs.insert(run.uid, env);
+        }
+        // No value to print, and no prompt of this drawing left for one to answer.
+        run.print = false;
+        run.deferred = false;
+        self.lisp.run = Some(run);
+        self.echo(LEFT_DRAWING);
+        self.lisp_end(Ok(Value::Nil));
     }
 
     /// The value a `get…` call takes from the inputs given up front, `None` when they ran out, and
@@ -756,6 +837,10 @@ impl Session {
 
     /// A LISP error: run `*error*` when the routine defined one, else print it.
     fn lisp_error(&mut self, e: LispError) {
+        self.lisp_held(|s| s.lisp_fail(e));
+    }
+
+    fn lisp_fail(&mut self, e: LispError) {
         let Some(mut run) = self.lisp.run.take() else { return };
         // A block definition the failed routine began is dropped: a later routine's entities
         // would otherwise go into it instead of the drawing (#1662). A definition still spans
@@ -819,6 +904,14 @@ impl Session {
         }
     }
 
+    /// The space change ended the running command, `nested` when it ran inside another. A routine
+    /// paused for an input of it stops, as with Esc: its next forms count on that command.
+    pub(crate) fn lisp_paused_command_ended(&mut self, nested: bool) {
+        if self.lisp.run.as_ref().is_some_and(|r| matches!(r.waiting, Some(Need::Pause)) && (!nested || r.pause_nested)) {
+            self.lisp_abort("Function cancelled");
+        }
+    }
+
     /// Whether the routine waits for text that takes the whole line a script gives it, spaces
     /// included: `getstring` with its first argument non-nil, or `getfiled` (a file name may have
     /// spaces) except while it asks whether to replace a file (Yes/No). The same holds for a CAD
@@ -863,6 +956,13 @@ impl Session {
             input::GetKind::Point | input::GetKind::Dist | input::GetKind::Angle { .. } => vec![line(b, cursor)],
             _ => Vec::new(),
         })
+    }
+
+    /// The world Z of the point a waiting `getdist` measures from, once it has one.
+    pub(crate) fn lisp_dist_z(&self) -> Option<f64> {
+        let Need::Get(req) = self.lisp.run.as_ref()?.waiting.as_ref()? else { return None };
+        let [x, y, z] = req.first.or(req.base).filter(|_| matches!(req.kind, input::GetKind::Dist))?;
+        Some(self.input_ucs().to_wcs3(cadcraft_geom::Vec3::new(x, y, z)).z)
     }
 
     /// Give an input to a waiting routine. `true` when the routine took it.
@@ -1020,6 +1120,16 @@ impl Session {
         crate::cmd::blocks::refedit::undo_barrier(&st.doc, &snap.doc)
     }
 
+    /// The drawing before each step U would take back of the running routine, last first; empty when
+    /// none runs in the active drawing.
+    pub(crate) fn lisp_steps_back(&self) -> Vec<&Drawing> {
+        if self.routine_steps().is_none() {
+            return Vec::new();
+        }
+        let steps = &self.lisp.steps;
+        steps.undo.iter().rev().chain(&steps.barrier).map(|s| &*s.doc).collect()
+    }
+
     /// Whether the running routine has an undo step of its own that `U` would take back before
     /// reaching the drawing's undo stack.
     pub(crate) fn lisp_has_undo_step(&self) -> bool {
@@ -1073,6 +1183,26 @@ impl Session {
         }
     }
 
+    /// The steps of the routine running in the active drawing, to put back with
+    /// [`Self::lisp_restore_steps`] when an edit that recorded one is refused after all.
+    pub(crate) fn lisp_keep_steps(&self) -> Option<KeptSteps> {
+        let uid = self.routine_steps()?;
+        Some(KeptSteps { uid, undo: self.lisp.steps.undo.clone(), redo: self.lisp.steps.redo.clone() })
+    }
+
+    /// Put back what [`Self::lisp_keep_steps`] kept, if that routine still runs.
+    pub(crate) fn lisp_restore_steps(&mut self, kept: KeptSteps) {
+        if self.lisp.active && self.lisp.steps.uid == kept.uid {
+            self.lisp.steps.undo = kept.undo;
+            self.lisp.steps.redo = kept.redo;
+        }
+    }
+
+    /// Whether a routine runs and its drawing is no longer the current one.
+    pub(crate) fn lisp_left_its_drawing(&self) -> bool {
+        self.lisp.active && self.state().map(|s| s.uid).ok() != Some(self.lisp.steps.uid)
+    }
+
     /// The active drawing's uid when a routine runs in it.
     fn routine_steps(&self) -> Option<u64> {
         let uid = self.state().ok()?.uid;
@@ -1109,6 +1239,13 @@ impl Session {
     }
 }
 
+impl LispState {
+    /// The texts loaded by name, those of automation roots (`confined`) or the person's.
+    fn texts(&mut self, confined: bool) -> &mut HashMap<String, String> {
+        if confined { &mut self.confined_files } else { &mut self.files }
+    }
+}
+
 pub(crate) use drawing::from_json as drawing_from_json;
 pub(crate) use drawing::{load_source, support_file};
 
@@ -1116,7 +1253,8 @@ impl Session {
     /// A file APPLOAD loaded, by its name (with or without `.lsp`, any case).
     pub(crate) fn lisp_file(&self, name: &str) -> Option<String> {
         let key = file_key(name);
-        self.lisp.files.get(&key).cloned()
+        let confined = crate::file_access::current().and_then(|_| self.lisp.confined_files.get(&key));
+        confined.or_else(|| self.lisp.files.get(&key)).cloned()
     }
 
     /// Load a LISP file (APPLOAD, a dropped `.lsp` file): its forms run in the active drawing,
@@ -1124,15 +1262,16 @@ impl Session {
     /// the end (programmatic calls).
     pub fn lisp_load(&mut self, name: &str, text: &str, blocking: bool) -> crate::Result<Option<std::result::Result<Value, String>>> {
         let key = file_key(name);
-        let before = self.lisp.files.insert(key.clone(), text.to_string());
+        let confined = crate::file_access::current().is_some();
+        let before = self.lisp.texts(confined).insert(key.clone(), text.to_string());
         // A load the start refuses (a routine is running, the text does not read) leaves what was
         // registered under the name as it was; the file's own forms still find their source by name.
         let r = match self.lisp_eval(text, false, blocking, Vec::new()) {
             Ok(r) => r,
             Err(e) => {
                 match before {
-                    Some(old) => self.lisp.files.insert(key, old),
-                    None => self.lisp.files.remove(&key),
+                    Some(old) => self.lisp.texts(confined).insert(key, old),
+                    None => self.lisp.texts(confined).remove(&key),
                 };
                 return Err(e);
             }

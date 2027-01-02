@@ -9,7 +9,7 @@ use serde_json::json;
 
 use super::super::curves;
 use super::super::machines::{SelOutcome, SelectPhase, number};
-use super::pedit::{JoinType, PPhase, PeditM, clear_widths, pedit_each, pedit_join, polylines, spline_precision, yes_no};
+use super::pedit::{JoinType, PPhase, PeditM, clear_widths, pedit_each, pedit_join, spline_precision, yes_no};
 use super::{other, polyline_of, set_kind, set_polyline};
 use crate::{Accept, Input, Prompt, Result, Session, Step};
 
@@ -186,12 +186,12 @@ impl PeditM {
                     "undo" | "u" => match self.mundo.pop() {
                         Some((d, multi, morig)) => {
                             // The saved drawing includes its handle seed.
-                            s.state_mut()?.restore_drawing(std::sync::Arc::new(d));
+                            crate::cmd::own_undo::put_back(s, std::sync::Arc::new(d))?;
                             self.multi = multi;
                             self.morig = morig;
                             s.set_selection(self.multi.clone());
                         }
-                        None => s.echo("Nothing to undo."),
+                        None => s.echo(self.mwatch.nothing()),
                     },
                     _ => return Err(other("Invalid option keyword.")),
                 }
@@ -222,8 +222,10 @@ impl PeditM {
                     Input::Text(t) => number(t).filter(|f| *f >= 0.0 && f.is_finite()).ok_or_else(|| other("Requires a non-negative distance."))?,
                     _ => 0.0,
                 };
-                self.join_all(s, fuzz)?;
                 self.phase = PPhase::MMain;
+                let result = self.join_all(s, fuzz);
+                s.set_selection(self.multi.clone());
+                result?;
                 Ok(Step::Continue)
             }
             _ => Ok(Step::Continue),
@@ -285,28 +287,32 @@ impl PeditM {
     /// Join the polylines being edited with each other, ends within `fuzz`: each one still open
     /// takes the others that meet it, and those go into it.
     fn join_all(&mut self, s: &mut Session, fuzz: f64) -> Result<()> {
+        // Refuse a set split across spaces with no possible pair before recording Undo.
+        let d = s.doc()?;
+        let mut spaces = std::collections::HashSet::new();
+        if self.multi.iter().filter_map(|h| d.space_of(*h)).all(|space| spaces.insert(space)) {
+            crate::cmd::modify::check_join_space(d, &self.multi)?;
+        }
         self.remember(s)?;
         let mut rest: Vec<Handle> = self.multi.iter().copied().filter(|h| s.doc().is_ok_and(|d| d.entity(*h).is_some())).collect();
         let before = rest.len();
         let mut kept = Vec::new();
-        let was = polylines(s, &rest);
         while !rest.is_empty() {
             let h = rest.remove(0);
             let open = matches!(curves::entity(s, h)?.kind, EntityKind::LwPolyline(p) if !p.closed);
             if open {
+                let partners = super::pedit::join_partners(s.doc()?, h, &rest);
                 // A polyline that took on segments no longer goes back past the Join on Decurve.
-                if pedit_join(s, h, &rest, fuzz, self.join_type, false)?.len() > 0 {
+                if pedit_join(s, h, &partners, fuzz, self.join_type, false)?.len() > 0 {
                     self.morig.remove(&h);
                 }
                 rest.retain(|o| s.doc().is_ok_and(|d| d.entity(*o).is_some()));
             }
             kept.push(h);
         }
-        crate::assoc::follow_step(s, &was, false)?;
         let added = before - kept.len();
         s.echo(format!("{added} segments added to polyline"));
         self.multi = kept;
-        s.set_selection(self.multi.clone());
         Ok(())
     }
 }

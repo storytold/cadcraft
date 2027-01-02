@@ -57,7 +57,6 @@ pub(super) fn draw_jogged_radius(config: &DimConfig<'_>, g: &mut DimGeometry, te
 pub(super) fn draw_radius_or_diameter(config: &DimConfig<'_>, g: &mut DimGeometry, text_angle_out: &mut f64, text_mid_out: &mut Vec2) {
     let d = config.dimension;
     let st = config.style;
-    let k = config.scale;
     let asz = config.arrow_size;
     let gap = config.gap;
     let tsz = config.tick_size;
@@ -80,25 +79,28 @@ pub(super) fn draw_radius_or_diameter(config: &DimConfig<'_>, g: &mut DimGeometr
     let u = if u == Vec2::ZERO || !u.is_finite() { Vec2::X } else { u };
     let tip = center + u * r;
     let tpos = if d.user_text_pos { text_mid } else { tip + u * (asz.max(tsz) * 3.0) };
+    let placed = if d.user_text_pos { text_mid } else { tpos + u * (tw / 2.0 + gap) };
+    let along = (placed - center).dot(u);
+    let foot = center + u * along;
     // Text placed inside the circle (a dimension line location picked inside): the text
     // sits on the dimension line, which runs from the text out to the arrowhead (for a
     // diameter it spans the circle, broken around the text). DIMTIH turns it horizontal.
+    // Judged by where the text is, not by the point of the line under it: text dragged
+    // just outside the circle stays as DIMTOH says.
     let inside = d.user_text_pos && text_mid.dist(center) < r;
     let horizontal = if inside { st.text_inside_horizontal } else { st.text_outside_horizontal };
-    if inside {
-        let tr = Vec2::from_angle(if horizontal { 0.0 } else { readable(u.angle()) });
-        let half = if tw > 0.0 { (tw * tr.dot(u).abs() + tht * tr.perp().dot(u).abs()) / 2.0 + gap } else { 0.0 };
-        let start = if radius { center } else { center - u * r };
-        let (t0, t1) = ((text_mid - start).dot(u) - half, (text_mid - start).dot(u) + half);
+    let seat = seat_beside_line(config, placed, foot, u, (tw, tht)).filter(|_| !horizontal);
+    let seated = seat.is_some();
+    if inside && seated {
+        // Unbroken under the text.
+        let from = along - tw / 2.0;
+        let from = if radius { from } else { from.min(-r) };
+        g.dim(vec![center + u * from, center + u * r.max(along + tw / 2.0)]);
         if !radius {
-            if t0 > 0.0 {
-                g.dim(vec![start, start + u * t0]);
-            }
-            end(g, blk1, start, -u);
+            end(g, blk1, center - u * r, -u);
         }
-        if t1 < tip.dist(start) {
-            g.dim(vec![start + u * t1.max(0.0), tip]);
-        }
+    } else if inside {
+        line_broken_by_text(config, g, [center, tip], u, text_mid, horizontal, (tw, tht));
     } else {
         // Text outside: a diameter line spans the circle and a radius line runs in to the
         // centre only with DIMTOFL; otherwise just the leader to the text.
@@ -111,7 +113,10 @@ pub(super) fn draw_radius_or_diameter(config: &DimConfig<'_>, g: &mut DimGeometr
         }
         // Text the user placed: the leader stops short of it by the offset the default
         // placement leaves between leader end and text.
-        let lead = if !d.user_text_pos {
+        let lead = if seated {
+            // Under the whole text, to its far end.
+            foot + u * (tw / 2.0).copysign(along)
+        } else if !d.user_text_pos {
             tpos
         } else if horizontal {
             text_mid - Vec2::new(tw / 2.0 + gap, 0.0) * if u.x >= 0.0 { 1.0 } else { -1.0 }
@@ -129,26 +134,87 @@ pub(super) fn draw_radius_or_diameter(config: &DimConfig<'_>, g: &mut DimGeometr
         }
     } else {
         text_angle = readable(u.angle());
-        if !d.user_text_pos {
-            text_mid = tpos + u * (tw / 2.0 + gap);
+        if let Some(seat) = seat {
+            text_mid = seat;
+        } else if !d.user_text_pos {
+            text_mid = placed;
         }
     }
     // The DIMCEN mark is drawn only when no dimension line runs inside the circle (text
     // outside without DIMTOFL), never with a line through the centre.
-    let line_outside = !st.force_line_inside && tpos.dist(center) >= r;
-    if line_outside && st.center_mark != 0.0 && st.center_mark.is_finite() {
-        let c = st.center_mark.abs() * k;
-        g.ext(vec![center - Vec2::X * c, center + Vec2::X * c]);
-        g.ext(vec![center - Vec2::Y * c, center + Vec2::Y * c]);
-        if st.center_mark < 0.0 && r > 2.0 * c {
-            // Centre lines out past the circle.
-            for dv in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y] {
-                g.ext(vec![center + dv * (2.0 * c), center + dv * (r + c)]);
-            }
-        }
+    if !st.force_line_inside && tpos.dist(center) >= r {
+        draw_center_mark(g, st.center_mark, config.scale, center, r);
     }
     *text_angle_out = text_angle;
     *text_mid_out = text_mid;
+}
+
+/// The dimension line of radial text inside the circle that is not seated beside it: from the
+/// centre (for a diameter, from the far arrowhead, which this draws) out to the arrowhead at
+/// `tip`, broken around the text at `text_mid`.
+fn line_broken_by_text(
+    config: &DimConfig<'_>,
+    g: &mut DimGeometry,
+    [center, tip]: [Vec2; 2],
+    u: Vec2,
+    text_mid: Vec2,
+    horizontal: bool,
+    (tw, tht): (f64, f64),
+) {
+    let radius = matches!(config.dimension.kind, DimKind::Radius);
+    let tr = Vec2::from_angle(if horizontal { 0.0 } else { readable(u.angle()) });
+    let half = if tw > 0.0 { (tw * tr.dot(u).abs() + tht * tr.perp().dot(u).abs()) / 2.0 + config.gap } else { 0.0 };
+    let start = if radius { center } else { center * 2.0 - tip };
+    let (t0, t1) = ((text_mid - start).dot(u) - half, (text_mid - start).dot(u) + half);
+    if !radius {
+        if t0 > 0.0 {
+            g.dim(vec![start, start + u * t0]);
+        }
+        config.end(g, config.first_arrow, start, -u);
+    }
+    if t1 < tip.dist(start) {
+        g.dim(vec![start + u * t1.max(0.0), tip]);
+    }
+}
+
+/// DIMTAD 1 and 3 (above) and 4 (below) seat text aligned with a radial dimension line beside
+/// it, not on it, and the line runs under the text (#661). Returns where that text goes, for a
+/// text `placed` with `foot` the point of the line under it. The stored text point stays on the
+/// line, so a scale or mirror keeps it there; this seats the text at draw time. `None` for any
+/// other DIMTAD, and for text placed well away from the line or turned by its own rotation,
+/// which stays as before.
+fn seat_beside_line(config: &DimConfig<'_>, placed: Vec2, foot: Vec2, u: Vec2, (tw, tht): (f64, f64)) -> Option<Vec2> {
+    let d = config.dimension;
+    let st = config.style;
+    let side = match st.text_above {
+        1 | 3 => 1.0,
+        4 => -1.0,
+        _ => return None,
+    };
+    let up = Vec2::from_angle(readable(u.angle())).perp() * side;
+    let lift = config.gap + tht * if st.text_above == 1 { 0.6 } else { 0.5 };
+    let height = (placed - foot).dot(up);
+    let turned = d.text_rotation != 0.0 && d.text_rotation.is_finite();
+    let by_line = tw > 0.0 && !turned && height > -tht / 2.0 && height <= lift + tht / 2.0;
+    // Kept where it is when the line already clears it (an imported position).
+    by_line.then(|| if height >= tht / 2.0 { placed } else { foot + up * lift })
+}
+
+/// The DIMCEN centre mark of a radial dimension: a cross, and with a negative size the centre
+/// lines too.
+fn draw_center_mark(g: &mut DimGeometry, size: f64, scale: f64, center: Vec2, r: f64) {
+    if size == 0.0 || !size.is_finite() {
+        return;
+    }
+    let c = size.abs() * scale;
+    g.ext(vec![center - Vec2::X * c, center + Vec2::X * c]);
+    g.ext(vec![center - Vec2::Y * c, center + Vec2::Y * c]);
+    if size < 0.0 && r > 2.0 * c {
+        // Centre lines out past the circle.
+        for dv in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y] {
+            g.ext(vec![center + dv * (2.0 * c), center + dv * (r + c)]);
+        }
+    }
 }
 
 pub(super) fn draw_angular(config: &DimConfig<'_>, g: &mut DimGeometry, text_angle_out: &mut f64, text_mid_out: &mut Vec2) {
@@ -213,28 +279,35 @@ pub(super) fn draw_angular(config: &DimConfig<'_>, g: &mut DimGeometry, text_ang
     *text_mid_out = text_mid;
 }
 
-pub(super) fn draw_ordinate(config: &DimConfig<'_>, g: &mut DimGeometry, text_angle_out: &mut f64, text_mid_out: &mut Vec2, x_type: bool) {
+/// `rotation`: the direction of the X axis the ordinates are measured along.
+pub(super) fn draw_ordinate(
+    config: &DimConfig<'_>,
+    g: &mut DimGeometry,
+    text_angle_out: &mut f64,
+    text_mid_out: &mut Vec2,
+    x_type: bool,
+    rotation: f64,
+) {
     let d = config.dimension;
     let st = config.style;
     let gap = config.gap;
     let measure = |text: &str| config.measure(text);
-    let mut text_angle = 0.0;
     let mut text_mid = *text_mid_out;
 
+    let x_axis = Vec2::from_angle(rotation);
     let feature = d.p13.xy();
     let leader_end = d.p14.xy();
     let origin = d.defpt.xy();
-    let meas = if x_type { (feature.x - origin.x).abs() } else { (feature.y - origin.y).abs() };
+    let meas = (feature - origin).dot(if x_type { x_axis } else { x_axis.perp() }).abs();
     g.mtext = linear_text(meas, d, st, "");
     g.measurement = meas;
     let (tw, _) = measure(&g.mtext);
     g.dim(vec![feature, leader_end]);
-    if x_type {
-        text_angle = std::f64::consts::FRAC_PI_2;
-    }
+    // Along the leader of an ordinate that runs straight, and the right way up.
+    let text_angle = readable(if x_type { rotation + std::f64::consts::FRAC_PI_2 } else { rotation });
     if !d.user_text_pos {
         let dirv = (leader_end - feature).normalized();
-        let dirv = if dirv == Vec2::ZERO { if x_type { Vec2::Y } else { Vec2::X } } else { dirv };
+        let dirv = if dirv == Vec2::ZERO { if x_type { x_axis.perp() } else { x_axis } } else { dirv };
         text_mid = leader_end + dirv * (tw / 2.0 + gap);
     }
     *text_angle_out = text_angle;

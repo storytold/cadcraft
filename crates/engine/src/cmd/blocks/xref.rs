@@ -13,12 +13,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use cadcraft_doc::{Block, Drawing, EntityKind, EntityStore, Space, XrefStatus};
-use cadcraft_geom::Vec2;
+use cadcraft_geom::{Vec2, Vec3};
 use serde_json::{Value, json};
 
 use self::load::{Outcome, Sym};
 use super::{InsStage, InsertM, insert_with, valid_block_name};
-use crate::cmd::{CommandSpec, bad, bool_or, f64_or, point_param, point_value, str_param};
+use crate::cmd::{CommandSpec, bad, bool_or, f64_or, point_value, point3_value, str_param};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 pub(super) fn specs() -> Vec<CommandSpec> {
@@ -26,7 +26,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("xattach", "DWG Reference...", run_xattach)
             .menu(&["Insert", "DWG Reference..."])
             .alias(&["xa"])
-            .params("{path: DWG/DXF file (saved as given; a relative path is relative to this drawing's folder), name? (default: the file name), overlay?: bool, at?: [x,y] (default 0,0), scale?: number | [x, y], rotation? (degrees)} → {name, handle, file}")
+            .params("{path: DWG/DXF file (saved as given; a relative path is relative to this drawing's folder), name? (default: the file name), overlay?: bool, at?: [x,y] or [x,y,z] (default 0,0), scale?: number | [x, y], rotation? (degrees)} → {name, handle, file}")
             .interactive(|_| Ok(Box::new(XrefM::new("XATTACH", XStage::File { overlay: false })))),
         CommandSpec::new("xref", "Reference Manager", run_xref)
             .menu(&["Window", "Reference Manager"])
@@ -61,8 +61,6 @@ pub(crate) fn after_open(s: &mut Session, i: usize) {
         return;
     }
     let path = st.path.clone();
-    // Fit in the frame of the saved twist, which open_drawing has restored.
-    let (refit, twist) = (crate::view::saved_view(&st.doc).is_none(), st.model_view().twist);
     // open_drawing has already said so when the shown view was the refused Model fit.
     let host_too_large = st.view_refused();
     // Room labels corrected on opening are a change to save.
@@ -71,17 +69,7 @@ pub(crate) fn after_open(s: &mut Session, i: usize) {
     if unchanged {
         st.saved = st.doc.clone();
     }
-    let ext = st.doc.extents(&cadcraft_doc::Space::Model);
-    if refit && !ext.is_empty() {
-        // Extents too large for a view keep the view open_drawing chose.
-        match crate::view::open_fit(ext, twist, px) {
-            Some(v) => {
-                st.set_model_view_quiet(v);
-                st.open_fit_refused = false;
-            }
-            None => st.open_fit_refused = true,
-        }
-    }
+    st.fit_open_model(px);
     // Said only when the view shown is the one refused: not for a layout's own fit.
     let too_large = st.view_refused() && !host_too_large;
     // A layout shown with no sheet view of its own was fitted before the xrefs came in: fit it
@@ -126,6 +114,20 @@ fn stem(path: &str) -> String {
         Some((stem, _)) if !stem.is_empty() => stem.to_string(),
         _ => file.to_string(),
     }
+}
+
+/// The name XATTACH gives the file at `path`: its own, or with `_1`, `_2`... when that is a block of
+/// the drawing or the xref of another file.
+fn free_name(d: &Drawing, path: &str) -> String {
+    let own = stem(path);
+    // Two files can differ only by case, except on Windows.
+    let same_file = |p: &str| if cfg!(windows) { p.eq_ignore_ascii_case(path.trim()) } else { p == path.trim() };
+    let usable = |n: &str| d.block(n).is_none_or(|b| b.xref_path.as_deref().is_some_and(same_file));
+    if usable(&own) {
+        return own;
+    }
+    // One more name than there are blocks: one of them is free.
+    (1..=d.blocks.len() + 1).map(|i| format!("{own}_{i}")).find(|n| usable(n)).unwrap_or(own)
 }
 
 /// The xrefs attached to `d` (not the nested ones that came with them).
@@ -260,7 +262,7 @@ fn run_xattach(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_param(p, "path").ok_or_else(|| bad("xattach", "`path` is required"))?.to_string();
     let name = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| stem(&path));
     let overlay = bool_or(p, "overlay", false) || str_param(p, "type").is_some_and(|t| t.eq_ignore_ascii_case("overlay"));
-    let at = point_param(p, "at").unwrap_or(Vec2::ZERO);
+    let at = p.get("at").map(|v| point3_value("xattach", "at", v)).transpose()?.flatten().unwrap_or(Vec3::ZERO);
     let scale = scale_param("xattach", p)?;
     let rotation = f64_or(p, "rotation", 0.0).to_radians();
     if !rotation.is_finite() {
@@ -351,6 +353,16 @@ fn refuse_case_clash(d: &Drawing, cmd: &str, names: &[String], all: bool) -> Res
     Ok(())
 }
 
+/// Refuse to change a loaded xref while REFEDIT edits it in place: REFCLOSE Save would write what
+/// the xref shows then (another file's objects, or none) over the file the edit began with.
+fn refuse_while_edited(d: &Drawing, names: &[String]) -> Result<()> {
+    let edited = d.refedit.as_ref().and_then(|r| r.xref.as_ref()).map(|x| x.xref.as_str());
+    match names.iter().find(|n| edited.is_some_and(|e| e.eq_ignore_ascii_case(n))) {
+        Some(n) => Err(bad("-xref", format!("xref \"{n}\" is being edited in place; finish with REFCLOSE first"))),
+        None => Ok(()),
+    }
+}
+
 fn run_dash_xref(s: &mut Session, p: &Value) -> Result<Value> {
     let option = str_param(p, "option").unwrap_or("?").trim().to_ascii_lowercase();
     let host = host(s);
@@ -364,6 +376,7 @@ fn run_dash_xref(s: &mut Session, p: &Value) -> Result<Value> {
         }
         "reload" | "r" => {
             let names = named(s, "-xref", p)?;
+            refuse_while_edited(s.doc()?, &names)?;
             let out = load::load_each(s.doc_mut()?, &names, host.as_deref(), false);
             echo_all(s, &out);
             Ok(
@@ -372,6 +385,7 @@ fn run_dash_xref(s: &mut Session, p: &Value) -> Result<Value> {
         }
         "unload" | "u" => {
             let names = named(s, "-xref", p)?;
+            refuse_while_edited(s.doc()?, &names)?;
             for n in &names {
                 load::unload(s.doc_mut()?, n);
                 s.echo(format!("Xref \"{n}\" unloaded."));
@@ -380,6 +394,7 @@ fn run_dash_xref(s: &mut Session, p: &Value) -> Result<Value> {
         }
         "detach" | "d" => {
             let names = named(s, "-xref", p)?;
+            refuse_while_edited(s.doc()?, &names)?;
             refuse_case_clash(s.doc()?, "-xref", &names, true)?;
             let mut erased = 0;
             for n in &names {
@@ -392,22 +407,26 @@ fn run_dash_xref(s: &mut Session, p: &Value) -> Result<Value> {
         }
         "bind" | "b" => {
             let names = named(s, "-xref", p)?;
+            refuse_while_edited(s.doc()?, &names)?;
             let insert = bool_or(p, "insert", false);
             let mut d = s.doc()?.clone();
-            let mut notes = Vec::new();
-            for n in &names {
-                notes.extend(bind::bind(&mut d, n, insert)?);
-            }
+            let notes = bind::bind(&mut d, &names, insert)?;
             *s.doc_mut()? = d;
             for n in &names {
                 s.echo(format!("Xref \"{n}\" bound."));
             }
+            // Not `message`: the app echoes that one itself, and the notes are echoed here.
+            let mut result = json!({ "bound": names });
+            if !notes.is_empty() {
+                result["notes"] = json!(notes);
+            }
             notes.into_iter().for_each(|n| s.echo(n));
-            Ok(json!({ "bound": names }))
+            Ok(result)
         }
         "path" | "p" => {
             let path = str_param(p, "path").map(str::trim).filter(|t| !t.is_empty()).ok_or_else(|| bad("-xref", "`path` is required"))?.to_string();
             let names = named(s, "-xref", p)?;
+            refuse_while_edited(s.doc()?, &names)?;
             refuse_case_clash(s.doc()?, "-xref", &names, false)?;
             let d = s.doc_mut()?;
             for n in &names {
@@ -576,9 +595,11 @@ impl Interactive for XrefM {
             XStage::PathNames => Prompt::new("Edit path for which xref(s)", Accept::TEXT),
             XStage::NewPath(names) => {
                 let old = names.first().and_then(|n| s.doc().ok()?.block(n)?.xref_path.clone()).unwrap_or_default();
-                Prompt::new(format!("Enter new path for \"{}\"", names.first().cloned().unwrap_or_default()), Accept::TEXT).default(old)
+                Prompt::new(format!("Enter new path for \"{}\"", names.first().cloned().unwrap_or_default()), Accept::TEXT).quoted_name().default(old)
             }
-            XStage::File { overlay } => Prompt::new(format!("Enter name of file to {}", if *overlay { "overlay" } else { "attach" }), Accept::TEXT),
+            XStage::File { overlay } => {
+                Prompt::new(format!("Enter name of file to {}", if *overlay { "overlay" } else { "attach" }), Accept::TEXT).quoted_name()
+            }
             XStage::Insert(m) => m.prompt(s),
         }
     }
@@ -645,7 +666,8 @@ impl Interactive for XrefM {
             XStage::File { overlay } => {
                 let overlay = *overlay;
                 let Some(path) = text(&i) else { return Ok(Step::Continue) };
-                let key = match attach(s, &stem(&path), &path, overlay) {
+                let name = if s.xattach_free_name { free_name(s.doc()?, &path) } else { stem(&path) };
+                let key = match attach(s, &name, &path, overlay) {
                     Ok(k) => k,
                     Err(e) => {
                         s.echo(match e {
@@ -655,6 +677,7 @@ impl Interactive for XrefM {
                         return Ok(Step::Continue);
                     }
                 };
+                s.attached_xref = Some(key.clone());
                 self.stage = XStage::Insert(Box::new(InsertM { name: Some(key), stage: InsStage::Point, ..InsertM::default() }));
                 Ok(Step::Continue)
             }

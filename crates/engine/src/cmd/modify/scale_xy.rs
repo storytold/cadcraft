@@ -108,6 +108,7 @@ fn scaled(d: &Drawing, mut kind: EntityKind, paper: bool, m: &Mat3, ucs_angle: f
             if let DimKind::Linear { rotation } = &mut dm.kind {
                 *rotation = m.apply_vec(Vec2::from_angle(*rotation)).angle();
             }
+            dm.kind.transform_ordinate_axis(m);
             dm.block = None;
             crate::assoc::remeasure(dm, d, paper);
         }
@@ -343,7 +344,7 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
             s.doc_mut()?.modify_entity(new, |e| {
                 if let EntityKind::Hatch(fill) = &mut e.kind {
                     for src in fill.loops.iter_mut().flat_map(|l| &mut l.sources) {
-                        *src = map[src];
+                        *src = map.get(src).copied().unwrap_or(*src);
                     }
                     return;
                 }

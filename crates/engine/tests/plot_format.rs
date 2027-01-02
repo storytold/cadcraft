@@ -25,12 +25,18 @@ fn magic(path: &std::path::Path) -> Vec<u8> {
 }
 
 #[test]
-fn the_extension_picks_png_svg_or_pdf() {
+fn the_extension_picks_the_format() {
     let mut s = session();
     let dir = std::env::temp_dir().join(format!("cadcraft-plot-format-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let cases: [(&str, &[u8], &str); 4] =
-        [("a.png", b"\x89PNG\r", "png"), ("b.svg", b"<svg ", "svg"), ("c.pdf", b"%PDF-", "pdf"), ("D.PNG", b"\x89PNG\r", "png")];
+    let cases: [(&str, &[u8], &str); 6] = [
+        ("a.png", b"\x89PNG\r", "png"),
+        ("b.svg", b"<svg ", "svg"),
+        ("c.pdf", b"%PDF-", "pdf"),
+        ("D.PNG", b"\x89PNG\r", "png"),
+        ("e.jpg", b"\xff\xd8\xff\xe0\0", "jpg"),
+        ("F.JPEG", b"\xff\xd8\xff\xe0\0", "jpg"),
+    ];
     for (name, head, format) in cases {
         let out = dir.join(name);
         let r = s.execute("plot", &json!({ "path": out.to_string_lossy(), "layout": "Model" })).unwrap();
@@ -39,6 +45,7 @@ fn the_extension_picks_png_svg_or_pdf() {
     }
     // No path: PDF data as before. An extension that names no format is refused, like EXPORT.
     assert_eq!(s.execute("plot", &json!({ "layout": "Model" })).unwrap()["format"], "pdf");
+    assert_eq!(s.execute("plot", &json!({ "layout": "Model", "output": "jpeg" })).unwrap()["format"], "jpg", "one name for the format");
     let other = dir.join("e.plt");
     let e = s.execute("plot", &json!({ "path": other.to_string_lossy(), "layout": "Model" })).unwrap_err().to_string();
     assert!(e.contains("png") && e.contains("svg") && e.contains("pdf"), "{e}");
@@ -243,4 +250,241 @@ fn plot_display_uses_the_visible_rectangle_in_a_turned_view() {
     };
     assert_eq!(colors("window", json!([[-40, -30], [60, 70]])), (false, true), "an explicit window still uses world coordinates");
     assert_eq!(colors("display", Value::Null), (true, false), "Display must plot the red mark visible in the turned view, not the blue mark");
+}
+
+/// An A3 sheet in millimetres with three viewports on it, each at its own scale over its own line
+/// of the model (red, green, blue), and a page setup that plots the sheet at 1:1.
+fn three_viewports() -> Session {
+    use cadcraft_doc::{Common, EntityKind, Line, Lineweight, Space};
+    use cadcraft_geom::Vec3;
+    let mut s = session();
+    let page = json!({ "layout": "Layout1", "paper": "A3", "landscape": true, "paperUnits": "mm", "margins": [5, 5, 5, 5], "scaleToFit": false, "scale": 1 });
+    s.execute("pagesetup", &page).unwrap();
+    let d = s.doc_mut().unwrap();
+    d.model = Default::default();
+    d.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().entities = Default::default();
+    // Each line is 80 mm long on the sheet: 80, 160 and 400 units at 1:1, 1:2 and 1:5.
+    for (color, x, len) in [(1, 0.0, 80.0), (3, 1000.0, 160.0), (5, 2000.0, 400.0)] {
+        let common = Common { color: cadcraft_color::Color::Index(color), lineweight: Lineweight::Mm100(200), ..Default::default() };
+        d.add(&Space::Model, common, EntityKind::Line(Line { a: Vec3::new(x, 0.0, 0.0), b: Vec3::new(x + len, 0.0, 0.0) })).unwrap();
+    }
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    for (at, x, scale) in [(20.0, 40.0, "1:1"), (140.0, 1080.0, "1:2"), (260.0, 2200.0, "1:5")] {
+        let r = s.execute("mview", &json!({ "layout": "Layout1", "p1": [at, 100], "p2": [at + 100.0, 200] })).unwrap();
+        s.execute("viewport.set", &json!({ "handle": r["viewports"][0], "scale": scale, "center": [x, 0] })).unwrap();
+    }
+    s
+}
+
+/// The plot of Layout1 with `opts`, as `format`.
+fn layout_plot(s: &mut Session, format: &str, opts: &serde_json::Value) -> Vec<u8> {
+    let mut o = json!({ "layout": "Layout1", "output": format, "resolution": 60, "compress": false });
+    o.as_object_mut().unwrap().extend(opts.as_object().unwrap().clone());
+    base64_decode(s.execute("plot", &o).unwrap()["data"].as_str().unwrap()).unwrap()
+}
+
+/// How wide the red, green and blue marks of a PNG are, in millimetres on the sheet.
+fn widths(png: &[u8]) -> [f64; 3] {
+    let raster = cadcraft_io::raster::decode(png).unwrap();
+    let (rgba, width) = (raster.rgba(), raster.width() as usize);
+    let mut span = [(usize::MAX, 0); 3];
+    for (i, px) in rgba.as_chunks::<4>().0.iter().enumerate() {
+        let strong = [px[0] > 200, px[1] > 200, px[2] > 200];
+        if let Some(c) = [[true, false, false], [false, true, false], [false, false, true]].iter().position(|c| *c == strong) {
+            span[c] = (span[c].0.min(i % width), span[c].1.max(i % width + 1));
+        }
+    }
+    span.map(|(a, b)| if a < b { (b - a) as f64 * 25.4 / 60.0 } else { 0.0 })
+}
+
+/// #5351: one window of a layout plots, with all the viewports in it, each at its own scale.
+#[test]
+fn a_window_of_a_layout_plots_the_viewports_in_it() {
+    let mut s = three_viewports();
+    let mut plot = |x1: f64, x2: f64, scale: f64| {
+        let o = json!({ "plotArea": "window", "window": [[x1, 90], [x2, 210]], "fit": false, "scale": scale, "center": true });
+        widths(&layout_plot(&mut s, "png", &o))
+    };
+    // Round ends make a line a little longer than it is.
+    let near = |got: [f64; 3], want: [f64; 3]| got.iter().zip(want).all(|(g, w)| if w == 0.0 { *g == 0.0 } else { (g - w).abs() < 4.0 });
+    let one = plot(10.0, 130.0, 1.0);
+    assert!(near(one, [80.0, 0.0, 0.0]), "the first viewport alone: {one:?}");
+    let two = plot(130.0, 370.0, 1.0);
+    assert!(near(two, [0.0, 80.0, 80.0]), "the second and the third: {two:?}");
+    let all = plot(10.0, 370.0, 1.0);
+    assert!(near(all, [80.0, 80.0, 80.0]), "all three: {all:?}");
+    // A frame around half a viewport cuts it there, and the plot's scale is that of the sheet.
+    let half = plot(10.0, 70.0, 2.0);
+    assert!(near(half, [80.0, 0.0, 0.0]), "half of the first, twice as large: {half:?}");
+}
+
+/// A plot area sent for a layout plots as the page setup that stores it, in every format, and
+/// leaves the page setup alone.
+#[test]
+fn a_plot_area_sent_for_a_layout_is_the_page_setup_that_stores_it() {
+    let formats = ["pdf", "png", "svg"];
+    let areas = [
+        json!({ "plotArea": "layout" }),
+        json!({ "plotArea": "extents" }),
+        json!({ "plotArea": "window", "window": [[130, 90], [370, 210]] }),
+        json!({ "plotArea": "window", "window": [[70, 210], [10, 90]] }),
+    ];
+    let placing = [
+        json!({ "scaleToFit": false, "scale": 1, "center": true }),
+        json!({ "scaleToFit": false, "scale": 0.5, "center": false, "plotOffset": [7, 3] }),
+        json!({ "scaleToFit": true, "center": false }),
+    ];
+    let mut s = three_viewports();
+    let set = |s: &mut Session, p: &serde_json::Value| {
+        let mut o = p.clone();
+        o["layout"] = json!("Layout1");
+        s.execute("pagesetup", &o).unwrap();
+    };
+    for place in &placing {
+        set(&mut s, place);
+        let mut plots = Vec::new();
+        for area in &areas {
+            set(&mut s, area);
+            plots.push(formats.map(|f| layout_plot(&mut s, f, &json!({}))));
+        }
+        // From each stored area, the others.
+        let from_file = [json!({ "plotArea": "display" }), json!({ "plotArea": "limits" })];
+        for stored in areas.iter().chain(&from_file) {
+            if from_file.contains(stored) {
+                let page = &mut s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+                page.plot_area = stored["plotArea"].as_str().unwrap().into();
+            } else {
+                set(&mut s, stored);
+            }
+            let before = s.doc().unwrap().layout("Layout1").unwrap().page.clone();
+            for (area, want) in areas.iter().zip(&plots) {
+                for (f, want) in formats.iter().zip(want) {
+                    assert!(layout_plot(&mut s, f, area) == *want, "{f}: {area} over {stored}, {place}");
+                }
+            }
+            assert_eq!(s.doc().unwrap().layout("Layout1").unwrap().page, before);
+        }
+        for f in 0..2 {
+            assert!(plots[0][f] != plots[1][f] && plots[1][f] != plots[2][f] && plots[2][f] != plots[3][f], "the areas differ");
+        }
+    }
+}
+
+/// A window sent with the fit off and no scale plots at the page setup's scale.
+#[test]
+fn a_layout_window_without_a_scale_takes_the_page_setups() {
+    let mut s = three_viewports();
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "scale": 0.5 })).unwrap();
+    let window = json!({ "plotArea": "window", "window": [[10, 90], [130, 210]], "fit": false });
+    let mut scaled = window.clone();
+    scaled["scale"] = json!(0.5);
+    assert!(layout_plot(&mut s, "png", &window) == layout_plot(&mut s, "png", &scaled));
+}
+
+#[test]
+fn a_layout_window_is_checked() {
+    let mut s = three_viewports();
+    let window = json!([[10, 90], [130, 210]]);
+    let mut refused = |cmd: &str, p: serde_json::Value| s.execute(cmd, &p).unwrap_err().to_string();
+    for cmd in ["plot", "pagesetup"] {
+        for bad in [json!(null), json!([[1, 2]]), json!([[1, 2], [1, 9]]), json!("x")] {
+            refused(cmd, json!({ "layout": "Layout1", "plotArea": "window", "window": bad }));
+        }
+        refused(cmd, json!({ "layout": "Layout1", "plotArea": "window", "window": window, "twist": "30" }));
+        refused(cmd, json!({ "layout": "Layout1", "plotArea": "display" }));
+    }
+    assert!(refused("pagesetup", json!({ "layout": "Layout1", "window": window })).contains("plotArea"));
+    // One window belongs to one sheet, whichever tab shows.
+    let two = json!({ "layouts": ["Layout1", "Layout2"], "plotArea": "window", "window": window });
+    assert!(refused("plot", two.clone()).contains("one layout at a time"));
+    assert_eq!(s.doc().unwrap().layout("Layout1").unwrap().page.plot_area, "layout", "nothing refused is stored");
+    // A single sheet in `layouts` is that sheet, also from the Model tab.
+    let named = layout_plot(&mut s, "pdf", &json!({ "plotArea": "window", "window": window }));
+    s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
+    let extents = json!({ "layouts": ["Layout1", "Layout2"], "plotArea": "extents" });
+    for several in [two, extents] {
+        let e = s.execute("plot", &several).unwrap_err().to_string();
+        assert!(e.contains("one layout at a time"), "{several}: {e}");
+    }
+    assert!(s.execute("plot", &json!({ "layouts": ["Layout1"], "plotArea": "display" })).is_err());
+    // With Model among the sheets, the window is Model's.
+    s.execute("plot", &json!({ "layouts": ["Model", "Layout1"], "plotArea": "window", "window": window })).unwrap();
+    let r = s.execute("plot", &json!({ "layouts": ["Layout1"], "compress": false, "plotArea": "window", "window": window })).unwrap();
+    assert!(base64_decode(r["data"].as_str().unwrap()).unwrap() == named);
+}
+
+/// The window Apply to Layout stores is still there after a save.
+#[test]
+fn a_stored_layout_window_survives_dxf() {
+    let mut s = three_viewports();
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "plotArea": "window", "window": [[130, 90], [370, 210]] })).unwrap();
+    let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(s.doc().unwrap()).as_bytes()).unwrap();
+    let page = &back.layout("Layout1").unwrap().page;
+    assert_eq!((page.plot_area.as_str(), page.plot_window), ("window", [130.0, 90.0, 370.0, 210.0]));
+}
+
+/// One name in `layouts` plots as the same name in `layout`, whatever tab shows: the margins of the
+/// call are that sheet's, and the window is fitted to them.
+#[test]
+fn one_sheet_in_layouts_plots_as_layout_does() {
+    let mut s = three_viewports();
+    s.execute("pagesetup", &json!({ "layout": "Layout2", "paper": "A4", "landscape": false, "margins": [30, 40, 50, 60] })).unwrap();
+    let mut plot = |tab: &str, sheet: serde_json::Value, output: &str| {
+        s.execute("layout.set", &json!({ "name": tab })).unwrap();
+        let mut o = json!({ "output": output, "resolution": 60, "compress": false, "plotArea": "window", "window": [[10, 90], [130, 210]],
+            "fit": true, "margins": [15, 25, 35, 45] });
+        o.as_object_mut().unwrap().extend(sheet.as_object().unwrap().clone());
+        s.execute("plot", &o).unwrap()["data"].as_str().unwrap().to_string()
+    };
+    for output in ["pdf", "png", "svg"] {
+        let named = plot("Layout1", json!({ "layout": "Layout1" }), output);
+        for tab in ["Layout1", "Model", "Layout2"] {
+            assert!(plot(tab, json!({ "layouts": ["Layout1"] }), output) == named, "{output} from {tab}");
+        }
+    }
+}
+
+/// A window as small as a file can store is still one, and a turned pick without an area in its own
+/// view is none, though the turn widens it on the sheet.
+#[test]
+fn a_layout_window_is_measured_as_it_was_picked() {
+    let mut s = three_viewports();
+    for cmd in ["plot", "pagesetup"] {
+        for (window, twist, taken) in [
+            (json!([[0, 0], [5e-10, 1]]), 0, true),
+            (json!([[0, 0], [0, 1]]), 0, false),
+            (json!([[0, 0], [10, 10]]), 45, false),
+            (json!([[0, 0], [10, 10]]), -45, false),
+            (json!([[0, 0], [10, 10]]), 30, true),
+        ] {
+            let mut o = json!({ "layout": "Layout1", "plotArea": "window", "window": window });
+            if twist != 0 {
+                o["twist"] = json!(twist);
+            }
+            let r = s.execute(cmd, &o);
+            assert_eq!(r.is_ok(), taken, "{cmd} {o}: {:?}", r.err());
+        }
+    }
+}
+
+#[test]
+fn a_plot_never_replaces_a_drawing_with_plot_bytes() {
+    let mut s = session();
+    let dir = std::env::temp_dir().join(format!("cadcraft-plot-drawing-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (cmd, name, mut params) in [
+        ("plot", "plan.DwG", json!({ "output": "pdf" })),
+        ("-plot", "plan.dxf", json!({ "device": "CADCraft PNG" })),
+        ("exportpdf", "plan.dwt", json!({})),
+        ("publish", "plan.dwg", json!({ "singlePdf": true, "layouts": ["Model"] })),
+    ] {
+        let path = dir.join(name);
+        std::fs::write(&path, b"original").unwrap();
+        params["path"] = json!(path);
+        let result = s.execute(cmd, &params);
+        assert_eq!(std::fs::read(&path).unwrap(), b"original", "{cmd}: {result:?}");
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("drawing") && error.contains(name), "{error}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }

@@ -209,7 +209,8 @@ fn unedited_table_is_written_as_read() {
 
 #[test]
 fn edited_table_is_rebuilt_from_the_model() {
-    let edits: [(&str, Box<dyn Fn(&mut Table)>); 5] = [
+    let edits: [(&str, Box<dyn Fn(&mut Table)>); 6] = [
+        ("another row that reads the same", Box::new(|t| t.origin_mut().rows = vec![None])),
         ("cell text", Box::new(|t| t.cells[0][0].text = "other".into())),
         ("moved", Box::new(|t| t.insert.x += 1.0)),
         ("column width", Box::new(|t| t.col_widths[0] += 1.0)),
@@ -541,4 +542,53 @@ fn unedited_table_keeps_its_block_through_a_dwg_save() {
     assert_eq!(nums(&texts[0], 41), [27.0]);
     assert_eq!(nums(&texts[1], 41), [17.0]);
     assert!(texts.iter().all(|t| nums(t, 71) == [4.0]));
+}
+
+/// Only the table's content object says that its row is a title row, and the extension dictionary
+/// stays without it as it has another entry.
+#[test]
+fn a_title_row_stays_one_without_the_content_object() {
+    let objects = [
+        (0, "ENDSEC"),
+        (0, "SECTION"),
+        (2, "OBJECTS"),
+        (0, "DICTIONARY"),
+        (5, "C1"),
+        (330, "A1"),
+        (100, "AcDbDictionary"),
+        (3, "ACAD_XREC_ROUNDTRIP"),
+        (360, "C2"),
+        (3, "OTHER"),
+        (360, "C4"),
+        (0, "XRECORD"),
+        (5, "C2"),
+        (330, "C1"),
+        (100, "AcDbXrecord"),
+        (102, "ACAD_ROUNDTRIP_2008_TABLE_ENTITY"),
+        (360, "C3"),
+        (0, "TABLECONTENT"),
+        (5, "C3"),
+        (330, "C2"),
+        (1, "TABLEROW_BEGIN"),
+        (90, "1"),
+        (309, "TABLEROW_END"),
+        (0, "XRECORD"),
+        (5, "C4"),
+        (330, "C1"),
+        (100, "AcDbXrecord"),
+        (1, "other"),
+    ];
+    let dxf = file(&[], &objects);
+    let own = text(&[(0, "ACAD_TABLE"), (5, "A1")]);
+    let with_dictionary = text(&[(0, "ACAD_TABLE"), (5, "A1"), (102, "{ACAD_XDICTIONARY"), (360, "C1"), (102, "}")]);
+    assert!(dxf.contains(&own));
+    let mut d = cadcraft_io::read_dxf(dxf.replace(&own, &with_dictionary).as_bytes()).unwrap();
+    let title = |d: &Drawing| d.model.iter().find_map(|e| if let EntityKind::Table(t) = &e.kind { Some((t.title, t.header)) } else { None }).unwrap();
+    let was = title(&d);
+    assert!(was.0, "the content object says so");
+    edited(&mut d, |t| t.origin_mut().rows = vec![None]);
+    let back = cadcraft_io::read_dxf(saved(&d).as_bytes()).unwrap();
+    assert!(back.foreign.objects.iter().all(|o| o.kind != "TABLECONTENT"), "an object without the cells");
+    assert!(back.foreign.objects.iter().any(|o| o.tags.iter().any(|t| t.value == "other")), "the other entry");
+    assert_eq!(title(&back), was);
 }

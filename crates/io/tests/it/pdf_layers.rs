@@ -236,6 +236,23 @@ fn hyperlinks_become_link_annotations() {
     assert!(v[0] >= 0.0 && v[2] <= 841.9 && v[1] >= 0.0 && v[3] <= 595.3 && v[2] - v[0] > 100.0, "{v:?}");
 }
 
+/// A linked line on a layer that starts hidden shows nothing at open, so it gets no link area;
+/// a linked line on a shown layer still does (#4293).
+#[test]
+fn a_linked_mark_on_a_layer_that_starts_hidden_has_no_link_area() {
+    let mut d = layered();
+    let shown = add_line(&mut d, &Space::Model, "Walls", (0.0, 50.0), (100.0, 50.0));
+    let hidden = add_line(&mut d, &Space::Model, "Notes", (0.0, 60.0), (100.0, 60.0));
+    let links = json!([
+        {"handle": shown.hex(), "url": "https://example.com/shown"},
+        {"handle": hidden.hex(), "url": "https://example.com/hidden"},
+    ]);
+    let doc = read(&plot(&d, &Space::Model, &raw(json!({"offLayers": true, "links": links}))).unwrap());
+    let uris: Vec<&str> = doc.pages[0].links.iter().map(|l| l.uri.as_str()).collect();
+    assert_eq!(uris, ["https://example.com/shown"], "link areas of the shown mark only");
+    assert!(doc.ocgs.iter().any(|g| g.name == "Notes" && g.off), "the hidden layer is still written, hidden");
+}
+
 fn unusual_names() -> Drawing {
     let mut d = Drawing::new_metric();
     for name in ["a(b)\\c", "Wände", "日本"] {
@@ -272,6 +289,42 @@ fn layers_past_the_cap_print_without_a_pdf_layer() {
     // Every line is still drawn; only the last is outside marked content.
     let c = doc.content();
     assert_eq!(pdf_read::drawn(c).iter().filter(|o| o.op == "m").count(), 4097);
+    assert_eq!((pdf_read::count(c, "BDC"), pdf_read::count(c, "EMC")), (4096, 4096));
+}
+
+#[test]
+fn off_layers_get_a_pdf_layer_slot_before_the_cap_is_spent() {
+    // A hidden-at-open layer past the cap must not end up unmarked (visible by default): it
+    // takes a group before on layers do, and drops an on layer instead (#4293).
+    let mut d = Drawing::new_metric();
+    for i in 0..4096 {
+        let name = format!("L{i}");
+        d.layers.push(Layer { name: name.clone(), ..Layer::default() });
+        add_line(&mut d, &Space::Model, &name, (0.0, f64::from(i)), (10.0, f64::from(i)));
+    }
+    d.layers.push(Layer { name: "OffLast".into(), on: false, ..Layer::default() });
+    add_line(&mut d, &Space::Model, "OffLast", (0.0, 0.0), (10.0, 0.0));
+    let doc = read(&plot(&d, &Space::Model, &raw(json!({"offLayers": true}))).unwrap());
+    assert_eq!(doc.ocgs.len(), 4096);
+    let off: Vec<&str> = doc.ocgs.iter().filter(|g| g.off).map(|g| g.name.as_str()).collect();
+    assert_eq!(off, ["OffLast"], "an off layer must be registered hidden, not left unmarked");
+}
+
+#[test]
+fn off_layers_past_the_cap_are_left_out_rather_than_shown_unmarked() {
+    // 4097 hidden-at-open layers: the first 4096 get hidden groups, the last is left out of the
+    // content instead of being written unmarked and visible by default (#4293).
+    let mut d = Drawing::new_metric();
+    for i in 0..4097 {
+        let name = format!("Off{i}");
+        d.layers.push(Layer { name: name.clone(), on: false, ..Layer::default() });
+        add_line(&mut d, &Space::Model, &name, (0.0, f64::from(i)), (10.0, f64::from(i)));
+    }
+    let doc = read(&plot(&d, &Space::Model, &raw(json!({"offLayers": true}))).unwrap());
+    assert_eq!(doc.ocgs.len(), 4096);
+    assert!(doc.ocgs.iter().all(|g| g.off), "all hidden layers start hidden");
+    let c = doc.content();
+    assert_eq!(pdf_read::drawn(c).iter().filter(|o| o.op == "m").count(), 4096, "only layers with a hidden PDF layer are written");
     assert_eq!((pdf_read::count(c, "BDC"), pdf_read::count(c, "EMC")), (4096, 4096));
 }
 

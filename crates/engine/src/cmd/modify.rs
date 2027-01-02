@@ -20,6 +20,9 @@ mod break_join;
 mod explode;
 mod extrim;
 mod fillet;
+mod mirror_attribs;
+pub(super) use mirror_attribs::has_mirror_shift;
+mod mirror_text;
 mod offset;
 mod oops;
 mod scale_xy;
@@ -28,9 +31,12 @@ mod stretch;
 mod transform;
 mod trim;
 
+pub(crate) use break_join::check_join_space;
 use break_join::{BreakAtPointM, BreakM, run_break, run_breakat, run_join};
 use explode::run_explode;
-pub(crate) use explode::{ProxyAs, explode_kind, explode_proxies, explode_with, keep_skewed, place_at, place_in_z, push_pieces};
+pub(crate) use explode::{
+    ProxyAs, arc_splits_when_stretched, explode_kind, explode_proxies, explode_with, keep_skewed, place_at, place_in_z, push_pieces, stretched_pieces,
+};
 use fillet::{FilletM, run_chamfer, run_fillet};
 use offset::{OffsetM, run_offset};
 use oops::run_oops;
@@ -40,9 +46,9 @@ use select_then::{DisplaceM, Op, SelectThen};
 pub(crate) use select_then::{extents_size, scale_drag_factor, scale_point_unit, scale_preview_factor, selection_extents};
 use stretch::{StretchM, run_stretch};
 pub(crate) use transform::{
-    at_elevation, clip_pairs, coupled_count, holds_ole_frame, keep_read_records, mtext_span, ole_refusal, read_records, refuse_coupled_moved,
-    refuse_ole_frames, say_skipped, scale_entities, skipped, skipped_json, transform_entities, transform_entities_paired, transform_entities_quiet,
-    transform_reading_forward,
+    align_entities, at_elevation, clip_pairs, coupled_count, holds_ole_frame, keep_read_records, mirror_size, ole_refusal, previewed_kind,
+    read_records, refuse_coupled_moved, refuse_ole_frames, say_skipped, scale_entities, skipped, skipped_json, transform_entities,
+    transform_entities_paired, transform_entities_quiet, transform_reading_forward,
 };
 use transform::{mirror_entities, mirror_kind, run_copy, run_erase, run_mirror, run_move, run_rotate, run_scale};
 #[cfg(test)]

@@ -25,7 +25,9 @@ fn key(f: &Face) -> FaceKey {
     (f.bytes.as_ptr() as usize, f.bytes.len(), f.index)
 }
 
-/// The fonts of a document, decided face by face as glyphs are written.
+/// The fonts of a document, decided face by face as glyphs are written. Cloning it is shallow:
+/// a face's bytes and a built font own `Arc`s, and the cache is bounded by `MAX_FONTS`.
+#[derive(Clone)]
 pub(super) struct Fonts {
     /// Off: every glyph stays an outline.
     enabled: bool,
@@ -39,6 +41,24 @@ pub(super) struct Fonts {
 impl Fonts {
     pub(super) fn new(enabled: bool) -> Fonts {
         Fonts { enabled, by_face: HashMap::new(), count: 0, bytes: 0 }
+    }
+
+    /// Whether [`Fonts::font`] would embed a font for `face` with the current budget and cache,
+    /// without changing either. Used to plan whether a text glyph is written as text or as its
+    /// outline before the page's layers are created.
+    pub(super) fn would_embed(&self, face: &Face) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        let k = key(face);
+        if let Some((_, f)) = self.by_face.get(&k) {
+            return f.is_some();
+        }
+        let len = face.bytes.len();
+        self.count < MAX_FONTS
+            && self.bytes.saturating_add(len) <= MAX_FONT_BYTES
+            && subset::embedding(face) == Embedding::Allowed
+            && Font::new(face.bytes.clone().into(), face.index).is_some()
     }
 
     /// The font a glyph of `face` is written in; `None`: draw its outline.

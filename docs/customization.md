@@ -57,8 +57,8 @@ the catalog: each command's id and its parameters.
   `--cmd` in the same run returned, so `viewport.set {"handle":"{last}","scale":1}` can follow
   `mview`. Every other value is passed unchanged. Commands that only report on objects (`audit`,
   `compare`, `constraints.dof`, `constraints.inspect`, `drawing.inspect`, `loops`, `massprop`,
-  `properties`, `shapes`, and `xclip` when it queries) leave `{last}` as it was; queries that find
-  objects (`entities`, `find`, `select`…) set it.
+  `properties`, `shapes`, and `xclip` when it queries or is given `clipdepth`) leave `{last}` as it
+  was; queries that find objects (`entities`, `find`, `select`…) set it.
 - **The running app:** start it with `--control PORT` and send JSON lines to `127.0.0.1:PORT`.
   See [control-protocol.md](control-protocol.md).
 

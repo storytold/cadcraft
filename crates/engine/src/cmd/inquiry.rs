@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use super::{CommandSpec, bad, bool_or, f64_req, point_req, point_value, points_param, targets};
 
 use crate::units::{format_angle, format_distance};
-use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
+use crate::{Accept, Input, Interactive, PointHeight, Prompt, Result, Session, Step};
 
 mod arcs;
 mod loops;
@@ -237,21 +237,21 @@ fn dist_text(s: &Session, dist: f64, d: Vec3) -> String {
 
 /// A point parameter with its Z: the third number when given, else the Z of what is drawn
 /// there ([`z_at`]).
-fn point3_req(s: &Session, cmd: &str, p: &Value, key: &str) -> Result<Vec3> {
+fn point3_req(s: &Session, cmd: &str, p: &Value, key: &str) -> Result<(Vec3, PointHeight)> {
     let q = point_req(cmd, p, key)?;
     let z = p.get(key).and_then(|v| v.get(2)).and_then(Value::as_f64).filter(|z| z.is_finite());
-    Ok(Vec3::new(q.x, q.y, z.unwrap_or_else(|| z_at(s, q))))
+    Ok((q.to3(z.unwrap_or_else(|| z_at(s, q))), z.map_or_else(PointHeight::default, PointHeight::supplied)))
 }
 
 fn run_dist(s: &mut Session, p: &Value) -> Result<Value> {
-    let a = point3_req(s, "dist", p, "p1")?;
-    let b = point3_req(s, "dist", p, "p2")?;
+    let (a, height) = point3_req(s, "dist", p, "p1")?;
+    let (b, _) = point3_req(s, "dist", p, "p2")?;
     let d = b - a;
     if !d.len().is_finite() {
         return Err(bad("dist", "the distance is too large"));
     }
     s.distance = d.len();
-    s.last_point = a.xy();
+    s.set_last_point_with_height(a.xy(), height);
     // Top level: the world values, as ID's x, y, z are; `ucs` has what the message shows.
     let du = dist_delta(s, a, b);
     Ok(json!({
@@ -279,8 +279,8 @@ fn id_text(s: &Session, a: Vec3) -> String {
 }
 
 fn run_id(s: &mut Session, p: &Value) -> Result<Value> {
-    let a = point3_req(s, "id", p, "at")?;
-    s.last_point = a.xy();
+    let (a, height) = point3_req(s, "id", p, "at")?;
+    s.set_last_point_with_height(a.xy(), height);
     let u = s.input_ucs().to_ucs3(a);
     Ok(json!({ "x": a.x, "y": a.y, "z": a.z, "ucs": [u.x, u.y, u.z], "message": id_text(s, a) }))
 }
@@ -289,15 +289,16 @@ fn run_id(s: &mut Session, p: &Value) -> Result<Value> {
 /// elevation (ELEVATION) when there is none. Points come from the canvas in 2D; the object
 /// under a snapped point gives its Z back, as AutoCAD's ID and DIST report a snapped point's.
 pub(crate) fn z_at(s: &Session, p: Vec2) -> f64 {
-    let Ok(d) = s.pick_doc() else { return 0.0 };
-    let elevation = d.header.f64("ELEVATION", 0.0);
+    let elevation = s.pick_doc().map_or(0.0, |d| d.header.f64("ELEVATION", 0.0));
+    found_z(s, p).unwrap_or(if elevation.is_finite() { elevation } else { 0.0 })
+}
+
+/// [`z_at`] without the current elevation: `None` when no object there has a Z to read.
+pub(crate) fn found_z(s: &Session, p: Vec2) -> Option<f64> {
+    let d = s.pick_doc().ok()?;
     let ap = s.pixel_size() * s.settings.pickbox.max(1.0) * 1.5;
     let space = s.space();
-    crate::select::pick_in(&d, &space, s.viewport_frozen(), p, ap)
-        .and_then(|h| d.entity(h))
-        .and_then(|e| entity_z(e, p))
-        .filter(|z| z.is_finite())
-        .unwrap_or(if elevation.is_finite() { elevation } else { 0.0 })
+    crate::select::pick_in(&d, &space, s.viewport_frozen(), p, ap).and_then(|h| d.entity(h)).and_then(|e| entity_z(e, p)).filter(|z| z.is_finite())
 }
 
 /// The Z of `e` at the point of it nearest `p` (seen from above), when it has one there.
@@ -329,7 +330,7 @@ pub(crate) fn entity_z(e: &Entity, p: Vec2) -> Option<f64> {
         EntityKind::Circle(c) => Some(c.center.z),
         EntityKind::Arc(a) => Some(a.center.z),
         EntityKind::Ellipse(el) => Some(el.center.z),
-        EntityKind::Text(t) | EntityKind::AttDef(cadcraft_doc::Attrib { text: t, .. }) => Some(t.insert.z),
+        EntityKind::Text(t) | EntityKind::AttDef(cadcraft_doc::Attrib { text: t, .. }) => Some(t.justify_point3().z),
         EntityKind::MText(t) => Some(t.insert.z),
         EntityKind::Insert(i) => Some(i.insert.z),
         EntityKind::Face3d(f) => face_z(&f.corners, p).or_else(|| along(&f.corners, true)),
@@ -534,22 +535,28 @@ fn too_large(a: f64, per: f64) -> Option<&'static str> {
     }
 }
 
-/// Area of what a hatch fills, as drawn, and the length of its loops; `None` when comparing every
-/// loop with every other would take more than `max_work` (loops × vertices).
+const HATCH_AREA_LIMIT: &str = "Too many hatch islands to measure the filled area.";
+
+/// Area of what a hatch fills according to its island style, and the length of its loops.
+/// Returns `None` when comparing the loops would exceed `max_work` (loops × vertices) or
+/// when the arcs needed to apply the island style cannot be resolved within the point budget.
 pub fn hatch_area(h: &cadcraft_doc::Hatch, max_work: usize) -> Option<(f64, f64)> {
     // Odd parity, as drawn: a loop nested inside an odd number of other loops is an unfilled
     // island. The loops the fill keeps (a repeated loop once; an outer loop and an island
     // that are the same boundary cancel), each measured exactly with its arcs.
-    let kept = cadcraft_render::hatch_fill_loop_indices(h, 1e-3);
+    let (kept, styled) = super::hatch::area_loops(h, 1e-3)?;
     let vertices: usize = kept.iter().map(|(_, l)| l.len()).sum();
     if kept.len().saturating_mul(vertices) > max_work {
         return None;
     }
-    let geoms: Vec<Polyline> =
-        kept.iter().filter_map(|(i, _)| h.loops.get(*i)).map(|l| Polyline { vertices: l.vertices.clone(), closed: true }).collect();
-    let polys: Vec<Vec<Vec2>> = kept.into_iter().map(|(_, p)| p).collect();
-    // Nested as the fill nests them: loops may share an edge.
-    let depths = cadcraft_render::hatch_nesting_depths(&polys.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    // Keep depths paired with their boundaries when the renderer left the style unapplied.
+    let depths = cadcraft_render::hatch_nesting_depths(&kept.iter().map(|(_, p)| p.as_slice()).collect::<Vec<_>>());
+    let (geoms, depths): (Vec<Polyline>, Vec<_>) = kept
+        .into_iter()
+        .zip(depths)
+        .filter(|(_, depth)| styled || *depth == 0 || (h.style == 1 && *depth == 1))
+        .filter_map(|((i, _), depth)| h.loops.get(i).map(|l| (Polyline { vertices: l.vertices.clone(), closed: true }, depth)))
+        .unzip();
     let nested = |areas: &[f64]| -> f64 { areas.iter().zip(&depths).map(|(a, depth)| if depth % 2 == 0 { *a } else { -a }).sum() };
     let by_nesting = nested(&geoms.iter().map(|g| g.area().abs()).collect::<Vec<_>>());
     let perimeter = geoms.iter().map(Polyline::len).sum();
@@ -589,7 +596,7 @@ pub(super) fn object_area(s: &Session, h: Handle) -> Result<(f64, f64)> {
             // fall short as the ellipse flattens: 0.3% on a 100:1 one).
             (cadcraft_geom::PI * a * b, arc.arc_length_from(0.0, cadcraft_geom::TAU))
         }
-        EntityKind::Hatch(hh) => hatch_area(hh, usize::MAX).ok_or_else(|| bad("area", "object has no area"))?,
+        EntityKind::Hatch(hh) => hatch_area(hh, usize::MAX).ok_or_else(|| bad("area", HATCH_AREA_LIMIT))?,
         EntityKind::Region(r) => (r.area(), r.perimeter()),
         // Like an open polyline: the area closed by the chord, the perimeter its own length.
         EntityKind::Spline(sp) if sp.is_valid() => {
@@ -951,6 +958,8 @@ mod count;
 #[derive(Default)]
 pub(super) struct DistM {
     first: Option<Vec2>,
+    /// The height the first point was given with ([`Session::entered_height`]).
+    first_height: PointHeight,
     first_source: Option<crate::snap::ViewportPoint>,
     /// Multiple points: the points so far, the first included.
     multi: Option<Vec<Vec2>>,
@@ -1109,6 +1118,7 @@ impl Interactive for DistM {
         match (self.first, i) {
             (None, Input::Point(p)) => {
                 self.first = Some(p);
+                self.first_height = s.entered_height();
                 self.first_source = s.picked_viewport;
                 Ok(Step::Continue)
             }
@@ -1121,7 +1131,7 @@ impl Interactive for DistM {
                 let (a, b) = (Vec3::new(a.x, a.y, za), Vec3::new(b.x, b.y, zb));
                 if !(b - a).len().is_finite() {
                     // The first point stays LASTPOINT, as after a measurement.
-                    s.last_point = first;
+                    s.set_last_point_with_height(first, self.first_height);
                     return Err(bad("dist", "the distance is too large"));
                 }
                 let t = dist_text(s, (b - a).len(), dist_delta(s, a, b));
@@ -1130,7 +1140,7 @@ impl Interactive for DistM {
                 }
                 // As in AutoCAD, the second point doesn't become LASTPOINT: the first stays.
                 s.distance = (b - a).len();
-                s.last_point = first;
+                s.set_last_point_with_height(first, self.first_height);
                 Ok(Step::Done)
             }
             (Some(a), Input::Keyword(k)) if k == "Multiple points" => {
@@ -1319,6 +1329,7 @@ impl AreaM {
                                 break;
                             }
                         }
+                        Err(crate::EngineError::BadParams { msg, .. }) if msg == HATCH_AREA_LIMIT => s.echo(msg),
                         Err(_) => s.echo("The selected object has no area."),
                     }
                 }
@@ -1408,6 +1419,10 @@ impl AreaM {
 }
 
 impl Interactive for AreaM {
+    fn holds_point(&self) -> bool {
+        // A finished area waiting for a typed height keeps no point; the first point of a height does.
+        !self.pts.is_empty() || self.height_from.is_some()
+    }
     fn name(&self) -> &'static str {
         if self.volume { "MEASUREGEOM" } else { "AREA" }
     }

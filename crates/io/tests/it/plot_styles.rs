@@ -194,3 +194,51 @@ fn saving_keeps_which_of_two_tables_is_used_when_names_differ_by_spaces() {
     assert_eq!(back.plot_style_tables.len(), 2);
     assert_eq!(plot_style_table(&back, "own.ctb").as_ref(), Some(&exact));
 }
+
+/// A 3D polyline and a polyface mesh are saved as POLYLINE records, whose common properties the
+/// reader takes a second time; that dropped the plot style.
+#[test]
+fn objects_saved_as_polyline_records_keep_their_plot_style() {
+    use cadcraft_doc::{PolyfaceMesh, Polyline3d};
+    let points = vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 1.0), Vec3::new(1.0, 1.0, 2.0)];
+    let mut d = Drawing::new_metric();
+    let mut saved = Vec::new();
+    for style in ["ByBlock", "Thick"] {
+        for kind in [
+            EntityKind::Polyline3d(Polyline3d { points: points.clone(), closed: false }),
+            EntityKind::PolyfaceMesh(PolyfaceMesh { vertices: points.clone(), faces: vec![[1, 2, 3, 0]] }),
+        ] {
+            let h = d.add(&Space::Model, Common { plot_style: style.into(), ..Default::default() }, kind).unwrap();
+            saved.push((h, style));
+        }
+    }
+    let check = |back: Drawing, route: &str| {
+        for (h, style) in &saved {
+            let e = back.entity(*h).unwrap();
+            assert_eq!(e.common.plot_style, *style, "{route}: {:?}", e.kind);
+        }
+    };
+    check(read_dxf(write_dxf(&d).as_bytes()).unwrap(), "DXF");
+    // The DWG bridge is unavailable on wasm and FreeBSD ARM64.
+    if cfg!(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))) {
+        cadcraft_io::dwg_worker::allow_in_process();
+        let dwg = cadcraft_io::write(&d, "x.dwg").unwrap();
+        check(cadcraft_io::read(&dwg, "x.dwg").unwrap(), "DWG");
+    }
+}
+
+/// The old 2D POLYLINE of another program's file: its plot style is read, and stays when the
+/// drawing is saved again (as an LWPOLYLINE).
+#[test]
+fn a_2d_polyline_record_keeps_its_plot_style() {
+    let text = "0\nSECTION\n2\nENTITIES\n\
+                0\nPOLYLINE\n5\n100\n100\nAcDbEntity\n8\n0\n380\n1\n100\nAcDb2dPolyline\n66\n1\n70\n0\n\
+                0\nVERTEX\n8\n0\n10\n0\n20\n0\n\
+                0\nVERTEX\n8\n0\n10\n5\n20\n0\n\
+                0\nSEQEND\n8\n0\n\
+                0\nENDSEC\n0\nEOF\n";
+    let read = read_dxf(text.as_bytes()).unwrap();
+    let styles = |d: &Drawing| d.model.iter().map(|e| e.common.plot_style.clone()).collect::<Vec<_>>();
+    assert_eq!(styles(&read), ["ByBlock"]);
+    assert_eq!(styles(&read_dxf(write_dxf(&read).as_bytes()).unwrap()), styles(&read));
+}

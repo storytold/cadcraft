@@ -94,6 +94,8 @@ pub fn rebuild_changed(list: &mut DisplayList, before: &Drawing, after: &Drawing
     }
     list.expanded = expanded;
     list.dash_elements = dash_elements;
+    // Only a list already cut at a limit takes on changed objects that were (`fits`).
+    list.left_out |= fresh.left_out;
     Updated::Yes
 }
 
@@ -163,10 +165,21 @@ fn same_surroundings(a: &Drawing, b: &Drawing) -> bool {
 }
 
 /// The drawing variables the canvas shows nothing of: the properties of objects drawn from now on,
-/// the next handle, and the copies of the layers that LAYERP and LAYUNISO put back. Making another
-/// layer current sets two of them.
-const NOT_DRAWN: [&str; 9] =
-    ["CADCRAFT_LAYERP", "CADCRAFT_LAYISO", "CECOLOR", "CELTSCALE", "CELTYPE", "CELWEIGHT", "CETRANSPARENCY", "CLAYER", "HANDSEED"];
+/// the next handle, and the copies of the layers that LAYERP and LAYUNISO put back, with the layer
+/// that was current and whether LAYERP keeps it on. Making another layer current sets four of them.
+const NOT_DRAWN: [&str; 11] = [
+    "CADCRAFT_LAYERP",
+    "CADCRAFT_LAYERPCURRENT",
+    "CADCRAFT_LAYERPKEEP",
+    "CADCRAFT_LAYISO",
+    "CECOLOR",
+    "CELTSCALE",
+    "CELTYPE",
+    "CELWEIGHT",
+    "CETRANSPARENCY",
+    "CLAYER",
+    "HANDSEED",
+];
 
 /// Whether the variables an object may be drawn with are the same in both headers.
 fn draws_alike(a: &Header, b: &Header) -> bool {
@@ -335,6 +348,8 @@ fn apply(list: &mut DisplayList, fresh: &DisplayList, splices: Vec<Splice>) -> b
     if at_edge && list.images.iter().chain(&fresh.images).any(|i| !i.clips.is_empty()) {
         return false;
     }
+    // Kept curves are not moved along with the points here: the points say the shape.
+    list.curves.clear();
     if resized > MAX_SHIFTS {
         *list = copied(list, fresh, &splices);
     } else {
@@ -405,6 +420,7 @@ fn copied(list: &DisplayList, fresh: &DisplayList, splices: &[Splice]) -> Displa
         tris: Vec::with_capacity(list.tris.len() + fresh.tris.len()),
         bounds: list.bounds,
         truncated: list.truncated,
+        left_out: list.left_out,
         ..DisplayList::default()
     };
     let mut from = 0;
@@ -440,4 +456,42 @@ fn bounds(list: &DisplayList) -> Bounds2 {
         list.verts.iter().chain(&list.tris).for_each(|q| b.add(*q));
     }
     b
+}
+
+#[cfg(test)]
+mod kept_curves {
+    use std::sync::Arc;
+
+    use cadcraft_doc::{Common, Drawing, EntityKind, Raster, Space};
+    use cadcraft_geom::{Vec2, Vec3};
+
+    use super::apply;
+    use crate::{DImage, DisplayList, Options, Tone, build};
+
+    /// A declined update leaves the list as it was, its curves too; one that is made drops them.
+    #[test]
+    fn only_an_update_that_is_made_drops_the_curves() {
+        let mut d = Drawing::new_metric();
+        let circle = EntityKind::Circle(cadcraft_doc::Circle { center: Vec3::ZERO, radius: 10.0 });
+        d.add(&Space::Model, Common::default(), circle).unwrap();
+        let mut list = build(&d, &Space::Model, &Options { curves: true, ..Options::default() });
+        assert!(!list.curves.is_empty());
+        // The circle is on the bounds: taking it out with a cut image in the list is declined.
+        list.images.push(DImage {
+            raster: Arc::new(Raster::new(1, 1, vec![0; 4]).unwrap()),
+            origin: Vec2::ZERO,
+            right: Vec2::new(1.0, 0.0),
+            down: Vec2::new(0.0, -1.0),
+            clips: vec![vec![Vec2::ZERO, Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)]],
+            fade: 0,
+            tone: Tone::default(),
+            object: Default::default(),
+        });
+        let gone = vec![(0..list.prims.len(), 0..0)];
+        assert!(!apply(&mut list, &DisplayList::default(), gone.clone()));
+        assert!(!list.curves.is_empty());
+        list.images.clear();
+        assert!(apply(&mut list, &DisplayList::default(), gone));
+        assert!(list.curves.is_empty());
+    }
 }

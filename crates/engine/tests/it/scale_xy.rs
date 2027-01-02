@@ -82,6 +82,96 @@ fn measurement_changes_but_label_height_does_not() {
 }
 
 #[test]
+fn stretching_a_block_measures_ordinates_along_the_same_axes_as_scale_xy() {
+    // Both features are on their measured axis, so after stretching, the full
+    // distance to the datum is still the ordinate. X and Y now tilt differently.
+    for typed in ["*10,10 x *5,15", "*-10,10 y *-5,15"] {
+        let mut s = Session::new();
+        s.execute("ucs", &json!({"option":"z","angle":45})).unwrap();
+        s.cmdline(&format!("dimordinate {typed}")).unwrap();
+        s.execute("ucs", &json!({"option":"world"})).unwrap();
+        s.execute("block", &json!({"name":"B","base":[0,0],"handles":all(&s),"keep":"retain"})).unwrap();
+        s.execute("scale", &json!({"handles":all(&s),"base":[0,0],"x":2,"y":1})).unwrap();
+        let ins = s.execute("insert", &json!({"name":"B","at":[0,0],"scale":[2,1]})).unwrap();
+        s.execute("explode", &json!({"handles":[ins["handle"]]})).unwrap();
+
+        let d = s.doc().unwrap();
+        let values: Vec<_> = d
+            .model
+            .iter()
+            .filter_map(|e| {
+                let EntityKind::Dimension(dm) = &e.kind else { return None };
+                Some(cadcraft_engine::render::dimension_in(d, dm).measurement)
+            })
+            .collect();
+        let want = Vec2::new(20., 10.).len();
+        assert_eq!(values.len(), 2);
+        assert!((values[0] - want).abs() < 1e-9, "SCALE XY {typed}: {values:?} instead of {want}");
+        assert!((values[1] - want).abs() < 1e-9, "EXPLODE {typed}: {values:?} instead of {want}");
+    }
+}
+
+#[test]
+fn exploding_a_block_keeps_the_ordinate_on_its_measured_axis() {
+    // At the SCALE XY limits a tiny turn becomes 45 degrees after stretching.
+    let tiny = 1e-12_f64.to_degrees();
+    for (axis, turn, rotation, sx, sy, want) in
+        [("x", 0., 90, 0., 1., 0.), ("x", 90., 0, 1., 0., 0.), ("y", 0., 90, 1., 0., 0.), ("x", tiny, 0, 1e-6, 1e6, (3e-6 + 7e6) / 2f64.sqrt())]
+    {
+        let mut s = Session::new();
+        s.execute("ucs", &json!({"option":"z","angle":turn})).unwrap();
+        s.cmdline(&format!("dimordinate *3,7 {axis} *3,10")).unwrap();
+        s.execute("ucs", &json!({"option":"world"})).unwrap();
+        s.execute("block", &json!({"name":"B","base":[0,0],"handles":all(&s),"keep":"delete"})).unwrap();
+        let ins = s.execute("insert", &json!({"name":"B","at":[0,0],"rotation":rotation})).unwrap();
+        // A file can carry a zero scale even though SCALE XY refuses it.
+        let h = s.doc().unwrap().model.iter().next().unwrap().handle;
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                if let EntityKind::Insert(i) = &mut e.kind {
+                    i.scale.x = sx;
+                    i.scale.y = sy;
+                }
+            })
+            .unwrap();
+        s.execute("explode", &json!({"handles":[ins["handle"]]})).unwrap();
+        let d = s.doc().unwrap();
+        let EntityKind::Dimension(dm) = &d.model.iter().next().unwrap().kind else { panic!() };
+        let value = cadcraft_engine::render::dimension_in(d, dm).measurement;
+        assert!((value - want).abs() < 1e-9 * want.max(1.), "{axis} at {turn}: {value} instead of {want}");
+    }
+}
+
+#[test]
+fn ncopy_keeps_a_collapsed_ordinate_at_zero_in_nested_blocks() {
+    // The inner turn puts the measured axis along Y, which the outer scale erases.
+    for (axis, turn) in [("x", 30), ("y", -60)] {
+        let mut s = Session::new();
+        s.execute("ucs", &json!({"option":"z","angle":turn})).unwrap();
+        s.cmdline(&format!("dimordinate *3,7 {axis} *3,10")).unwrap();
+        s.execute("ucs", &json!({"option":"world"})).unwrap();
+        for (name, rotation) in [("Inner", 60), ("Outer", 30)] {
+            s.execute("block", &json!({"name":name,"base":[0,0],"handles":all(&s),"keep":"delete"})).unwrap();
+            s.execute("insert", &json!({"name":name,"at":[0,0],"rotation":rotation})).unwrap();
+        }
+        let h = s.doc().unwrap().model.iter().next().unwrap().handle;
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                let EntityKind::Insert(i) = &mut e.kind else { panic!() };
+                i.scale.y = 0.;
+            })
+            .unwrap();
+        s.execute("ncopy", &json!({"handle":h.hex()})).unwrap();
+        let d = s.doc().unwrap();
+        let dm = d.model.iter().find_map(|e| if let EntityKind::Dimension(dm) = &e.kind { Some(dm) } else { None }).unwrap();
+        let value = cadcraft_engine::render::dimension_in(d, dm).measurement;
+        assert!(value.abs() < 1e-9, "NCOPY {axis}: {value} instead of zero");
+    }
+}
+
+#[test]
 fn hatches_follow_only_their_sources() {
     for copy in [false, true] {
         let mut s = Session::new();
